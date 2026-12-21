@@ -172,6 +172,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
 // row, and the step moves it nowhere.
+// The finish signal marks a new pass of the last step. Attesting a task that already passed
+// writes a new task state but supplies no finish signal.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, bool, error) {
 	standing, awaiting, finished := "", false, false
 	returnDeferred := false

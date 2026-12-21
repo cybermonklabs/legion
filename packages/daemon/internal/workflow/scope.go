@@ -1070,6 +1070,8 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 	return e.putScopeWithFinish(ctx, tx, s, false)
 }
 
+// putScopeWithFinish carries the caller's finish signal through the standing read. The stored plan
+// cannot supply that signal: later writes see the same passed state.
 func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope, taskFinished bool) (record.Issue, error) {
 	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
@@ -1086,6 +1088,8 @@ func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope
 // run's mark (record.Issue.TakenBack) where that phase carries a run. The copy is written by the
 // one writer (putStanding), and s holds the issue as written and the plan read. A caller that has
 // a move reason (arrive) passes it for the status write, even if the phase does not change.
+// taskFinished belongs to the move that passed the task's last step, not to every write while the
+// task stands passed. The open-change judge uses it to ask for more work only on that move.
 func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
 	issue := s.issue
 	enterWait, judgeChange := false, false
@@ -1126,8 +1130,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 	}
 	s.issue, s.plan = written, stored
 	if judgeChange {
-		finished := moveReason != nil || taskFinished
-		if err := e.judgeOpenChange(ctx, tx, written, nil, finished); err != nil {
+		if err := e.judgeOpenChange(ctx, tx, written, nil, taskFinished); err != nil {
 			return record.Issue{}, err
 		}
 		fresh, err := e.scopeAgain(ctx, tx, *s)

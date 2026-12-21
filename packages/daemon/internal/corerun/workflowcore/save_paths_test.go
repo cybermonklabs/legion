@@ -35,6 +35,55 @@ func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 	}
 }
 
+func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.NewStore().DeletePlan(ctx, tx, issueKey, 7); err != nil {
+			return err
+		}
+		if err := putContractPlan(ctx, tx, true,
+			contractTask{id: "a", roles: []string{"implementer", "tester"}},
+			contractTask{id: "b", roles: []string{"implementer", "tester"}},
+			contractTask{id: "merge", needs: []string{"a", "b"}, roles: []string{"implementer"}},
+		); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskPassed); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "b", contractStep(2), record.TaskRunning); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "merge", contractMerge, record.TaskDone); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update issues set next_change = generation where key = $1`, issueKey)
+		return err
+	})
+
+	runner := r.scripted(func(s *workflow.State) {
+		if !s.Attests || len(s.Tasks) != 3 || s.Tasks[0].ID != "a" || s.Tasks[0].State != workflow.TaskPassed ||
+			s.Tasks[1].ID != "b" || s.Tasks[1].State != workflow.TaskRunning || s.Tasks[2].State != workflow.TaskDone {
+			t.Fatalf("loaded attestation mode %t and tasks %+v, want passed a, running b and a done merge", s.Attests, loadedTasks(*s))
+		}
+		s.Tasks[0].At, s.Tasks[0].State = 1, workflow.TaskRunning
+		s.Tasks[1].State = workflow.TaskDone
+	})
+	if _, err := runner.Apply(t.Context(), issueKey, "mixed-settle", workflowcore.Event(issueKey, workflow.NewSettle(0))); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := loadedTasks(r.load(workflow.Event{})); len(got) != 3 ||
+		got[0].id != "a" || got[0].state != workflow.TaskRunning || got[0].at != 1 ||
+		got[1].id != "b" || got[1].state != workflow.TaskDone {
+		t.Fatalf("tasks after the settle = %+v, want a running again at its first step and b done", got)
+	}
+	if got := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'next-change'`, issueKey); got != 0 {
+		t.Errorf("next-change notices after the mixed settle = %d, want none while a runs again", got)
+	}
+}
+
 // A report whose row names no commit and no handoff record, as the pass of a step of the type
 // implementation before the implementer is, is a completed row all the same: the step it owes
 // starts on it.
