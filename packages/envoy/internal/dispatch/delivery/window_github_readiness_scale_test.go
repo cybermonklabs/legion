@@ -160,6 +160,9 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	const repo = "acme/widgets"
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
 	r.WithEventFeed(CaughtUpWindowEventFeed())
 	run := startWindowRun(t, r, nil)
 	first := windowTestStart.Add(windowReadinessSweepInterval)
