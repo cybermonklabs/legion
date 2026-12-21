@@ -47,7 +47,8 @@ func at(file string, line int, function, what string) string {
 // route file, one that needs the legion-status scope the daemon holds, and the rows of /api/v1 and
 // /api/v2), each bare write is reported where it is made: in a handler; in the work a handler
 // hands the server's background tracker; in the Replay a call in a row's declaration builds; in a
-// layer routeLayers puts inside fenceDaemonWrites; in a function a call returns that a struct
+// layer routeLayers puts inside fenceDaemonWrites, and in one whose call's result is only handed to
+// such a layer (routeOwnHandler's reportsContextEnd); in a function a call returns that a struct
 // field of another package holds (going.Request's Search); and in a function reached only through
 // the field a constructor's parameter fills, handed on from the constructor that names it
 // (newMentionSender to newMentionSenderOn). What the rule leaves is not: a read; a GET; the raise;
@@ -65,6 +66,7 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/handlers.go", 84, "the function literal at internal/dispatch/api/handlers.go:83 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
 		at("api/mentions.go", 47, "api.server.sendCommentMention", "a bare write: update mention_attempts set sent = true"),
 		at("api/server.go", 46, "the function literal at internal/dispatch/api/server.go:44 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
+		at("api/server.go", 105, "the function literal at internal/dispatch/api/server.go:103 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

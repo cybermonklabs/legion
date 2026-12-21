@@ -15,11 +15,13 @@
 // the Replay a route's declaration names, a method or what a call that builds one runs, is handed
 // and returns (replayRecovered(s, s.replayComment)), which answers a repeat that passed the first
 // check; and from each layer routeLayers puts inside fenceDaemonWrites, each `handler = X(...)`
-// before it: the layer's constructor and the handler it returns, not the handler it is handed. A
-// variable or field holds the functions written into it, what a call stored in it returns, and,
-// for a field a declared function writes from its parameter, what each call of that function by
-// name hands the parameter, through the callers' own parameters they hand on
-// (newMentionSender to newMentionSenderOn).
+// before it, by the layer's constructor and the handler it returns, not the handler it is handed,
+// which is the route's own handler, the layer before it or, where X's argument is a call Y of a
+// function type (X(…, Y(…))), the handler Y returns, which the walk takes as a layer of its own. A
+// variable or field holds the functions written into it, what a call stored in it returns, and, for
+// a field a declared function writes from its parameter, what each call of that function by name
+// hands the parameter, through the callers' own parameters they hand on (newMentionSender to
+// newMentionSenderOn).
 //
 // In every function it reaches it reports what keyedwrite reports (keyedwrite.Guard.Judge): a write
 // statement, or one whose SQL it cannot read, on the shared pool or on another pool or connection,
@@ -56,7 +58,8 @@
 //   - A function a call returns that is handed straight to another call is no callee of that call:
 //     of a Replay built that way, such as replayKeptOrRecovered(s, s.replayUpload(...)), the walk
 //     reaches replayKeptOrRecovered but not what replayUpload returns. Such a function is followed
-//     only where the called function, or one it hands the parameter on to, stores it in a field.
+//     only where the called function, or one it hands the parameter on to, stores it in a field,
+//     and in routeLayers, where a layer call's argument is such a call (innerLayers).
 //   - A variable or a field holds a function written in place, a named one and one a call returns,
 //     and a field also one a declared function's parameter fills, but a function copied from
 //     another variable or field is lost: a call through, or a call handed, a variable that a field
@@ -335,9 +338,12 @@ func replays(p *program.Program, api *program.Package, declaration *routes.Decla
 // innerLayers is each layer routeLayers wraps a route's handler in inside the fence's check: each
 // call before the call of fenceDaemonWrites whose result is stored in the variable that call's
 // result is stored in, in the order routeLayers wraps them, by the layer's constructor and the
-// handler it returns, not the handler it is handed. A layer runs for every route it wraps, so the
-// walk judges it once for all of them. None where routeLayers or its call of fenceDaemonWrites is
-// gone.
+// handler it returns, not the handler it is handed, which is the route's own handler, the layer
+// before it or one of the following; and each call whose result such a call is handed as an
+// argument of a function type (program.Call's Returning), and so on down, by the handler it returns
+// alone: its body can hand a layer the route's own handler, which the walk takes from the route
+// table, where each route's refusals hold. A layer runs for every route it wraps, so the walk
+// judges it once for all of them. None where routeLayers or its call of fenceDaemonWrites is gone.
 func innerLayers(p *program.Program) []*program.Func {
 	layers := p.Func(routeLayers.Path, routeLayers.Name)
 	if layers == nil {
@@ -349,12 +355,23 @@ func innerLayers(p *program.Program) []*program.Func {
 	}
 	check := layers.Calls[fence]
 	var inner []*program.Func
+	var handed func(site *program.CallSite)
+	handed = func(site *program.CallSite) {
+		for _, argument := range site.Call.Returning {
+			if argument.Call < len(layers.Calls) {
+				nested := layers.Calls[argument.Call]
+				inner = append(inner, p.Returned(nested)...)
+				handed(nested)
+			}
+		}
+	}
 	for _, site := range layers.Calls {
 		if !before(site.Call.At, check.Call.At) || !slices.ContainsFunc(site.Into, func(key string) bool { return slices.Contains(check.Into, key) }) {
 			continue
 		}
 		inner = append(inner, slices.Collect(site.Runs())...)
 		inner = append(inner, p.Returned(site)...)
+		handed(site)
 	}
 	return inner
 }
