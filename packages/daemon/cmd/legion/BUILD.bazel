@@ -321,6 +321,7 @@ go_test(
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
     ],
+    args = ["-legion-mcp-test-server=$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)"],  # keep
     data = glob(["testdata/**"]) + [
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
@@ -337,7 +338,6 @@ go_test(
         # The MCP server `legion harness mcp list`'s test lists (mcpTestServer).
         "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",  # keep
     ],
-    args = ["-legion-mcp-test-server=$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)"],  # keep
     deadline = 900,  # keep
     embed = [":legion_lib"],
     env = {

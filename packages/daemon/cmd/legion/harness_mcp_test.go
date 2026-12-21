@@ -211,6 +211,7 @@ func TestHarnessMCPLoginStoresTheTokenListUses(t *testing.T) {
 }
 
 func TestHarnessBundlesCheckAndFlags(t *testing.T) {
+	// Not parallel: the in-process commands read the process-wide XDG_STATE_HOME set by this test.
 	dir := t.TempDir()
 	fixture := filepath.Join(dir, "fixture")
 	if err := os.MkdirAll(filepath.Join(fixture, ".claude-plugin"), 0o700); err != nil {
