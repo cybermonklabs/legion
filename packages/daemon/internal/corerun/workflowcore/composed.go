@@ -154,6 +154,9 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.effects = effects
+	}
 	return next, effects, nil
 }
 

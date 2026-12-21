@@ -26,6 +26,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 
 		implementer := joinedNext(r, stepplan.DefaultTask, phase.Implementing, "first round: return to the implementer")
 		joinedReturns(r, stepplan.DefaultTask, 1, "first round: after both reports")
+		joinedMoveCounts(r, stepplan.DefaultTask, 1, 0)
 		joinedPromptHolds(t, implementer.step, "written by "+tester.agent.session, "Review found a missing validation step.")
 		joinedStarts(r, stepplan.DefaultTask, 4, 1, "first round: review ran once")
 
@@ -66,6 +67,20 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		joinedPromptHolds(t, returned.step, "written by "+tester.agent.session, "Review found a gap in the plan.")
 	})
 
+	t.Run("tester-only-return", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		r.openGate(phase.Planning)
+		joinedPlanAndImplement(r, stepplan.DefaultTask)
+		head := r.lasts[stepplan.DefaultTask]
+		tester, reviewer := joinedPair(r, stepplan.DefaultTask, head, "tester-only failure")
+		joinedReport(r, tester, "test", head, "fail", nil)
+		r.approveAt(reviewer.agent, r.openPullOf(reviewer.step.branch), head)
+		reviewer.agent.endTurn()
+		joinedNext(r, stepplan.DefaultTask, phase.Implementing, "tester-only return")
+		joinedReturns(r, stepplan.DefaultTask, 1, "tester-only return")
+		joinedMoveCounts(r, stepplan.DefaultTask, 0, 1)
+	})
+
 	t.Run("two-steps-of-one-key-run-in-turn", func(t *testing.T) {
 		r := newTasksRig(t, false)
 		r.givePlan("implementer", "tester:k+reviewer:k")
@@ -83,6 +98,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		requestJoinedChanges(r, reviewer, head, "The tests pass, but the change drops a caller.")
 		returned := joinedNext(r, "a", phase.Implementing, "key k's return after both steps reported")
 		joinedReturns(r, "a", 1, "key k: after both reports")
+		joinedMoveCounts(r, "a", 1, 0)
 		joinedPromptHolds(t, returned.step, "The tests pass, but the change drops a caller.")
 	})
 }
@@ -180,6 +196,17 @@ func joinedReturns(r *tasksRig, task string, want int, boundary string) {
 	}
 	if count != want {
 		r.t.Fatalf("%s: task %s recorded %d returns, want %d", boundary, task, count, want)
+	}
+}
+
+func joinedMoveCounts(r *tasksRig, task string, review, test int) {
+	r.t.Helper()
+	var counts map[string]int
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select backward_moves from plan_tasks where issue = $1 and generation = 1 and task = $2`, r.key, task).Scan(&counts); err != nil {
+		r.t.Fatalf("read backward moves of task %s: %v", task, err)
+	}
+	if counts["reviewing-implementing"] != review || counts["testing-implementing"] != test {
+		r.t.Errorf("task %s recorded backward moves %v, want reviewing-implementing=%d, testing-implementing=%d", task, counts, review, test)
 	}
 }
 
