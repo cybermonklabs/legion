@@ -106,10 +106,14 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	open, err := c.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return workflow.State{}, err
+	}
 	s.RunningAgentsKnown = true
 	for _, step := range running {
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+			ClaimAgent: string(occupantClaimAgent(open, *issue, step)), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -135,7 +139,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
-	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
+	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue, open); err != nil {
 		return workflow.State{}, err
 	}
 	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
@@ -170,6 +174,21 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+// occupantClaimAgent is the agent of the claim step occupies: the claim stored on its open run of
+// issue's generation at its place, among open (record.Store.OpenRuns), where it has one, else the
+// claim its next start would take (record.RunningStep.RunsAsAgent). A started step keeps the claim
+// its start took after a later plan names another agent for its next start: that agent is not
+// yet running it.
+func occupantClaimAgent(open []record.Run, issue record.Issue, step record.RunningStep) claim.Agent {
+	current := slices.DeleteFunc(slices.Clone(open), func(run record.Run) bool { return run.Ref.Generation() != issue.Generation })
+	if run, ok := record.RunOfStep(current, issue.Key, step); ok {
+		if _, agent, ok := run.Claim.Cut(); ok {
+			return agent
+		}
+	}
+	return step.RunsAsAgent
 }
 
 // episodesMinted refuses s where a wait for an agent holds an episode above the last effect id the
