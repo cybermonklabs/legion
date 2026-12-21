@@ -7,8 +7,8 @@ private def implementation : State :=
     { (default : LineStep) with phase := Implementing, role := Implementer, implements := true, claim := "worker" },
     { (default : LineStep) with phase := Testing, role := Tester, claim := "tester" }]
   let pull : PullRequest :=
-    { (default : PullRequest) with state := PullRequestOpen, head := "h1", repo := "o/r", number := 42,
-      approval := ⟨true, "h1"⟩ }
+    { (default : PullRequest) with
+      state := PullRequestOpen, head := "h1", repo := "o/r", number := 42, approval := ⟨true, "h1"⟩ }
   let task : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line }
   let run : Run := { (default : Run) with
     task := "a", place := 1, role := Implementer, claim := "worker", entry := 1, given := true }
@@ -22,8 +22,8 @@ private def held : State :=
   { implementation with rows := [row] }
 
 private def observation (cause : String) : PullRequestEvent :=
-  { (default : PullRequestEvent) with task := "a", cause, newWork := true,
-    pullRequest := { held.pullRequest with head := "h2" } }
+  { (default : PullRequestEvent) with
+    task := "a", cause, newWork := true, pullRequest := { held.pullRequest with head := "h2" } }
 
 /-- A checks observation has the identity and head needed by the old gate premise, but does not
 apply the held completion. Planting the old dispatch moves it past implementing. -/
