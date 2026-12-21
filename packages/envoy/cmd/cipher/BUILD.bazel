@@ -268,14 +268,12 @@ go_binary(
     srcs = ["backoff_test_hook.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_backoff"],
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # keep
 go_binary(
     name = "cipher_test_stamped",
     embed = [":cipher_lib"],
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"github.com/sjawhar/envoy/internal/buildversion.tag": _STAMPED_TAG},
 )
 
@@ -285,10 +283,7 @@ go_binary(
     srcs = ["renew_test_unit.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_time_unit"],
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/cipherd:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
 # The binaries cipher_test and its parts run in place of the builds cmdtest would make with the
