@@ -72,13 +72,13 @@ func newGitHubCalls(counter *metrics.Counter, c clock.Clock) *githubCalls {
 }
 
 // count counts one call GitHub answered with status, sent as r. Only a GET handled for
-// gitHubReadProfile, to a path that is not GraphQL (githubGraphQL), can be a repeat. It is one when
-// GitHub answered it 304, which revalidates a body the cache stored, whatever hour stored it, or
-// when this hour's set already holds its identity: the hash of its grant, its escaped path and its
-// raw query, which the set then holds either way.
+// gitHubReadProfile, to a path that is not GraphQL (githubGraphQLPath), can be a repeat. It is
+// one when GitHub answered it 304, which revalidates a body the cache stored, whatever hour stored
+// it, or when this hour's set already holds its identity: the hash of its grant, its escaped path
+// and its raw query, which the set then holds either way.
 func (c *githubCalls) count(call githubCall, r *http.Request, status int) {
 	repeat := false
-	if r.Method == http.MethodGet && call.profile == gitHubReadProfile && !githubGraphQL(r.URL.Path) {
+	if r.Method == http.MethodGet && call.profile == gitHubReadProfile && !githubGraphQLPath(r.URL.Path) {
 		repeat = c.repeated(githubHash(call.grant, r.URL.EscapedPath(), r.URL.RawQuery)) || status == http.StatusNotModified
 	}
 	installation := ""

@@ -235,8 +235,8 @@ func TestKeyedWaitAt(t *testing.T) {
 	if seconds := RetryAfterSeconds(time.Nanosecond); seconds != 1 {
 		t.Fatalf("RetryAfterSeconds(1ns) = %d, want 1", seconds)
 	}
-	if got, want := RetryAfterSeconds(math.MaxInt64), min(math.MaxInt, math.MaxInt64/1_000_000_000); got != want {
-		t.Fatalf("RetryAfterSeconds(MaxInt64) = %d, want %d", got, want)
+	if got := int64(RetryAfterSeconds(math.MaxInt64)); got != 9_223_372_036 {
+		t.Fatalf("RetryAfterSeconds(MaxInt64) = %d, want 9223372036", got)
 	}
 }
 

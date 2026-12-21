@@ -178,6 +178,8 @@ describe.skipIf(!dispatchStackEnabled)(
     });
 
     beforeAll(async () => {
+      // The deadline of the stack's waits to come up: this hook's own timeout, below.
+      useRowGuard(600_000);
       stack = await startDispatchStack({
         work: directories.stack,
         env: { DISPATCH_TEST_HOOKS: "1" },
