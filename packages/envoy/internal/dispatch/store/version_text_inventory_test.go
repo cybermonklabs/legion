@@ -30,7 +30,7 @@ import (
 var versionTextColumns = map[string]bool{"markdown": true, "search": true}
 
 // versionFormsTable is the table of each version's form (migration
-// 20261220135955_artifact_versions_text_form): its delta, the byte length and SHA-256 of its text,
+// 20261221050724_artifact_versions_text_form): its delta, the byte length and SHA-256 of its text,
 // and its schema version. Every column of it describes a version's text, so only the accessor
 // package names the table at all.
 const versionFormsTable = "artifact_version_forms"
