@@ -108,10 +108,10 @@ func TestTheDocumentShowsThePartAroundADecisionBlockOfAnotherWaitingType(t *test
 	}
 }
 
-// Under a manifest where ask and poll both wait on a person, ask first, a text whose id a poll
-// block and a later ask block both hold has the poll block, the first in the document, as its
-// decision block, as the settlement takes the first holder of an id, whatever order the manifest
-// gives the types.
+// Under a manifest where ask and poll both wait on a person, ask first, a text's decision block is
+// found whichever of the two types it is: an ask block alone, a poll block alone, and, where a poll
+// block and a later ask block both hold the id, the poll block, the first in the document, as the
+// settlement takes the first holder of an id, whatever order the manifest gives the types.
 func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testing.T) {
 	schema := pmdoctest.WaitingCopySchema("poll")
 	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })
@@ -122,9 +122,16 @@ func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testin
 	}
 	const head = "# Plan\n\n"
 	poll := ":::poll{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"
-	document := Document{Name: "plan", Markdown: head + poll + "\n" + strings.Replace(poll, ":::poll", ":::ask", 1), BlockID: "blk"}
-	if at := document.place(); at != len(head) {
-		t.Errorf("the decision block of blk is at %d, want the poll block at %d, the first in the document", at, len(head))
+	ask := strings.Replace(poll, ":::poll", ":::ask", 1)
+	for _, test := range []struct{ name, blocks string }{
+		{name: "an ask block alone", blocks: ask},
+		{name: "a poll block alone", blocks: poll},
+		{name: "a poll block before an ask block", blocks: poll + "\n" + ask},
+	} {
+		document := Document{Name: "plan", Markdown: head + test.blocks, BlockID: "blk"}
+		if at := document.place(); at != len(head) {
+			t.Errorf("%s: the decision block of blk is at %d, want the first block at %d", test.name, at, len(head))
+		}
 	}
 }
 

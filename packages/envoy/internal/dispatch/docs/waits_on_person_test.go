@@ -291,7 +291,7 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			block, wording, held := test.write(t, issue)
 
 			if test.unlisted {
-				issue.restoreWith(nil, false)
+				issue.restoreWith(nil, test.convert)
 			} else {
 				issue.run(test.convert)
 			}

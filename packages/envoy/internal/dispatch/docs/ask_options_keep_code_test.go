@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -126,39 +127,68 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	})
 }
 
-// Under a manifest where poll waits on a person and ask does not, a doc-edit moving an option out
-// of an open poll block is refused, naming the block, as it is for an open ask block under the
-// shipped manifest; a move within the poll block's options stands, and so does a move out of an
-// ask block, which waits on nobody there.
+// A doc-edit moving an option out of an open block of a waiting type is refused, naming the
+// block, as it is for an open ask block under the shipped manifest. Under a manifest where poll
+// waits on a person and ask does not: out of an open poll block is refused, out of an answered one
+// stands, within an open one's options stands, and out of an ask block, which waits on nobody
+// there, stands. Under one where ask and poll both wait, ask first, out of an open block of either
+// type is refused. A parse of written markdown keeps no state, the server's attribute, so each row
+// sets the block's state on the parsed tree, as the settlement does on the live one.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema.
-	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
-	block := func(typ string) string {
-		return ":::" + typ + "{#lists urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich build?\n\n- Yes: Ship it\n- Hold: Wait\n:::\n"
+	// Not parallel: installs pmdoc's process-wide block schema. Both manifests are built from the
+	// shipped one before either is installed.
+	pollWaits := pmdoctest.WaitingCopySchema("poll")
+	bothWait := pmdoctest.WaitingCopySchema("poll")
+	at := slices.IndexFunc(bothWait.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })
+	bothWait.Types[at].WaitsOnPerson = true
+	type row struct {
+		typ, state, before string
+		refused            bool
 	}
-	for _, row := range []struct {
-		name, typ, before string
-		refused           bool
+	for _, manifest := range []struct {
+		name    string
+		schema  pmdoc.BlockSchema
+		waiting []string
+		rows    []row
 	}{
-		{name: "out of the open poll block", typ: "poll", before: "Intro.", refused: true},
-		{name: "within the open poll block's options", typ: "poll", before: "Yes: Ship it"},
-		{name: "out of an ask block, which waits on nobody", typ: "ask", before: "Intro."},
+		{name: "poll waits", schema: pollWaits, waiting: []string{"poll"}, rows: []row{
+			{typ: "poll", state: "open", before: "Intro.", refused: true},
+			{typ: "poll", state: "answered", before: "Intro."},
+			{typ: "poll", state: "open", before: "Yes: Ship it"},
+			{typ: "ask", state: "open", before: "Intro."},
+		}},
+		{name: "ask and poll wait", schema: bothWait, waiting: []string{"ask", "poll"}, rows: []row{
+			{typ: "ask", state: "open", before: "Intro.", refused: true},
+			{typ: "poll", state: "open", before: "Intro.", refused: true},
+		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			tree, err := parseInput("Intro.\n\n" + block(row.typ))
-			if err != nil {
-				t.Fatal(err)
+		t.Run(manifest.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, manifest.schema)
+			if types := pmdoc.WaitingTypes(); !slices.Equal(types, manifest.waiting) {
+				t.Fatalf("the waiting types are %q, want %q", types, manifest.waiting)
 			}
-			option := blockIDOfText(t, tree, "Hold: Wait")
-			out, err := applyAlone(tree, model.EditOp{Op: "move", Block: option, Before: row.before})
-			var invalid *ErrInvalidOp
-			switch held := blockWithID(out, "lists", row.typ); {
-			case row.refused && (!errors.As(err, &invalid) || !strings.Contains(err.Error(), `open ask "lists"`)):
-				t.Fatalf("the move answered %v, want a refusal naming the block lists", err)
-			case !row.refused && err != nil:
-				t.Fatalf("the move answered %v, want it applied", err)
-			case !row.refused && row.typ == "poll" && (held == nil || !holdsBlockID(held, option)):
-				t.Fatal("the move within the poll block's options left the option outside the block")
+			for _, row := range manifest.rows {
+				name := fmt.Sprintf("%s %s block, the option moved before %q", row.state, row.typ, row.before)
+				tree, err := parseInput("Intro.\n\n:::" + row.typ + "{#lists urgency=\"med\" multiple=\"false\"}\nWhich build?\n\n- Yes: Ship it\n- Hold: Wait\n:::\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				held := blockWithID(tree, "lists", row.typ)
+				if held == nil {
+					t.Fatalf("%s: the parsed tree holds no %s block lists", name, row.typ)
+				}
+				pmdoc.AskOf(held).SetState(pmdoc.AskState(row.state))
+				option := blockIDOfText(t, tree, "Hold: Wait")
+				out, err := applyAlone(tree, model.EditOp{Op: "move", Block: option, Before: row.before})
+				var invalid *ErrInvalidOp
+				switch after := blockWithID(out, "lists", row.typ); {
+				case row.refused && (!errors.As(err, &invalid) || !strings.Contains(err.Error(), `open ask "lists"`)):
+					t.Errorf("%s: the move answered %v, want a refusal naming the block lists", name, err)
+				case !row.refused && err != nil:
+					t.Errorf("%s: the move answered %v, want it applied", name, err)
+				case !row.refused && row.before != "Intro." && (after == nil || !holdsBlockID(after, option)):
+					t.Errorf("%s: the move left the option outside the block", name)
+				}
 			}
 		})
 	}
