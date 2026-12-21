@@ -258,7 +258,7 @@ export function ProjectPage(): ReactNode {
                 onClick={() => setShowEdges(!showEdges)}
                 type="button"
               >
-                {showEdges ? "Hide Icebox & Done" : "Show Icebox & Done"}
+                {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
               </button>
             ) : null}
             {issueView === "board" ? (

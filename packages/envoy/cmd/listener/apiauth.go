@@ -753,14 +753,21 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 // under a Google rule or the Workspace Directory's next active answer under Identity-Aware Proxy.
 // The answer carries no rule and the listener knows none, so it is 401 MEMBERSHIP_HELD in words
 // true under both, naming the person; the token is still live, so a client keeps it and the same
-// token is served once the broker answers otherwise. It logs the rejection line every refused
-// presentation writes, under the class membership_held.
+// token is served once the broker answers otherwise. A token that names no person and is held
+// all the same is an agent box's, traded under its person's session name, which the broker holds
+// to that person's hold without naming them (oauth.ClaimHeldFor); its refusal names the session's
+// person by that role, not by a name the answer does not carry. It logs the rejection line every
+// refused presentation writes, under the class membership_held.
 func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, refusals *registrationRefusals, caller ciphertoken.Caller) {
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", relaySocketReasonMembershipHeld),
 		slog.String("path", r.URL.Path))
+	held := caller.Person + "'s credentials"
+	if caller.Person == "" {
+		held = "the credentials of the person this session's name belongs to"
+	}
 	refusals.writeJSON(w, r, refusedMembershipHeld, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(
-		"Dispatch holds %s's credentials; they work again once Dispatch confirms them", caller.Person)})
+		"Dispatch holds %s; they work again once Dispatch confirms them", held)})
 }
 
 // refuseLapsedBrokerToken answers a broker token that passed every check of this listener whose

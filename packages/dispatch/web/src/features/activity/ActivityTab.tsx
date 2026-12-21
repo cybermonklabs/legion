@@ -113,7 +113,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
               // hears, and `e2e/activity.e2e.ts` finds the dividers by it.
               <li
                 aria-label={label}
-                className={`my-2 flex items-center gap-3 text-xs font-semibold tracking-wide uppercase ${
+                className={`my-2 flex items-center gap-3 text-xs font-semibold ${
                   item.kind === "unread-divider" ? linkText : textMutedOnCanvas
                 }`}
                 key={item.id}

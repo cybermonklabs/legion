@@ -396,7 +396,7 @@ function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element |
 
 /**
  * A project's issues as a board. Its groups, top to bottom: Controls (the board's control row:
- * its search, its Filters and the chips of what narrows it, `ControlRow`), Refusal (a move the
+ * its search, its Filter and the chips of what narrows it, `ControlRow`), Refusal (a move the
  * server refused, while there is one), then Board - the status columns side by side, or, with
  * `lanes`, one `BoardLaneRow` per priority band, each its heading over its columns - or, with no
  * issue, the empty state. Where a moved card landed is said to screen readers only, and the
@@ -1041,11 +1041,11 @@ export function IssueBoard({
   ]);
   // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
   // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
-  // list keeps the controls that did it: the search box, **Filters** over the labels, the three
+  // list keeps the controls that did it: the search box, **Filter** over the labels, the three
   // flags and Roots only, and the chips, which the trigger's panel lists at its top too. Nothing
   // they can press here makes the header taller: the bar is one line that never wraps, the chips
-  // stand in it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox &
-  // Done and Show lanes stay in the project's header.
+  // stand in it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox
+  // and Done and Show lanes stay in the project's header.
   const controls = (
     <>
       <ControlRow
@@ -1054,7 +1054,7 @@ export function IssueBoard({
         search={{
           label: "Search issues",
           onChange: filters.setSearch,
-          placeholder: "Issue key or title",
+          placeholder: "Search by key or title",
           value: filters.search,
         }}
         trigger={{
@@ -1083,7 +1083,6 @@ export function IssueBoard({
           ),
           count: activeFilterCount,
           focusOnOpen: pressedOpen,
-          label: "Filters",
           onOpenChange: openFilterPanel,
           open: filtersExpanded,
           stacked: true,
