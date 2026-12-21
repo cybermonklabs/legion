@@ -167,6 +167,7 @@ bun_test(
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
         "e2e/README.md",
+        "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
         "//:reads_scripts_guides",
@@ -178,9 +179,44 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the guides' layout checker and its tests (`bunx tsc --noEmit -p
-# scripts/tsconfig.guide-layout.json` from the root). Its data are the files that project includes,
-# whose two kubernetes patterns may match none.
+# Job test-arm64: the frozen indexes and the live proofs' links (`bun test --timeout=60000
+# scripts/frozen-indexes.test.ts` from the root). It reads the two indexes, their frozen copies and
+# the live proofs' documents; //:reads_scripts_guides holds docs/testing.md, and
+# //scripts/e2e/lib:all_files the helper sources that the documents link to, which :e2e_files
+# leaves out as another package's.
+bun_test(
+    name = "bun_test_frozen_indexes",
+    srcs = ["frozen-indexes.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/frozen-indexes.test.ts",
+    ],
+    data = [
+        "e2e/README.md",
+        "markdown-tree.ts",
+        ":e2e_files",
+        "//:reads_scripts_guides",
+        "//scripts/e2e/lib:all_files",
+    ] + glob(["testdata/frozen-indexes/*.txt"]),
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the frozen Kubernetes index and ways-back guide (`bun test
+# scripts/kubernetes-guide-index-frozen.test.ts` from the root), which reads the two files and
+# holds their lines.
+bun_test(
+    name = "bun_test_kubernetes_guide_index_frozen",
+    srcs = ["kubernetes-guide-index-frozen.test.ts"],
+    bun_args = ["scripts/kubernetes-guide-index-frozen.test.ts"],
+    data = ["//:reads_scripts_guides"],
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the typecheck of the guides' layout checker, the live proofs' link check and
+# their tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root). Its data
+# are the files that project includes, whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
@@ -191,7 +227,11 @@ bun_script_test(
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
+    data = ["tsconfig.guide-layout.json"] + glob([
+        "frozen-indexes.test.ts",
+        "markdown-tree.ts",
+        "semantic-line-breaks*.ts",
+    ]) + glob(
         [
             "kubernetes-guide-*.ts",
             "kubernetes-rollback-layout*.ts",

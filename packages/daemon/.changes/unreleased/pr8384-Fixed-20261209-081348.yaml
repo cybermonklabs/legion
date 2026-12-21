@@ -1,0 +1,23 @@
+kind: Fixed
+body: >-
+  The intake's consumer-lag and Dispatch-position tests no longer fail on a loaded machine.
+  `TestConsumerLagNamesWhatNATSDidNotAnswer` and
+  `TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead` timed the lag read on
+  the wall clock against its one-second bound on reading a consumer's oldest waiting message and
+  its two-second bound on reading the consumer, so a machine that slowed the read failed them.
+  `TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor60Seconds`,
+  `TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted` and
+  `TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn` held their readings only
+  while each read beat the one-second bound. The lag read's bounds, and the one-second bound on
+  the Dispatch position's read of the stream's store, now run on the clock the intake is given.
+  The tests give it a clock that moves only when they move it, past a bound once they see the
+  bound armed, so a slow read decides none of them, and the five run beside the package's other
+  tests. The intake records its times on that clock, as before, and its lag watch, the warning
+  that a consumer is behind, now reads it too, in place of the wall clock. A running daemon is
+  unchanged: it gives the intake its own clock for the time and the wall clock for the bounds.
+  The five tests, and every intake test that starts its consumers through the package's shared
+  start, open the consumers with a context that ends 30 s before the test binary's deadline,
+  rather than with none, under which nats.go ends each request of the open at five seconds.
+time: 2026-12-09T08:13:48Z
+custom:
+  Issue: pr8384

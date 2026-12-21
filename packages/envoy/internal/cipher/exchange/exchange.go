@@ -8,7 +8,9 @@
 // holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod
 // whose session, holder, account and registrar match a declared handover
 // (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession). Neither exception takes a fixed
-// or reserved name.
+// or reserved name. A machine's personless trade proved with the key of the holder's own live
+// session enrollment of the name writes under it and leaves it the holder's
+// (oauthstore.ExchangeClaim.Key).
 // Instance is the second rule beside it, and the only thing that separates two callers of one
 // principal: the pod uid a registration has to name for a pod of a free-session entry to write
 // under a session name.

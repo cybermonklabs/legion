@@ -217,7 +217,7 @@ For example, a write of the fetch fails with curl 23, and the fetch exits 1.
 The issue's next launch then resets the volume.
 The other remedy leaves the turn where it is, and is the one that follows.
 The remedy for a volume the trimmer cannot bring down is manual, and it accounts for every directory this layout creates:
-each is on the delete list or among the exemptions under it, and a test holds the two lists to what the runtime renders (`TestTheReclaimParagraphNamesEveryDirectoryTheRendererPutsOnTheIssueVolume`).
+each is on the delete list or among the exemptions under it.
 
 Delete list — `chmod -R u+w` first, then remove, these being the paths the issue's roles share and the next build or install rebuilds:
 

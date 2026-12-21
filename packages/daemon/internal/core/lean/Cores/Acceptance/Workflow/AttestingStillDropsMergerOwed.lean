@@ -68,40 +68,65 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   · rfl
   · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
+/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join. -/
+theorem rejoinAttester_no_wait (st : Stepping) (ti : Nat) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
+    ∀ u ∈ (rejoinAttester st ti).s.tasks, u.wait ≠ WaitAttestation := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
+    intro u hu
+    rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+    · exact h u hu
+    · simp [WaitJoin, WaitAttestation]
+
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
   obtain ⟨_, _, _, _, h⟩ := finishRounds_held (st.s.tasks.length + 1) st
   unfold finishAttested
   rw [h]
 
-/-- Where no task waits for its attestation, the copy's settle moves no task on, so MergerOwed stays. -/
-theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
-    (settleAttestations st).s.mergerOwed = st.s.mergerOwed := by
-  have hW : ∀ u ∈ (finishAttested st).s.tasks, u.wait ≠ WaitAttestation := by
-    intro u hu
-    obtain ⟨hlen, -, hd⟩ := finishAttested_tasks st
-    obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hu
-    have hg : (finishAttested st).s.tasks[i] = (finishAttested st).s.tasks.getD i default := by
-      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
-    rw [hg]
-    have hi' : i < st.s.tasks.length := hlen ▸ hi
-    have hmem : st.s.tasks.getD i default ∈ st.s.tasks := by
-      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
-    rcases hd i with e | e <;> rw [e]
-    · exact h _ hmem
-    · simp [WaitAttestation]
-  unfold settleAttestations
+/-- The finish leaves no task waiting for its attestation where none did: it makes tasks done, waiting for nothing. -/
+theorem finish_no_wait (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
+    ∀ u ∈ (finishAttested st).s.tasks, u.wait ≠ WaitAttestation := by
+  intro u hu
+  obtain ⟨hlen, -, hd⟩ := finishAttested_tasks st
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hu
+  have hg : (finishAttested st).s.tasks[i] = (finishAttested st).s.tasks.getD i default := by
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+  rw [hg]
+  have hi' : i < st.s.tasks.length := hlen ▸ hi
+  have hmem : st.s.tasks.getD i default ∈ st.s.tasks := by
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
+  rcases hd i with e | e <;> rw [e]
+  · exact h _ hmem
+  · simp [WaitAttestation]
+
+/-- Where no task waits for its attestation, one pass of the copy's settle moves no task on, so MergerOwed stays and
+still no task waits for its attestation. -/
+theorem pass_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
+    (settlePass st).s.mergerOwed = st.s.mergerOwed ∧ ∀ u ∈ (settlePass st).s.tasks, u.wait ≠ WaitAttestation := by
+  have hW := finish_no_wait st h
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
-  · rfl
-  · refine forIn_yields_mem (fun x : Stepping => x.s.mergerOwed = st.s.mergerOwed) _ _ ?_ _
-      (finishAttested_mergerOwed st)
+  · exact ⟨rfl, h⟩
+  · refine forIn_yields_mem (fun x : Stepping => x.s.mergerOwed = st.s.mergerOwed ∧
+      ∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation) _ _ ?_ _ ⟨finishAttested_mergerOwed st, hW⟩
     intro u hu x hx
     have hwu := hW u hu
     repeat' split
     all_goals first
       | exact ⟨_, rfl, hx⟩
-      | exact ⟨_, rfl, (rejoinAttester_mergerOwed _ _).trans hx⟩
+      | exact ⟨_, rfl, (rejoinAttester_mergerOwed _ _).trans hx.1, rejoinAttester_no_wait _ _ hx.2⟩
       | (exfalso; simp_all)
+
+/-- Where no task waits for its attestation, the copy's settle, its pass repeated, moves no task on, so MergerOwed
+stays. -/
+theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
+    (settleAttestations st).s.mergerOwed = st.s.mergerOwed :=
+  (SettleRepeat.settle_inv (fun x => x.s.mergerOwed = st.s.mergerOwed ∧ ∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation)
+    (fun x hx => ⟨(pass_keeps_mergerOwed x hx.2).1.trans hx.1, (pass_keeps_mergerOwed x hx.2).2⟩) st ⟨rfl, h⟩).1
 
 /-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task
 waiting for its attestation, so its settle keeps MergerOwed, which the planted answer clears. -/

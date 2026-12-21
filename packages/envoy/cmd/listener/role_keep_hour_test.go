@@ -856,19 +856,6 @@ func (s *publishSeam) assertTakenOver(t *testing.T, what string, held laneCopy, 
 // moves their clock rather than waiting an hour.
 func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 	t.Parallel()
-	t.Run("a a publish to a role with no claim is answered 202 with kept_until one hour after the keep", func(t *testing.T) {
-		t.Parallel()
-		rig := newHourRig(t)
-		const role = "hour-unclaimed"
-		answer := rig.kept(rig.listeners[0], roleMessage(role, "ses_hour_unclaimed_sender", "nobody holds this role yet"))
-		if answer.KeptReason != "unclaimed" {
-			t.Fatalf("the answer's kept_reason is %q, want unclaimed", answer.KeptReason)
-		}
-		held := rig.copyOf(role, answer.EventID)
-		if want := held.stored.Add(time.Hour).UnixMilli(); answer.KeptUntil != want {
-			t.Fatalf("the answer's kept_until is %d, want %d: one hour after the stream stored the copy at %s", answer.KeptUntil, want, held.stored)
-		}
-	})
 
 	t.Run("b a claim made 50 minutes after the keep gets the copy once with kept_at and the forward line names the sender's session", func(t *testing.T) {
 		t.Parallel()

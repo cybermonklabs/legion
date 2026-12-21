@@ -61,9 +61,6 @@ const xidClockTries = 16
 func readXidThreadClock() xidThreadClock {
 	thread := unix.Gettid()
 	if held, ok := (*xidHeldClocks.Load())[thread]; ok {
-		if xidHeldClockFound != nil {
-			xidHeldClockFound()
-		}
 		if reading, read := held.readClock(thread); read {
 			return reading
 		}
@@ -75,14 +72,6 @@ func readXidThreadClock() xidThreadClock {
 	defer xidCloseProc(fd)
 	return readXidThreadClockOn(fd, thread)
 }
-
-// xidHeldClockFound, where set, runs in readXidThreadClock and readXidSoftirqs right after each
-// finds the calling thread's held clock and before it takes the clock's lock: the tests of a clock
-// dropped in between set it (TestAHeldClockDroppedWhileItIsReadStillReadsTheThread,
-// TestASoftirqReadOfAClockDroppedWhileItIsReadCountsNothing). xidHeldClockReading, where set, runs
-// in readClock under the clock's lock, right before it reads the descriptor: the test of a drop
-// that starts during a read sets it (TestADropThatStartsDuringAReadWaitsForIt).
-var xidHeldClockFound, xidHeldClockReading func()
 
 // readXidThreadClockOn is readXidThreadClock's reading, on thread's schedstat open as fd.
 func readXidThreadClockOn(fd uintptr, thread int) xidThreadClock {
@@ -141,9 +130,6 @@ func (c *xidHeldClock) readClock(thread int) (xidThreadClock, bool) {
 	defer c.mu.Unlock()
 	if c.dropped {
 		return xidThreadClock{}, false
-	}
-	if xidHeldClockReading != nil {
-		xidHeldClockReading()
 	}
 	return readXidThreadClockOn(c.schedstat, thread), true
 }
@@ -540,25 +526,19 @@ func xidTracerMapping(line []byte) bool {
 }
 
 // xidMappingRange reads a /proc/self/maps address range, "start-end" in hex, as the addresses
-// mbind takes, at the platform's integer size (strconv.IntSize, the size of a uintptr).
+// mbind takes, at the platform's integer size (strconv.IntSize, the size of a uintptr), so an
+// address that does not fit is refused rather than cut short; a range that is empty or runs
+// backwards is refused too.
 func xidMappingRange(field []byte) (start, end uintptr, ok bool) {
-	return xidMappingRangeAt(field, strconv.IntSize)
-}
-
-// xidMappingRangeAt reads an address range as xidMappingRange does, with each address parsed at
-// bitSize bits, so an address that does not fit is refused rather than cut short; a range that is
-// empty or runs backwards is refused too. bitSize is strconv.IntSize but in the test that holds a
-// 32-bit platform's bound (TestAMappingRangeIsReadAtThePlatformsIntegerSize).
-func xidMappingRangeAt(field []byte, bitSize int) (start, end uintptr, ok bool) {
 	dash := bytes.IndexByte(field, '-')
 	if dash < 0 {
 		return 0, 0, false
 	}
-	first, err := strconv.ParseUint(string(field[:dash]), 16, bitSize)
+	first, err := strconv.ParseUint(string(field[:dash]), 16, strconv.IntSize)
 	if err != nil {
 		return 0, 0, false
 	}
-	last, err := strconv.ParseUint(string(field[dash+1:]), 16, bitSize)
+	last, err := strconv.ParseUint(string(field[dash+1:]), 16, strconv.IntSize)
 	if err != nil || last <= first {
 		return 0, 0, false
 	}

@@ -223,11 +223,15 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 
 // withHold is answer with the hold gate's Verdict on the person it names mapped onto it
 // (HoldAnswer): its person or, for a machine login's own token, which names none, the login's
-// operator (session's extraOperator).
+// operator (session's extraOperator), or, for a machine's token traded under a person's session
+// name by the enrolled-key rule, which names none either, that person (ClaimHeldFor).
 func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, session *oauthstore.ExchangeSession) (oauthwire.Introspection, error) {
 	person := answer.Person
 	if person == "" {
 		person, _ = session.Extra[extraOperator].(string)
+	}
+	if person == "" {
+		person, _ = session.Extra[ClaimHeldFor].(string)
 	}
 	if person == "" {
 		return answer, nil
