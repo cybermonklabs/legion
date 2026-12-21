@@ -182,7 +182,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				continue
 			}
 		}
-		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], firstPlace, nil, record.PhaseRow{}, nil, "")
+		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], firstPlace, record.PhaseRow{}, nil, "")
 		if err != nil {
 			return err
 		}

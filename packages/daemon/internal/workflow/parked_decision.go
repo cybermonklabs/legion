@@ -209,9 +209,8 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // names (kept), rendered from gates (ReadKeptGates) and writing nothing. It is the one wording a
 // start task and a catch-up both use (ParkedDecisionTask), the one a held task is written back to
 // when the task waits to be sent (supervise's Deps.RootTask, the daemon's rootTask, NarrowRootTask),
-// beside the roots that rest on the root's approval (ArchitectStart.Resting), and the one a
-// catch-up is written again in when it is delivered (the daemon's readNoticeTree): a task that
-// names nothing is "", which is retired rather than sent.
+// and the one a catch-up is written again in when it is delivered (the daemon's readNoticeTree).
+// A task that names nothing is "", which is retired rather than sent.
 //
 // Each decision is asked in the loop that writes it whether it is still the person's word
 // (SupersedingApproval), so no task can name a kept decision that nobody asked about. A kept

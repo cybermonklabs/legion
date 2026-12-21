@@ -100,9 +100,9 @@ const (
 type Answer struct {
 	// ID is the answer's stable name.
 	ID AnswerID `json:"id"`
-	// Routes are the routes that answer this schema, as `METHOD /path`. One schema may be the
-	// answer of many routes, and one route answers one schema. The refusal body is the one row
-	// with no route: a client parses it on every answer that is not a success.
+	// Routes name the successes declared by the numbered contracts and entries, as `METHOD /path`.
+	// A route in RemovedRoutes writes only a refusal, even if an earlier contract declared a
+	// success here. The refusal has no route of its own: a client parses it on every non-success.
 	Routes []string `json:"routes"`
 	// Since is the contract this answer arrived at. An answer older than ServingFloor is
 	// recorded from the floor up, so the oldest value here is the floor itself.
@@ -197,9 +197,8 @@ var frozenAnswers = []Answer{
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
 	// Older than the floor: the empty object the fact routes answer. `tasks/stop` is
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
-	// older than two of its routes. The child route that childRouteRemovedContract removed
-	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
+	// older than two of its routes. The phase-retry success is a historical declaration;
+	// RemovedRoutes marks the live route as refusal-only.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",

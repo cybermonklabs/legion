@@ -100,7 +100,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 	)
 	ctx := context.Background()
 	st := migratedStore(t)
-	heldRoot := planHeld(held, held, nil, phase.Retro, HoldForChildren)
+	heldRoot := linePartIssue(held, held, "in_progress", phase.AwaitingChildren, held)
 	tree := []Issue{
 		chainIssue(acceptedRoot, acceptedRoot, "", phase.Admitted, "in_progress"),
 		chainIssue(merging, acceptedRoot, acceptedRoot, phase.Merging, "needs_review"),
@@ -145,11 +145,11 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 			heldRows = HeldList(issues, nil, line, dropped, facts)
 		})
 		must(t, err)
-		if len(facts.Parents) != aboveRecords || len(facts.StartedParentWaits[started].Open) != 1 || len(facts.RetroHolds[held].Open) != 1 ||
+		if len(facts.Parents) != aboveRecords || len(facts.StartedParentWaits[started].Open) != 1 || len(facts.StartedParentWaits[held].Open) != 1 ||
 			len(line)+len(heldRows) != len(issues) {
-			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and the holds %+v of %s, and its line and held list place %d of its %d issues; want %d, %s and %s open, and every issue placed: without the pass's walks this test proves nothing",
-				len(facts.Parents), facts.StartedParentWaits[started].Open, started, facts.RetroHolds[held], held, len(line)+len(heldRows), len(issues),
-				aboveRecords, startedChild, heldChild)
+			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and %+v of %s, and its line and held list place %d of its %d issues; want %d, %s and %s open, and every issue placed",
+				len(facts.Parents), facts.StartedParentWaits[started].Open, started, facts.StartedParentWaits[held].Open, held,
+				len(line)+len(heldRows), len(issues), aboveRecords, startedChild, heldChild)
 		}
 		want := HeldIssue{Issue: heldAtAdmit, Reason: HeldAcceptedAncestor, HeldBy: []string{merging}}
 		first := slices.IndexFunc(dropped, func(row HeldIssue) bool { return row.Issue == heldAtAdmit })
@@ -167,16 +167,13 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		}
 		read := allocated(func() { _, err = ReadParents(ctx, tx, records, "LEGION", issues) })
 		must(t, err)
-		var chain map[string]Issue
-		one := allocated(func() { chain = chainOf(byKey(issues), facts.Parents) })
-		listed := allocated(func() { openBeneathIn(heldRoot, chain) })
-		beyond := int64(pass) - int64(read) - int64(listed)
+		one := allocated(func() { _ = chainOf(byKey(issues), facts.Parents) })
+		beyond := int64(pass) - int64(read)
 		builds := float64(beyond) / float64(one)
-		t.Logf("the pass, its line and its held list allocated %d bytes: %d for the read of the records above it, %d for the list of the held root's tree, and %.2f chains of %d bytes",
-			pass, read, listed, builds, one)
+		t.Logf("the pass, its line and its held list allocated %d bytes: %d for the read of the records above it and %.2f chains of %d bytes",
+			pass, read, builds, one)
 		if builds < 0.5 || builds > 1.5 {
-			t.Fatalf("the pass, its line and its held list built the parent chain %.2f times over (%d bytes beyond the read and the list, %d bytes a chain), want once: every walk reads the pass's one chain (passChain)",
-				builds, beyond, one)
+			t.Fatalf("the pass built the parent chain %.2f times (%d bytes beyond its ancestor read, %d bytes a chain), want once", builds, beyond, one)
 		}
 	})
 }

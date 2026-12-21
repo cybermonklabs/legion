@@ -85,7 +85,7 @@ func groupMember(t Task, role string) int64 {
 // A member's wait for an agent does not end another member's run. A task-wide wait, such as
 // the attestation gate, ends the whole group's runs.
 func memberStanding(t Task, place int64) bool {
-	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && grouped(t) && slices.Contains(groupOf(t), place)
+	return t.State == TaskRunning && t.Wait == "" && grouped(t) && slices.Contains(groupOf(t), place)
 }
 
 // settleReport is the settle of attestations a report's handling ends with (settleAttestations). A

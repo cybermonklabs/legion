@@ -44,8 +44,21 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			seedMirrorChild(t, pool, child, "in_progress", parent)
 			childSlot := record.Slot{Issue: child, Index: 1, AdmittedAt: keptAdmittedAt}
 			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutSlot(t.Context(), tx, childSlot); err != nil {
-					t.Fatalf("seed the working child's slot: %v", err)
+				records := record.NewStore()
+				for _, slot := range []record.Slot{parentSlot, childSlot} {
+					if err := records.PutSlot(t.Context(), tx, slot); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.bound {
+					parentRow, err := records.Issue(t.Context(), tx, parent)
+					if err != nil || parentRow == nil || parentRow.ChildrenWait == nil {
+						t.Fatalf("read the native terminal wait: %v, issue %+v", err, parentRow)
+					}
+					if err := records.BindSlot(t.Context(), tx, parent, record.SlotBinding{Tree: parent, Generation: parentRow.Generation,
+						Task: parentRow.ChildrenWait.Owner.String(), PullRequest: 42, ReviewEntry: 1, Head: "head-42", ApprovedAt: fixedNow}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			})
 			assertSlots(t, pool, []record.Slot{parentSlot, childSlot})

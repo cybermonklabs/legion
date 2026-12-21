@@ -270,8 +270,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 // what is still unclaimed now, and EnqueueNaming claims exactly what this row names in the same
 // transaction. That holds for every task the derivation writes, the one with no first-task
 // instruction among them: for a root past phase.Admitted under its own power the derivation's
-// answer is what a person decided on the tree and the roots that rest on its approval, and
-// nothing else.
+// answer names only the decisions kept for the tree.
 //
 // An entry that holds a wait is one the resume of a root a person answered raised
 // (ResumeAwaitedRoot), and the answer is the work that entry owes, which the derivation cannot
@@ -401,9 +400,7 @@ func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record
 }
 
 // architectStartWork is the task a root architect's start carries, derived from the record as it
-// stands (ArchitectStartOf, which reads the roots that rest on its approval too) with what its tree
-// is owed and nothing claims (ParkedDecisionTask), and the kept decisions that task names, which
-// the row that carries it claims.
+// stands (ArchitectStartOf), and the kept decisions the start names and claims.
 func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.Issue) (string, *record.KeptDecisions, error) {
 	decided, kept, err := e.ParkedDecisionTask(ctx, tx, root)
 	if err != nil {

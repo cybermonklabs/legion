@@ -53,45 +53,46 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	return keys
 }
 
-func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
+// readChildWaits batches the child reads for prospective first starts and existing work.
+// Only the first-start read needs the plan source here.
+func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, facts LineFacts,
 	pass *passChain,
-) (childrenFirst, started, retroHeld map[string]ChildWait, err error) {
+) (childrenFirst, started map[string]ChildWait, err error) {
 	candidates := ChildrenFirstCandidates(pass.issues, facts.Gates)
 	parents := StartedParents(pass.issues, facts.Owed)
-	all := slices.Concat(candidates, parents, held)
+	all := slices.Concat(candidates, parents)
 	slices.Sort(all)
 	children, err := store.DispatchChildren(ctx, tx, slices.Compact(all))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	waits, records, err := judgeChildren(ctx, tx, store, project, pass, children)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	first := waitsOf(waits, candidates)
 	if len(first) > 0 {
 		keys := slices.Collect(maps.Keys(first))
 		groups, err := store.AssignmentsFor(ctx, tx, keys)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		versions, err := store.CurrentPlanVersions(ctx, tx, keys)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		byIssue := pass.own()
 		for _, key := range keys {
 			explicit, err := firstStartUsesOwnerPlan(ctx, tx, store, byIssue[key], PlanGroupOf(groups[key]), versions[key])
 			if err != nil {
-				return nil, nil, nil, err
+				return nil, nil, err
 			}
 			if !childwait.Needed(explicit, false) {
 				delete(first, key)
 			}
 		}
 	}
-	return first, withoutHeldUnderAccepted(waitsOf(waits, parents), records, pass),
-		withoutHeldUnderAccepted(waitsOf(waits, held), records, pass), nil
+	return first, withoutHeldUnderAccepted(waitsOf(waits, parents), records, pass), nil
 }
 
 func firstStartUsesOwnerPlan(ctx context.Context, tx pgx.Tx, store Store, issue Issue, group Assignment, current PlanVersion) (bool, error) {
@@ -106,21 +107,6 @@ func firstStartUsesOwnerPlan(ctx context.Context, tx pgx.Tx, store Store, issue 
 	}
 	earlier, err := EarlierPlanForFirstStep(ctx, store, tx, issue)
 	return earlier.Source == PlanSourceOwner, err
-}
-
-// RetroHeldParents is every issue of issues in the workflow held before its retro
-// (HoldForChildren), in key order: the parents whose open Dispatch children and resting roots
-// ReadLineFacts reads, and whose three holds it puts together (LineFacts.RetroHolds), which the
-// held word children_before_retro names (HeldReasonOf). A pass with none reads nothing for them.
-func RetroHeldParents(issues []Issue) []string {
-	var keys []string
-	for _, issue := range issues {
-		if InWorkflow(issue) && HeldForChildren(issue) {
-			keys = append(keys, issue.Key)
-		}
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // waitsOf is the entries of waits whose parent is one of parents, in a map of their own.

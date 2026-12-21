@@ -75,10 +75,8 @@ func stopByOwner(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine 
 	}
 }
 
-// holdForChildren holds key, whose plan holds task a at its retro, for the open issue heldBeneath
-// in implementing beneath it, as the transition does only while a hold on its acceptance holds it
-// (workflow's retroHeld), and the last one's leave starts the retro.
-func holdForChildren(t *testing.T, pool *pgxpool.Pool, key string) {
+// waitForWorkingChild saves the default task's retro behind a real descendant.
+func waitForWorkingChild(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
@@ -86,7 +84,8 @@ func holdForChildren(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil || held == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		held.Phase, held.Hold = phase.AwaitingChildren, nil
+		held.ChildrenWait = &record.ChildrenWait{Start: phase.Retro, Since: fixedNow.Add(-time.Hour), Children: []string{heldBeneath}}
 		parent := key
 		for _, put := range []error{
 			seedPut(ctx, tx, records, *held),
@@ -99,6 +98,7 @@ func holdForChildren(t *testing.T, pool *pgxpool.Pool, key string) {
 			}
 		}
 	})
+	seedPullRequest(t, pool, key, 41, record.PullRequestOpen)
 }
 
 // workStarts is how many supervise starts of issue carry a task: the work of a phase, which a
@@ -114,27 +114,20 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return n
 }
 
-// The fifth path that resumes work, a re-admission's promotion (startMidPhaseMembers), read
-// against the two holds of an owner's plan (workflow's TestAStoppedTaskAndAHeldParentGetNoWork
-// reads the other four). A member held in either has no owner, since held has no role
-// (record.Issue.RunWorkerAt), so no phase worker of it is started and no start carries it work; a role of it
-// that has run comes back with no task, as each held member's does today. Nor does its step start
-// again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
-// stays so until a later version of the plan starts the task again, and a parent held for its
-// children has started no retro (workflow's StartStepRecord). The twin is the same tree on the
-// default plan its seed writes: its member held from testing by a failed claim and its member in
-// retro each start their step again, and the one in retro gets its implementer's phase work, as today.
+// Tree re-admission does not give work to an owner-stopped task or to a terminal
+// start whose child input is still open. The tree with no terminal wait still
+// resumes its retro.
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
 	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		stopByOwner(t, pool, admission, engine, heldTesting)
-		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
-		holdForChildren(t, pool, inRetro)
-		holds := map[string]record.Hold{}
-		for _, key := range []string{heldTesting, inRetro} {
-			holds[key] = *issue(t, pool, key).Hold
+		waitForWorkingChild(t, pool, inRetro)
+		wait := issue(t, pool, inRetro).ChildrenWait
+		stopped := issue(t, pool, heldTesting).Hold
+		if wait == nil || stopped == nil {
+			t.Fatalf("premise: want the retro wait and stopped task; got wait %+v, hold %+v", wait, stopped)
 		}
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)
@@ -144,20 +137,16 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		}
 		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 2, 1, 1).of("a"))
 		assertStepWrites(t, pool, inRetro)
-		for _, held := range []struct {
-			key    string
-			from   phase.Phase
-			reason record.HoldReason
-		}{{heldTesting, phase.Testing, record.HoldTaskStopped}, {inRetro, phase.Retro, record.HoldForChildren}} {
-			if n := workStarts(t, pool, held.key); n != 0 {
-				t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, held.key)
-			}
-			want := holds[held.key]
-			if got := issue(t, pool, held.key); got.Phase != phase.Held || got.Hold == nil ||
-				got.Hold.From != held.from || got.Hold.Reason != held.reason || !sameHoldSince(got.Hold.Since, want.Since) {
-				t.Errorf("%s after the promotion = %s with hold %+v, want held from %s for %s still, begun at %v", held.key, got.Phase, got.Hold, held.from, held.reason, want.Since)
+		for _, key := range []string{heldTesting, inRetro} {
+			if n := workStarts(t, pool, key); n != 0 {
+				t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, key)
 			}
 		}
+		if got := issue(t, pool, heldTesting); got.Phase != phase.Held || got.Hold == nil ||
+			got.Hold.From != phase.Testing || got.Hold.Reason != record.HoldTaskStopped || !sameHoldSince(got.Hold.Since, stopped.Since) {
+			t.Errorf("%s after promotion = %s with hold %+v, want its original owner stop", heldTesting, got.Phase, got.Hold)
+		}
+		assertTerminalWait(t, pool, inRetro, wait.Owner, wait.Since, heldBeneath)
 	})
 
 	t.Run("the same tree on the default plan its seed writes, as today", func(t *testing.T) {

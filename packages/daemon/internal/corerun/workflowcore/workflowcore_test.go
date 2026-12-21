@@ -299,11 +299,7 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	}
 }
 
-// A notice reaches the notice rows of the issue's owner in the kind the core tells it in, with the
-// role, the phase, the summary and the topic the core names, else those of the place it is of; a
-// report of the step of a task the record holds stopped, which the core reads as held, is refused
-// as of no current phase and tells no one.
-func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *testing.T) {
+func TestAReviewStuckNoticeReachesTheOwner(t *testing.T) {
 	t.Parallel()
 	t.Run("a review with no decision is stuck", func(t *testing.T) {
 		t.Parallel()
@@ -324,25 +320,5 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		}
 		n := effects[0].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})
-	})
-	t.Run("a report of the step of a task the record holds stopped is of no current phase", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
-		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
-		tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
-		late := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c4:pass", Claim: tester.Claim,
-			Role: string(claim.RoleTester), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c4", Verdict: workflow.VerdictPass,
-			Body: `{"head":"c4"}`, Record: "rec-test", Version: 1, Session: "ses-tester"}
-		got := r.apply(late.Key, workflow.NewReport(0, late))
-		answer := workflowcore.AnswerOf(got)
-		if answer.Refusal == nil || answer.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-			t.Fatalf("the late report was answered %+v, want 409 HANDOFF_NOT_CURRENT_PHASE: the core reads a task the record holds stopped as held", answer)
-		}
-		if len(got.Effects) != 1 {
-			t.Fatalf("the late report emitted %+v, want the refusal alone", got.Effects)
-		}
-		if notices := payloads[record.Notice](r, "notice"); len(notices) != 0 {
-			t.Fatalf("the late report queued the notices %+v, want none", notices)
-		}
 	})
 }

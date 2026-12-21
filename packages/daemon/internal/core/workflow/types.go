@@ -14,10 +14,10 @@ const (
 	StepPhase    Phase = "step"
 	Accepting    Phase = "accepting"
 	Retro        Phase = "retro"
+	Held         Phase = "held"
 	Merging      Phase = "merging"
 	Verifying    Phase = "verifying"
 	Done         Phase = "done"
-	Held         Phase = "held"
 )
 
 // Role words Step reads.
@@ -35,13 +35,10 @@ type TaskState string
 
 const (
 	TaskRunning   TaskState = "running"
+	TaskStopped   TaskState = "stopped"
 	TaskPassed    TaskState = "passed"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
-
-	// TaskHeld is a task held for a cause other than its children (its worker's claim failed, for
-	// one): it stands held, where no role works, so a report of its step is of no phase.
-	TaskHeld TaskState = "held"
 )
 
 // Pull request states the record holds.
@@ -93,7 +90,6 @@ type State struct {
 	ExplicitPlan     bool
 	OpenChildren     []OpenChild
 	Beneath          []string
-	Resting          []RestingRoot
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
@@ -103,7 +99,6 @@ type State struct {
 	RunningAgents      []AgentOccupant
 
 	OpenRuns        []OpenRun
-	TreeWaits       bool
 	MergeCannotLand bool
 	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
 	// architect's move back is fenced on; zero where no event names a task or no step is open.
@@ -180,7 +175,6 @@ type Task struct {
 	State                   TaskState
 	Pass                    int64
 	OwnersRetro             bool
-	RetroHeldTold           []string
 	Needs                   []string
 	PassedHead              string
 	JoinedHead              string
@@ -193,12 +187,6 @@ type Task struct {
 	PullHead                string
 	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
-
-	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
-	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell
-	// of the same hold reads it (retroHeldWords), and the release clears it. The engine keeps it as
-	// its mark retro-held-moved-back of the run (workflow/retro_hold.go:100-124).
-	RetroHeldMovedBack bool
 
 	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
