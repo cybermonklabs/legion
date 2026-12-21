@@ -78,10 +78,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MemberInput, err.Error())
 		return
 	}
-	if kind == model.MemberRestricted {
-		writeError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
-		return
-	}
+	_ = model.MemberRestricted
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
