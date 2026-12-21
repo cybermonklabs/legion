@@ -254,7 +254,8 @@ func newWindow(s Snapshot) *window {
 				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
-		w.rankExcluded[i] = w.excludedByIssueOrApproval(p) || settledNotReady(p, w.readiness[i], required, approvalCheck, s.BotHeadChecks)
+		w.rankExcluded[i] = w.excludedByIssueOrApproval(p, w.readiness[i].Fact != UnreadState) ||
+			settledNotReady(p, w.readiness[i], required, approvalCheck, s.BotHeadChecks)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
@@ -498,11 +499,11 @@ func (w *window) queued(i int) bool {
 
 // A standing review can satisfy the base's rules without giving an unqueued pull request
 // priority to hold newer, reviewed work. In check mode the check already binds to the head.
-func (w *window) excludedByIssueOrApproval(p PullRequest) bool {
+func (w *window) excludedByIssueOrApproval(p PullRequest, stateRead bool) bool {
 	if queuedAndRead(p) {
 		return false
 	}
-	return p.IssueBacklog || !w.checkMode && p.Head != "" && len(p.Approvals) > 0 && !slices.Contains(p.Unread, UnreadReviews) &&
+	return p.IssueBacklog || !w.checkMode && stateRead && p.Head != "" && len(p.Approvals) > 0 && !slices.Contains(p.Unread, UnreadReviews) &&
 		!slices.ContainsFunc(p.Approvals, func(a Approval) bool { return a.Commit == p.Head })
 }
 
@@ -662,8 +663,7 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	case p.Head != "" && (p.Head == w.prs[i].Head || p.Head == w.prs[x].Head):
 		// Two pull requests at one head share one change and one verdict.
 		return false, false
-	case !w.holder(q) && !w.unread(q) && !w.queueUnread(q) && !w.inFlight(q):
-		// Only rank, a queue place or a group in flight can give q priority over another pull request.
+	case !w.holder(q) && !w.stateUnread(q) && !w.inFlight(q):
 		return false, false
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		// Layers of one stack, or of another pull request's stack at i's head, do not hold one another.
