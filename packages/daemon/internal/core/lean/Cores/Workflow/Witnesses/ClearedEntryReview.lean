@@ -20,7 +20,7 @@ def reviewerRun (entry : Int64) (taskGiven : Bool) : Run := { run "a" 2 Reviewer
 `h2` with GitHub's merge state clean, the reviewer's row completed at `h2` with no decision and no reviewed commit. -/
 def atReview (rr : Run) : State :=
   { issue [task "a" line 2] [run "a" 1 Implementer 1, rr] with
-    pullRequest := pull "h2" MergeStateClean, rows := [reviewRow default] }
+    pullRequest := pull "h2" MergeStateClean, rows := [Round.reviewRow default] }
 
 /-- After the store's generation clear: the reviewer's run keeps entry 1, its entry's task emptied. -/
 def cleared : State := atReview (reviewerRun 1 false)

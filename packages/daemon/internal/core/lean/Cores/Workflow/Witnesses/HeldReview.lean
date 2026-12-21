@@ -16,7 +16,7 @@ open Workflow Workflow.Rows.Fixtures Workflow.Witnesses.Round
 def reviewerRun : Run := { run "a" 2 Reviewer 1 with raisedAt := 50000 }
 
 /-- The reviewer's row at place 2, completed at `h2` at 55000, with no decision. -/
-def completedRow : Row := { reviewRow default with completed := 55000 }
+def completedRow : Row := { Round.reviewRow default with completed := 55000 }
 
 /-- Task `a` held from its review step (`TaskHeld` at place 2), its reviewer completed, its own pull request open at
 `h2` with GitHub's merge state clean. -/

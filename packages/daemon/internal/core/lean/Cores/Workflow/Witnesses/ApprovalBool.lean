@@ -96,11 +96,12 @@ theorem reviewerless_merge_without_approval :
 theorem unbound_legacy_merge_is_noop :
     let st := stepping (atMerge default)
     tellMerger st 0 = st := by
-  decide +kernel
+  rfl
 
 /-- An expiry when no round stands does not consume the incoming changed-head snapshot. -/
 theorem expired_round_snapshot_is_noop :
-    let p : PullRequestEvent := { task := "a", tells := false, cause := CauseDeferredReviewExpired,
+    let p : PullRequestEvent := {
+      task := "a", tells := false, cause := CauseDeferredReviewExpired
       pullRequest := at_head "h3" "main", newWork := true }
     step approvedAtMerge (NewPullRequest 300 p) = (approvedAtMerge, []) := by
   decide +kernel
