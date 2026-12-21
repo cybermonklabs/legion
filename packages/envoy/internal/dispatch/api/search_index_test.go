@@ -969,13 +969,11 @@ const issuesSearchIndex = "issues_search"
 // above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
 // are held. That statement's vector match is read from issues_search under a condition naming
 // nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its count through search_items_search, and its page statement reads the table
-// by a hit's key or through search_items_search beside the named-key probe
-// (searchNamedKeyProbe), which this two-row fixture cannot judge, since there a unique-key probe and
-// the kind-led search_items_kind_written_at both estimate one row and their costs tie: the probe is
-// judged on an analyzed fixture (TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey). And in
-// neither plan does a condition test the vector and the key together, which is the shape that cost
-// the arm its index.
+// ordered scans, its count through search_items_search, and its page statement's other reads by a
+// hit's key or through search_items_search; its named-key probe (searchNamedKeyProbe) is judged by
+// TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey, since on these two rows its two candidate
+// indexes tie. And neither plan holds one condition with both `@@` and own_keys, the
+// vector-match-or-key alternative that cost the arm its index.
 //
 // Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
 // handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
@@ -1746,9 +1744,11 @@ func TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey(t *testing.T) {
 	for number, text := range texts {
 		parameters := searchParameters{text: text, limit: searchDefaultLimit, viewer: everyProjectViewer, ownKeys: []string{key}}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters, searchQueryArguments(ctx, parameters))
-		plans := []searchStatementPlan{{"with values", searchStatementPlanWithValues(t, connection, statement, arguments)}}
+		var plans []searchStatementPlan
 		if number == 0 {
 			plans = searchStatementPlans(t, connection, "named_key_probe", statement, arguments)
+		} else {
+			plans = []searchStatementPlan{{"with values", searchStatementPlanWithValues(t, connection, statement, arguments)}}
 		}
 		for _, plan := range plans {
 			requireProbeByKey(t, fmt.Sprintf("the keyword statement for %q, %s plan", text, plan.mode), plan.plan)
