@@ -279,10 +279,11 @@ theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rej
 theorem implementationInputs_rejoined (tasks : List Task) (u : Task) :
     implementationInputs tasks (Rejoined u) = implementationInputs tasks u := rfl
 
-/-- Where an attester covers its inputs on `sb`, it covers them on `sa`: an input it reads passed on `sb` passed on
-`sa`, at the same head. -/
-theorem attesterCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : attesterCovered sb t = true) :
-    attesterCovered sa t = true := by
+/-- Where an attester covers its inputs on `sb` for `task`, it covers them on `sa`: an input covered on `sb` is covered
+on `sa`, at the same head. An input rejoined on `sb` has not passed there, so only the attester's own input, whose
+passing the guard does not read, can be covered, and a rejoin keeps its heads and its standing on main (R7's fail). -/
+theorem attesterCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task) (task : String)
+    (hc : attesterCovered sb t task = true) : attesterCovered sa t task = true := by
   unfold attesterCovered at hc ⊢
   simp only [Id.run_bind, attestedInputs_rej h, h.evidence] at hc ⊢
   split at hc
@@ -332,32 +333,24 @@ theorem attesterCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : att
             subst hok
             rcases hv with rfl | rfl
             · exact Or.inl rfl
-            · by_cases hcb : ((!(evidenceOf sa.evidence id t.id acc).2 || (Rejoined ta).passedHead == "" ||
-                  id != t.id && !stepsPassed (Rejoined ta) ||
-                  (evidenceOf sa.evidence id t.id acc).1.sourceHead != (Rejoined ta).passedHead ||
-                  (evidenceOf sa.evidence id t.id acc).1.verdict != VerdictPass ||
-                  (evidenceOf sa.evidence id t.id acc).1.readHead == "") = true)
-              · right
-                exact ⟨false, (), by rw [if_pos hcb]; rfl⟩
-              · left
-                have hca : ¬ ((!(evidenceOf sa.evidence id t.id acc).2 || ta.passedHead == "" ||
-                    id != t.id && !stepsPassed ta ||
-                    (evidenceOf sa.evidence id t.id acc).1.sourceHead != ta.passedHead ||
-                    (evidenceOf sa.evidence id t.id acc).1.verdict != VerdictPass ||
-                    (evidenceOf sa.evidence id t.id acc).1.readHead == "") = true) := by
-                  intro hca
-                  apply hcb
-                  simp only [rejoined_stepsPassed, Bool.not_false, Bool.and_true] at hcb ⊢
-                  simp only [Bool.or_eq_true, Bool.and_eq_true] at hca ⊢
-                  show _
-                  rcases hca with ((((h1 | h1) | ⟨h1, -⟩) | h1) | h1) | h1
-                  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl h1))))
-                  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h1))))
-                  · exact Or.inl (Or.inl (Or.inl (Or.inr h1)))
-                  · exact Or.inl (Or.inl (Or.inr h1))
-                  · exact Or.inl (Or.inr h1)
-                  · exact Or.inr h1
-                simp only [hcb, hca, ↓reduceIte]
+            · by_cases hid : id = t.id
+              · -- The attester's own input: its guard reads no passing, and a rejoin keeps its heads and standing.
+                left
+                have h0 : (id != t.id) = false := by rw [hid]; exact bne_self_eq_false t.id
+                first
+                  | (simp only [h0, Bool.false_and, Bool.or_false]; done)
+                  | (simp only [h0, Bool.false_and, Bool.or_false]; rfl)
+              · -- Another input, rejoined, has not passed on `sb`: the guard returns there.
+                right
+                have h1 : (id != t.id) = true := bne_iff_ne.mpr hid
+                have h2 : stepsPassed (Rejoined ta) = false := rejoined_stepsPassed ta
+                refine ⟨false, (), ?_⟩
+                split
+                · rfl
+                · rename_i hgb
+                  exfalso
+                  apply hgb
+                  simp only [h1, h2, Bool.not_false, Bool.and_self, Bool.or_true, Bool.true_or]
           case iy =>
             intro id w s' hy
             try dsimp only at hy
@@ -561,10 +554,11 @@ theorem rejoinLe_all2 : ∀ (a b : List Task), RejoinLe a b → All2 (fun u v =>
     refine All2.cons (by simpa using h.2 0) (rejoinLe_all2 a b ⟨by simpa using h.1, fun i => ?_⟩)
     simpa using h.2 (i + 1)
 
-/-- Where the attesters reachable from `required` cover their inputs on `sb`, they do on `sa`, and the required ids
-grow alike. -/
-theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String) (x : List String × Bool)
-    (hp : attestedPass sb required = some x) : attestedPass sa required = some x := by
+/-- Where the attesters reachable from `required` cover their inputs for `task` on `sb`, they do on `sa`, and the
+required ids grow alike. -/
+theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (task : String) (required : List String)
+    (x : List String × Bool) (hp : attestedPass sb task required = some x) :
+    attestedPass sa task required = some x := by
   unfold attestedPass at hp ⊢
   simp only [Id.run_bind] at hp ⊢
   split at hp
@@ -591,16 +585,16 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
       have hl : u.line = v.line := by rcases huv with rfl | rfl <;> rfl
       have hi : implements u = implements v := by rcases huv with rfl | rfl <;> rfl
       have hid : u.id = v.id := by rcases huv with rfl | rfl <;> rfl
-      have hcov : attesterCovered sb u = attesterCovered sb v := by rcases huv with rfl | rfl <;> rfl
+      have hcov : attesterCovered sb u task = attesterCovered sb v task := by rcases huv with rfl | rfl <;> rfl
       have himpl : implementationInputs sb.tasks u = implementationInputs sa.tasks v := by
         rcases huv with rfl | rfl
         · exact implementationInputs_rej h.tasks u
         · rw [implementationInputs_rejoined]; exact implementationInputs_rej h.tasks v
       simp only [hl, hi, hid, hcov, himpl]
-      by_cases hc : attesterCovered sb v = true
-      · simp only [hc, attesterCovered_rej h v hc]
+      by_cases hc : attesterCovered sb v task = true
+      · simp only [hc, attesterCovered_rej h v task hc]
         exact Or.inl trivial
-      · have hcf : attesterCovered sb v = false := by simpa using hc
+      · have hcf : attesterCovered sb v task = false := by simpa using hc
         simp only [hcf, Bool.not_false, ↓reduceIte]
         by_cases h1 : (!v.line.any fun step => step.attests) = true
         · simp only [h1, ↓reduceIte]
@@ -631,22 +625,22 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
              · cases hy
              · cases hy; rfl)
 
-theorem growAttested_rej {sa sb : State} (h : Rej sa sb) :
-    ∀ (fuel : Nat) (r : List String), growAttested sb fuel r = true → growAttested sa fuel r = true
+theorem growAttested_rej {sa sb : State} (h : Rej sa sb) (task : String) :
+    ∀ (fuel : Nat) (r : List String), growAttested sb task fuel r = true → growAttested sa task fuel r = true
   | 0, _, _ => rfl
   | fuel + 1, r, hg => by
     unfold growAttested at hg ⊢
-    cases hp : attestedPass sb r with
+    cases hp : attestedPass sb task r with
     | none => rw [hp] at hg; cases hg
     | some x =>
       rw [hp] at hg
-      rw [attestedPass_rej h r x hp]
+      rw [attestedPass_rej h task r x hp]
       obtain ⟨r', g⟩ := x
       dsimp only at hg ⊢
       split at hg
       · rename_i hgt
         rw [if_pos hgt]
-        exact growAttested_rej h fuel r' hg
+        exact growAttested_rej h task fuel r' hg
       · rename_i hgt
         rw [if_neg hgt]
 
@@ -654,7 +648,7 @@ theorem taskAttested_rej {sa sb : State} (h : Rej sa sb) (task : String) (ht : t
     taskAttested sa task = true := by
   unfold taskAttested at ht ⊢
   rw [h.tasks.1]
-  exact growAttested_rej h _ _ ht
+  exact growAttested_rej h task _ _ ht
 
 theorem joinedCurrent_ready (tasks : List Task) (t : Task) (h : joinedCurrent tasks t = true) :
     (joinInputs tasks t).2 = true := by
@@ -671,7 +665,7 @@ theorem complete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : Attestatio
     AttestationComplete sa t := by
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hc
   have hr := joinedCurrent_ready _ _ h2
-  refine ⟨inputsDone_rej h.tasks t h1, ?_, taskAttested_rej h t.id h3, attesterCovered_rej h t h4, ?_, ?_⟩
+  refine ⟨inputsDone_rej h.tasks t h1, ?_, taskAttested_rej h t.id h3, attesterCovered_rej h t t.id h4, ?_, ?_⟩
   · rw [← joinedCurrent_rej h.tasks t hr]; exact h2
   · rw [← containsAttestationHeads_rej h t]; exact h5
   · unfold passedHeadCurrent at h6 ⊢
