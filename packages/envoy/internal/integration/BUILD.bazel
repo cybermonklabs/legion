@@ -12,15 +12,17 @@ go_test(
         "webhook_redelivery_sweep_test.go",
         "webhook_redelivery_test.go",
     ],
+    deadline = 360,  # keep
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/redeliver",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge",

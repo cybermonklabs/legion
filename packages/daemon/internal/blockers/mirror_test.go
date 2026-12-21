@@ -83,6 +83,9 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
 			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
+		// A check's state is a reading of Dispatch that carries no value of the copy.
+		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
+			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
 	}
 	for _, fact := range []intake.Fact{
 		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
@@ -94,7 +97,8 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.P0BoundChanged{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
-		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
+		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
+		intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
 		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.CloseChecksRead{},
 		intake.MergeSnapshotRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.ForwardMergeComputed{},
@@ -107,7 +111,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{}, intake.CheckWakeDue{}, intake.CheckLookEnded{},
 		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{}, intake.PodBackstopDue{},
 		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
-		intake.ReparentRead{}, intake.MergeRead{},
+		intake.ReparentRead{}, intake.TaskJoined{}, intake.MergeRead{}, intake.MergeUnread{},
+		// A worker's declared wait, the news its session reports and the wait's time are the
+		// daemon's own reading of a claim's request and its timer, never a reading of Dispatch.
+		intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
 	} {
 		rows = append(rows, row{fact: fact})
 	}

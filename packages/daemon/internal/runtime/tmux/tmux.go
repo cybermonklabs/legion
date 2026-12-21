@@ -104,9 +104,6 @@ type Options struct {
 	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
 	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
 	GH string
-	// GitHubSessionRESTBudget is every pane's hourly REST allowance per agent session, including
-	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
-	GitHubSessionRESTBudget int
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
 	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
@@ -127,12 +124,19 @@ type Options struct {
 	StopGrace time.Duration
 	// ProbeInterval is the sweep's period (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
+	// AdoptTimeout bounds a working-copy adoption and the start of a next change's working copy at
+	// its branch (slow_command_timeout_seconds).
 	AdoptTimeout time.Duration
 	// ProviderEnvDir is the daemon-held directory of provider keys (config.ProviderEnvDir), one
 	// 0600 file per key: every pane's shim is started with `--provider-env-dir` on it and exports
 	// each file into OMP's environment alone. "" is none. New reads the key names once.
 	ProviderEnvDir string
+	// SessionDSNFile is the file holding the postgres:// URL of the database every pane's Oh My Pi
+	// keeps its sessions in (runtime.tmux.session_store postgres, config.Tmux.SessionDSNFile), an
+	// absolute path: every pane is told OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming
+	// it, and a resume of an Oh My Pi session is held to the session table's row rather than to a
+	// file. "" keeps every session a file.
+	SessionDSNFile string
 	// PaneEnv is the operator's `runtime.tmux.pane_env`: plain variables added to every pane's
 	// environment, after the runtime's own and before the spec's. New refuses a name the runtime
 	// sets itself, the git identity a launch sets, a provider key or its pointer, a credential-shaped
@@ -272,6 +276,7 @@ type Runtime struct {
 	log             *slog.Logger
 	providerEnvDir  string
 	providerKeys    []string
+	sessionDSNFile  string
 	operatorEnv     map[string]string
 	piConfigFiles   []string
 	roleConfigFiles map[claim.Role][]string
@@ -280,8 +285,6 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
-	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by panePairs.
-	gitHubSessionRESTBudget int
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -371,6 +374,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
 	case opts.GitHubBundles != nil && opts.ClaimRole == nil:
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's role (ClaimRole)")
+	case opts.SessionDSNFile != "" && !filepath.IsAbs(opts.SessionDSNFile):
+		return nil, fmt.Errorf("tmux runtime: session database URL file %q is not an absolute path", opts.SessionDSNFile)
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	case opts.PaneUser != nil && !opts.PaneUser.Whole():
@@ -393,6 +398,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, fmt.Errorf("tmux runtime: resolve the legion binary panes run: %w", err)
 	}
 	paneEnv := PaneUserEnvironment(environ, opts.PaneUser.Account())
+	modelHostsPastTheAirlock(paneEnv, opts.PaneEnv, environ)
 	var providerKeys []string
 	if opts.ProviderEnvDir != "" {
 		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir); err != nil {
@@ -460,12 +466,12 @@ func New(opts Options) (*Runtime, error) {
 		log:                     opts.Log,
 		providerEnvDir:          opts.ProviderEnvDir,
 		providerKeys:            providerKeys,
+		sessionDSNFile:          opts.SessionDSNFile,
 		operatorEnv:             opts.PaneEnv,
 		piConfigFiles:           opts.PiConfigFiles,
 		roleConfigFiles:         opts.RoleConfigFiles,
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
-		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
 		readProc:                os.ReadFile,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
@@ -874,8 +880,8 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 
 // StartAtBranch has the agent's shim start the working copy of the pane's own workspace at the
 // issue's branch (workspace.StartAtBranch, which the shim runs) over the claim's connection,
-// bounded by runtime.StartAtBranchTimeout. The recorded process must still verify, as for an
-// adoption: the connection is its.
+// bounded by the adoption timeout. The recorded process must still verify, as for an adoption:
+// the connection is its.
 func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
@@ -885,7 +891,7 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}
-	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	started, err := conn.StartAtBranch(ctx, at, r.adoptTimeout)
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}

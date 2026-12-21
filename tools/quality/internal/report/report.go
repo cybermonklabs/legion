@@ -1,5 +1,5 @@
 // Package report writes the quality report: report.json, which `quality runs` reads back, and the
-// Markdown summary of the lint job and the quality-report check.
+// Markdown summary of ci.yaml's pr-title job and the quality-report check.
 package report
 
 import (
@@ -114,10 +114,10 @@ const (
 )
 
 // Conclusion is the quality-report check's conclusion. It is failure when the report failed
-// (Failed): a FAILED row, whose tool could not read its input, ran past its deadline or was not at
-// its pin, or a census that fails. It is neutral when a row is PARTIAL and none is FAILED: a tool
-// ran and read some of the change but not all of it, so the report is neither clean nor failed.
-// Otherwise it is success; a new finding never changes it.
+// (Failed): a FAILED row, whose tool could not read its input, ran past its deadline, was not at
+// its pin or could not run, or a census that fails. It is neutral when a row is PARTIAL and none
+// is FAILED: a tool ran and read some of the change but not all of it, so the report is neither
+// clean nor failed. Otherwise it is success; a new finding never changes it.
 func Conclusion(r Report) string {
 	switch {
 	case Failed(r):

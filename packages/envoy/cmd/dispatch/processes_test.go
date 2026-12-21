@@ -10,8 +10,8 @@
 //
 // This file carries no build constraint, so every build of the tests compiles it too. It holds no
 // test, only what the tagged suites call: a constraint naming two tags (`multiprocess ||
-// twobuild`) is a shape the configured planner's tag filter (configurations.TaggedFilter in
-// tools/bazelci) refuses, since it reads only a bare tag, and each suite's file keeps its own
+// twobuild`) is a shape the tagged-tests wrapper's tag filter (TaggedFilter in
+// tools/bazelci/cmd/tagged-tests) refuses, since it reads only a bare tag, and each suite's file keeps its own
 // bare tag.
 
 package main
@@ -130,6 +130,19 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 		return "A"
 	}
 	return "B"
+}
+
+// stop stops each of processes as a deploy stops one, SIGTERM and its graceful shutdown, and
+// waits for each to exit. It signals every one before it waits for the first, so their shutdowns
+// run at once.
+func stop(t *testing.T, processes ...*dispatchProcess) {
+	t.Helper()
+	for _, p := range processes {
+		p.Terminate(t)
+	}
+	for _, p := range processes {
+		p.WaitExit(t, "SIGTERM")
+	}
 }
 
 // ───── a process of another build ───────────────────────────────────────────
@@ -393,4 +406,30 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	return info.State.LastSeq
+}
+
+// waitForDurableDrained waits for the durable to have nothing left to deliver and nothing
+// unacknowledged: no pending message, none awaiting an acknowledgement, and its acknowledgement
+// floor at what it has delivered, by consumer sequence and by stream sequence. Every message
+// published by then has been handled and acknowledged once, and the take-over left none behind.
+// when names the moment for a failure.
+func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		info, err := js.ConsumerInfo(bus.Stream, durable)
+		if err != nil {
+			t.Fatalf("read %s: %v", durable, err)
+		}
+		if info.NumPending == 0 && info.NumAckPending == 0 &&
+			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still has %d pending and %d awaiting acknowledgement %s, %v on, its ack floor at consumer %d of stream %d against %d of %d delivered.\n%s",
+				durable, info.NumPending, info.NumAckPending, when, within,
+				info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, buffers())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "tmux",
@@ -14,6 +16,7 @@ go_library(
         "prompt.go",
         "scrub.go",
         "sessionfile.go",
+        "sessionstore.go",
         "spawn.go",
         "statedir.go",
         "tmux.go",
@@ -34,6 +37,7 @@ go_library(
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
@@ -50,7 +54,6 @@ go_test(
         "claude_agent_test.go",
         "claude_test.go",
         "controller_test.go",
-        "deployment_block_test.go",
         "environment_inventory_test.go",
         "environment_test.go",
         "experiments_test.go",
@@ -87,6 +90,7 @@ go_test(
         "sessioncarry_untrusted_test.go",
         "sessionfile_test.go",
         "sessionlog_bound_test.go",
+        "sessionstore_test.go",
         "sessionswitch_test.go",
         "shared_review_live_test.go",
         "spawn_review_test.go",
@@ -99,16 +103,24 @@ go_test(
         "workspace_dir_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/daemon:legion_go_srcs",  # keep
+        ":omp_standin",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
+        "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":tmux"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
+    # Bazel builds them, with the host go in the checkout (testcheckout).
+    env = {
+        "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
+        "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
+    },  # keep
+    env_inherit = ["LEGION_TEST_OMP"],  # keep
+    # Its two session-database rows (sessionstore_test.go) open a database (testdb.DSNFile) on a
+    # Postgres server of the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail
+    # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -123,6 +135,8 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/modelfake",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/plan",
@@ -133,12 +147,28 @@ go_test(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+    ],
+)
+
+# The stand-in OMP of the real-tmux tests (standins), as `omp`.
+# keep
+go_binary(
+    name = "omp_standin",
+    srcs = ["testdata/omp-standin.go"],
+    basename = "omp",
+    race = "off",
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/shimwire",
     ],
 )
 

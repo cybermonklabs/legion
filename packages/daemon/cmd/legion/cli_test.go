@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -27,41 +29,116 @@ import (
 // legionBuildDir is where legionBuild puts the binary: a directory TestMain makes and removes.
 var legionBuildDir string
 
+// legionBuildPrepared is legionBuild's go build where startLegionBuild prepared it before the
+// first test ran, else nil.
+var legionBuildPrepared *exec.Cmd
+
 // legionBuild builds this package's `legion` once for the whole test binary and answers its
 // path: the binary a caller runs, with no test code linked in, which is what clitest and the
 // invocation table drive. Every test that runs it only runs it, so one build serves them all. It
-// links legionLinkFlags alone.
+// links legionLinkFlags alone. A run of the whole package prepares and starts it before its first
+// test (startLegionBuild).
 var legionBuild = sync.OnceValues(func() (string, error) {
 	binary := filepath.Join(legionBuildDir, "legion")
-	dir, err := testcheckout.Find()
-	if err != nil {
-		return "", err
+	build := legionBuildPrepared
+	if build == nil {
+		dir, err := testcheckout.Find()
+		if err != nil {
+			return "", err
+		}
+		if build, err = legionBuildCommand(dir, binary, legionLinkFlags()); err != nil {
+			return "", err
+		}
 	}
-	if err := goBuildLegion(dir, binary, legionLinkFlags()); err != nil {
+	if err := runLegionBuild(build); err != nil {
 		return "", err
 	}
 	return binary, nil
 })
 
-// goBuildLegion builds this package's `legion` at binary, linking ldflags, with go build run in
-// dir, the checkout's directory of this package (testcheckout), and answers the build's failure
-// with what go build printed.
-func goBuildLegion(dir, binary, ldflags string) error {
-	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
-	build.Dir = dir
+// startLegionBuild starts legionBuild beside the tests of a run of the whole package and answers
+// the wait for it, which the run makes before TestMain removes legionBuildDir. Such a run runs the
+// serial tests first, one at a time (cmdTestParallelism), and the parallel tests after them, so a
+// build started by the first parallel test that runs the binary would hold the -parallel slot of
+// each test that waits for it; started here, it runs while the serial tests do. It reads the
+// checkout's directory, the go and nice on PATH, the environment and the link flags here, before
+// the first test, since a serial test changes the working directory, PATH or the environment of
+// the whole process (legionBuildCommand). A run that names its tests (-test.run) or lists them
+// builds when a test first asks, so a run of one test that runs no `legion` builds nothing. A
+// build that cannot be prepared here is not started: the first test that asks for it meets the
+// same failure.
+func startLegionBuild() (wait func()) {
+	for _, name := range []string{"test.run", "test.list"} {
+		if f := flag.Lookup(name); !flag.Parsed() || f == nil || f.Value.String() != "" {
+			return func() {}
+		}
+	}
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return func() {}
+	}
+	build, err := legionBuildCommand(dir, filepath.Join(legionBuildDir, "legion"), legionLinkFlags())
+	if err != nil {
+		return func() {}
+	}
+	legionBuildPrepared = build
+	go legionBuild()
+	return func() { legionBuild() }
+}
+
+// legionBuildProcs is the GOMAXPROCS of legionBuild's go build and the compiler and linker it
+// runs: a build started beside the serial tests (startLegionBuild) leaves the other CPUs of CI's
+// four to a serial test held to a wall-clock bound, which runs alone so that no test beside it uses
+// up its time.
+const legionBuildProcs = "2"
+
+// legionBuildCommand is a go build of this package's `legion` at binary, linking ldflags, run in
+// dir, the checkout's directory of this package (testcheckout), under legionBuildProcs and at
+// nice 19, with this process's environment as it is now and the go and nice PATH names now: so a
+// build run beside a serial test held to a wall-clock bound (startLegionBuild) takes a CPU only
+// where that test leaves one, and a change the test makes to PATH or the environment does not
+// reach it.
+func legionBuildCommand(dir, binary, ldflags string) (*exec.Cmd, error) {
+	nice, err := exec.LookPath("nice")
+	if err != nil {
+		return nil, fmt.Errorf("legion's test build runs at nice 19: %w", err)
+	}
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		return nil, err
+	}
+	build := exec.Command(nice, "-n", "19", goTool, "build", "-ldflags", ldflags, "-o", binary, ".")
+	build.Dir, build.Env = dir, append(os.Environ(), "GOMAXPROCS="+legionBuildProcs)
+	return build, nil
+}
+
+// runLegionBuild runs build and answers its failure with what go build printed.
+func runLegionBuild(build *exec.Cmd) error {
 	if out, err := build.CombinedOutput(); err != nil {
 		return fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return nil
 }
 
+// goBuildLegion builds this package's `legion` at binary, linking ldflags, with go build run in
+// dir (legionBuildCommand), and answers the build's failure with what go build printed.
+func goBuildLegion(dir, binary, ldflags string) error {
+	build, err := legionBuildCommand(dir, binary, ldflags)
+	if err != nil {
+		return err
+	}
+	return runLegionBuild(build)
+}
+
 // legionLinkFlags returns the flags for legionBuild's binary using
 // leakguardtest.LegionLinkFlags with these tests' paths.
-// It links leakguardtest.NoCurl as its guards' curl (leakguardtest.NoCurlLinked), as TestMain
-// gives this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
-// guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
-// REST read through a stand-in gh fails on its connection or is stopped by its bound. It links the
-// same path as its record's curl and tlsTimeoutStamps as its record's stamps directory, so no
+// It links leakguardtest.NoCurl as its guards' curl and leakguardtest.NoGitHub as the origin of their
+// reads with no credential (leakguardtest.NoNetworkLinked), as TestMain gives this binary's own.
+// The built binary reads no LEGION_CMD_TEST_CURL. Without the link, wherever its guards' REST read
+// through a stand-in gh fails on its connection or is stopped by its bound, they would run the
+// system's /usr/bin/curl with a token of the test's bundle, and then ask github.com with
+// ls-remote (TestNoGuardOfTheseTestsReachesTheNetwork). It links the
+// same curl path as its record's curl and tlsTimeoutStamps as its record's stamps directory, so no
 // record of a TLS handshake timeout it makes probes a host or keeps a stamp of the machine's, as
 // TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its role state
 // volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's help reach
@@ -107,7 +184,7 @@ var legionCommands = [][]string{
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
-	{"merge-history-report"},
+	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
 }
 
@@ -116,7 +193,7 @@ var legionCommands = [][]string{
 // to. Each sets Hidden, so neither help nor completion offers it, its group's included.
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
-	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
+	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
@@ -340,6 +417,140 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 			}
 		}
 	})
+}
+
+// No guard in these tests reaches the network on its own, in the test binary run as `legion`
+// (TestMain) or in the `legion` these tests build (legionBuild). Its read through curl
+// finds no curl (leakguardtest.NoCurl) and starts none. Its read with no credential, `git
+// ls-remote <origin>/<owner>/<name>.git HEAD`, runs the first git on PATH. Where no test stands in
+// for that git, it is the real one, and the origin is leakguardtest.NoGitHub, which the real git
+// refuses with no network. So a row that stands in for neither gets a refusal that names them, and
+// the network decides nothing.
+//
+// Each case runs one of the three commands whose guard makes these reads, through a git on PATH
+// that records each call, refuses one that names github.com, and runs the compiled git for the
+// rest:
+//   - `legion gh`'s answer to the shared check's own visibility read (answerVisibilityRead);
+//   - a guarded `legion gh pr create` (runGh);
+//   - `legion leak-check pre-push` of a push that deletes a ref (runLeakCheckPrePush).
+//
+// Under the fixture rule file, each reads the visibility of one of two repositories:
+//   - a repository of an owner the bundle holds no directory for, which the guard reads with
+//     ls-remote alone; `legion gh` refuses a call that names one before its guard runs, so no
+//     guarded call reads it;
+//   - a repository the bundle serves, whose REST read the stand-in gh fails on its TLS handshake,
+//     so the guard reads through curl and then with ls-remote, whatever its bound.
+//
+// Normally the stand-in gh answers every read, so only these cases show that the guard of each of
+// the three commands is handed the origin, and that each link of the built `legion` still names a
+// variable the linker sets: a rename would make the linker drop the -X without a word.
+func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
+	t.Parallel()
+	gitProgram := fixturegit.CompiledGit(t)
+	root, defaultDir := gitCredentialBundle(t)
+	help, err := filepath.Abs(ghHelpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unserved, served = "other-owner/invented-repo", "acme/widgets"
+	tlsTimeout := ghStandInHelp(help) + "case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" +
+		"  echo 'Get \"https://api.github.com/repos/" + served + "\": net/http: TLS handshake timeout' >&2\n  exit 1;;\nesac\nexit 0\n"
+	// repository is a repository whose visibility a command's guard reads: its case's name, its
+	// slug, the whole stand-in gh (stub: ghStandInPrefix's, which answers every visibility read,
+	// unless the case fails those reads) and what the refusal names beside ls-remote's (says).
+	type repository struct {
+		name, slug, stub string
+		says             []string
+	}
+	unservedOwner := repository{name: "an unserved owner's repository", slug: unserved, stub: ghStandInPrefix(help)}
+	tlsFailure := repository{name: "gh fails its TLS handshake", slug: served, stub: tlsTimeout, says: []string{"there is no curl at " + leakguardtest.NoCurl}}
+	for _, legion := range []struct {
+		name string
+		// path is the program the gh wrapper runs as `legion gh`, and env what it runs with
+		// beside each case's own.
+		path func(t *testing.T) string
+		env  []string
+	}{
+		{"the test binary as legion", func(t *testing.T) string { return legionCopy(t) }, append([]string{testMainEnv + "=1"}, legionCopyEnviron()...)},
+		{"the built legion", buildLegion, nil},
+	} {
+		for _, command := range []struct {
+			name string
+			// args is the command after `legion` for a repository's slug, env what it runs with
+			// beside the rest, stdin what it reads, and code the status it refuses with.
+			args  func(slug string) []string
+			env   func(slug string) []string
+			stdin string
+			code  int
+			// repositories are the repositories the command's guard reads, a case each.
+			repositories []repository
+		}{
+			{
+				name: "the shared check's visibility read", code: 1, repositories: []repository{unservedOwner, tlsFailure},
+				args: func(slug string) []string { return append([]string{"gh"}, leakguard.VisibilityReadArgs(slug)...) },
+				env:  func(slug string) []string { return []string{leakguard.VisibilityReadVar + "=" + slug} },
+			},
+			{
+				name: "a guarded gh call", code: 2, repositories: []repository{tlsFailure},
+				args: func(slug string) []string {
+					return []string{"gh", "pr", "create", "-R", slug, "--title", "a title the rules pass"}
+				},
+				env: func(string) []string { return nil },
+			},
+			{
+				name: "a pre-push", stdin: refusedRefDeletion, code: leakguard.StatusSetupFailure, repositories: []repository{unservedOwner, tlsFailure},
+				args: func(slug string) []string {
+					return []string{"leak-check", "pre-push", "origin", "https://github.com/" + slug + ".git"}
+				},
+				env: func(string) []string { return nil },
+			},
+		} {
+			for _, tc := range command.repositories {
+				t.Run(legion.name+": "+command.name+": "+tc.name, func(t *testing.T) {
+					program := legion.path(t)
+					stub := filepath.Join(t.TempDir(), "gh")
+					if err := execfile.Write(stub, []byte(tc.stub), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					wrappers, calls := t.TempDir(), filepath.Join(t.TempDir(), "git-calls")
+					if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(program)+" gh \"$@\"\n"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					git := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" + shellprefix.Literal(calls) + "\n" +
+						"case \" $* \" in *github.com*) echo 'the recording git asks no github.com' >&2; exit 128;; esac\n" +
+						"exec " + shellprefix.Literal(gitProgram) + " \"$@\"\n"
+					if err := execfile.Write(filepath.Join(wrappers, "git"), []byte(git), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					args := command.args(tc.slug)
+					cmd := exec.Command(program, args...)
+					cmd.Dir = t.TempDir()
+					cmd.Env = slices.Concat([]string{
+						"PATH=" + wrappers + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+						"LEGION_GH_PATH=" + stub, "GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root, "XDG_STATE_HOME=" + t.TempDir(),
+						"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
+						leakguard.RulesFileVar + "=" + leakguardtest.WriteRules(t, t.TempDir()),
+					}, command.env(tc.slug), legion.env)
+					code, out, stderr := runLegionCommand(t, cmd, command.stdin)
+					if code != command.code || len(out) != 0 {
+						t.Errorf("legion %q, reading the visibility of %s = exit %d, stdout %q, stderr %q; want exit %d and nothing on stdout", args, tc.slug, code, out, stderr, command.code)
+					}
+					for _, want := range append([]string{"git ls-remote of " + tc.slug + " exited 128"}, tc.says...) {
+						if !strings.Contains(stderr, want) {
+							t.Errorf("legion %q printed %q on stderr, which does not name %q", args, stderr, want)
+						}
+					}
+					asked := readRecord(t, calls)
+					if !strings.Contains(asked, " ls-remote "+leakguardtest.NoGitHub+"/"+tc.slug+".git HEAD") {
+						t.Errorf("the guard's git calls were %q; want its ls-remote of %s/%s.git", asked, leakguardtest.NoGitHub, tc.slug)
+					}
+					if strings.Contains(asked, "github.com") {
+						t.Errorf("the guard's git calls were %q, which ask github.com", asked)
+					}
+				})
+			}
+		}
+	}
 }
 
 // The legion these tests build links this test binary's deadline (legionBuild,

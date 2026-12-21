@@ -1,21 +1,21 @@
-// Package projectrepos is the broker's read of Dispatch's answer to "which repositories do a
-// project's issues resolve to" (GET /api/v1/access/projects/{key}/repositories), which the broker
-// relays to an edge listener (GET /v1/project-repositories, internal/cipher/api). That route is
-// Dispatch's (#4635) and is not in this tree yet. Its answer and Dispatch's GitHub proxy read one
-// rule of which repositories a project owns: the ones the project's issues resolve to.
+// Package projectrepos is the broker's read of Dispatch's answer to "which repositories does a
+// project own" (GET /api/v2/access/projects/{key}/repositories, which Dispatch serves at /api/v2
+// alone), which the broker relays to an edge listener (GET /v1/project-repositories,
+// internal/cipher/api) and holds each request and release of a GitHub profile in the project form
+// to (internal/cipher/requests). Its answer is the repositories the project's issues resolve to
+// and those of their pull requests.
 //
 // Nothing here is kept: every read asks Dispatch, so an answer is never older than the call that
 // relays it, and anything but a whole answer about the project asked is an error, never a list, a
 // shorter one or an empty one. What an error means is the caller's: the route answers 503.
 //
-// It reads the Dispatch internal/cipher/projectaccess reads, through the same read
-// (internal/cipher/dispatchread), at the same base URL with the same account token
-// (BROKER_PROJECT_ACCESS_URL, BROKER_PROJECT_ACCESS_TOKEN_FILE), so the broker has one Dispatch and
-// one account there, and a token that does not work is the same error to both. It is a package of
-// its own rather than a method of that client so that the list it reads reaches no reader of the
-// membership answer. That answer still carries a list of its own (projectaccess.Answer's
-// Repositories), which is to be removed; until then this package keeps the edge listener's list
-// out of it.
+// It reads through the read internal/cipher/projectaccess uses too (internal/cipher/dispatchread),
+// at a base URL and with a token of its own (BROKER_PROJECT_REPOSITORIES_URL,
+// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE), since Dispatch admits this route to the broker's own
+// machine identity alone. It is a package of its own rather than a method of that client so that
+// the list it reads reaches no reader of the membership answer. That answer still carries a list
+// of its own (projectaccess.Answer's Repositories), which is to be removed; until then this
+// package keeps the edge listener's list out of it.
 package projectrepos
 
 import (
@@ -42,9 +42,9 @@ const Timeout = 2 * time.Second
 // held, and never cut to a shorter list.
 const MaxAnswerBytes = 1 << 20
 
-// The route's path around the project key.
+// The route's path around the project key, at /api/v2: /api/v1 does not serve the route.
 const (
-	pathPrefix = "/api/v1/access/projects/"
+	pathPrefix = "/api/v2/access/projects/"
 	pathSuffix = "/repositories"
 )
 
@@ -64,10 +64,9 @@ type Client struct {
 	read dispatchread.Reader
 }
 
-// New is a client of Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL), presenting account
-// (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader, the one projectaccess presents) on every call. A nil
-// httpClient is http.DefaultClient; each call is bounded by Timeout on the real clock whatever the
-// client.
+// New is a client of Dispatch at baseURL (BROKER_PROJECT_REPOSITORIES_URL), presenting account
+// (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE's reader) on every call. A nil httpClient is
+// http.DefaultClient; each call is bounded by Timeout on the real clock whatever the client.
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return NewOn(nil, baseURL, account, httpClient)
 }
@@ -81,13 +80,14 @@ func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, http
 }
 
 // Repositories is Dispatch's list for project, read now: each repository, as "owner/name", that
-// an issue of the project resolves to, sorted byte-wise and each once, and an empty list, never
-// nil, for a project none of whose issues resolves to one. Every other outcome is an error naming
-// what failed and never the token, with no list. An account token it cannot read (Dispatch is
-// then asked nothing) and Dispatch's 401 or 403 to it are dispatchread.ErrBrokerRefused; so are
-// they to projectaccess. A transport failure or Timeout passing, any other status but 200
-// (Dispatch's 503, a project it does not hold, a Dispatch that serves no such route), and a 200
-// whose body is past MaxAnswerBytes or is no whole answer about project (readAnswer) are errors.
+// an issue of the project resolves to or that holds a pull request of one, sorted byte-wise and
+// each once, and an empty list, never nil, for a project with none. Every other outcome is an
+// error naming what failed and never the token, with no list. An account token it cannot read
+// (Dispatch is then asked nothing) and Dispatch's 401 or 403 to it are
+// dispatchread.ErrBrokerRefused; so are they to projectaccess. A transport failure or Timeout
+// passing, any other status but 200 (Dispatch's 503, a project it does not hold, a Dispatch that
+// serves no such route), and a 200 whose body is past MaxAnswerBytes or is no whole answer about
+// project (readAnswer) are errors.
 func (c *Client) Repositories(ctx context.Context, project string) ([]string, error) {
 	answer, err := c.read.Get(ctx, c.Commit, pathPrefix+url.PathEscape(project)+pathSuffix, nil)
 	if err != nil {

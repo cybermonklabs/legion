@@ -18,20 +18,25 @@ import (
 )
 
 // listedWriteLeftOut says whether err, the failure of the read listedWrite makes for a recorded
-// issue of a listing, leaves that issue out of the listing's admission, and logs the Error line
-// that says so: an event log of the issue the daemon cannot read (leftOutOfListing, whose line it
-// is), or a 5xx Dispatch answered the read with, coded or not. A 5xx can be about that one issue's
-// log (an ask event whose stored payload Dispatch cannot read answers 500 for that log alone), and
-// it can be an outage of Dispatch's database, which answers every read of the events route with a
-// coded 500 INTERNAL. Either way the listing goes on with the other summaries, and the retry after
-// the boot reads the issue again (retryListedWritesOnce), so a summary only the listing shows, a
-// person's todo among them, is not lost to an outage that began after the listing. Every other
-// failure says nothing about the one issue and fails the listing: a transport failure, which is
-// no answer at all (dispatch.TransientError), every 4xx, which the events route answers for every
-// request alike (the label setter's read in reconcileListing says which), and every failure that is
-// no answer of Dispatch's. The boot then reads again where it waits the failure out
-// (readinessAttempt), and a pass of the retry tries again on its backoff.
-func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
+// issue of a listing, leaves that issue out of the listing's admission, and logs the line that says
+// so: an event log of the issue the daemon cannot read (leftOutOfListing, whose line it is), or a
+// 5xx Dispatch answered the read with, coded or not. A 5xx can be about that one issue's log (an
+// ask event whose stored payload Dispatch cannot read answers 500 for that log alone), and it can be
+// an outage of Dispatch's database, which answers every read of the events route with a coded 500
+// INTERNAL. Either way the listing goes on with the other summaries, and its caller reads the issue
+// again: the retry after the boot for the boot's listing and its own passes
+// (retryListedWritesOnce), and the issue reconcile for its own reads, which owe the issue
+// (reconcileIssues). So a summary only the listing shows, a person's todo among them, is not lost
+// to an outage that began after the listing. The 5xx is logged at Error, but at Warn for a record
+// the issue reconcile found level (level): such a summary moves nothing an event would move, the
+// reconcile reads it again on its own backoff, and an Error at each of those passes would page on
+// a rename. Every other failure says nothing about the one issue and fails the listing: a transport
+// failure, which is no answer at all (dispatch.TransientError), every 4xx, which the events route
+// answers for every request alike (the label setter's read in reconcileListing says which), and
+// every failure that is no answer of Dispatch's. The boot then reads again where it waits the
+// failure out (readinessAttempt), and a pass of the retry or of the issue reconcile tries again on
+// its backoff.
+func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, level bool) bool {
 	if w.leftOutOfListing(key, err) {
 		return true
 	}
@@ -40,8 +45,17 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 	if errors.As(err, &transient) || !errors.As(err, &answer) || answer.Status < http.StatusInternalServerError {
 		return false
 	}
-	w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again",
-		"issue", key, "status", answer.Status, "code", answer.Code, "error", err)
+	switch {
+	case reconcile && level:
+		w.log.Warn("workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error; it reads the issue again",
+			"issue", key, "status", answer.Status, "code", answer.Code, "error", err)
+	case reconcile:
+		w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the issue reconcile reads it again",
+			"issue", key, "status", answer.Status, "code", answer.Code, "error", err)
+	default:
+		w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again",
+			"issue", key, "status", answer.Status, "code", answer.Code, "error", err)
+	}
 	return true
 }
 
@@ -61,16 +75,20 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // person's change carries no daemon author and applies. A person's change also gives the fact its
 // Seq as StatusMoveSeq, the proof of a move the engine takes only while the record has not applied
 // that change when the fact applies (workflow's statusMoved), since the consumer can apply it while
-// this reads the log. Only the newest change at or below the listing's sequence gives the fact its
-// author, never the newest event of another kind or a change after the listing; with no change
-// there, the fact has none. A change committed after the listing is never taken: the listing does
-// not show it, and its own event comes to the consumer in its turn.
+// this reads the log, and its person as PersonActor (intake.StatusChange.Person), as the change's
+// own event names who asked. Only the newest change at or below the listing's sequence gives the
+// fact its author, never the newest event of another kind or a change after the listing; with no
+// change there, the fact has none. A change committed after the listing is never taken: the
+// listing does not show it, and its own event comes to the consumer in its turn.
 //
 // A newer listing of an issue still in the workflow reads the log even when its status matches
 // the record or no marked write is open: the record can commit a close before admission applies
-// the prepared fact. Outside the workflow, only a different listed status needs the source, and
-// only for a committed done/done record or an open marked-write identity
-// (record.Store.OpenStatusWrites). Equal or older sequenced listings read no log.
+// the prepared fact. Outside the workflow, a record whose move does what it does by who made it
+// (decides, which the listing reads once for all its records: personsMoveDecide) reads the log
+// whatever status the listing shows. Any other record outside the workflow needs the source only
+// for a different listed status, and only for a committed done/done record or an open
+// marked-write identity (record.Store.OpenStatusWrites). Equal or older sequenced listings read no
+// log.
 //
 // EventsAfter reads after recorded.LastDispatchSeq through the log's current end,
 // outside intake transactions. NewestStatusChange bounds the selected status change by
@@ -79,25 +97,19 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // retry. A page the client cannot read, or an event the daemon cannot decode at or below
 // the listing's sequence, is a *dispatch.EventLogError; listedWriteLeftOut says what the
 // listing does with each failure.
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	inWorkflow := record.InWorkflow(recorded)
-	if !inWorkflow && listed.Status == recorded.Status {
-		return nil, nil
-	}
-	if !inWorkflow && (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) {
-		var open bool
-		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
-			return err
-		}); err != nil {
-			return nil, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
-		}
-		if !open {
+	if !record.InWorkflow(recorded) && !decides {
+		if listed.Status == recorded.Status {
 			return nil, nil
+		}
+		if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
+			open, err := w.outOfWorkflowSource(ctx, recorded)
+			if err != nil || !open {
+				return nil, err
+			}
 		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
@@ -106,6 +118,46 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			recorded.Key, recorded.LastDispatchSeq, err)
 	}
 	return intake.NewestStatusChange(events, listed.Seq)
+}
+
+// outOfWorkflowSource says whether the listing of recorded, outside the workflow and showing
+// another status than its record, needs the status source that listedWrite reads where no move of
+// recorded does what it does by who made it: where a marked write's identity is open.
+func (w *workflowRuntime) outOfWorkflowSource(ctx context.Context, recorded record.Issue) (bool, error) {
+	var open bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
+	}
+	return open, nil
+}
+
+// personsMoveDecide is, true by key, whether a move of each recorded issue of scope, out of the
+// workflow and behind its summary, does what it does by who made it
+// (workflow.Engine.PersonsMoveDecideOf), in one read-only transaction for the whole listing, for
+// listedWrite's decides.
+func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[string]*record.Issue, scope []dispatch.IssueSummary) (map[string]bool, error) {
+	var behind []record.Issue
+	for _, summary := range scope {
+		if recorded := records[summary.Key]; recorded != nil && !record.InWorkflow(*recorded) && recorded.Behind(summary.LastSeq) {
+			behind = append(behind, *recorded)
+		}
+	}
+	if len(behind) == 0 {
+		return nil, nil
+	}
+	var decides map[string]bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		decides, err = w.engine.PersonsMoveDecideOf(ctx, tx, behind)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read whose move decides of the listing's recorded issues out of the workflow: %w", err)
+	}
+	return decides, nil
 }
 
 // listedWriteOwed is what the retry after the boot owes a recorded issue a listing left out
@@ -172,7 +224,7 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 			recorded := records[summary.Key]
 			return in && recorded != nil && recorded.Behind(left.seq) &&
 				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus)
-		}, false)
+		}, false, nil)
 	}
 	if err != nil {
 		w.log.Warn("workflow: the retry after the boot read none of the issues a listing left out of admission; it reads them again",

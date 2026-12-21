@@ -96,8 +96,8 @@ import { readCardLines } from "../test/card-entries";
 // LEGION_TEST_OMP names the binary, as in dispatch-first-omp.test.ts, and LEGION_TEST_NATS_URL a
 // NATS server for the frames: core NATS alone, a server started without JetStream, since the
 // stand-in listener relays every frame itself (`sendRelayFrame`) and no case reads a stream. A run
-// without both skips, except on GitHub Actions, where the pi-envoy job supplies both
-// (`ompNatsGuard`).
+// without both skips, except on GitHub Actions, where //packages/pi-envoy:bun_test_delivery_omp
+// declares both, the omp tool and its own NATS service (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 /** The Dispatch token the session is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
@@ -936,10 +936,10 @@ type Hold = "model request" | "tool call";
 
 /**
  * Interrupts a run with `abort` (the RPC `abort` a Legion daemon sends, or `abort_and_restore_queue`,
- * the TUI's Esc) while `hold` holds it and three cards are queued: the cards are folded into the
- * context with no turn, and the next prompt's request carries them.
+ * the TUI's Esc) while `hold` holds it and three cards are queued: the cards start one turn of their
+ * own at once, with no prompt after the interrupt, and that turn reads all three.
  */
-async function interruptKeepsCards(
+async function interruptedCardsStartATurn(
   abort: "abort" | "abort_and_restore_queue",
   hold: Hold
 ): Promise<void> {
@@ -961,40 +961,40 @@ async function interruptKeepsCards(
       (await Bun.file(started).exists()) ? true : undefined
     );
   }
-  const requestsBefore = session.turns.length;
 
   const cards = [await session.card("b1"), await session.card("b2"), await session.card("b3")];
   await session.command({ type: abort });
 
-  // No turn after the interrupt: the cards are folded, and no wake follows them.
-  const request = await probe(session, requestsBefore);
+  const woken = await session.nextTurn("the turn the queued cards start after the interrupt");
+  for (const card of cards) expect(conversation(woken.request)).toContain(card);
+  woken.reply([text("Read the three cards.")]);
+  await session.settled();
+  expect(session.turns.length).toBe(woken.index + 1);
   const entries = await session.cardEntries();
   for (const card of cards) {
     expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
-    expect(conversation(request)).toContain(card);
   }
-  expect(conversation(request)).not.toMatch(WAKE_TEXT);
 }
 
 for (const abort of ["abort", "abort_and_restore_queue"] as const) {
   for (const hold of ["model request", "tool call"] as const) {
     test.skipIf(skip)(
-      `an RPC ${abort} during a held ${hold} keeps the three queued cards, folded with no turn`,
-      () => interruptKeepsCards(abort, hold)
+      `an RPC ${abort} during a held ${hold} leaves the three queued cards a turn of their own at once`,
+      () => interruptedCardsStartATurn(abort, hold)
     );
   }
 }
 
-// An interrupt while the host sets a prompt up leaves extensions no sign (src/card-wake.ts, the
-// `setup` marker). The prompt marks the host busy, and its run's `agent_start` comes only after the
-// `before_agent_start` handlers, envoy.ts's open-asks read among them, which the stand-in holds
-// here. A card sent then is queued as an aside. RPC `abort` cancels the setup with no loop running,
-// so no aborted assistant message comes, and abort's `finally` folds the card under the latch the
-// abort set (agent-session.ts `#resumeStrandedIrcAsides`): a wake for it would start the turn the
-// person stopped. The hold is released after the abort, inside the read's 3 s timeout, which would
-// otherwise let the prompt run.
+// A card sent while the host sets a prompt up is the host's to start a turn for (src/card-wake.ts:
+// the plugin sends no fold wake for it). The prompt marks the host busy, and its run's
+// `agent_start` comes only after the `before_agent_start` handlers, envoy.ts's open-asks read among
+// them, which the stand-in holds here. A card sent then is queued as an aside. RPC `abort` cancels
+// the setup with no loop running, and the host then drains the queued card. The pinned build
+// starts the turn the card's `triggerTurn` asks for, though the interrupt came after its send
+// (agent-session.ts `#strandedRecordWakes`). The hold is released after the abort, inside the
+// read's 3 s timeout, which would otherwise let the prompt run.
 test.skipIf(skip)(
-  "an interrupt while a prompt is set up keeps a card sent then folded, with no turn",
+  "a card sent while a prompt is set up gets the host's own turn when an interrupt follows, and the plugin adds no wake",
   async () => {
     const session = await startSession({ holdSetup: true });
     await session.command({ type: "prompt", message: "Start case e." });
@@ -1008,12 +1008,17 @@ test.skipIf(skip)(
     await session.command({ type: "abort" });
     session.releaseSetup();
 
-    // No turn after the interrupt: the card is folded, and no wake follows it.
-    const request = await probe(session, 0);
+    // The interrupt folds no card: the first model request is the card's own turn, which the host
+    // starts with no wake, and no wake follows that turn.
+    const woken = await session.nextTurn("the turn the card starts after the interrupt");
+    expect(woken.index).toBe(0);
+    expect(conversation(woken.request)).toContain(card);
+    expect(conversation(woken.request)).not.toMatch(WAKE_TEXT);
+    woken.reply([text("Read the card.")]);
+    const request = await probe(session, woken.index + 1);
+    expect(conversation(request)).not.toMatch(WAKE_TEXT);
     const entries = await session.cardEntries();
     expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
-    expect(conversation(request)).toContain(card);
-    expect(conversation(request)).not.toMatch(WAKE_TEXT);
   }
 );
 
@@ -1082,12 +1087,12 @@ test.skipIf(skip)(
   }
 );
 
-// Plan mode is the host's other fold with no turn, and no case here reaches it: the pinned build's
-// `/plan` is a TUI-only built-in (a `handleTui` and no `handle` in slash-commands/builtin-modes.ts),
-// which RPC's builtin dispatch (`executeAcpBuiltinSlashCommand`) skips, so over RPC the text is an
-// ordinary prompt and no RPC surface reaches plan mode. A plan-mode fold reaches pi-envoy as the
-// same card `message_end` with no interrupt, so its wake runs the fold path the compaction case
-// above proves, and src/card-wake.test.ts's fold cases cover the rules.
+// Plan mode folds no card: the pinned build starts the turn a card's `triggerTurn` asks for in plan
+// mode too (agent-session.ts `#dispatchCustomMessage`'s `turnRequested` and
+// `#strandedRecordWakes`). No case here reaches plan mode in any event: the pinned build's `/plan`
+// is a TUI-only built-in (a `handleTui` and no `handle` in slash-commands/builtin-modes.ts), which
+// RPC's builtin dispatch (`executeAcpBuiltinSlashCommand`) skips, so over RPC the text is an
+// ordinary prompt and no RPC surface reaches plan mode.
 
 /** What of a persisted `envoy-message` entry the hand-over assertions read: the host keeps the
  *  card's `details` (src/card-wake.ts, `EnvoyCardMarker`) on the entry it writes to the file. */
@@ -1219,7 +1224,7 @@ test.skipIf(skip)(
 // A card that reaches pi-envoy while Oh My Pi starts holds none of the host's RPC input. The
 // stand-in holds the registration envoy.ts's `session_start` awaits, with the relay subject
 // already open (it is opened before the registration that asks for the consumer), so both cards
-// reach pi-envoy inside the host's startup. The pinned build (18.18.6-sami.20261212-072304) reads
+// reach pi-envoy inside the host's startup. The pinned build (18.18.6-sami.20261219-064046) reads
 // RPC input while its startup runs (`rpc-mode.ts` `runRpcMode`): it answers at once a command
 // that starts no turn, as `get_state`, holds one that starts a turn or changes the session
 // (`waitsForStartup`) until its startup is over, and calls `initializeExtensions` with

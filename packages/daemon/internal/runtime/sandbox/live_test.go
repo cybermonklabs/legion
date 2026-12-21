@@ -1361,7 +1361,8 @@ func (r *liveRig) poll(limit time.Duration, what string, cond func() (bool, erro
 // ---- launching, as the machine does -----------------------------------------------------------
 
 // spec is the claim's launch: on its repository (claimRepository) at that repository's default
-// branch.
+// branch, with the answer of whether its role commits in its phase that its machine gives it
+// (builtinCommits).
 func (r *liveRig) spec(c *liveClaim, resume string) runtime.SpawnSpec {
 	repo, branch := r.claimRepository(c), r.defaultBranch
 	if !c.repo.IsZero() {
@@ -1371,7 +1372,7 @@ func (r *liveRig) spec(c *liveClaim, resume string) runtime.SpawnSpec {
 		Claim: c.token, Project: r.env.claimProject, Tree: c.tree, Issue: c.issue, Role: c.role,
 		Generation: c.gen, BootToken: c.bootToken, Env: map[string]string{"LEGION_E2E_MARKER": c.marker},
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{r.prompt}}, Repository: repo, DefaultBranch: branch,
-		ResumeSessionFile: resume,
+		ResumeSessionFile: resume, PhaseCommits: builtinCommits(c.role),
 	}
 }
 

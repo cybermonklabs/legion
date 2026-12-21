@@ -308,7 +308,7 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * cannot read (`unreadable-parent`); a `steps` word outside the grammar of `ParseSteps`
  * (`malformed-steps`); and task blocks whose parents make a cycle, `Places`
  * (`parent-cycle`). */
-export const PLAN_REFUSAL_CAUSES = [
+const PLAN_REFUSAL_CAUSES = [
   "no-id",
   "id-on-two-blocks",
   "task-id-form",
@@ -527,25 +527,42 @@ export const QueuedNotice = z.strictObject({
 });
 export type QueuedNotice = z.infer<typeof QueuedNotice>;
 
+/** One gate as the daemon's catch-up states it (record.CatchUpGate). The world reconstructs its
+ * stored row, including an ancestor's approval or pending request, before composing the catch-up. */
+export const WorldGate = z.strictObject({
+  step: nonEmpty,
+  gated: z.boolean(),
+  unregistered: z.boolean().optional(),
+  artifact: nonEmpty.optional(),
+  version: positive.optional(),
+  approved: positive.optional(),
+  open: z.boolean(),
+  pending: z.boolean().optional(),
+  basis: z
+    .strictObject({
+      issue: nonEmpty,
+      artifact: nonEmpty,
+      version: positive,
+      approver: nonEmpty.optional(),
+      approved_at: instant.optional(),
+      ask: nonEmpty.optional(),
+    })
+    .optional(),
+});
+export type WorldGate = z.infer<typeof WorldGate>;
+
 /** `texts/world-request.json`. `plan.task` is the task's id and `plan.text` the text of its
  * block; `plan.steps` are the task's step roles in order. `earlier[].verdict` is `null` for a
- * step that gives none. `gate.artifactId` is the run's real spec document, which the label's
- * catch-up notice names to the owner. */
+ * step that gives none. `gates` are the root's gate entries as its catch-up states them.
+ * `generation` is the subject's generation, which the label records the subject at, and so its
+ * catch-up states; 1 where it is absent, and every other issue stands at 1. */
 export const WorldRequest = z.strictObject({
   project: nonEmpty,
   repository,
   defaultBranch: nonEmpty,
   workspace: absolutePath,
   issues: z.array(WorldIssue).min(1),
-  gate: z
-    .strictObject({
-      issue: nonEmpty,
-      step: nonEmpty,
-      version: positive,
-      approved: z.boolean(),
-      artifactId: nonEmpty,
-    })
-    .nullable(),
+  gates: z.array(WorldGate),
   subject: nonEmpty,
   plan: z
     .strictObject({ task: nonEmpty, steps: z.array(nonEmpty).min(1), text: nonEmpty })
@@ -562,6 +579,7 @@ export const WorldRequest = z.strictObject({
   pullRequest: z.strictObject({ number: positive, head: commitId }).nullable(),
   moment: z.enum(["step", "owner"]),
   role: nonEmpty,
+  generation: positive.optional(),
 });
 export type WorldRequest = z.infer<typeof WorldRequest>;
 
@@ -626,6 +644,18 @@ export const LaunchAnswer = z.strictObject({
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;
 
+/** A typed block attribute's value as a Dispatch read of a document's blocks answers it, held as
+ * text: the JSON string of every kind but `minutes`, and the decimal text of the JSON number of
+ * whole minutes Dispatch answers for a `minutes` attribute, a task's size, as the plan document
+ * writes it and the label's Dispatch client holds it (`attributeValue`). */
+export const blockAttributeText = z.union([
+  z.string(),
+  z
+    .number()
+    .int()
+    .transform((minutes) => String(minutes)),
+]);
+
 /** The request of `label-texts.sh plan-check`: a plan version as the run's Dispatch holds it. */
 export const PlanRequest = z.strictObject({
   artifactId: nonEmpty,
@@ -662,11 +692,15 @@ export const PlanCheckAnswer = PlanAnswer.refine(
 
 // The daemon stand-in's files.
 
-/** A line of the stand-in's log. Each optional field is copied from the request's body when the
- * body holds it, whatever the route answered, so a refused request is logged too. `body` is what
- * the line keeps of the request's body: the whole parsed body of an owner's route (a sign-off, a
- * move back, a task stop, a release, a gate's or a plan's registration), and the whole `activity`
- * of an activity report (`backgroundWork` and `phase`, with its `nextReminderAt`). */
+/** A line of the stand-in's request log, the run's record of what reached the daemon: one for each
+ * request that reached it, whatever the route answered, so a refused request is logged too.
+ * `grantId` and `sessionId` are copied from the request's body where it holds them; `report` is a
+ * completion's handoff report, the text the real daemon writes as the handoff record;
+ * `mintedGrantId` is the grant a grant request minted. `body` is what the line keeps of the
+ * request's body: the whole parsed body of an owner's route (a sign-off, a move back, a task stop,
+ * a release, a gate's or a plan's registration), and an activity report's activity, with no claim
+ * token, session id or secret. A successful owner-cases registration's `dispatchWrites` is the
+ * replay's complete write-line count before its answer, not a count from a later poll. */
 export const StandinLogLine = z.strictObject({
   at: instant,
   path: absolutePath,
@@ -674,8 +708,8 @@ export const StandinLogLine = z.strictObject({
   grantId: z.string().optional(),
   sessionId: z.string().optional(),
   mintedGrantId: z.string().optional(),
-  handoffId: z.string().optional(),
-  handoffVersion: z.number().optional(),
+  report: z.string().optional(),
+  dispatchWrites: z.number().int().nonnegative().optional(),
   body: jsonObject.optional(),
 });
 export type StandinLogLine = z.infer<typeof StandinLogLine>;
@@ -1072,6 +1106,9 @@ export const RigDaemonRequest = z.strictObject({
   caseRepository: absolutePath.optional(),
   dispatchUrl: z.string(),
   dispatchTokenFile: z.string(),
+  // The run's secrets broker (rig.sh's e2e/fake-broker.ts): the label daemon trades its machine
+  // identity there for its own Dispatch token, which the run's Dispatch reads back there.
+  brokerUrl: z.string(),
   envoyUrl: z.string(),
   // The run's Envoy bearer file. The run's listener takes no request without it: the label daemon
   // publishes its notices with it, and the real pane's Envoy plugin reads it as ENVOY_TOKEN_FILE.

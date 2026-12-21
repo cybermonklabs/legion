@@ -1,4 +1,13 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
+# configuration gives: refs_test skips them and refs_measurements_test, tagged manual, runs them
+# by hand, so no CI run reports their skips as a pass.
+# keep
+MEASUREMENTS = [
+    "TestExcerptStatementPlans",
+    "TestStatementTimings",
+]
 
 go_library(
     name = "refs",
@@ -17,6 +26,8 @@ go_library(
         "comment_nodes.go",
         "decision_nodes.go",
         "decisions_document.go",
+        "documents.go",
+        "event_post_marks.go",
         "excerpts.go",
         "external_ref.go",
         "graph.go",
@@ -29,6 +40,8 @@ go_library(
         "item_blocks.go",
         "pending.go",
         "prefix.go",
+        "project_repositories.go",
+        "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
         "reasoning_nodes.go",
@@ -51,6 +64,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/itemblocks",
@@ -95,6 +109,8 @@ go_test(
         "decisions_document_test.go",
         "derived_test.go",
         "document_windows_owed_test.go",
+        "edges_block_ref_probe_test.go",
+        "edges_six_readers_test.go",
         "excerpt_marking_test.go",
         "excerpt_oracle_classes_test.go",
         "excerpt_oracle_test.go",
@@ -104,6 +120,7 @@ go_test(
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
         "external_ref_test.go",
+        "fence_cases_test.go",
         "github_repository_names_test.go",
         "gone_block_pointers_test.go",
         "grammar_reindex_xid_window_test.go",
@@ -117,9 +134,11 @@ go_test(
         "item_windows_owed_test.go",
         "moment_seams_test.go",
         "one_hop_fixture_test.go",
+        "outgoing_rows_test.go",
         "owner_lock_test.go",
         "parallel_rule_test.go",
         "prefix_test.go",
+        "project_repositories_test.go",
         "question_blocks_cache_test.go",
         "rebuild_race_test.go",
         "refs_decisions_forms_owed_test.go",
@@ -145,14 +164,20 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
     ],
-    data = [
-        "//packages/envoy/internal/dispatch:tree",  # keep
+    # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
+    args = [
+        "-test.skip",
+        anchored(MEASUREMENTS),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # fence_cases_test.go reads the shared fence cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
     ],
     embed = [":refs"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -170,7 +195,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
@@ -179,6 +207,25 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "refs_measurements_test",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = [
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_EXCERPT_REPAIR_PLANS",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
     ],
 )
 

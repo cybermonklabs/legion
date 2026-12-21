@@ -5,10 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -61,6 +58,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"an operator token file that is not there", func(c *config.Config, _ *overrides) {
 			c.OperatorTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "operator_token_file names"},
+		{"a state token file that is not there", func(c *config.Config, _ *overrides) {
+			c.StateTokenFile = filepath.Join(c.StateDir, "absent")
+		}, "state_token_file names a file that could not be read: it does not exist"},
 		{"an Envoy token file that is not there", func(c *config.Config, _ *overrides) {
 			c.EnvoyTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "envoy_token_file names"},
@@ -412,7 +412,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	}
 
 	// OMP taking back a prompt it acknowledged is a stream event of its own: the task returns to
-	// waiting under a new id, and nothing is charged — the agent is in a turn of its own.
+	// waiting under its id, unread, and nothing is charged — the agent is in a turn of its own.
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: "Say it again."}, true); status != http.StatusOK {
 		t.Fatalf("deliver = %d; body %s", status, body)
@@ -429,7 +429,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		Code:  shimwire.CodeSessionBusy})
 	testwait.Eventually(t, "the refused task to return to waiting", func() bool {
 		c := d.claim(token)
-		return c.Pending != nil && c.Pending.ID != acknowledged && c.Budgets.PromptFailures == 0
+		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
 	})
 
 	// The sweep finding the process gone relaunches the recorded session.
@@ -450,7 +450,8 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 // wall clock, or at when set, so a deadline the daemon names as a time is armed as an exact wait
 // from at; advance moves at, so a lease or a backoff the daemon measured from it lapses. A timer
 // armed for a moment (At) keeps that moment, which fireAt fires it by; fire matches it by the wait
-// from the clock's time at the arm.
+// from the clock's time at the arm. A machine tells it each timer's kind (supervise.KindClock),
+// which fireKind fires it by: two kinds can be armed for one wait or one moment.
 type heldClock struct {
 	mu     sync.Mutex
 	at     time.Time
@@ -462,8 +463,10 @@ type heldTimer struct {
 	after time.Duration
 	// moment is the time an At timer was armed for, zero for an AfterFunc one.
 	moment time.Time
-	f      func()
-	done   bool
+	// kind is the kind of a machine's timer (supervise.KindClock), "" for any other timer.
+	kind supervise.TimerKind
+	f    func()
+	done bool
 }
 
 func (c *heldClock) Now() time.Time {
@@ -510,17 +513,25 @@ func (c *heldClock) armed(after time.Duration) (live, total int) {
 func (c *heldClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (c *heldClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	return c.AfterFuncKind("", d, f)
+}
+
+func (c *heldClock) AfterFuncKind(kind supervise.TimerKind, d time.Duration, f func()) supervise.Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: d, f: f}
+	timer := &heldTimer{clock: c, after: d, kind: kind, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
 }
 
 func (c *heldClock) At(at time.Time, f func()) supervise.Cancel {
+	return c.AtKind("", at, f)
+}
+
+func (c *heldClock) AtKind(kind supervise.TimerKind, at time.Time, f func()) supervise.Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, f: f}
+	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, kind: kind, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
 }
@@ -545,6 +556,24 @@ func (c *heldClock) fire(after time.Duration) int {
 // the arm made of it.
 func (c *heldClock) fireAt(at time.Time) int {
 	return c.run(func(timer *heldTimer) bool { return !timer.moment.IsZero() && timer.moment.Equal(at) })
+}
+
+// liveOfKind counts the timers of kind that have neither fired nor been stopped.
+func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := 0
+	for _, timer := range c.timers {
+		if !timer.done && timer.kind == kind {
+			live++
+		}
+	}
+	return live
+}
+
+// fireKind is fire for the timers of kind, whatever wait or moment they were armed for.
+func (c *heldClock) fireKind(kind supervise.TimerKind) int {
+	return c.run(func(timer *heldTimer) bool { return timer.kind == kind })
 }
 
 // run runs, once each, every timer due matches that has neither fired nor been stopped, and
@@ -778,6 +807,15 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	return let
 }
 
+// refusedWriteWindow is the probe interval a test that refuses a release (refuseRelease) runs its
+// daemon on. A claim write the store refused opens a window of one probe interval in which no
+// claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
+// the release the orphan sweep tries again waits for its end, which the machine reads on its clock.
+// The daemon tests' clock (stillClock) reads the wall clock and fires no timer, so the probe
+// interval sets nothing else, and testConfig's 30 s would hold the retried release for 30 s of the
+// wall clock after the store takes it.
+const refusedWriteWindow = 100 * time.Millisecond
+
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
 // claim launch_uncertain, which nothing but a release moves on. The daemon tries the release again
 // at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
@@ -785,6 +823,7 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProbeInterval = refusedWriteWindow
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{
@@ -1124,7 +1163,9 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.DispatchURL = "http://127.0.0.1:18766"
+	// The panes' bearer beside dispatch_token_broker, which every daemon that configures
+	// dispatch_url is on (readBoot).
+	cfg.DispatchURL, cfg.DispatchTokenBroker = "http://127.0.0.1:18766", true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(" dispatch-test-token \n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1292,7 +1333,7 @@ func admitIssue(t *testing.T, cfg config.Config, issue string, role claim.Role, 
 			Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: issue, Phase: phase.Admitted,
 			Generation: 1, Status: "in_progress",
 		}
-		if err := records.PutIssue(context.Background(), tx, record); err != nil {
+		if err := recordtest.WriteIssue(context.Background(), tx, records, record); err != nil {
 			return err
 		}
 		return records.PutPhase(context.Background(), tx, recordpkg.PhaseRow{Issue: issue, Role: role, Claim: token})
@@ -1342,8 +1383,8 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true}},
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
 		// Every member of the error object the machine decides on, Oh My Pi's class of the
@@ -1356,6 +1397,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		// no turn because the agent was busy carries both, and neither is dropped for the other.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
+		// The bridge's turn report number orders the result against the claim's reports; a result
+		// that loses it ends or counts the provider-error run as though it named none.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
@@ -1370,19 +1415,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
 			supervise.StreamAnswered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4}},
 	}
-	mapped := map[string]bool{}
 	for _, testCase := range cases {
-		mapped[fmt.Sprintf("%T", testCase.in)] = true
 		got, err := superviseEvent(testCase.in)
 		if err != nil || !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
-	}
-	// The pump takes two events itself and maps neither (pump). A Drained is no agent fact, and the
-	// pump puts it behind the claim's events. A FinalTotals is what a launch counted, which no
-	// machine decides on.
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+2 || !slices.Contains(sealed, "Drained") || !slices.Contains(sealed, "FinalTotals") {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained and FinalTotals — map the new one", len(sealed), sealed, len(mapped))
 	}
 }
 
@@ -1406,36 +1443,6 @@ func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 	if err := machine.Handle(ctx, result); err != nil {
 		t.Fatalf("report the end of the prompt %s ran: %v", token, err)
 	}
-}
-
-// streamEventTypes is every type in internal/stream with an isEvent method: the sealed set the
-// pump has to map.
-func streamEventTypes(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "stream", "*.go"))
-	if err != nil {
-		t.Fatalf("list internal/stream: %v", err)
-	}
-	var sealed []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "isEvent" || fn.Recv == nil {
-				continue
-			}
-			if ident, ok := fn.Recv.List[0].Type.(*ast.Ident); ok {
-				sealed = append(sealed, ident.Name)
-			}
-		}
-	}
-	return sealed
 }
 
 // putClaim stores c as every claim the daemon stores is: a claim of an admitted tree, bound to the

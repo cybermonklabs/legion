@@ -46,7 +46,7 @@ type adviceDeclinedAsk struct {
 
 type writeAdvice struct {
 	IssueStatus             string      `json:"issue_status"`
-	SessionWritesSinceHuman int         `json:"session_writes_since_human" description:"The calling session's messages, comments and asks (message.created, comment.created and ask.opened events) on this issue since the issue's newest event by a person, counted up to 100: 100 means 100 or more. This write is counted when it is one of them; any other write, such as a document write, is not."`
+	SessionWritesSinceHuman *int        `json:"session_writes_since_human,omitempty" description:"The calling session's messages, comments and asks on this issue since the issue's newest event by a person, counted up to 100: 100 means 100 or more. Merge train acceptance records are excluded, and this field is omitted on a record itself."`
 	YourOpenAsks            []adviceAsk `json:"your_open_asks"`
 	// LegionManagedStatus is whether the Legion daemon owns the issue's status (the issue, or
 	// an issue above it, carries the legion label). A pointer, omitted when nil, because it is
@@ -104,16 +104,27 @@ func (e *adviceQueryError) Unwrap() error {
 // generic plan too: a change of this list needs a new index whose predicate holds the new list.
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
+// Programs read these record lines; no person is meant to answer them.
+var cadenceRecordLineForms = []string{
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+}
+
+var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
+
+func isCadenceRecord(body string) bool {
+	firstLine, _, _ := strings.Cut(body, "\n")
+	return cadenceRecordLinePattern.MatchString(firstLine)
+}
+
 // sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
 // the issue ($1) since the issue's newest event by a person, up to
 // contracts.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
 // says "or more". That event's id is one walk back through events_issue_person_events (migration
 // 20261210003351), and the writes after it one walk back through events_issue_session_writes
-// (20261210003352), newest first, that stops after the cap's number of live writes. The cap
-// bounds the rows the walk answers, not the entries it visits: on its way it may pass index
-// entries and heap row versions that are dead or that the write's snapshot does not see, such as
-// the version the outbox's publish update leaves until vacuum removes it, and it promises no bound
-// on those. What still bounds the read is the 500 ms statement_timeout of the advice's savepoint
+// (20261210003352), newest first, that stops after the cap's number of counted writes. The walk
+// also reads record comments, which do not count, and it may pass index entries and heap row
+// versions that are dead or that the write's snapshot does not see. What bounds the read is the
+// 500 ms statement_timeout of the advice's savepoint
 // (adviseWrite), past which the advice is omitted and the write commits without it. Each half
 // writes its index's predicate as the migration writes it, the type list among them, and its
 // strict = on issue_key proves the predicate's issue_key is not null, so both are read through
@@ -124,6 +135,9 @@ var sessionWritesSinceHumanQuery = `
 		select from events
 		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
 		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
+		  and (type <> 'comment.created' or not coalesce(
+			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(cadenceRecordLineForms) + `]), false
+		  ))
 		  and id > (
 			select coalesce(max(id), 0) from events
 			where issue_key = $1 and actor->>'kind' = 'user'
@@ -182,7 +196,8 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
-	if err := tx.QueryRow(ctx, sessionWritesSinceHumanQuery, issueKey, actor.ID).Scan(&advice.SessionWritesSinceHuman); err != nil {
+	count := 0
+	if err := tx.QueryRow(ctx, sessionWritesSinceHumanQuery, issueKey, actor.ID).Scan(&count); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
 	// The write's own event is not appended yet (writeAdvice), and it is the session's newest
@@ -190,8 +205,9 @@ func (s *server) computeWriteAdvice(
 	// write appends no human event, so the count it would have read after the append is one more,
 	// up to the cap.
 	if slices.Contains(sessionWriteTypes, appending) {
-		advice.SessionWritesSinceHuman = min(advice.SessionWritesSinceHuman+1, contracts.SessionWritesSinceHumanMax)
+		count = min(count+1, contracts.SessionWritesSinceHumanMax)
 	}
+	advice.SessionWritesSinceHuman = &count
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -474,7 +490,7 @@ func (s *server) adviseWrite(
 	// guard is on the kind rather than on "is a human" so an actor kind the server does not
 	// produce today cannot silently acquire session-shaped advice.
 	if actor.Kind != "session" {
-		return &writeAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: status}
+		return &writeAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: status, SessionWritesSinceHuman: new(int)}
 	}
 	adviceTx, err := tx.Begin(ctx)
 	if err != nil {
@@ -513,7 +529,7 @@ func (s *server) adviseWrite(
 }
 
 func (s *server) logAdviceError(route, issueKey, query string, err error) {
-	slog.Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
+	s.log().Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
 }
 
 // adviceSavepoint opens the savepoint one document report runs behind and bounds its statements,

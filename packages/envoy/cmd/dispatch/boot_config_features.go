@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -28,6 +29,9 @@ import (
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
 	var err error
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.RedeliveryHook, err = redeliveryHook(env); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
@@ -43,6 +47,20 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
+	case "", "off":
+		boot.MergeBotRetryRecord = "off"
+	case "on":
+		boot.MergeBotRetryRecord = "on"
+	default:
+		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
+	}
+	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
@@ -72,6 +90,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
+		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
@@ -140,12 +159,20 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 
-	// The pair's both-or-neither rule lives in internal/oidc so the listener
-	// applies the same one; oidc.New stays out of this function, which reads
-	// the environment and returns errors and nothing else.
-	boot.OIDCIssuer, boot.OIDCAudience, err = oidc.ConfigFromEnv(env.get,
-		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
+	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
+	// verifier is built here, since this function reads the environment and returns errors and
+	// nothing else.
+	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
 	if err != nil {
+		return bootConfig{}, err
+	}
+	if boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers); err != nil {
+		return bootConfig{}, err
+	}
+	boot.OIDCAudience = audience
+	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
+		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
 		return bootConfig{}, err
 	}
 
@@ -208,7 +235,37 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
+}
+
+// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
+// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
+// user beside it, or the start is refused naming the setting that is missing or malformed. The
+// password is read once, here (fileSetting). A refusal names settings, never their values.
+func clickHouseConfig(env settingValues) (telemetry.Config, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
+	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
+	if raw == "" {
+		if user != "" {
+			return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
+		}
+		return telemetry.Config{}, nil
+	}
+	base, err := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
+	if err != nil {
+		return telemetry.Config{}, err
+	}
+	if user == "" {
+		return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+	}
+	password, err := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+	if err != nil {
+		return telemetry.Config{}, err
+	}
+	return telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}, nil
 }
 
 func strictOnOffSetting(env settingValues, name string) (bool, error) {

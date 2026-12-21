@@ -15,7 +15,25 @@ go_library(
 go_binary(
     name = "fixturebuckets",
     embed = [":fixturebuckets_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//packages/envoy:__subpackages__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+# keep
+go_binary(
+    name = "fixturebuckets_test_plain",
+    basename = "fixturebuckets",
+    embed = [":fixturebuckets_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
 )
 
 go_test(

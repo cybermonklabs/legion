@@ -12,8 +12,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -559,9 +562,11 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // itself, which lands the markdown or the block outside it; for a reading, on the decision or the
 // ask holding it, since an anchor on a reading lands among the readings that block closes with;
 // and, where it lands after those readings and the rule holds it ahead of them, on the first of
-// them, which writes it there (pmdoc.BreakOf), where the route's ask check takes that write too
-// (AheadRefused). No anchor outside the parent writes markdown holding a reading, which stands
-// only inside a decision or an ask (StandsInside).
+// them (pmdoc.BreakOf). The refusal names such an anchor only where the identical batch sent with
+// it is taken: the batch's own operations and tree checks pass it (tryPlacementRetries), and so
+// do the guard and the store checks of the write it leaves (qualifyPlacementRetries). No anchor
+// outside the parent writes markdown holding a reading, which stands only inside a decision or an
+// ask (StandsInside).
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
@@ -572,10 +577,18 @@ type ErrInsertDoesNotFit struct {
 	// that block after its own content: the decision or the ask holding a reading (pmdoc.OuterOf).
 	pmdoc.RuleBreak
 	pmdoc.OuterBlock
-	// AheadRefused is why the same edit is refused on the anchor before RuleBreak's reading, which
-	// writes it ahead of the readings (aheadOfReadings), such as an ask over its length limit
-	// there. The refusal names that anchor only where AheadRefused is nil.
-	AheadRefused error
+	// AheadRefused is why the identical batch with this operation anchored before RuleBreak's
+	// reading is refused, and OutsideRefused why it is refused with the anchor outsideAnchor names:
+	// its own trial's refusal (tryPlacementRetries); for a trial that passed, the guard's, the
+	// store's or the decode cap's refusal of what that trial leaves; or, for both, a block id the
+	// document does not keep (ErrUnkeptBlockIDs, qualifyPlacementRetries). The refusal names an
+	// anchor only where its cause is nil.
+	AheadRefused, OutsideRefused error
+	// aheadRetry and outsideRetry are the trials that passed the batch's own checks, kept for the
+	// guard and the store checks; tried is whether the anchors were tried at all, since a refusal
+	// met inside a trial tries none and so names none.
+	aheadRetry, outsideRetry *placementRetry
+	tried                    bool
 	// StandsInside is the type of a block of the markdown that stands only inside the block it
 	// lands in, after that block's content (pmdoc.AdmitsAfterContent): a reading of a decision or
 	// an ask. The refusal names no anchor outside that block where it is set.
@@ -592,37 +605,75 @@ func (e *ErrInsertDoesNotFit) Error() string {
 	case "blockquote":
 		holder = "blockquote"
 	}
-	writes, rewrite := "write the markdown", "write what that rule holds there, or "
+	writes, rewrite := "write the markdown", "write what that rule holds there"
 	if e.Op == "move" {
 		writes, rewrite = "land the block", ""
 	}
-	var itself string
-	if e.StandsInside == "" {
-		itself = fmt.Sprintf("anchor the %s on the %s itself%s to %s %s", e.Op, holder, blockAnchor(e.Field, e.HolderID), writes, outside)
+	refusal := fmt.Sprintf("%s%s %s %q lands inside the %s %q, %s", e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Clause())
+	if !e.tried {
+		return refusal
 	}
-	var fix string
+	field, outsideID := e.outsideAnchor()
+	var outsideFix, outsideCause string
+	switch {
+	case outsideID == "":
+	case e.ReadingType == "" && e.OuterType != "" && e.OutsideRefused == nil:
+		outsideFix = fmt.Sprintf("anchor the %s on the %s block holding it%s to %s beside that block",
+			e.Op, pmdoc.BlockNoun(e.OuterType), blockAnchor(field, outsideID), writes)
+	case e.ReadingType == "" && e.OuterType != "":
+		outsideCause = fmt.Sprintf("beside the %s block holding it, %v", pmdoc.BlockNoun(e.OuterType), e.OutsideRefused)
+	case e.OutsideRefused == nil:
+		outsideFix = fmt.Sprintf("anchor the %s on the %s itself%s to %s %s", e.Op, holder, blockAnchor(field, outsideID), writes, outside)
+	default:
+		outsideCause = fmt.Sprintf("%s, %v", outside, e.OutsideRefused)
+	}
+	var fixes []string
 	switch {
 	case e.ReadingType != "" && e.AheadRefused == nil:
-		fix = fmt.Sprintf("anchor the %s on that %s%s to %s ahead of them",
-			e.Op, pmdoc.BlockNoun(e.ReadingType), blockAnchor("before", e.ReadingID), writes)
-		if itself != "" {
-			fix += ", or " + itself
+		fixes = append(fixes, fmt.Sprintf("anchor the %s on that %s%s to %s ahead of them",
+			e.Op, pmdoc.BlockNoun(e.ReadingType), blockAnchor("before", e.ReadingID), writes))
+		if outsideFix != "" {
+			fixes[0] += ", or " + outsideFix
 		}
 	case e.ReadingType != "":
-		fix = fmt.Sprintf("ahead of them, %v", e.AheadRefused)
-		if itself != "" {
-			fix += "; " + itself
+		fixes = append(fixes, fmt.Sprintf("ahead of them, %v", e.AheadRefused))
+		if outsideFix != "" {
+			fixes = append(fixes, outsideFix)
 		}
-	case e.OuterType != "":
-		fix = fmt.Sprintf("%sanchor the %s on the %s block holding it%s to %s beside that block",
-			rewrite, e.Op, pmdoc.BlockNoun(e.OuterType), blockAnchor(e.Field, e.OuterID), writes)
-	case itself != "":
-		fix = rewrite + itself
+	case outsideFix != "" && rewrite != "":
+		fixes = append(fixes, rewrite+", or "+outsideFix)
+	case outsideFix != "":
+		fixes = append(fixes, outsideFix)
+	case e.StandsInside != "":
+		fixes = append(fixes, fmt.Sprintf("write what that rule holds there; a %s stands only at the end of the %s, after its content, and nowhere outside it",
+			pmdoc.BlockNoun(e.StandsInside), holder))
 	default:
-		fix = fmt.Sprintf("write what that rule holds there; a %s stands only at the end of the %s, after its content, and nowhere outside it",
-			pmdoc.BlockNoun(e.StandsInside), holder)
+		if rewrite != "" {
+			fixes = append(fixes, rewrite)
+		}
+		if outsideCause != "" {
+			fixes = append(fixes, outsideCause)
+		}
 	}
-	return fmt.Sprintf("%s%s %s %q lands inside the %s %q, %s; %s", e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Clause(), fix)
+	if len(fixes) == 0 {
+		return refusal
+	}
+	return refusal + "; " + strings.Join(fixes, "; ")
+}
+
+// outsideAnchor is the field and the block id of the anchor that writes the operation outside the
+// block it lands in: on the decision or the ask holding that block where it is a reading
+// (OuterBlock), and otherwise on that block itself, unless the markdown holds a block that stands
+// only inside it (StandsInside). The id is "" where no such anchor exists or its block carries no
+// id, which no batch can name.
+func (e *ErrInsertDoesNotFit) outsideAnchor() (field, id string) {
+	switch {
+	case e.ReadingType == "" && e.OuterType != "":
+		return e.Field, e.OuterID
+	case e.StandsInside == "":
+		return e.Field, e.HolderID
+	}
+	return "", ""
 }
 
 // blockAnchor is ` (<field>: "block:<id>")`, the anchor a refusal names on the block carrying id,
@@ -639,10 +690,9 @@ func blockAnchor(field, id string) string {
 // where pmdoc.IntroducedContentBreak finds nothing the insert breaks: where the rule holds them,
 // where the block holds the insert by no rule - a list that list content joins
 // (pmdoc.ValidDocument.ListBoundary) - and where the block already broke its rule, an ask a browser
-// edit left so, whose ask the batch's ask check weighs (validateEditedAskBlocks). valid is the
-// tree the insert writes, on which the insert anchored before the reading the refusal would name
-// is tried (aheadOfReadings).
-func insertDoesNotFit(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
+// edit left so, whose ask the batch's ask check weighs (validateEditedAskBlocks). The anchors the
+// refusal names are tried by the batch it stops (tryPlacementRetries).
+func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
 	holder := boundary.Holder
 	rule, broken := pmdoc.IntroducedContentBreak(holder, func() []*pmdoc.Node {
 		return slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
@@ -650,39 +700,12 @@ func insertDoesNotFit(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, fragme
 	if broken == "" {
 		return nil
 	}
-	refusal := &ErrInsertDoesNotFit{
+	return &ErrInsertDoesNotFit{
 		Op: "insert", Field: field, Anchor: anchor,
 		RuleBreak:    pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
 		OuterBlock:   pmdoc.OuterOf(boundary),
 		StandsInside: standsInside(holder, fragment),
 	}
-	if refusal.ReadingID != "" {
-		refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
-			ahead, err := valid.BlockBoundary(target, false)
-			if err != nil {
-				return nil, err
-			}
-			return landInsert(valid, ahead, pmdoc.Range{From: ahead.Position, To: ahead.Position}, fragment)
-		})
-	}
-	return refusal
-}
-
-// aheadOfReadings is why the edit a refusal of it would send on the anchor before readingID, the
-// first of the readings a block closes with (pmdoc.RuleBreak), is refused there: by write, the
-// edit's own write on that reading's range over valid, or by the ask check the route runs over
-// the tree that write leaves (validateEditedAskBlocks), which holds an ask to its length limit. It
-// is nil where both take it.
-func aheadOfReadings(valid pmdoc.ValidDocument, readingID string, write func(target pmdoc.Range) (*pmdoc.Node, error)) error {
-	target, err := valid.BlockRange(readingID)
-	if err != nil {
-		return err
-	}
-	out, err := write(target)
-	if err != nil {
-		return err
-	}
-	return validateEditedAskBlocks(valid.Node(), out)
 }
 
 // standsInside is the type of the first of fragment's blocks that stands only inside holder, the
@@ -703,19 +726,49 @@ func standsInside(holder, fragment *pmdoc.Node) string {
 // landInsert writes with, an insert's blocks, at at, the position of boundary, where they land
 // (pmdoc.ValidDocument.BlockBoundary), or over the whole of an empty document. Splice validates
 // with as a document of its own, where a block that stands only inside its parent - a decision's
-// reading - stands nowhere, so with holding one is written among the children of the typed block
-// it lands in instead (pmdoc.SetBlockBody). That write finds the block by its id, so where another
-// block carries the id ahead of it, Splice refuses with instead.
+// reading - stands nowhere, so with holding one is written among the children of the block it
+// lands in, found by the boundary's place in the tree (pmdoc.ValidDocument.InsertAt).
 func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node) (*pmdoc.Node, error) {
-	holder := boundary.Holder
-	if standsInside(holder, with) == "" {
+	if standsInside(boundary.Holder, with) == "" {
 		return valid.Splice(at, with)
 	}
-	id := holder.ID()
-	if held, err := valid.BlockRange(id); err != nil || at.From <= held.From || at.From >= held.To {
-		return valid.Splice(at, with)
+	return valid.InsertAt(boundary, with)
+}
+
+// writeInsert is an insert's write of with, its blocks, at at, the position of boundary
+// (landInsert), held to every check that write is held to. The edit's write runs it, and so does
+// the trial of the anchor a refusal of the edit names (insertDoesNotFit), so that anchor is named
+// only where the same edit sent there is taken. backs is its run's read-backs (runBatch).
+func writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs blockReadBacks) (*pmdoc.Node, error) {
+	tree := valid.Node()
+	out, err := landInsert(valid, boundary, at, with)
+	if err != nil {
+		return nil, invalidSchemaOp("markdown", err)
 	}
-	return pmdoc.SetBlockBody(valid.Node(), id, slices.Concat(holder.Children[:boundary.Index], with.Children, holder.Children[boundary.Index:]), nil)
+	// A list item that takes a block beside its text is written with a blank line between the
+	// two, which reads back as a spread item in a spread list, so the lists and items of the
+	// document-level block the insert landed in take the spread their markdown reads back with
+	// (pmdoc.AgreeWithReadBack), as the blocks a block replacement writes do (settleAccepted).
+	if boundary.Holder != nil && boundary.Holder.Type == "list_item" {
+		index, _, err := valid.BlockIndexes(at)
+		if err != nil {
+			return nil, err
+		}
+		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false)
+	}
+	if err := pmdoc.RepeatedBlockID(tree, out, with); err != nil {
+		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
+	}
+	// What is stored is the document's rendering, so an insert that leaves it reading back
+	// otherwise than it did would store another document than the one it wrote. A run that
+	// judges nothing (nil backs) leaves the read-back to the run that did.
+	if backs == nil {
+		return out, nil
+	}
+	if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+		return nil, invalidSchemaOp("markdown", err)
+	}
+	return out, nil
 }
 
 // stampOperation gives index to an error that renders its own operation, and falls back to
@@ -738,6 +791,7 @@ func isEditRefusal(err error) bool {
 	var invalid *ErrInvalidOp
 	var ambiguous *ErrAnchorAmbiguous
 	var ciCheck *ErrInvalidCICheck
+	var branches *ErrInvalidCheckBranches
 	var crossed *ErrFindCrossesSpan
 	var doesNotFit *ErrInsertDoesNotFit
 	return errors.Is(err, pmdoc.ErrTargetNotFound) ||
@@ -747,6 +801,7 @@ func isEditRefusal(err error) bool {
 		errors.As(err, &invalid) ||
 		errors.As(err, &ambiguous) ||
 		errors.As(err, &ciCheck) ||
+		errors.As(err, &branches) ||
 		errors.As(err, &crossed) ||
 		errors.As(err, &doesNotFit)
 }
@@ -1388,6 +1443,9 @@ type editBatch struct {
 	// batch - every insertion is that operation's, with nothing to diff - from the rest.
 	operations int
 	written    []operationWrite
+	// moveBlocks is every block a move operation of the batch names, which the read-back names as
+	// the block that moved (movedDocumentBlocks).
+	moveBlocks map[string]bool
 	// backs is the read-back of each document-level block the batch's checks read
 	// (blockReadBacks), which the batch's settlement of derived attributes reads again rather than
 	// rendering and parsing a changed list or table once more (finishBatch, pmdoc.SettleDerived).
@@ -1551,9 +1609,11 @@ const editReadBackBound = 2000
 // markdown of each of the document's own blocks that the written tree holds and the tree before
 // the batch did not, or holds with other content or in another place, in document order, and one
 // line for each block the batch removed or emptied. A block the written tree still holds at any
-// depth is never named removed: one a move took into a typed block, a list item or a quote reads
-// back inside the block it landed in, whose content changed (removedDocumentBlocks). A batch that
-// left the document as it was reads back as nothing.
+// depth is never named removed: one a move took into a typed block, a list item or a quote is named
+// as moved into that block, which reads back holding it, since its content changed
+// (goneDocumentBlocks), and one a move took out of such a block onto the document's own level is
+// named as moved rather than printed as new (INFRA-6228 R3, INFRA-4345 R13). A batch that left the
+// document as it was reads back as nothing.
 //
 // written and markdown are the tree and exact rendering the edit stores.
 // The response cuts changed blocks out of that rendering, with no second render.
@@ -1572,25 +1632,52 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 	}
 	before, after := documentBlockNodes(b.beforeTree), documentBlockNodes(written)
 	held := make(map[string]*pmdoc.Node, len(before))
-	order := make(map[string]int, len(before))
-	for index, block := range before {
-		held[block.id], order[block.id] = block.node, index
+	for _, block := range before {
+		held[block.id] = block.node
 	}
 	standing := make(map[string]struct{}, len(after))
 	for _, block := range after {
 		standing[block.id] = struct{}{}
 	}
-	first, removed := removedDocumentBlocks(before, standing, written)
-	moved := movedDocumentBlocks(after, order)
-	entries := make([]readBackEntry, 0, len(after)+len(first))
-	for _, block := range first {
-		entries = append(entries, block.named("removed"))
+	// A block a move took out of another block onto the document's own level is still the
+	// document's: it is named as moved, where a listing of the root's children alone would print
+	// it as new (INFRA-4345 R13). Only the blocks of the written tree's own that the earlier tree's
+	// own did not hold are looked up among the earlier tree's nested blocks, which a batch that
+	// puts no block there does not read.
+	var arrived map[string]struct{}
+	for _, block := range after {
+		if _, kept := held[block.id]; !kept {
+			if arrived == nil {
+				arrived = map[string]struct{}{}
+			}
+			arrived[block.id] = struct{}{}
+		}
 	}
+	wasNested := nestedBlockParents(b.beforeTree, arrived)
+	first, gone := goneDocumentBlocks(before, standing, written)
+	moved := movedDocumentBlocks(before, after, b.moveBlocks)
+	within := movesBelowTheRoot(b.beforeTree, written, b.moveBlocks)
+	entries := make([]readBackEntry, 0, len(after)+len(first))
+	entries = append(entries, first...)
 	previous := ""
 	for _, block := range after {
 		prior, kept := held[block.id]
+		parent, nested := wasNested[block.id]
+		changed := !kept || !block.node.Equal(prior)
+		if !kept && nested {
+			// A block a move took out of another one is named as moved where it is what it
+			// was there, and printed where the batch changed it too.
+			earlier := lastChildWithID(parent, block.id)
+			changed = earlier == nil || !block.node.Equal(earlier)
+		}
 		switch {
-		case !kept || !block.node.Equal(prior):
+		case !changed && (nested || moved[block.id]):
+			if previous == "" {
+				entries = append(entries, block.named("moved to the start of the document"))
+				break
+			}
+			entries = append(entries, block.named("moved after "+previous))
+		case changed:
 			text := strings.TrimRight(markdown[spans[block.id].From:spans[block.id].To], "\n")
 			if strings.TrimSpace(text) != "" {
 				entries = append(entries, readBackEntry{text: text})
@@ -1599,24 +1686,92 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 			// A block with nothing left in it renders as nothing, so it is named rather than
 			// printed: emptied where the document held it before, and empty where the batch
 			// wrote it with no content of its own.
-			if kept {
+			if kept || nested {
 				entries = append(entries, block.named("emptied"))
 				break
 			}
 			entries = append(entries, block.named("empty"))
-		case moved[block.id]:
-			if previous == "" {
-				entries = append(entries, block.named("moved to the start of the document"))
-				break
-			}
-			entries = append(entries, block.named("moved after "+previous))
 		}
-		for _, gone := range removed[block.id] {
-			entries = append(entries, gone.named("removed"))
-		}
+		entries = append(entries, gone[block.id]...)
+		entries = append(entries, within[block.id]...)
 		previous = block.id
 	}
 	return boundedReadBack(entries)
+}
+
+// nestedBlockParents is the block holding each block of tree that stands below the root, by the
+// block's id: the block it is a child of. It records only the ids of wanted, the ones its caller
+// looks up, and is nil, reading no tree, where wanted holds none. Where tree carries an id twice,
+// the parent of the last block carrying it is the one recorded.
+func nestedBlockParents(tree *pmdoc.Node, wanted map[string]struct{}) map[string]*pmdoc.Node {
+	if len(wanted) == 0 {
+		return nil
+	}
+	parents := make(map[string]*pmdoc.Node, len(wanted))
+	var walk func(parent *pmdoc.Node)
+	walk = func(parent *pmdoc.Node) {
+		for _, child := range parent.Children {
+			id := child.ID()
+			if _, asked := wanted[id]; asked {
+				parents[id] = parent
+			}
+			walk(child)
+		}
+	}
+	if tree != nil {
+		for _, child := range tree.Children {
+			walk(child)
+		}
+	}
+	return parents
+}
+
+// lastChildWithID is the last child of parent carrying id, the block nestedBlockParents records
+// parent for, or nil where parent holds none.
+func lastChildWithID(parent *pmdoc.Node, id string) *pmdoc.Node {
+	var found *pmdoc.Node
+	for _, child := range parent.Children {
+		if child.ID() == id {
+			found = child
+		}
+	}
+	return found
+}
+
+// movesBelowTheRoot are the lines naming each block a move operation of the batch names
+// (moveBlocks) that stands below the root both in before, the tree before the batch, and in
+// written, under another block than before: moved into the block now holding it, by the id of the
+// written tree's own block it stands in, after which a read-back names it. A listing of the
+// document's own blocks shows only the two blocks such a move left and joined (INFRA-4345 R13: a
+// move's result line names the block the operation moved). A block whose old and new holders
+// carry no id is named by neither.
+func movesBelowTheRoot(before, written *pmdoc.Node, moveBlocks map[string]bool) map[string][]readBackEntry {
+	if len(moveBlocks) == 0 || written == nil {
+		return nil
+	}
+	wanted := make(map[string]struct{}, len(moveBlocks))
+	for id := range moveBlocks {
+		wanted[id] = struct{}{}
+	}
+	was := nestedBlockParents(before, wanted)
+	if len(was) == 0 {
+		return nil
+	}
+	lines := map[string][]readBackEntry{}
+	var walk func(top, holder *pmdoc.Node)
+	walk = func(top, holder *pmdoc.Node) {
+		for _, child := range holder.Children {
+			id := child.ID()
+			if earlier, nested := was[id]; nested && moveBlocks[id] && holder.ID() != "" && earlier.ID() != holder.ID() {
+				lines[top.ID()] = append(lines[top.ID()], documentBlock{id: id, node: child}.named("moved into "+holder.Type+" "+holder.ID()))
+			}
+			walk(top, child)
+		}
+	}
+	for _, top := range written.Children {
+		walk(top, top)
+	}
+	return lines
 }
 
 // documentBlock is one of a document's own blocks: the node and the id it carries.
@@ -1653,69 +1808,86 @@ func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
 	return blocks
 }
 
-// removedDocumentBlocks are the blocks of before that written, the tree the batch wrote, no longer
-// holds anywhere, placed where they stood: first is the run that stood before any block the write
-// kept as one of the document's own, and after holds, for each such block, the run that stood
-// behind it. A read-back names them there, so it reads in document order. standing is the block
-// ids of written's own blocks, its root's children. A block of before that written holds below its
-// root, which a move took into a typed block, a list item or a quote, is neither removed nor a
-// place to name removed blocks after: it reads back inside the block it landed in, whose content
-// changed.
-func removedDocumentBlocks(before []documentBlock, standing map[string]struct{}, written *pmdoc.Node) (first []documentBlock, after map[string][]documentBlock) {
-	after = map[string][]documentBlock{}
-	// holds is every block id of written, at any depth, read only once a block of before stands
-	// among written's own no longer.
-	var holds map[string]struct{}
+// goneDocumentBlocks are the lines naming the blocks of before that no longer stand among
+// written's own blocks, its root's children, placed where they stood: first is the run that stood
+// before any block the write kept as one of the document's own, and after holds, for each such
+// block, the run that stood behind it. A read-back names them there, so it reads in document
+// order. standing is the block ids of written's own blocks. A block that written holds nowhere is
+// named removed. One that written holds below its root, which a move took into a typed block, a
+// list item or a quote, is named as moved into the block holding it, never as removed, since the
+// document holds it, and is no place to name removed blocks after: the block it landed in reads
+// back holding it, since that block's content changed (INFRA-6228 R3, INFRA-4345 R13).
+func goneDocumentBlocks(before []documentBlock, standing map[string]struct{}, written *pmdoc.Node) (first []readBackEntry, after map[string][]readBackEntry) {
+	after = map[string][]readBackEntry{}
+	// nested is the block holding each block of before that stands among written's own no longer
+	// and that written holds below its root; where every block of before still stands, written is
+	// not read.
+	var gone map[string]struct{}
+	for _, block := range before {
+		if _, stands := standing[block.id]; !stands {
+			if gone == nil {
+				gone = map[string]struct{}{}
+			}
+			gone[block.id] = struct{}{}
+		}
+	}
+	nested := nestedBlockParents(written, gone)
 	anchor := ""
 	for _, block := range before {
 		if _, stands := standing[block.id]; stands {
 			anchor = block.id
 			continue
 		}
-		if holds == nil {
-			holds = heldBlockIDs(written)
-		}
-		if _, held := holds[block.id]; held {
-			continue
+		entry := block.named("removed")
+		if parent, held := nested[block.id]; held {
+			entry = block.named("moved into " + parent.Type + " " + parent.ID())
 		}
 		if anchor == "" {
-			first = append(first, block)
+			first = append(first, entry)
 			continue
 		}
-		after[anchor] = append(after[anchor], block)
+		after[anchor] = append(after[anchor], entry)
 	}
 	return first, after
 }
 
-// heldBlockIDs is the id of every block tree holds, at any depth.
-func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
-	ids := map[string]struct{}{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id := node.ID(); id != "" {
-			ids[id] = struct{}{}
-		}
-		return true
-	})
-	return ids
-}
-
 // movedDocumentBlocks are the blocks of after, the written tree's own, that stand in another
-// place than the tree before the batch had them: the ones left over once the longest run of them
-// that is still in the document's old order is taken out (longestRunInOrder). Taking that run as
-// the blocks that stayed is what makes one block moved past two others one move and not two.
-func movedDocumentBlocks(after []documentBlock, order map[string]int) map[string]bool {
+// place than before, the tree before the batch, had them: the ones left over once the longest run
+// of them that is still in the document's old order is taken out (longestRunInOrder). Taking that
+// run as the blocks that stayed is what makes one block moved past two others one move and not
+// two. A block a move operation of the batch names (moveBlocks) is left out of that run, so the
+// block the caller moved is the one named, where a run of equal length could have taken it as the
+// one that stayed and named its neighbour instead (INFRA-4345 R13); it is moved where the block
+// before it is another than before the batch. A block whose id before holds twice stands where
+// the last of them does.
+func movedDocumentBlocks(before, after []documentBlock, moveBlocks map[string]bool) map[string]bool {
+	order := make(map[string]int, len(before))
+	for index, block := range before {
+		order[block.id] = index
+	}
 	places := make([]int, 0, len(after))
 	ids := make([]string, 0, len(after))
-	for _, block := range after {
+	moved := map[string]bool{}
+	for index, block := range after {
 		place, kept := order[block.id]
 		if !kept {
+			continue
+		}
+		if moveBlocks[block.id] {
+			previous, previousBefore := "", ""
+			if index > 0 {
+				previous = after[index-1].id
+			}
+			if place > 0 {
+				previousBefore = before[place-1].id
+			}
+			moved[block.id] = previous != previousBefore
 			continue
 		}
 		places = append(places, place)
 		ids = append(ids, block.id)
 	}
 	stayed := longestRunInOrder(places)
-	moved := map[string]bool{}
 	for position, id := range ids {
 		if !stayed[position] {
 			moved[id] = true
@@ -1954,7 +2126,74 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 // refused naming that delete (removedBlockError); one whose block, quote or heading is gone
 // otherwise is refused as a target the document does not hold.
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
-	return runBatch(start, ops, validate, before, blockReadBacks{})
+	batch, err := runBatch(start, ops, validate, before, blockReadBacks{})
+	if err == nil {
+		return batch, nil
+	}
+	var refusal *ErrInsertDoesNotFit
+	if errors.As(err, &refusal) && refusal.operation != nil {
+		refusal.tryPlacementRetries(start, ops, *refusal.operation, before)
+	}
+	return batch, err
+}
+
+// placementRetry is the trial of one anchor a placement refusal names that passed the batch's own
+// checks (tryPlacementRetries): the batch with the refused operation anchored there, what that
+// batch wrote, and the written tree validated, as the route stores it.
+type placementRetry struct {
+	ops   []model.EditOp
+	batch editBatch
+	valid pmdoc.ValidDocument
+}
+
+// tryPlacementRetries gives each anchor an independent batch budget and read-backs. The original
+// validator may record snapshots or advance an index, so trials leave its state untouched; the
+// service repeats the applicable guard checks independently in qualifyPlacementRetries. Calling
+// runBatch rather than applyBatch prevents a trial refusal from recursively generating advice.
+func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.EditOp, index int, before string) {
+	e.tried = true
+	try := func(field, id string) (*placementRetry, error) {
+		retry := slices.Clone(ops)
+		retry[index].Before, retry[index].After = "", ""
+		if field == "before" {
+			retry[index].Before = "block:" + id
+		} else {
+			retry[index].After = "block:" + id
+		}
+		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, blockReadBacks{})
+		if err != nil {
+			return nil, err
+		}
+		if batch, err = settleBatchTree(batch); err != nil {
+			return nil, err
+		}
+		valid, err := pmdoc.ValidateDocument(batch.tree, "EncodeTokenJSON")
+		if err != nil {
+			return nil, err
+		}
+		return &placementRetry{ops: retry, batch: batch, valid: valid}, nil
+	}
+	if e.ReadingID != "" {
+		e.aheadRetry, e.AheadRefused = try("before", e.ReadingID)
+	}
+	if field, id := e.outsideAnchor(); id != "" {
+		e.outsideRetry, e.OutsideRefused = try(field, id)
+	}
+}
+
+// settleBatchTree is batch with the tree it wrote as the route stores it, the derived attributes
+// of its changed lists and table cells settled from the read-backs its checks made
+// (pmdoc.SettleDerived) and its blocks given ids, or the refusal of an ask that tree leaves
+// breaking its rules (validateEditedAskBlocks), compared with the tree the batch started from.
+// The write of a batch (finishBatch) and the trial of an anchor its refusal names
+// (tryPlacementRetries) both settle a batch here.
+func settleBatchTree(batch editBatch) (editBatch, error) {
+	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.of)
+	pmdoc.EnsureBlockIDs(batch.tree)
+	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
+		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
+	}
+	return batch, nil
 }
 
 // runBatch is applyBatch with backs, the read-back of each document-level block the run's checks
@@ -2056,6 +2295,12 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		}
 		tree = tree.next(next, wrote)
 	}
+	moveBlocks := map[string]bool{}
+	for _, op := range ops {
+		if op.Op == "move" && op.Block != "" {
+			moveBlocks[op.Block] = true
+		}
+	}
 	return editBatch{
 		tree:       tree.node,
 		beforeTree: beforeTree,
@@ -2063,6 +2308,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		unchanged:  unchanged,
 		operations: len(ops),
 		written:    written,
+		moveBlocks: moveBlocks,
 		backs:      backs,
 	}, nil
 }
@@ -2154,17 +2400,13 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
+// prevalidateOperations runs ops over tree, the document as a conditional edit's table check reads
+// it, keeping a snapshot of each table operation's anchor marks.
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
 	snapshots := make([]tableAnchorSnapshot, 0)
 	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
-		snapshot, marks, table, err := tableAnchorCheck(current, op)
+		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
 		if err != nil || !table {
-			return err
-		}
-		if err := s.rejectLiveTableAnchors(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
-			return err
-		}
-		if err := s.rejectUnindexedTableMarks(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
 			return err
 		}
 		snapshots = append(snapshots, snapshot)
@@ -2174,6 +2416,17 @@ func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, 
 		return nil, err
 	}
 	return snapshots, nil
+}
+
+func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) (tableAnchorSnapshot, bool, error) {
+	snapshot, marks, table, err := tableAnchorCheck(tree, op)
+	if err != nil || !table {
+		return snapshot, table, err
+	}
+	if err := s.rejectLiveTableAnchors(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
+		return snapshot, true, err
+	}
+	return snapshot, true, s.rejectUnindexedTableMarks(ctx, artifactID, snapshot.axis, snapshot.index, marks)
 }
 
 // tableAnchorRecordsQuery lists the mark ids that the asks and comments anchored on the document
@@ -2237,9 +2490,13 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
+// verifyTableAnchorSnapshots re-derives each table operation's anchor marks on tree, the live
+// write's read, and refuses the batch where they differ from the prevalidation's snapshots. It
+// makes no placement trials (runBatch, not applyBatch): a placement refusal here means the document
+// changed between the two reads, so no anchor can be promised under unchanged state.
 func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string) error {
 	index := 0
-	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
 		if err != nil || !table {
 			return err
@@ -2249,7 +2506,7 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 		}
 		index++
 		return nil
-	}, before)
+	}, before, blockReadBacks{})
 	if err != nil {
 		return err
 	}
@@ -2390,9 +2647,19 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			return nil, invalidSchemaOp("markdown", err)
 		}
 		// Rows first, judged against the target table's width; the block path below reads the
-		// fragment as a document of its own, whose tables are its own.
+		// fragment as a document of its own, whose tables are its own. What is stored is the
+		// document's rendering, so rows that leave it reading back otherwise than it did are
+		// refused, as the block path's markdown is below (INFRA-4345 R20). A run that judges
+		// nothing (nil backs), a guard's coverage check (requirePreconditionCoverage), leaves the
+		// read-back to the write's own run, which judged the rows already.
 		if out, inserted, err := valid.InsertTableRows(target, op.Markdown, after, budget); err != nil || inserted {
-			return out, invalidSchemaOp("markdown", err)
+			if err == nil && backs != nil {
+				err = pmdoc.RefuseMisreadWrite(tree.node, out)
+			}
+			if err != nil {
+				return nil, invalidSchemaOp("markdown", err)
+			}
+			return out, nil
 		}
 		position := target.From
 		if after {
@@ -2444,37 +2711,20 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 				at = pmdoc.Range{From: boundary.Position, To: boundary.Position}
 			}
 		}
-		if err := insertDoesNotFit(valid, boundary, with, anchorField(after), anchor); err != nil {
+		// An id the markdown names on a block the document already carries is refused wherever the
+		// markdown lands, so it is refused before the anchor is weighed, and no refusal of the
+		// anchor names one where the same edit is refused for that id. Outside an empty document,
+		// whose one paragraph the markdown takes the place of (writeInsert judges that write), the
+		// write holds the document's blocks and the markdown's beside them.
+		if !empty {
+			if err := pmdoc.RepeatedBlockID(tree.node, &pmdoc.Node{Type: "doc", Children: slices.Concat(tree.node.Children, with.Children)}, with); err != nil {
+				return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
+			}
+		}
+		if err := insertDoesNotFit(boundary, with, anchorField(after), anchor); err != nil {
 			return nil, err
 		}
-		out, err := landInsert(valid, boundary, at, with)
-		if err != nil {
-			return nil, invalidSchemaOp("markdown", err)
-		}
-		// A list item that takes a block beside its text is written with a blank line between the
-		// two, which reads back as a spread item in a spread list, so the lists and items of the
-		// document-level block the insert landed in take the spread their markdown reads back with
-		// (pmdoc.AgreeWithReadBack), as the blocks a block replacement writes do (settleAccepted).
-		if boundary.Holder != nil && boundary.Holder.Type == "list_item" {
-			index, _, err := valid.BlockIndexes(at)
-			if err != nil {
-				return nil, err
-			}
-			out = pmdoc.AgreeWithReadBack(tree.node, out, index, index, false)
-		}
-		if err := pmdoc.RepeatedBlockID(tree.node, out, with); err != nil {
-			return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
-		}
-		// What is stored is the document's rendering, so an insert that leaves it reading back
-		// otherwise than it did would store another document than the one it wrote. A run that
-		// judges nothing (nil backs) leaves the read-back to the run that did.
-		if backs == nil {
-			return out, nil
-		}
-		if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
-			return nil, invalidSchemaOp("markdown", err)
-		}
-		return out, nil
+		return writeInsert(valid, boundary, at, with, backs)
 	case "delete_row":
 		if op.Block == "" {
 			return nil, invalidOp("block")
@@ -2534,18 +2784,12 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			out, err = valid.MoveBlock(op.Block, target, after)
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
-		// A moved block that parent's content rule cannot hold there is refused as an insert of it
-		// there is (insertDoesNotFit), and the anchor before a reading is named only where the move
-		// is taken there (aheadOfReadings).
+		// A move and an insert share placement refusals, so both receive the batch's operation
+		// trials and the service's store qualification.
 		var doesNotFit *pmdoc.MoveDoesNotFitError
 		if errors.As(err, &doesNotFit) {
 			refusal := &ErrInsertDoesNotFit{
 				Op: "move", Field: field, Anchor: anchor, RuleBreak: doesNotFit.RuleBreak, OuterBlock: doesNotFit.OuterBlock,
-			}
-			if refusal.ReadingID != "" {
-				refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
-					return valid.MoveBlock(op.Block, target, false)
-				})
 			}
 			return nil, refusal
 		}
@@ -2555,7 +2799,10 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "block", Reason: err.Error()}
 		}
-		return out, err
+		if err != nil {
+			return out, err
+		}
+		return out, refuseOptionMovedOutOfOpenAsk(tree.node, out, op.Block)
 	case "retype":
 		if op.Block == "" {
 			return nil, invalidOp("block")
@@ -2579,6 +2826,66 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 	default:
 		return nil, invalidOp("op")
 	}
+}
+
+// refuseOptionMovedOutOfOpenAsk refuses a move of the block carrying id out of the options of the
+// open ask that holds it in before, naming the ask: such a move took the option from the list a
+// person answers from, and the ask record stopped listing it, with no refusal (INFRA-4345 R4, from
+// dispatch://INFRA-2374/comment/4a18cde4-4982-4477-bec4-23ed8bdaf332, item 2). A move within the
+// ask's options stands, as does a move of a block no open ask holds.
+func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {
+	ask := openAskHolding(before, id)
+	if ask == nil {
+		return nil
+	}
+	askID := ask.ID()
+	if held := blockWithID(after, askID, "ask"); held != nil && holdsBlockID(held, id) {
+		return nil
+	}
+	return &ErrInvalidOp{Field: "block", Reason: fmt.Sprintf(
+		"block %q is an option of the open ask %q, and moving it out of the ask would take it from the options a person answers from; move it within the ask's options, or edit the ask's options with dispatch edit-ask",
+		id, askID,
+	)}
+}
+
+// openAskHolding is the open ask block of tree holding a block carrying id among its options, or
+// nil where none does.
+func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
+	var found *pmdoc.Node
+	var walk func(node, ask *pmdoc.Node)
+	walk = func(node, ask *pmdoc.Node) {
+		if found != nil {
+			return
+		}
+		if node.Type == "ask" {
+			ask = nil
+			if state, _ := pmdoc.AskOf(node).State(); state == "" || state == asks.StateOpen {
+				ask = node
+			}
+		}
+		if ask != nil && node.Type == "bullet_list" && holdsBlockID(node, id) {
+			found = ask
+			return
+		}
+		for _, child := range node.Children {
+			walk(child, ask)
+		}
+	}
+	walk(tree, nil)
+	return found
+}
+
+// holdsBlockID reports whether node or a block under it carries id.
+func holdsBlockID(node *pmdoc.Node, id string) bool {
+	if node.ID() == id {
+		return true
+	}
+	for _, child := range node.Children {
+		if holdsBlockID(child, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // listItemSelected is the id of the list item a find's list marker selected (resolveEditQuote's
@@ -2722,9 +3029,12 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 		return nil, invalidSchemaOp(target.field, err)
 	}
 	out, err := valid.DeleteBlockKeeping(target.block, target.held)
-	if errors.Is(err, pmdoc.ErrKeptBlocksDoNotFit) {
+	// A kept block that stands only inside the block that held it - a decision's or an ask's
+	// reading - stands nowhere outside such a block, so no write puts it there.
+	var kept *pmdoc.KeptBlocksDoNotFitError
+	if errors.As(err, &kept) {
 		advice := "delete those blocks by an operation of their own, or write them outside that block"
-		if keepsBlockStandingInside(tree.node, target) {
+		if kept.StandsInside {
 			advice = "delete those blocks by an operation of their own"
 		}
 		return nil, &ErrInvalidOp{Field: target.field, Reason: fmt.Sprintf(
@@ -2733,40 +3043,6 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 		)}
 	}
 	return out, invalidSchemaOp(target.field, blockNotFound(tree, op, target.field, target.block, err))
-}
-
-// keepsBlockStandingInside reports whether a block the delete of target keeps where target's block
-// stood stands only inside the block holding it (pmdoc.AdmitsAfterContent): a decision's or an
-// ask's reading, which no write puts outside that block. The kept blocks are the delete's own
-// (pmdoc.ValidDocument.DeleteBlockKeeping): each block inside target's that target.held does not
-// name, whole, found inside the blocks it does name.
-func keepsBlockStandingInside(tree *pmdoc.Node, target deleteTarget) bool {
-	var block *pmdoc.Node
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.ID() == target.block {
-			block = node
-		}
-		return block == nil
-	})
-	return block != nil && keptStandsInside(block, target.held)
-}
-
-// keptStandsInside is keepsBlockStandingInside below node, a block the delete removes.
-func keptStandsInside(node *pmdoc.Node, held map[string]struct{}) bool {
-	for _, child := range node.Children {
-		if id := child.ID(); id != "" {
-			if _, removed := held[id]; !removed {
-				if pmdoc.AdmitsAfterContent(node.Type, child.Type) {
-					return true
-				}
-				continue
-			}
-		}
-		if keptStandsInside(child, held) {
-			return true
-		}
-	}
-	return false
 }
 
 // anchorOf returns the one anchor beside a block an insert or a move names, after or before. An
@@ -3159,10 +3435,9 @@ func crossedSpan(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, remo
 // their own and those of each span they land inside, weighed in the order the renderer writes
 // them. byMarker says the find's list marker selected the item r opens. A with of blocks is written
 // outside the textblock, which its write splits where it removes r and the whitespace beside r that
-// it drops in a textblock carrying an id (blockReplacementRemoves): no part of a span meets it, and
-// each part ends or starts where that split leaves it (pmdoc.BlocksOver). A with the write refuses
-// writes nothing: it is weighed as text that carries no mark, which is refused wherever any text
-// is.
+// it drops (blockReplacementRemoves): no part of a span meets it, and each part ends or starts
+// where that split leaves it (pmdoc.BlocksOver). A with the write refuses writes nothing: it is
+// weighed as text that carries no mark, which is refused wherever any text is.
 //
 // The parse spends a budget of its own, as readReplacementWith's does: the batch's budget is
 // charged by the parse whose tree the document keeps, and this one only weighs the find.
@@ -3204,13 +3479,11 @@ func removedText(at pmdoc.TextblockAt, r pmdoc.Range, writes, byMarker bool) pmd
 
 // blockReplacementRemoves is the text of the textblock at that a replace whose with is blocks
 // removes where its find matched r: r, and the whitespace the split leaves beside r, which the
-// write drops in a textblock carrying an id. It is the one place that decides that whitespace: the
-// find is weighed over this range (refuseCrossing), and the write cuts exactly it
-// (settleBlockReplacement).
+// write drops whether or not the textblock carries an id, since the settlement finds the halves
+// of one with none where the splice left them (splitHalves, INFRA-4345 R6). It is the one place
+// that decides that whitespace: the find is weighed over this range (refuseCrossing), and the
+// write cuts exactly it (settleBlockReplacement).
 func blockReplacementRemoves(at pmdoc.TextblockAt, r pmdoc.Range) (pmdoc.Range, error) {
-	if at.Node.ID() == "" {
-		return r, nil
-	}
 	return at.SpaceBeside(r, markdownSpace)
 }
 
@@ -3627,6 +3900,77 @@ func unreadableReason(with string, unreadable error) string {
 	return fmt.Sprintf("with %q leaves markdown the document cannot read back where it lands (%v); write it inside a line of text, or insert the block you mean as its own block", with, unreadable)
 }
 
+// withoutDroppedEdgeSpace is the text a replace writes over r, its match in the textblock at: with,
+// but without the white space it opens with where find opens with that same white space and the
+// matched text does not, and likewise at its end. The normalized and markdown steps of the find
+// cascade compare a find without its edge white space (pmdoc's normalizedRanges), so their match
+// leaves out the white space the find named, which stays in the text beside the match, and the
+// with, which keeps its own beside the text it continues (continueText), was written next to it: a
+// find and a with that each opened with one space stored `build.  Today` over `build. Today`. Only
+// what is written changes, so a find matches what it matched before. A match that holds the edge
+// white space, as the exact step's does, takes the with whole; so does an edge whose white space
+// differs between find and with, which names no rule, and a with of white space alone, which would
+// leave nothing to write.
+func withoutDroppedEdgeSpace(find, with string, at pmdoc.TextblockAt, r pmdoc.Range) string {
+	if strings.TrimSpace(with) == "" {
+		return with
+	}
+	opening := func(value string) string {
+		return value[:len(value)-len(strings.TrimLeftFunc(value, unicode.IsSpace))]
+	}
+	ending := func(value string) string {
+		return value[len(strings.TrimRightFunc(value, unicode.IsSpace)):]
+	}
+	open, end := opening(find), ending(find)
+	if open != opening(with) {
+		open = ""
+	}
+	if end != ending(with) {
+		end = ""
+	}
+	if open == "" && end == "" {
+		return with
+	}
+	matched := matchedText(at, r)
+	if open != "" && !strings.HasPrefix(matched, open) {
+		with = with[len(open):]
+	}
+	if end != "" && !strings.HasSuffix(matched, end) {
+		with = with[:len(with)-len(end)]
+	}
+	return with
+}
+
+// matchedText is the text r covers in the textblock at, which holds all of r, as it holds a find's
+// match (findEditQuote). An inline node that is no text, a hard break or an image, is written as
+// U+FFFC, so one at an edge of the match is no white space there.
+func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
+	var text strings.Builder
+	pos := at.Content.From
+	for _, child := range at.Node.Children {
+		if pos >= r.To {
+			break
+		}
+		if child.Type != "text" {
+			if pos >= r.From {
+				text.WriteRune('\uFFFC')
+			}
+			pos++
+			continue
+		}
+		for _, char := range child.Text {
+			if pos >= r.To {
+				break
+			}
+			if pos >= r.From {
+				text.WriteRune(char)
+			}
+			pos += utf16.RuneLen(char)
+		}
+	}
+	return text.String()
+}
+
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
 // The `with` goes one of two ways, and the arm stands apart from the operation switch because the
 // two ways meet again in the steps that follow the splice: a `with` naming blocks of its own is
@@ -3667,7 +4011,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	// again over it, and the write cuts exactly it (settleBlockReplacement).
 	var removed pmdoc.Range
 	if code {
-		with = codeReplacement(op.With)
+		with = codeReplacement(withoutDroppedEdgeSpace(op.Find, op.With, at, r))
 	} else {
 		read, err := readReplacementWith(tree, at, r, op, byMarker)
 		if err != nil {
@@ -3828,7 +4172,11 @@ type replacementWith struct {
 // (rewrittenTypedBlock) both take this one reading, so the blocks the guard asks for are the ones
 // the `with` rewrites. byMarker reports that the find's list marker selected the item it matched.
 func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (replacementWith, error) {
-	replacement, level, err := replacementMarkdown(tree.node, r, op.Find, op.With, byMarker)
+	// The text written over the match is the with less the edge white space the find named and
+	// the match left beside it (withoutDroppedEdgeSpace); op.With stays as the caller sent it,
+	// which the refusals quote.
+	written := withoutDroppedEdgeSpace(op.Find, op.With, at, r)
+	replacement, level, err := replacementMarkdown(tree.node, r, op.Find, written, byMarker)
 	if err != nil {
 		return replacementWith{}, err
 	}
@@ -4058,26 +4406,66 @@ func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
 // taking the rule it already follows.
 //
 // The ids follow the settlement, which drops an unwritten half only while that half carries no id
-// of its own (carryReplacedBlockIDs).
+// of its own (carryReplacedBlockIDs). A textblock that carries no id, as a paragraph a browser
+// wrote does until its settlement gives it one, has its halves found where the splice left them
+// (splitHalves), so its edges are trimmed alike (INFRA-4345 R6).
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
 	held := at.Node.ID()
-	trimSplitEdges(splitHalves(next, found, held), r, removed)
+	trimSplitEdges(splitHalves(valid.Node(), next, found, at, r), r, removed)
 	next = settleAccepted(valid, next, found, with)
 	carryReplacedBlockIDs(next, found, held, fragment)
 	return next
 }
 
-// splitHalves are the parts of the textblock the match lay in that the write left, in document
-// order: the blocks carrying held, that textblock's own id, among the document-level blocks the
-// write changed (matchBlocks). The splice gives each half that one id - measured on 2026-11-11,
-// where `Alpha beta gamma.` split over `beta` left it on the first block and on the last - so a
-// match inside the text leaves two halves and one at an edge of it leaves one. Only the blocks
-// the write changed are read, so a repeat of that id the document already carried elsewhere is
-// left alone.
-func splitHalves(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node {
-	if held == "" {
-		return nil
+// splitHalves are the parts of the textblock at, the one the match r lay in, that the write left
+// in next, in document order. The splice gives each half that textblock's id - measured on
+// 2026-11-11, where `Alpha beta gamma.` split over `beta` left it on the first block and on the
+// last - so a textblock carrying an id has its halves found by it (changedBlocksCarrying), and a
+// match inside the text leaves two halves and one at an edge of it leaves one.
+//
+// A textblock that carries no id, as a paragraph a browser wrote does until its settlement gives
+// it one, gives its halves none to find them by, so they are found where the splice left them:
+// the textblock before the written blocks and the one after them (INFRA-4345 R6). Nothing before
+// the match moved, so the part before it starts where the textblock did in before, the tree the
+// write started from; nothing after it moved but by what the write added or took away, so the
+// part after it ends where the textblock did, moved by that much. Each is taken only where it is
+// a textblock of the split one's type that carries no id either, and where a part the match
+// leaves is not found there, none is, so no block the write did not split is ever trimmed.
+func splitHalves(before, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r pmdoc.Range) []*pmdoc.Node {
+	if held := at.Node.ID(); held != "" {
+		return changedBlocksCarrying(next, found, held)
 	}
+	half := func(position int) *pmdoc.Node {
+		block, ok := pmdoc.ContainingTextblock(next, position)
+		if !ok || block.Node.Type != at.Node.Type || block.Node.ID() != "" {
+			return nil
+		}
+		return block.Node
+	}
+	var halves []*pmdoc.Node
+	if r.From > at.Content.From {
+		first := half(at.Content.From)
+		if first == nil {
+			return nil
+		}
+		halves = append(halves, first)
+	}
+	if r.To < at.Content.To {
+		last := half(at.Content.To + pmdoc.Size(next) - pmdoc.Size(before))
+		if last == nil {
+			return nil
+		}
+		if len(halves) == 0 || halves[0] != last {
+			halves = append(halves, last)
+		}
+	}
+	return halves
+}
+
+// changedBlocksCarrying are the blocks carrying held among the document-level blocks the write
+// changed (matchBlocks), in document order. Only those blocks are read, so a repeat of that id the
+// document already carried elsewhere is left alone.
+func changedBlocksCarrying(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node {
 	var halves []*pmdoc.Node
 	last := min(found.lastAfter(next), len(next.Children)-1)
 	for index := found.first; index <= last; index++ {
@@ -4171,7 +4559,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 	if held == "" {
 		return
 	}
-	halves := splitHalves(next, found, held)
+	halves := changedBlocksCarrying(next, found, held)
 	if len(halves) > 0 {
 		for _, half := range halves[1:] {
 			mintFreshBlockID(half)

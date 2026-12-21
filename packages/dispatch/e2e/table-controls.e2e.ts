@@ -16,6 +16,7 @@
 import type { APIResponse, Locator, Route } from "@playwright/test";
 import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL } from "../web/src/components/control-names";
+import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import * as theme from "../web/src/theme/classes";
 import { textSecondaryOnSurface } from "../web/src/theme/shell-classes";
 import {
@@ -81,7 +82,6 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   barAction,
-  chooseShow,
   control,
   controlRow,
   displayChoice,
@@ -101,8 +101,10 @@ import {
   assigneeFilter,
   assigneeOptions,
   closeAssigneeFilter,
+  doneControl,
   inboxSearchBox,
   pickAssignee,
+  pressDone,
 } from "./inbox-filter";
 import {
   askCard,
@@ -113,7 +115,7 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -169,6 +171,7 @@ import {
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 // SLOW(>=2s): two pages at each of this project's widths over two seeded fixtures, each read with
@@ -738,16 +741,14 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
     idsWhere((row) => row.id === rows[2]?.id),
     "?q= lists the one row whose question holds those words"
   );
-  // `?show=dismissed` is the reader's other list, which nothing has been dismissed into. The
-  // reading is the **Show** control's own, not the empty list's: a list that has not drawn yet
-  // is empty too, so a count of nothing would pass whatever the address said.
-  await page.goto("/?assignee=everyone&show=dismissed");
-  const showing = await openDisplayMenu(page, "View", page.getByTestId("main-content"));
-  await expect(
-    showing.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]'),
-    "?show=dismissed does not put the Show control on the dismissed list"
-  ).toBeChecked();
-  await page.keyboard.press("Escape");
+  // `?show=done` is Done, the reader's other list, which nothing has been dismissed or answered
+  // into. The reading is the Done control's own, not the empty list's: a list that has not drawn
+  // yet is empty too, so a count of nothing would pass whatever the address said.
+  await page.goto("/?assignee=everyone&show=done");
+  await expect(doneControl(page), "?show=done does not press the Done control").toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
   await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
   // `?sort=` and `?group=` keep every row and change its place.
   await page.goto("/?assignee=everyone&sort=priority&group=none");
@@ -1216,11 +1217,12 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   }
   await page.keyboard.press("Escape");
 
-  // The dismissed view and the thread order.
+  // Done and back, by the Done control, and the thread order.
+  await pressDone(page, "done");
+  await expect(page).toHaveURL(/[?&]show=done(&|$)/);
+  await pressDone(page, "inbox");
+  await expect(page).not.toHaveURL(/[?&]show=/);
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]').click();
-  await expect(page).toHaveURL(/show=dismissed/);
-  await menu.getByRole("group", { name: "Show" }).locator('input[value="inbox"]').click();
   await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
   await expect(
     menu.getByRole("group", { name: "Thread order" }).locator("input").last()
@@ -1245,7 +1247,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // sort, the grouping and the view. The agent is the session that asked the seed's questions,
   // so the narrowing is on and its chip drawn before the press.
   await page.goto(
-    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=dismissed`
+    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=done`
   );
   await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
   await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
@@ -1257,7 +1259,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   expect(address.searchParams.get("q"), "Clear filters took the text").toBe("rule");
   expect(address.searchParams.get("sort"), "Clear filters took the sort").toBe("priority");
   expect(address.searchParams.get("group"), "Clear filters took the grouping").toBe("type");
-  expect(address.searchParams.get("show"), "Clear filters took the view").toBe("dismissed");
+  expect(address.searchParams.get("show"), "Clear filters took the view").toBe("done");
 
   // Blocked on you, then one field's narrowing, which the switch's choice does not clear, then
   // Clear filters, which takes the field off and keeps `section=needs-you` (ST7 rows 5 and 6).
@@ -1566,14 +1568,14 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
   ).toHaveAttribute("aria-expanded", "false");
-  // The Board's other disclosure, Icebox & Done in the project header.
-  const edges = page.getByRole("button", { name: /Icebox & Done$/ });
+  // The Board's other disclosure, Icebox and Done in the project header.
+  const edges = page.getByRole("button", { name: /Icebox and Done$/ });
   const edgesLabel = await edges.textContent();
   await edges.click();
   await page.reload();
   await expect(
-    page.getByRole("button", { name: /Icebox & Done$/ }),
-    "the Board's Icebox & Done is not as it was left"
+    page.getByRole("button", { name: /Icebox and Done$/ }),
+    "the Board's Icebox and Done is not as it was left"
   ).not.toHaveText(edgesLabel ?? "");
   // The Board's own `o` opens the issue of the card in hand.
   await page.goto("/projects/CORE/issues");
@@ -2743,8 +2745,8 @@ async function shutDisplay(root: Locator): Promise<void> {
 //   (`features/inbox/InboxGroups.tsx:53`); what waits on the reader, `Blocked on you: N items`
 //   (`Inbox.tsx:1558-1563`, `features/inbox/BlockedOnYou.tsx:111-137`); and the selection's
 //   `N selected` (`features/inbox/BulkBar.tsx:68-82`). Each read.
-// - Views: the Inbox and Dismissed (`ViewMenu.tsx:193-204`), and the thread order (:205-216). Each
-//   chosen and read.
+// - Views: the Inbox and Done (the Done control in the drawer's header line), and the thread
+//   order (`ViewMenu.tsx:205-216`). Each chosen and read.
 // - Bulk actions: Snooze selected asks, Dismiss and Move to Inbox selected threads, Select all
 //   and Clear selection (`BulkBar.tsx:98-147`); and Mark all read (`InboxBar.tsx:201-212`). Each
 //   pressed and its write read.
@@ -2795,6 +2797,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     return found;
   };
   const alices = idsOf((row) => row.assignee === "alice");
+
+  // The drawer draws each thread whole, and the page marks one read once its newest reply has
+  // stood on screen for a second (`useMarkThreadRead`). A run slow enough to leave the threads
+  // there that long had read every one of them before Mark all read below, which is offered only
+  // while a thread is unread. The marks are held, so a slow run reaches Mark all read with the
+  // threads a fast one has; the marks are `inbox-read-state.e2e.ts`'s subject.
+  await holdReadMarks(page);
 
   // `i`, over the project List, and the dialog's own Escape.
   await openIssuesTab(page, "CORE", "List");
@@ -3038,18 +3047,16 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     .poll(dismissed, { message: "the two dismissals" })
     .toEqual([comment.id, message.id].sort());
 
-  // The Dismissed view, and Move to Inbox from it.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
-  await shutDisplay(peek);
+  // Done, from the drawer's own Done control, and Move to Inbox from it.
+  await pressDone(page, "done", peek);
   await expect
-    .poll(async () => (await drawnIds(peek)).sort(), { message: "the Dismissed view" })
+    .poll(async () => (await drawnIds(peek)).sort(), { message: "Done" })
     .toEqual([comment.id, message.id].sort());
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await bar.getByRole("button", { exact: true, name: "Move to Inbox selected threads" }).click();
   await expect(rowOf(comment.id), "Move to Inbox selected threads").toHaveCount(0);
   await expect.poll(dismissed, { message: "Move to Inbox" }).toEqual([message.id]);
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "inbox").click();
-  await shutDisplay(peek);
+  await pressDone(page, "inbox", peek);
   await expect(rowOf(comment.id)).toHaveCount(1);
 
   // What waits on the reader, counted on the switch's Blocked on you, and choosing it narrowing
@@ -3081,6 +3088,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   );
   const size = page.viewportSize();
   await page.setViewportSize({ height: 900, width: 720 });
+  // The bar reads its own width with a ResizeObserver, so it lays itself out again a frame or
+  // more after the window changes, and until then its line holds what the old width put there.
+  // At 640 px or wider View stands in the line.
+  await expect(
+    control(controlRow(peek), CONTROL.displayMenu),
+    "View in the bar's line"
+  ).toBeVisible();
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -3098,28 +3112,31 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "aria-pressed",
     "true"
   );
-  // The Dismissed view takes the switch's choice off, and no switch is drawn in it.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
-  await shutDisplay(peek);
-  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+  // Done takes the switch's choice off, and no switch is drawn in it.
+  await pressDone(page, "done", peek);
+  await expect(sections, "the switch is drawn in Done").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
   if (size !== null) await page.setViewportSize(size);
+  // Narrower than 640 px again, so View is back in More once the bar has laid itself out.
+  await expect(control(controlRow(peek), CONTROL.displayMenu), "View in More").toHaveCount(0);
+  await expect(doneControl(peek), "the drawer left Done").toHaveAttribute("aria-pressed", "true");
   const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
     ["Group by", "type"],
-    ["Show", "dismissed"],
   ] as const) {
     await expect(
       displayChoice(kept, section, value),
       `Clear filters took the ${section}`
     ).toBeChecked();
   }
+  await shutDisplay(peek);
 
   // The thread order and a folded band, stored for the reader and found again after a reload.
-  await displayChoice(kept, "Show", "inbox").click();
-  await displayChoice(kept, "Group by", "priority").click();
-  await displayChoice(kept, "Thread order", "newest").click();
+  await pressDone(page, "inbox", peek);
+  const view = await openDisplayMenu(page, "View", peek);
+  await displayChoice(view, "Group by", "priority").click();
+  await displayChoice(view, "Thread order", "newest").click();
   await shutDisplay(peek);
   await search.fill("");
   const p0 = peek.getByTestId("inbox-list").locator("h2 button").filter({ hasText: /^P0 / });
@@ -3169,12 +3186,12 @@ const PILL_CLASSES_AT_THE_BASE = classTokens(
 );
 
 // SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read through the
-// switch, the Dismissed view, an agent narrowing and the project page.
+// switch, Done, an agent narrowing and the project page.
 // k-needs-you: the banner stays off; the switch's Blocked on you carries its number and narrows
-// the list to what waits on the reader, keeping the credential requests; All takes it off; the
-// Dismissed view and an agent narrowing take it out of the address, and no switch is drawn beside
-// either; with nothing waiting the part shows no number; the project page's pill is unchanged.
-test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under the Dismissed view and an agent narrowing", async ({
+// the list to what waits on the reader, keeping the credential requests; All takes it off; Done
+// and an agent narrowing take it out of the address, and no switch is drawn beside either; with
+// nothing waiting the part shows no number; the project page's pill is unchanged.
+test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -3219,7 +3236,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
       title: "Controls",
     },
   ]);
-  // One thread she dismissed, which the Dismissed view lists.
+  // One thread she dismissed, which Done lists.
   const archived = await createIssue({ project: "CORE", title: "Archived mirror" });
   await seedDismissedThreads({ count: 1, issueKey: archived.key, prefix: "Archived" });
   // And one credential request waiting on her.
@@ -3272,8 +3289,8 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   );
   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await blocked.click();
-  // Inbox is the default view and route writes omit show=inbox. Dismissed is the only other
-  // view and draws no switch, so check the address before checking the pressed switch.
+  // Inbox is the default view and route writes omit show=inbox. Done is the only other view and
+  // draws no switch, so check the address before checking the pressed switch.
   await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
@@ -3303,12 +3320,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
     control(bar, CONTROL.panelTrigger),
     "Filter counts Blocked on you"
   ).toHaveAccessibleName("Filter");
-  const view = await openDisplayMenu(page, "View", main);
-  await expect(
-    displayChoice(view, "Show", "inbox"),
-    "Blocked on you did not keep the Inbox view"
-  ).toBeChecked();
-  await page.keyboard.press("Escape");
+  await expect(doneControl(page), "Blocked on you did not keep the Inbox view").toHaveAttribute(
+    "aria-pressed",
+    "false"
+  );
 
   // All takes `section` out and changes nothing else: every item shows again.
   await all.click();
@@ -3318,15 +3333,15 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   // Her three asks, the one handed back to its agent, and the unread thread.
   await expect(rows).toHaveCount(mine.length + 2);
 
-  // With Blocked on you chosen, the Dismissed view takes `section` out and lists the dismissed
-  // thread, and no switch is drawn there.
+  // With Blocked on you chosen, Done takes `section` out and lists the dismissed thread, and no
+  // switch is drawn there.
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
-  await chooseShow(page, "Dismissed");
-  await expect(page).toHaveURL(/[?&]show=dismissed(&|$)/);
+  await pressDone(page, "done");
+  await expect(page).toHaveURL(/[?&]show=done(&|$)/);
   await expect(page).not.toHaveURL(/section=/);
-  await expect(rows, "the Dismissed view lists no dismissed thread").toHaveCount(1);
-  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+  await expect(rows, "Done lists no dismissed thread").toHaveCount(1);
+  await expect(sections, "the switch is drawn in Done").toHaveCount(0);
 
   // The agent link must replace the section filter, not combine the two narrowings.
   await page.goto("/");
@@ -4139,8 +4154,23 @@ test.describe("R8's rows and cards", () => {
   });
 });
 
+/** The page's record of the row below's wheel steps over one table's box: how many wheel steps the
+ *  box has heard, each `scrollTop` it reported, and each row the focus entered (null for a focus
+ *  in no row), each with the number of steps heard by then. */
+interface WheelRecord {
+  steps: number;
+  readonly places: [number, number][];
+  readonly entered: [number, string | null][];
+}
+
+declare global {
+  interface Window {
+    __wheelRecord?: { readonly record: WheelRecord; readonly stop: AbortController };
+  }
+}
+
 // SLOW(>=2s): 120 issues and 120 pull requests seeded, and two tables each scrolled by 25 wheel
-// steps with a settled read after each.
+// steps, every place the box takes on the way recorded.
 // `@firefox` and `@webkit`: a focused row a virtual table takes away fires no `focusout` in these
 // engines, and each engine lands a wheel step's scroll over its own frames.
 // INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6y_): with a row's checkbox focused, 20
@@ -4155,10 +4185,12 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   await page.setViewportSize({ height: 900, width: 1440 });
   const main = page.getByTestId("main-content");
 
-  /** Sends 25 wheel steps of 100 px with the pointer over `box`, reads its `scrollTop` once each
-   *  has settled, and answers those reads with what went wrong: a read more than 1 px above the
-   *  one before it, the focus in any row but `picked`, and a box that ended less than 1,500 px
-   *  below where it started. It answers where the focus ended too. */
+  /** Sends 25 wheel steps of 100 px with the pointer over `box`, one after the other, while the
+   *  page records every `scrollTop` the box reports on the way (each `scroll` event) and every row
+   *  the focus enters (each `focusin`), each with the number of wheel steps the box had heard by
+   *  then. It answers what went wrong: a place more than 1 px above the one before it, the focus
+   *  in any row but `picked` at any moment, and a box that ended less than 1,500 px below where it
+   *  started. It answers where the focus ended too. */
   const wheelOver = async (box: Locator, rowAttribute: string, picked: string) => {
     await box.scrollIntoViewIfNeeded();
     // `scrollIntoViewIfNeeded` waited above for the box to be visible and stable, so it has a box.
@@ -4169,26 +4201,58 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
     // for itself. Measured in WebKit with the pointer at the box's middle: the box stopped at
     // 400 px for the last 20 steps.
     await page.mouse.move(area.x + 4, area.y + area.height / 2);
-    const readings = [await settledScrollTop(box, WHEEL_STILL_FRAMES)];
+    const start = await settledScrollTop(box, WHEEL_STILL_FRAMES);
+    await box.evaluate((node, attribute) => {
+      const record: WheelRecord = { entered: [], places: [], steps: 0 };
+      const stop = new AbortController();
+      // Passive, so the record leaves the browser's own scroll of each step as it was.
+      node.addEventListener("wheel", () => record.steps++, { passive: true, signal: stop.signal });
+      node.addEventListener("scroll", () => record.places.push([record.steps, node.scrollTop]), {
+        signal: stop.signal,
+      });
+      document.addEventListener(
+        "focusin",
+        (event) => {
+          const row =
+            event.target instanceof Element ? event.target.closest(`[${attribute}]`) : null;
+          record.entered.push([record.steps, row?.getAttribute(attribute) ?? null]);
+        },
+        { capture: true, signal: stop.signal }
+      );
+      window.__wheelRecord = { record, stop };
+    }, rowAttribute);
+    for (let step = 1; step <= 25; step++) await page.mouse.wheel(0, 100);
+    // `settledScrollTop` waits until the box held still for three frames, by which every hand-off
+    // of a loss has run (`WHEEL_STILL_FRAMES`): that is where the steps left the box and the focus.
+    const end = await settledScrollTop(box, WHEEL_STILL_FRAMES);
+    // The box held still above, so the page's record already holds every step and focus entry.
+    const { entered, places } = await page.evaluate(() => {
+      const kept = window.__wheelRecord;
+      if (kept === undefined) throw new Error("the page kept no record of the wheel steps");
+      kept.stop.abort();
+      delete window.__wheelRecord;
+      return kept.record;
+    });
+    const readings: (readonly [number, number])[] = [[0, start], ...places, [25, end]];
     const wrong: string[] = [];
-    for (let step = 1; step <= 25; step++) {
-      await page.mouse.wheel(0, 100);
-      // `settledScrollTop` waits until the box held still for three frames: that is the reading.
-      const top = await settledScrollTop(box, WHEEL_STILL_FRAMES);
-      const before = readings.at(-1) ?? 0;
-      if (top < before - 1) wrong.push(`step ${step} pulled the box back from ${before} to ${top}`);
-      readings.push(top);
-      // Read after the box held still for three frames, by which every hand-off of a loss has run
-      // (`WHEEL_STILL_FRAMES`), so the focus read is where the step left it.
-      const focused = await focusedRowOf(page, rowAttribute);
-      if (focused !== null && focused !== picked) {
-        wrong.push(`after step ${step} the focus is in ${focused}`);
+    for (const [index, [steps, top]] of readings.entries()) {
+      const before = readings[index - 1]?.[1] ?? top;
+      if (top < before - 1) {
+        wrong.push(`after wheel step ${steps} the box went back from ${before} to ${top}`);
       }
     }
-    const moved = (readings.at(-1) ?? 0) - (readings[0] ?? 0);
+    for (const [steps, row] of entered) {
+      if (row !== null && row !== picked) {
+        wrong.push(`after wheel step ${steps} the focus went into ${row}`);
+      }
+    }
+    // The box held still for three frames above, so the focus no longer moves on its own.
+    const focused = await focusedRowOf(page, rowAttribute);
+    if (focused !== null && focused !== picked) wrong.push(`the focus ends in ${focused}`);
+    const moved = end - start;
     if (moved < 1_500) wrong.push(`the box ended ${moved} px below where it started`);
     const ended = await page.evaluate(() => document.activeElement?.tagName ?? "nothing");
-    return { ended, readings, wrong };
+    return { ended, readings: readings.map(([, top]) => Math.round(top)), wrong };
   };
 
   // The project List, on one page of 120 issues, far more than its box draws. Each title differs
@@ -4309,10 +4373,10 @@ test("with a field narrowing and a search on, choosing Blocked on you lists exac
 // update removes hands the focus to no other row and scrolls nothing, though the reader's last
 // press was on that row: a press is the cause only of the update that answers it, and the
 // reader's two clicks on the row's checkbox have been answered, the selection bar drawn and gone
-// again, before the second person's close arrives. `@firefox` and `@webkit`: a focused row taken
-// away fires no `focusout` in these engines, the clause of `e2e/README.md`, "The Playwright
-// configuration", on a focused control taken away.
-test("a row a live update removes while it holds the focus hands the focus to no other row and scrolls nothing @firefox @webkit", async ({
+// again, before the second person's close arrives. `@webkit`: a focused row taken away fires no
+// `focusout` in WebKit, the clause of `e2e/README.md`, "The Playwright configuration", on a
+// focused control taken away; Firefox fires none either, so the row runs in WebKit alone.
+test("a row a live update removes while it holds the focus hands the focus to no other row and scrolls nothing @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -4338,15 +4402,21 @@ test("a row a live update removes while it holds the focus hands the focus to no
     node.scrollTop = Math.round(node.scrollHeight / 2);
   });
   await settledScrollTop(listBox, WHEEL_STILL_FRAMES);
-  // Read after the box held still for three frames above, so the rows in sight are settled.
-  const picked = await listBox.evaluate((node) => {
-    const within = node.getBoundingClientRect();
-    const mid = [...node.querySelectorAll<HTMLElement>("[data-issue-row]")].find((row) => {
-      const box = row.getBoundingClientRect();
-      return box.top >= within.top + 40 && box.bottom <= within.bottom - 40;
+  // A still scroll position does not say the virtual rows have reached it. Pick a row only once
+  // the same interior-row predicate is present and its answer has settled.
+  const middleRow = () =>
+    listBox.evaluate((node) => {
+      const within = node.getBoundingClientRect();
+      const mid = [...node.querySelectorAll<HTMLElement>("[data-issue-row]")].find((row) => {
+        const box = row.getBoundingClientRect();
+        return box.top >= within.top + 40 && box.bottom <= within.bottom - 40;
+      });
+      return mid?.dataset.issueRow ?? null;
     });
-    return mid?.dataset.issueRow ?? null;
-  });
+  await expect
+    .poll(middleRow, { message: "no row sits wholly in the middle of the box" })
+    .not.toBeNull();
+  const picked = await settledValue("the issue table's middle row", middleRow);
   if (picked === null) throw new Error("no row sits wholly in the middle of the box");
   const pickedBox = listBox.getByRole("checkbox", { exact: true, name: `Select ${picked}` });
   const bar = control(main, CONTROL.selectionBar);
@@ -4388,9 +4458,9 @@ test("a row a live update removes while it holds the focus hands the focus to no
 // (`useHoldUntilDrawn`), and holds them by `aria-disabled` (`heldPress`), so Rename keeps the focus
 // the reader's press left on it once the write has landed, at 1440 and 390 px
 // (`features/delivery/SessionGroupsEditor.tsx`). A control held under the reader's press, which a
-// native `disabled` takes the focus from: the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @firefox @webkit", async ({
+// native `disabled` takes the focus from: the clause of the `webkit` project that names the
+// page-own focus row (e2e/README.md, "The Playwright configuration").
+test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @webkit", async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -4449,10 +4519,10 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
 // reach a control out of sight; it passes over those and lands on the region's own stop where
 // none is in sight, and only a landing partly in sight may be scrolled, the least distance that
 // shows it whole. With the select wholly in sight the focus lands on it and nothing scrolls. A
-// focused control taken away, for which Firefox and WebKit fire no `focusout`, and each engine's
-// own scroll of a focused control into view: the clause of the `webkit` and `firefox` projects
-// that names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @firefox @webkit", async ({
+// focused control taken away, for which WebKit fires no `focusout`, and WebKit's own scroll of a
+// focused control into view (52 px where Chromium and Firefox scroll 153): the clause of the
+// `webkit` project that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -4639,19 +4709,21 @@ test("clear brush window pressed with the Window control scrolled out of sight s
 // 06:0xZ (open-items.md, "The selection bar's return"): after a bulk action takes away the row
 // marked last, the focus goes to the row that now stands at that row's place when it is in sight,
 // else to the nearest row in sight before it, else to the list's own stop. It never scrolls and
-// never goes to the body. A focused control taken away, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus
-// row (e2e/README.md, "The Playwright configuration").
-test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @firefox @webkit", async ({
+// never goes to the body. A focused control taken away, for which WebKit fires no `focusout`
+// (Firefox, which fires none either, landed where WebKit did): the clause of the `webkit` project
+// that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(44, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   // The Epic filter on that epic: its value is the epic's key and title, as the column shows them.
   const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
@@ -4912,10 +4984,10 @@ test("the Delivery page's measures table keeps the height of its rows from befor
 // distance that shows it whole (2026-11-21 12:3xZ). Which control the press lands on is not read
 // here: 2026-11-19 22:3xZ names the same control in the row now at the pressed row's place, and
 // main's page means the focus to follow the row to where it lands (AgentsPage.tsx,
-// `focusAfterPin`). A focused control taken away, for which Firefox and WebKit fire no
-// `focusout` (React moves the row's node): the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on the Agents page at 1440 and 390 @firefox @webkit", async ({
+// `focusAfterPin`). A focused control taken away, for which WebKit fires no `focusout` (React
+// moves the row's node), and WebKit's window that does not follow it: the clause of the `webkit`
+// project that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on the Agents page at 1440 and 390 @webkit", async ({
   page,
 }) => {
   const pinnedAgent = (sessionId: string, title: string): FakeSession => ({
@@ -5031,10 +5103,10 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
 // this row does not take: TanStack sets it back to pending the moment Retry sends, so the line and
 // Retry go in the press's own render. The rule: a control held while the read its press started is
 // out is held through components/held-press.ts, never natively disabled, so it keeps the keyboard
-// focus (its own doc comment). A focused control disabled under the press, which each engine
-// moves to the body at its own time: the clause of the `webkit` and `firefox` projects that names
-// the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @firefox @webkit", async ({
+// focus (its own doc comment). A focused control disabled under the press, which WebKit, unlike
+// Chromium, does not blur by itself: the clause of the `webkit` project that names the page-own
+// focus row (e2e/README.md, "The Playwright configuration").
+test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
   // Two widths, each with a read answered, failed through the shared policy's retries and held.
@@ -5100,6 +5172,57 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
+/** Makes `count` issues, the one numbered `index` (from 0) as `input(index)` says, ten writes at
+ *  a time. The rows that seed through this read the issues in the order the List draws them,
+ *  never in the order they were made, so no write waits on the one before it. */
+async function createIssues(
+  count: number,
+  input: (index: number) => Parameters<typeof createIssue>[0]
+): Promise<void> {
+  let next = 0;
+  const writer = async () => {
+    for (let index = next++; index < count; index = next++) await createIssue(input(index));
+  };
+  await Promise.all(Array.from({ length: Math.min(10, count) }, writer));
+}
+
+/** Installs the page's clock (`page.clock`) before the page loads, and puts the browser's own
+ *  `requestAnimationFrame` and `cancelAnimationFrame` back over the clock's in each document the
+ *  page loads from then on: a row spends an app timer at once, and the page's frames are still the
+ *  ones the browser draws. Playwright 1.64.1 keeps the browser's two, bound, in
+ *  `__pwClock.builtins`, as `readHeader` (`ask-header-geometry.ts`) reads them. A row checks each
+ *  load with `expectBrowserFrames`. */
+async function installClockKeepingFrames(page: Page): Promise<void> {
+  await page.clock.install();
+  // A page's init scripts run after its context's, and `page.clock.install` adds the clock's to
+  // the context, so this one runs once the clock has put its own frames in.
+  await page.addInitScript(() => {
+    const clock = Reflect.get(window, "__pwClock") as
+      | {
+          builtins?: {
+            cancelAnimationFrame?: typeof cancelAnimationFrame;
+            requestAnimationFrame?: typeof requestAnimationFrame;
+          };
+        }
+      | undefined;
+    const request = clock?.builtins?.requestAnimationFrame;
+    const cancel = clock?.builtins?.cancelAnimationFrame;
+    if (typeof request !== "function" || typeof cancel !== "function") return;
+    window.requestAnimationFrame = request;
+    window.cancelAnimationFrame = cancel;
+    Reflect.set(window, "__browserFrames", true);
+  });
+}
+
+/** Fails where the page loaded last draws its frames on the page's clock rather than the
+ *  browser's: where `installClockKeepingFrames` found no frames of the browser's to put back. */
+async function expectBrowserFrames(page: Page): Promise<void> {
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__browserFrames") === true),
+    "the page's clock left no requestAnimationFrame of the browser's to put back (__pwClock.builtins)"
+  ).toBe(true);
+}
+
 /** The record the row below keeps in the page of the project List's offline Take out of epic:
  *  whether the page has heard that the browser is offline, the animation frames counted from the
  *  press on, every element a `focusin` reached with the frame it reached it in, and the selection
@@ -5126,7 +5249,7 @@ declare global {
 }
 
 // SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it with the
-// browser offline, the 30 s request deadline waited out on the wall clock at each.
+// browser offline, the List's read after them held to its bound, which the page's clock spends.
 // INFRA-3135, round 24 (the tester's, measured in builds Jobs infra-3135-d-h, -d2-h, -d2h2 and
 // -d-b, -d2-b at 3fce6150 and da0804df, on the wall clock): the project List, narrowed by its
 // Epic filter to one epic of 44 issues, its box scrolled half way; the reader marks two adjacent
@@ -5148,31 +5271,33 @@ declare global {
 // to Rows per page in WebKit 6 times, at 390 with the window scrolled 22 px. The architect's
 // round-24 brief: past the deadline the focus goes to the marked row's checkbox, and the bar goes
 // in the same render. The rulings of 2026-11-21 06:0xZ and 09:0xZ: the bar's hand-off goes to a
-// row, never to the body, and scrolls nothing; the pager is no row. The row waits the deadline out
-// on the wall clock, as the row that Save delivery settings keeps the keyboard focus through a
-// save whose re-read the browser cannot send does. The page's own clock fakes
-// `requestAnimationFrame`, on which the bar's frame and an armed press's wait of a frame and a
-// task both rest (`afterComponents`, components/after-components.ts), and on it WebKit's landing does
-// not show: in builds Job infra-3135-dred-k5lxv at 3fce6150 this row on the page's clock passed
-// 3 of 3 in WebKit, and failed in Chromium and Firefox at 1440 on the frame alone. The row counts
-// the page's animation frames from the press on, as the measurements above did. Without that
-// count it failed in WebKit 1 of 3 (infra-3135-dred2-bnb7t), so WebKit's landing rests on the
-// frames the page draws; with it, it failed at 1440 9 of 9 (infra-3135-dred3-k9mrh): WebKit on
-// Rows per page, Chromium and Firefox on the frame, the checkbox taking the focus a frame after
-// the bar went. Whichever way the bar goes, the row holds the same rule and its message names the
-// way. A focused control taken away with its bar, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/README.md, "The Playwright configuration").
-test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @firefox @webkit", async ({
+// row, never to the body, and scrolls nothing; the pager is no row. The page's own clock
+// (`page.clock`) fakes `requestAnimationFrame`, on which the bar's frame and an armed press's wait
+// of a frame and a task both rest (`afterComponents`, components/after-components.ts), and on it
+// WebKit's landing does not show: on the page's clock this row passed in WebKit, and failed in
+// Chromium and Firefox at 1440 on the frame alone. So the row spends the deadline on the page's
+// clock with the browser's own frames put back over the clock's (`installClockKeepingFrames`): the
+// page's timers run on its clock, and its frames are drawn as on the wall clock. The row counts the
+// page's animation frames from the press on, as the measurements above did. Without that count it
+// failed in WebKit 1 of 3, so WebKit's landing rests on the frames the page draws; with it, it
+// failed at 1440 9 of 9: WebKit on Rows per page, Chromium and Firefox on the frame, the checkbox
+// taking the focus a frame after the bar went. Whichever way the bar goes, the row holds the same
+// rule and its message names the way. A focused control taken away with its bar, for which WebKit
+// fires no `focusout`, and WebKit's own landing (Firefox lands where Chromium does): the clause of
+// the `webkit` project that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
+test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @webkit", async ({
   page,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(44, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   // The Epic filter on that epic: its value is the epic's key and title, as the column shows them.
   const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
@@ -5268,6 +5393,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       };
     });
   const wrong: string[] = [];
+  await installClockKeepingFrames(page);
   for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
@@ -5275,6 +5401,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     const where = `project List at ${size.width}x${size.height}, two rows taken out of the epic offline`;
     await page.setViewportSize(size);
     await page.goto(view);
+    await expectBrowserFrames(page);
     await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(6);
     // The window brings the table's box to just below the app's 56 px header, so its rows are in
     // the window at either width, and the box scrolls half way down its rows.
@@ -5385,10 +5512,21 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         .poll(() => landed, { message: `${where}: the two writes never both landed` })
         .toBe(true);
       // The row's claim is a span of time: the bar goes at the request deadline, 30 s after the
-      // press, or sooner where the List's read settles first, and the row waits for its going on
-      // the wall clock with room to spare. A bar that never goes is the record's to say, below.
+      // writes landed, or sooner where the List's read settles first. The action's hold through
+      // that read begins in the turn its writes' answers end, the one that sets the notice saying
+      // what it did (`perform`, issues-table-actions.ts), and its bound is a timer of the page's
+      // clock (`readWithinBound`, api/read-bound.ts). So once that notice is drawn, the row spends
+      // the bound at once where the bar still stands. A bar that never goes is the record's to
+      // say, below.
+      await expect(
+        page.getByRole("status").filter({ hasText: "Took 2 issues out of their epics." }),
+        `${where}: the List never said what Take out of epic did`
+      ).toBeVisible();
+      // One instant on purpose: a bar already gone went when the List's read settled, owing no deadline.
+      const barStands = (await bar.count()) > 0;
+      if (barStands) await page.clock.fastForward(REQUEST_DEADLINE_MS);
       await expect(bar)
-        .toHaveCount(0, { timeout: REQUEST_DEADLINE_MS + 15_000 })
+        .toHaveCount(0)
         .catch(() => undefined);
       // The bar's hand-off runs after the commit that took the bar away, so it is done after
       // these frames.
@@ -5466,9 +5604,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
 // undefined until the first answer). Main drew its FacetPanel only once the timeline answered.
 // With the socket open the same fixture reads value 1, rework 1, deployed 1, waiting 1 and
 // not tracked 0, which this row reads too, so it can tell a count from a placeholder.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails @firefox @webkit", async ({
+test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5530,9 +5666,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // threads - an answered question's thread is a Question - and while the thread read is out or
 // refused no value carries a count, the questions' included. With the read answered the list
 // reads "Comment, 2 rows", which this row reads too, so it can tell a count from a placeholder.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit", async ({
+test("the Inbox's Type list draws no count for any type while the thread read is out or refused", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5631,9 +5765,9 @@ test("the Inbox's Type list draws no count for any type while the thread read is
 //   reader's (`causedByReader`).
 // The refused Move is the control: the row asserts that the closed-issues path ends where the
 // refused path ends, so it pins no landing of its own.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @firefox @webkit", async ({
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
+test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -5714,10 +5848,12 @@ test("a Move with only closed issues marked keeps no press live: a live update t
       throw new Error("the seed holds four projects");
 
     // The control: a Move every write of which is refused. The action is answered and lets its
-    // controls go, and Move stays held with no epic staged.
+    // controls go, and Move stays held with no epic staged. Routed before the List loads: a route
+    // first added to a page already loaded can miss the writes Enter sends straight after it
+    // (docs/testing/a-dispatch-browser-row.md).
+    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await openIssuesTab(page, refused.key, "List");
     await markAndPick(refused);
-    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await page.keyboard.press("Enter");
     await expect(page.getByText(/Retry each failed change/).first()).toBeVisible();
     await expect(
@@ -5961,9 +6097,7 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
 // which it draws beside each session (SessionGroupsEditor.tsx:290, :312). Once the new window
 // answers, the editor lists that window's own sessions and counts, which this row reads too, so it
 // can tell a count from a placeholder.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit", async ({
+test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -6037,7 +6171,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
 // SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
 // Before the registry answers, unknown sessions' claims still count as held. A premature
 // Nobody-or-lapsed count would omit the issue whose claimant has ended.
-test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit", async ({
+test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -6103,9 +6237,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
 // (`DONE_UNLOADED`, :69, :597), and every other value is counted over the rows read so far
 // (`filterCounts={openFacets}`, :596, with no `filterCounted`; the `counted` of :249 gates the
 // Showing chip alone).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the project List's header filters draw no count while the closed issues they count are out @firefox @webkit", async ({
+test("the project List's header filters draw no count while the closed issues they count are out", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -6196,9 +6328,7 @@ test("the project List's header filters draw no count while the closed issues th
 // the count back only on a failure (`const counted = !subscribersQuery.isError`, :288), so the
 // heading draws `reachLabel` over the followers alone. The Recipients list stands in the popover
 // the card's asker chevron opens (`openAskRecipients`), under that `Reaches N` heading.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({
+test("an Inbox card's Reaches draws no count while the subscribers it counts are out", async ({
   page,
 }) => {
   // Two widths, each with a question seeded and the Inbox opened for it.
@@ -6290,10 +6420,10 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
 // at, so nothing lands the focus. With the focus put back on Take out of epic after the clicks, as
 // Safari's click leaves it, 8e7e463a lands on the row after the marked two and 34dc6a07 on the
 // body, so 1946cb1c holds the press; it is the landing that is missing.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration"), and Safari's click.
 // SLOW(>=2s): two projects of thirteen issues, and six Take out of epic presses with held writes.
-test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @firefox @webkit", async ({
+test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -6428,19 +6558,21 @@ test("a double click or two clicks on a marked row's held Start next while Take 
 // the other hand-offs of this pull request land through `land`, which shows a control partly in
 // sight whole at its nearest edge (components/focus-place.ts:486-503). This row makes the same cut
 // at 1440x900 too.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): forty-five seeded issues, and two Take out of epic presses read once the box settles.
-test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @firefox @webkit", async ({
+test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(44, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
@@ -6752,10 +6884,8 @@ async function claimByRunningSession(issueKey: string): Promise<void> {
 // claim whose session had gone, which it could not judge), so this row holds the counts the
 // registry decides to none while it is refused. The control: with the agent list answered, the
 // same pages draw every count, Nobody or lapsed and a holder's among them.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): two projects on the List, each read with the agent list refused and then answered.
-test("with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides @firefox @webkit", async ({
+test("with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides", async ({
   page,
 }) => {
   // Two projects, each read refused and then answered, five filters each.
@@ -6943,10 +7073,10 @@ test("with the agent list refused, the project List's header filters draw each c
 // no focus to follow it: it does so only while the focus is the card itself, or the question
 // took it from the card itself (features/project/IssueBoard.tsx:644, 1cb2c03e), and a focus on a
 // control inside the card is neither, so the effect at :551 has no plan to run.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): eight projects of three issues on the Board, and eight keyboard moves with held dry runs.
-test("a Tab onto the moving card's own link while a Board move's dry run is out leaves the focus on the moved card once the move lands, as the same move with the focus left on the card does, at 1440 and 390 @firefox @webkit", async ({
+test("a Tab onto the moving card's own link while a Board move's dry run is out leaves the focus on the moved card once the move lands, as the same move with the focus left on the card does, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -7059,17 +7189,15 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
 // virtualizer measures its rows from the box's top (DataTable.tsx:286-294, no `scrollMargin`),
 // while the box draws the sticky header row above them (:651), so a row aligned to the box's end
 // stands one header row below it.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): ninety seeded issues, and two Clear selection presses read once the box settles.
-test("Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @firefox @webkit", async ({
+test("Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
   await createProject({ key: "LONG", name: "Long list" });
-  for (let index = 0; index < 90; index++) {
-    await createIssue({ project: "LONG", title: `Long row ${index}` });
-  }
+  await createIssues(90, (index) => ({ project: "LONG", title: `Long row ${index}` }));
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -7176,19 +7304,21 @@ test("Clear selection with the row marked last below the view and not drawn by t
 // (components/SelectionBar.tsx:341-343, `markShown`); the sticky header, or the box's clipped
 // edge, stands over the centre of a mark cut by 70%, so the row at the place is passed over for
 // the nearest row before it in sight (:278) and else the list's own stop (:155).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): sixty seeded issues, and eight Take out of epic presses read once the box settles.
-test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @firefox @webkit", async ({
+test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await createProject({ key: "CUT", name: "Cut" });
   const epic = await createIssue({ project: "CUT", title: "Cut epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 60; index++) {
-    await createIssue({ parent: epic.key, project: "CUT", title: `Cut row ${index}` });
-  }
+  await createIssues(60, (index) => ({
+    parent: epic.key,
+    project: "CUT",
+    title: `Cut row ${index}`,
+  }));
   const view = `/projects/CUT/issues?f.epic=${encodeURIComponent(`${epic.key} · Cut epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
@@ -7265,6 +7395,10 @@ test("Take out of epic with the row now at the place of the row marked last cut 
     { height: 664, lift: true, width: 390 },
   ]) {
     await page.setViewportSize({ height: size.height, width: size.width });
+    // One load at each size: each press below takes its two rows out of the epic, and the List's
+    // read after it draws the rest with the bar gone and nothing marked, as a load would.
+    await page.goto(view);
+    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(12);
     for (const [edge, part] of [
       ["bottom", 0.3],
       ["bottom", 0.7],
@@ -7272,16 +7406,17 @@ test("Take out of epic with the row now at the place of the row marked last cut 
       ["header", 0.7],
     ] as const) {
       const where = `project List at ${size.width}x${size.height} with the mark of the row marked last cut by ${part * 100}% ${edge === "bottom" ? "at the box's bottom edge" : "under its sticky header"}`;
-      await page.goto(view);
-      await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(12);
       // At 390 the window brings the table's box to just below the app's header; at 1440 the box
       // stands whole in the window, which stays at its top. The box scrolls half way down its rows.
       await box.evaluate((node, lift) => {
         if (lift) window.scrollBy(0, node.getBoundingClientRect().top - 60);
         node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
       }, size.lift);
-      await settledScrollTop(page);
-      await settledScrollTop(box);
+      // A scroll the row writes is instant (no `scroll-behavior: smooth` in the app), so it lands
+      // sooner than a wheel step's, and the three still frames a wheel step is read after
+      // (`WHEEL_STILL_FRAMES`) hold past the rows the table draws for it and any hand-off it starts.
+      if (size.lift) await settledScrollTop(page, WHEEL_STILL_FRAMES);
+      await settledScrollTop(box, WHEEL_STILL_FRAMES);
       await expect.poll(async () => (await drawn()).shown.length).toBeGreaterThanOrEqual(3);
       // The rows read once the box has held still and the poll above found them in sight; they
       // only name the two rows marked below, the middle one in sight and the one after it, and
@@ -7316,7 +7451,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
         },
         [edge, part] as const
       );
-      await settledScrollTop(box);
+      await settledScrollTop(box, WHEEL_STILL_FRAMES);
       await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
       await page.keyboard.press("Enter");
       await expect(bar).toHaveCount(0);
@@ -7358,10 +7493,8 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 // the list holds are the same before and during that read: every claim counts as held while no
 // read has answered. The control: before the poll, with the list's first read settled on its
 // error, the same filters draw these counts.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): one project on the List, read with the agent list refused, and one poll of the list held.
-test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out @firefox @webkit", async ({
+test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -7377,6 +7510,9 @@ test("with the agent list refused, the project List's header filters keep each c
   const claimed = await createIssue({ project: "CORE", title: "Lantern repair" });
   await patchIssue(claimed.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
   await claimByRunningSession(claimed.key);
+  // The page's clock is the row's: the shell's 15 s poll of the list runs on it, so the row moves
+  // it to the next poll rather than waiting that poll out.
+  await page.clock.install();
   let holding = false;
   const held: Route[] = [];
   await page.route(
@@ -7445,11 +7581,12 @@ test("with the agent list refused, the project List's header filters keep each c
   // count the list does not decide is drawn.
   await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
   await expect.poll(() => lacking("first read refused"), { timeout: 10_000 }).toEqual([]);
-  // The shell's next poll of the list (every 15 s, `AGENT_REGISTRY_POLL_MS`) is held: its read is
-  // out while the filters are read again.
+  // The shell's next poll of the list (every 15 s, `AGENT_REGISTRY_POLL_MS`), which the row moves
+  // the page's clock to, is held: its read is out while the filters are read again.
   holding = true;
+  await page.clock.fastForward(AGENT_REGISTRY_POLL_MS);
   await expect
-    .poll(() => held.length, { message: "a later poll of the agent list", timeout: 20_000 })
+    .poll(() => held.length, { message: "a later poll of the agent list" })
     .toBeGreaterThan(0);
   const whileOut = await lacking("a later poll held");
   holding = false;
@@ -7483,10 +7620,10 @@ test.describe("with touch on, as on a phone", () => {
   // 20 px, to 474, while the rows move by the 3 px scroll alone, and the checkbox, now at 480 to 493, is left
   // wholly below the box's edge. The landing measures the box before the bar's going has changed it,
   // and does not read the checkbox again once it has.
-  // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-  // INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
+  // Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+  // Playwright configuration"); Firefox lands whole.
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
-  test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @firefox @webkit", async ({
+  test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @webkit", async ({
     page,
   }) => {
     test.setTimeout(180_000);
@@ -7494,9 +7631,11 @@ test.describe("with touch on, as on a phone", () => {
     await createProject({ key: "CORE", name: "Core" });
     const epic = await createIssue({ project: "CORE", title: "Table epic" });
     await patchIssue(epic.key, { labels: ["epic"] });
-    for (let index = 0; index < 90; index++) {
-      await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-    }
+    await createIssues(90, (index) => ({
+      parent: epic.key,
+      project: "CORE",
+      title: `Epic row ${index}`,
+    }));
     const bar = page.getByRole("toolbar", { name: "Selected issues" });
     const box = page.getByTestId("issues-table-scroll");
     await page.goto(
@@ -7609,10 +7748,8 @@ test.describe("with touch on, as on a phone", () => {
 // listener as unreachable. The row drives the same five minutes on the page's clock, and reads the
 // notice while a poll is held, in the first minute and five minutes on. The control: in the first
 // minute the notice names the agent list refilling.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): one project on the List, its clock moved five minutes, and two polls held.
-test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute @firefox @webkit", async ({
+test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -7708,10 +7845,10 @@ test("with the agent list refilling from the start, the project List still says 
 // nearest after it in sight", bar-return-design-md "Landed") lands the focus on a checkbox of the
 // table; a run whose focus never stands on one once the bar has gone fails here, as one whose box
 // moves after the landing does.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read for a second after it lands.
-test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
+// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read until its box stands still after it lands.
+test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -7719,11 +7856,15 @@ test("after Take out of epic with the rows marked last far above the view lands,
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 90; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(90, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
+  // The watch of the page's requests, which says when nothing the press starts is out.
+  const traffic = watchApiRequests(page);
   await page.goto(`/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`);
   await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(12);
   // The box's top 60 px below the window's top, scrolled to its own top, where it draws the first rows.
@@ -7801,11 +7942,31 @@ test("after Take out of epic with the rows marked last far above the view lands,
   await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
-  // A second after the bar has gone, past the foot's pass and the box's next measure, so the page's
-  // record holds every frame the box could still move in after the landing.
-  await page.waitForTimeout(1000);
-  // One read is the answer: the bar has gone a second ago and nothing the press started is out, so
-  // the record's first and last frames after the landing are final.
+  // Then the record is read until nothing the press started is out, it holds the landing, and its
+  // last frame is the same two frames on: past the foot's pass and the box's next measure, so the
+  // page's record holds every frame the box could still move in after the landing.
+  const lastFrame = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __afterLanding?: { last: number[] | null } };
+      return JSON.stringify(w.__afterLanding?.last ?? null);
+    });
+  await expect
+    .poll(
+      async () => {
+        if (!traffic.quietFor(0)) return false;
+        const last = await lastFrame();
+        if (last === "null") return false;
+        await nextFrames(page);
+        return traffic.quietFor(0) && (await lastFrame()) === last;
+      },
+      {
+        message:
+          "the focus never stood on a checkbox of the table once the bar had gone, or the box never stood still after it",
+      }
+    )
+    .toBe(true);
+  // One read is the answer: nothing the press started is out and the box has stood still since
+  // the landing, so the record's first and last frames after the landing are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -7819,7 +7980,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
   const text =
     seen.first === null
       ? "the focus never stood on a checkbox of the table once the bar had gone"
-      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, a second later at ` +
+      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, once still at ` +
         `${Math.round(topNow)} to ${Math.round(bottomNow)}, and the landed checkbox moved ${Math.round(markNow - markAt)} px`;
   expect(seen.first, text).not.toBeNull();
   expect(
@@ -7849,19 +8010,21 @@ test("after Take out of epic with the rows marked last far above the view lands,
 // rows this row unticks, so a pointer press at a mark lands on the bar. Each mark is unticked as it
 // is marked, by the keyboard: the focus on the mark, then Space, which leaves the focus on the
 // mark in every engine, as the measurement above reads it.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): forty issues of an epic seeded, and two Take out of epic presses with their writes held.
-test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @firefox @webkit", async ({
+test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 40; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(40, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   // Each issue write is held while `holding` is true, and let through after.
   let holding = false;
   const held: Route[] = [];

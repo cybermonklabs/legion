@@ -22,6 +22,19 @@ import (
 // (roleForm), since every run of the step is a record of that role.
 var stepKeyForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
+// StepJoin is what a plan's step word writes between the words of two steps of one task that run
+// together, as the Legion daemon's plan grammar writes it (`tester+reviewer`, plan.JoinMark in
+// packages/daemon/internal/plan): the word names each of those steps, one role at each place.
+const StepJoin = "+"
+
+// JoinedSteps is the steps one step word of a plan names: the word cut at each StepJoin into the
+// words of the steps it joins, each `role` or `role:key`, and the word alone where it joins none.
+// Every reader of a plan's step words reads each word through it, so a joined word reads as its
+// steps.
+func JoinedSteps(word string) []string {
+	return strings.Split(word, StepJoin)
+}
+
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
 // planFact is the one fact of a plan that a later version replaces whole: its source, its
@@ -43,17 +56,22 @@ const PlansChannel = "dispatch_workflow_plans"
 // the run's work starts and again at each later version of the owner's plan that Legion takes.
 // The plan's source, its document, its version and its tasks are one fact (planFact): a write of
 // a version above the one the node holds replaces all four in one write, and a write at or below
-// it leaves all four, so a write that arrives late, twice or out of order changes nothing. A plan
-// of the source default has no version and counts as version 0, so an owner's version 1 replaces
-// it and it replaces nothing. The issue, the project and the generation are each set once, by the
-// first write that states them, and the node's first writer stays its maker.
+// it leaves all four, so a write that arrives late, twice or out of order changes nothing. One
+// write at the version the node holds replaces the fact too: one whose tasks carry their
+// attesters where no task the node holds carries any (carriesAttesters), so a daemon that records
+// the attesters of a plan it took before, or that a Dispatch of the release before took without
+// them, fills them in without a new version; once filled, a write at that version changes nothing
+// again. A plan of the source default has no version and counts as version 0, so an owner's
+// version 1 replaces it and it replaces nothing. The issue, the project and the generation are
+// each set once, by the first write that states them, and the node's first writer stays its maker.
 //
 // Every write names the plan's generation, its source and its tasks, and an owner's plan its
 // document and version, or it is refused ErrPlanInput and writes nothing; so a write that replaces
 // the fact states all four of it. A default plan holds its document and version empty, so a write
 // at or below its version 0 gives it neither, and an owner's write, whose version is 1 or more,
-// replaces the default's fact whole. The write that makes the node states its `part_of` relation
-// to the issue; an id whose node is part of another issue is refused ErrPlanOtherIssue.
+// replaces the default's fact whole. A task's needs and its attesters each name tasks of the plan,
+// and an attester's place counts from 1. The write that makes the node states its `part_of`
+// relation to the issue; an id whose node is part of another issue is refused ErrPlanOtherIssue.
 //
 // A write that appends a tuple signals its issue on PlansChannel inside tx, so the signal goes at
 // the commit and a write rolled back sends none; a write that sets nothing sends nothing.
@@ -76,6 +94,17 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if version > heldVersion {
 				return planFact, nil
 			}
+			if version == heldVersion && carriesAttesters(write.Tasks) {
+				var heldTasks []PlanTask
+				if raw, holds := held[AttributeTasks]; holds {
+					if err := json.Unmarshal(raw, &heldTasks); err != nil {
+						return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
+					}
+				}
+				if len(heldTasks) > 0 && !carriesAttesters(heldTasks) {
+					return planFact, nil
+				}
+			}
 			return nil, nil
 		},
 	})
@@ -91,7 +120,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			return Plan{}, fmt.Errorf("signal the plans of %s: %w", write.Issue, err)
 		}
 	}
-	return planFrom(id, written)
+	return planFrom(id, written.attributes)
 }
 
 // attributes checks every field the plan write states against its form and answers the write's
@@ -177,24 +206,40 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		if len(task.Steps) == 0 {
 			return "", nil, refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step", task.ID)
 		}
-		for _, step := range task.Steps {
-			role, key, keyed := strings.Cut(step, ":")
-			if !roleForm.MatchString(role) {
-				return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, step, role, roleRule)
-			}
-			if keyed && !stepKeyForm.MatchString(key) {
-				return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, step, key)
+		for _, word := range task.Steps {
+			for _, step := range JoinedSteps(word) {
+				role, key, keyed := strings.Cut(step, ":")
+				if !roleForm.MatchString(role) {
+					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, word, role, roleRule)
+				}
+				if keyed && !stepKeyForm.MatchString(key) {
+					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, word, key)
+				}
 			}
 		}
 	}
 	for _, task := range write.Tasks {
-		if task.Needs == nil {
+		if task.Needs != nil {
+			for _, need := range *task.Needs {
+				if !named[need] {
+					return "", nil, refusal(ErrPlanInput, "needs of task %s hold %q, which names no task of this plan: each need is the id of a task the plan holds", task.ID, need)
+				}
+			}
+		}
+		if task.Attesters == nil {
 			continue
 		}
-		for _, need := range *task.Needs {
-			if !named[need] {
-				return "", nil, refusal(ErrPlanInput, "needs of task %s hold %q, which names no task of this plan: each need is the id of a task the plan holds", task.ID, need)
+		seen := map[PlanAttester]bool{}
+		for _, attester := range *task.Attesters {
+			switch {
+			case !named[attester.Task]:
+				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold task %q, which names no task of this plan: each attester is a step of a task the plan holds", task.ID, attester.Task)
+			case attester.Place < 1:
+				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold place %d of task %s, which is no place: a plan's steps count from 1", task.ID, attester.Place, attester.Task)
+			case seen[attester]:
+				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold place %d of task %s twice", task.ID, attester.Place, attester.Task)
 			}
+			seen[attester] = true
 		}
 	}
 	text, err := json.Marshal(write.Tasks)
@@ -203,6 +248,12 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	}
 	stated = append(stated, attribute{AttributeTasks, json.RawMessage(text), string(text)})
 	return id, stated, nil
+}
+
+// carriesAttesters reports whether a task of tasks names its attesters, [] included: a plan whose
+// every task's attesters are nil was recorded without them.
+func carriesAttesters(tasks []PlanTask) bool {
+	return slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Attesters != nil })
 }
 
 // planAttributes is the node row's attributes as a plan reads them.

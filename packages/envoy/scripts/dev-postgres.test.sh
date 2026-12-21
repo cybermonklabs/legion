@@ -26,8 +26,8 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7"
-readonly pinned_id="sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7"
+readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
+readonly pinned_id="sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
@@ -122,13 +122,20 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image: started, not recreated\n'
 fi
 
-# An old stopped container on the same image may have been created before the launch flag was
-# required. It must not be started on the image's compression-on default.
+# A stopped container on the pinned image whose command lacks the compression-off flag
+# must not be started on the image's compression-on default.
 run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres"]'
 if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
   fail "a stopped dispatch-pg without the compression flag: refused without starting"
 else
   printf 'PASS: a stopped dispatch-pg without the compression flag is refused without starting\n'
+fi
+
+run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres","prefix-pg_textsearch.compress_segments=off"]'
+if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
+  fail "a stopped dispatch-pg with only a flag substring: refused without starting"
+else
+  printf 'PASS: a stopped dispatch-pg with only a flag substring is refused without starting\n'
 fi
 
 # A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,
@@ -394,26 +401,38 @@ fi
 # printed before the dump; otherwise the checks pass a move that lost every row, or fail a good
 # one. Every printed line is replayed as printed on two real PostgreSQL clusters, a fake docker
 # mapping `dispatch-pg` to the old cluster until the rename and to the new one, which holds the
-# database POSTGRES_DB names, from `docker run` on. Skipped, saying so, where no PostgreSQL server
-# binaries are found, except under GitHub Actions, whose ubuntu runners ship them under
-# /usr/lib/postgresql, where their absence fails.
+# database POSTGRES_DB names, from `docker run` on. The clusters run the server the target declares:
+# DEV_POSTGRES_SERVER is the runfiles path of bin/postgres of //bazel/postgres's checksum-pinned
+# PostgreSQL 18 (BUILD.bazel), and initdb, pg_ctl and psql are the files beside it. Under GitHub
+# Actions that declared server is required, so the replay never runs on a server the target's key
+# does not hold. Run by hand with no DEV_POSTGRES_SERVER, it takes initdb from PATH or the newest
+# /usr/lib/postgresql/*/bin, and is skipped, saying so, where there is none.
 pg_bindir=""
-if command -v initdb >/dev/null 2>&1; then
-  pg_bindir="$(dirname "$(command -v initdb)")"
-else
-  while IFS= read -r candidate; do
-    if [ -x "${candidate}/initdb" ]; then
-      pg_bindir="$candidate"
-      break
-    fi
-  done < <(printf '%s\n' /usr/lib/postgresql/*/bin | sort -V -r)
+if [ -n "${DEV_POSTGRES_SERVER:-}" ]; then
+  declared="${TEST_SRCDIR:-}/${DEV_POSTGRES_SERVER}"
+  if [ -n "${TEST_SRCDIR:-}" ] && [ -x "$declared" ] && [ -x "$(dirname "$declared")/initdb" ]; then
+    pg_bindir="$(dirname "$declared")"
+  fi
+elif [ "${GITHUB_ACTIONS:-}" != true ]; then
+  if command -v initdb >/dev/null 2>&1; then
+    pg_bindir="$(dirname "$(command -v initdb)")"
+  else
+    while IFS= read -r candidate; do
+      if [ -x "${candidate}/initdb" ]; then
+        pg_bindir="$candidate"
+        break
+      fi
+    done < <(printf '%s\n' /usr/lib/postgresql/*/bin | sort -V -r)
+  fi
 fi
-if [ -z "$pg_bindir" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
-  printf 'FAIL: the move replay found no PostgreSQL server binaries (no initdb on PATH or under /usr/lib/postgresql/*/bin), which GitHub Actions ubuntu runners ship\n'
+if [ -z "$pg_bindir" ] && { [ -n "${DEV_POSTGRES_SERVER:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; }; then
+  printf 'FAIL: the move replay found no declared PostgreSQL server: DEV_POSTGRES_SERVER is %s, and under TEST_SRCDIR %s it names no postgres with an initdb beside it\n' \
+    "${DEV_POSTGRES_SERVER:-unset}" "${TEST_SRCDIR:-unset}"
   failures=$((failures + 1))
 elif [ -z "$pg_bindir" ]; then
   printf 'SKIP: the move replay on real clusters (no PostgreSQL server binaries: no initdb on PATH or under /usr/lib/postgresql/*/bin)\n'
 else
+  printf 'the move replay runs %s from %s\n' "$("${pg_bindir}/postgres" --version)" "$pg_bindir"
   mkdir -p "${temporary_dir}/bin-pg"
   cat >"${temporary_dir}/bin-pg/docker" <<'EOF'
 #!/usr/bin/env bash

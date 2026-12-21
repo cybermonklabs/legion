@@ -104,10 +104,11 @@ go_test(
         "unsaved_test.go",
         "urlcredential_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":helper"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",

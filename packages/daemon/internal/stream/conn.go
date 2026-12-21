@@ -287,20 +287,20 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 // well as its own cause: the prompt went out, and Oh My Pi may still run it. A negotiation that
 // times out comes before that write and is not. Nor is a bound that runs out while the prompt
 // waits for the writer or is written, since the request's bound covers both (request).
-func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	if deliveryID == "" {
-		return fmt.Errorf("worker-stream: %s: a prompt needs a delivery id, the one thing the shim dedupes a retry on", c.claim)
+		return "", fmt.Errorf("worker-stream: %s: a prompt needs a delivery id, the one thing the shim dedupes a retry on", c.claim)
 	}
 	if err := c.Negotiate(ctx); err != nil {
-		return err
+		return "", err
 	}
 	id := deliveryID + promptIDSeparator + rand.Text()
 	_, err := c.call(ctx, shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}, id, deliveryID)
 	var written *writtenError
 	if errors.As(err, &written) && (errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)) {
-		return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
+		return id, fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
 	}
-	return err
+	return id, err
 }
 
 // Sequence is the order the listener registered this connection in (Listener.register).
@@ -881,6 +881,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		if delivery := promptDelivery(frame.ID); delivery != "" {
 			event := PromptResult{
 				Claim: c.claim, DeliveryID: paneuser.CutText(delivery), AgentInvoked: frame.AgentInvoked, Status: frame.Status, Error: paneuser.CutText(frame.Reason()),
+				TurnSequence: frame.TurnSequence, Generation: c.generation,
 			}
 			if frame.Error != nil {
 				// Oh My Pi's error object, not the message alone: the structured members are what
@@ -1055,13 +1056,13 @@ func (c *Conn) answer(response shimwire.Response) {
 		c.log.Warn("worker-stream: prompt refused after its acknowledgement", append([]any{
 			"claim", c.claim, "deliveryId", late.deliveryID, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
 		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), ConnSequence: c.seq})
+			Outcome: c.promptRefusal(reason, response.Code), ConnSequence: c.seq, Request: paneuser.CutText(response.ID)})
 	case earlier != "":
 		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(earlier)
 		c.log.Warn("worker-stream: a refusal replayed from an earlier connection names its delivery", append([]any{
 			"claim", c.claim, "deliveryId", delivery, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
 		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), Replayed: true, ConnSequence: c.seq})
+			Outcome: c.promptRefusal(reason, response.Code), Replayed: true, ConnSequence: c.seq, Request: paneuser.CutText(response.ID)})
 	case refusal:
 		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on", append([]any{
 			"claim", c.claim, "error", paneuser.CutText(response.Error)}, paneuser.CutAttrs("request", response.ID)...)...)

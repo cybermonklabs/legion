@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "memoryguard",
     srcs = [
+        "census.go",
         "group.go",
         "guest.go",
         "guest_cgroup.go",
@@ -30,6 +31,7 @@ go_test(
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",
+        "census_test.go",
         "group_test.go",
         "guest_linux_test.go",
         "guest_processes_test.go",
@@ -40,8 +42,10 @@ go_test(
         "memoryguard_test.go",
         "processes_test.go",
         "wake_linux_test.go",
+        "warmup_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":memoryguard"],
     tags = ["x86_64"],
     deps = [

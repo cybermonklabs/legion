@@ -23,7 +23,10 @@ func FixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 // these, so no test passes while the key the sweep writes drifts from the one it asserts.
 const PendingPrefix = pendingPrefix
 
-func PendingKey(at time.Time, guid string) string { return pendingKey(at, guid) }
+func PendingKey(at time.Time, guid string) string { return pendingKey(pendingPrefix, at, guid) }
+
+// RecordKey is the key a sweeper of hook keeps its record of guid under, "" the App hook.
+func RecordKey(hook, guid string) string { return (&Sweeper{Hook: hook}).recordKey(guid) }
 
 // CursorOverlap is how far before its cursor a sweep starts (sweep.go), the margin a stray index
 // entry must fall behind, with the minute its key is truncated to, before a sweep deletes it. A

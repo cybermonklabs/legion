@@ -1,7 +1,5 @@
 package dispatch
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* TestPlanDocumentKeepsQualifiedWorkflowBinding
-
 import (
 	"context"
 	"net/http"

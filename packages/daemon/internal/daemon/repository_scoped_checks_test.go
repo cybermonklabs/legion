@@ -76,7 +76,7 @@ func sourceFirstAtClose(t *testing.T, r *doneByChecksRig, source *doneByChecksGi
 		if !held {
 			t.Fatal("the source stand-in holds no pull request")
 		}
-		event := publishRigPull(&r.liveProof, pull.rigGitHubPull, "The Legion source", action, "scoped-source-"+action)
+		event := publishRigPull(&r.liveProof, pull.rigGitHubPull, "The Legion source", "", action, "scoped-source-"+action)
 		r.awaitProcessed("github", event)
 	}
 	publish("opened")

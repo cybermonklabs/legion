@@ -23,7 +23,7 @@ import {
 } from "./api";
 import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
-import { askCard, inboxRow } from "./inbox-pane";
+import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
 import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -336,11 +336,14 @@ async function seedInbox(): Promise<SeededInbox> {
   };
 }
 
-// @pr: Sign-in and tokens: `dispatch inbox` under a person's own token lists what the page lists, and every act it makes is theirs.
-test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it @pr", async ({
+// SLOW(>=2s): it seeds seven issues, six asks, an approval request, a document, two credential
+// requests, a reply thread and an answered message, mints a token on Settings, runs the real
+// `dispatch inbox` in a fresh `bun` process, then makes five writes under the token around eight
+// loads of Settings, the Inbox, the answers page, the Agents page and two issues.
+test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it", async ({
   browser,
 }) => {
-  // Cold `bun` starts for the command, a seeded workspace and a page of its own.
+  // Fresh `bun` processes for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   const seeded = await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-"));
@@ -408,7 +411,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
     await page.goto("/");
     await expect(inboxRow(page, seeded.ordinaryAsk)).toBeVisible();
-    const later = page.getByRole("button", { name: /^Later \(\d+\)$/ });
+    const later = page.getByRole("button", { name: /^Snoozed \(\d+\)$/ });
     await later.click();
     await expect(later).toHaveAttribute("aria-expanded", "true");
     await expect(inboxRow(page, seeded.deferredAsk)).toBeVisible();
@@ -466,16 +469,20 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(card).toContainText(`Answered by ${actingThrough}`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
-    // The answers page says the same of it. Its rows are the person's own list, so no row names
-    // its answerer; the card a row's Change answer opens is the ask's own, and that card names
-    // the person with the agent beside them. The card opens on the form seeded with the answer,
+    // Done says the same of it. The token holds `approve`, so the answered ask's row names the
+    // agent that answered through it (R2 of dispatch://INFRA-8121/spec); the card its Change
+    // answer opens is the ask's own, which names the person with the agent beside them, and the
+    // record under the card holds the answer. The card opens on the form seeded with the answer,
     // and Cancel leaves it on the record it would have replaced.
-    await page.goto("/answers");
-    const answerRow = page.locator(`[data-answer-row="${seeded.ordinaryAsk}"]`);
-    await expect(answerRow).toContainText("Read DISPATCH_INBOX_FLAG.");
-    await answerRow.getByRole("button", { name: "Change answer" }).click();
-    const answerCard = page.locator(`[data-answer-card="${seeded.ordinaryAsk}"]`);
+    await page.goto(DONE);
+    await expect(inboxRow(page, seeded.ordinaryAsk).locator("[data-done-token]")).toContainText(
+      "answered through your token"
+    );
+    const answerCard = await pressChangeAnswer(page, seeded.ordinaryAsk);
     await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
+    await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
     await expect(answerCard).toContainText(`Answered by ${actingThrough}`);
 
@@ -563,7 +570,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 test("dispatch inbox lists the reader's unread threads, the page's own thread rows: the thread an agent wrote in and the message a session answered, each with its owner, its replier and its age", async ({
   browser,
 }) => {
-  // A cold `bun` start for the command, a seeded workspace and a page of its own.
+  // A fresh `bun` process for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-threads-"));

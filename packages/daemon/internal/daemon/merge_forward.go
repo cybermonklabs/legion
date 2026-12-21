@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -21,7 +22,7 @@ import (
 // else: the ask that the agent of the task's implementation step, or in merging the merger, merge the base forward and push,
 // the hold that tells the worker of the phase the issue stays in to stop writing the workspace
 // while it does, and, once the merge lands, the landed to that worker, and a queued review, which
-// nothing writes, to the reviewer (payload.Message, with the repository of the pull request as
+// nothing writes, to the reviewer (payload.MessageOf, with the repository of the pull request as
 // this attempt reads it). It stops nothing it reaches.
 //
 // The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
@@ -96,15 +97,26 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 			return err
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
+		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
+	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
+	// defines — is told that its process starts again at the new head, as the machine relaunches it
+	// (record.MergeForwardMessage.MessageOf). Whether it is one is read once for the attempt, for the
+	// row's issue (supervise.Deps.RoleCommits), and the delivery takes that answer
+	// (heldMessage.reviews); a read that fails leaves the row to its next attempt.
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, payload.Role)
+	if err != nil {
+		return fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
+	}
+	message := payload.MessageOf(row.Issue, *pr, reviews)
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
-		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, *pr),
+		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
-		creditUnnamedHolder: ask,
-		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
+		creditUnnamedHolder: ask, reviews: reviews,
+		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
 }
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
@@ -121,7 +133,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
@@ -133,7 +145,7 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 			launch = held.Generation
 		}
 		var err error
-		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
+		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, r.log, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
 		return err
 	}); err != nil {
 		return fmt.Errorf("end the merge-forward ask of %s to its %s: %w", row.Issue, payload.Role, err)

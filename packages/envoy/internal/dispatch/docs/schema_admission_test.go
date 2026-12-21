@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
@@ -173,15 +174,20 @@ func sendUpdate(t *testing.T, connection *gws.Conn, artifactID string, update []
 // socket opens.
 func sendToken(t *testing.T, connection *gws.Conn, artifactID, token string) {
 	t.Helper()
-	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+	if err := connection.WriteMessage(gws.BinaryMessage, hocuspocusTokenMessage(artifactID, token)); err != nil {
+		t.Fatalf("send the token: %v", err)
+	}
+}
+
+// hocuspocusTokenMessage is the Hocuspocus authentication message carrying token for artifactID's
+// document, as the provider sends it once its socket opens.
+func hocuspocusTokenMessage(artifactID, token string) []byte {
+	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(artifactID)
 		encoder.WriteVarUint(2) // Hocuspocus authentication message.
 		encoder.WriteVarUint(0) // Token authentication payload.
 		encoder.WriteVarString(token)
 	})
-	if err := connection.WriteMessage(gws.BinaryMessage, frame); err != nil {
-		t.Fatalf("send the token: %v", err)
-	}
 }
 
 // readUntil reads the room's messages, until rowDeadline, until it sends one of kind
@@ -451,6 +457,7 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
 		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
+	requireRecheckCounts(t, service, "after the pass that closed the older page's socket", 1, 1)
 
 	requireRevokedClose(t, older, "the older page's socket")
 	if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
@@ -489,6 +496,7 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
 		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
+	requireRecheckCounts(t, service, "after the pass that closed the newer page's socket", 1, 1)
 
 	requireRevokedClose(t, newer, "the newer page's socket")
 	if socket, authenticated := admission(t, server.URL, artifactID, newerPage, newerPage.Get("schema_version")); socket || authenticated {
@@ -496,6 +504,151 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	}
 	if !probeWritable(t, current, artifactID) {
 		t.Error("the current page's socket no longer applies its updates after the re-check")
+	}
+}
+
+// Each pass of the re-check is counted with the sockets that pass closed: none on a pass over a
+// fleet that admits both pages; the older page's socket on the pass after a process of the next
+// build joins; and none on a pass after that, which finds the older page's socket closing and the
+// current page's still admitted. The fleet is the one
+// TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
+func TestAdmissionRecheckCountsEachPassAndTheSocketsItClosed(t *testing.T) {
+	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
+	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+	service, artifactID, server := newAdmissionServer(t, false)
+	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+	olderPage := page(version-1, creatable)
+	older := mustDialPage(t, server.URL, artifactID, olderPage)
+	if !tokenWritable(t, older, artifactID, olderPage.Get("schema_version")) {
+		t.Fatal("an older page that represents everything the fleet creates was authenticated read-only")
+	}
+	current := mustDialPage(t, server.URL, artifactID, page(version, creatable))
+	if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
+		t.Fatal("a current page was authenticated read-only")
+	}
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a pass over a fleet that admits both pages: %v", err)
+	}
+	requireRecheckCounts(t, service, "after a pass over a fleet that admits both pages", 1, 0)
+
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass after the next build joined: %v", err)
+	}
+	requireRecheckCounts(t, service, "after the pass that followed the next build's join", 2, 1)
+	requireRevokedClose(t, older, "the older page's socket")
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a second pass after the next build joined: %v", err)
+	}
+	requireRecheckCounts(t, service, "after a second pass, the older page's socket closed and the current page's admitted", 3, 1)
+	if !probeWritable(t, current, artifactID) {
+		t.Error("the current page's socket no longer applies its updates after the passes")
+	}
+}
+
+// A pass runs on its caller's context: with that context already ended it cannot read the live
+// processes, answers that error, closes nothing and is not counted, so a socket the fleet no
+// longer admits stays writable; a pass on a live context then closes that socket alone, the one
+// the failed pass left. The fleet is the one
+// TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
+func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
+	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
+	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+	service, artifactID, server := newAdmissionServer(t, false)
+	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+	olderPage := page(version-1, creatable)
+	older := mustDialPage(t, server.URL, artifactID, olderPage)
+	if !tokenWritable(t, older, artifactID, olderPage.Get("schema_version")) {
+		t.Fatal("an older page that represents everything the fleet creates was authenticated read-only")
+	}
+	current := mustDialPage(t, server.URL, artifactID, page(version, creatable))
+	if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
+		t.Fatal("a current page was authenticated read-only")
+	}
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := service.recheckSchemaAdmissions(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the pass on an ended context answered %v; want the context's cancellation", err)
+	}
+	requireRecheckCounts(t, service, "after the pass that could not read the fleet", 0, 0)
+	if !probeWritable(t, older, artifactID) {
+		t.Fatal("the older page's socket no longer applies its updates after the pass that could not read the fleet")
+	}
+
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass on a live context: %v", err)
+	}
+	requireRecheckCounts(t, service, "after the pass on a live context", 1, 1)
+	requireRevokedClose(t, older, "the older page's socket")
+	if !probeWritable(t, current, artifactID) {
+		t.Error("the current page's socket no longer applies its updates after the passes")
+	}
+}
+
+// A pass counts the sockets it closed on that pass, and no socket a pass before it closed, whose
+// admission stays registered until its own ServeHTTP removes it. Here the admissions are made
+// as authorize makes them (admitSchemaSocket) and no ServeHTTP removes any, so every one stays
+// registered through both passes: two pages reading this build's version, which a process that
+// creates one version above it stops admitting, and a page reading that version, which it keeps
+// admitting. The first pass once that process joins closes the two and counts 2; the second
+// finds the two revoked and the third admitted, closes nothing and counts 0; and the third's
+// socket is writable throughout.
+func TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+	token := strconv.Itoa(version)
+	losing := schemaPage{version: version, creatable: creatable, valid: true}
+	staying := schemaPage{version: version + 1, creatable: creatable, valid: true}
+	for name, presented := range map[string]schemaPage{"this build's": losing, "the next build's": staying} {
+		if !(schemaFleet{minVersion: version, maxCreatable: creatable}).admits(presented, 0) {
+			t.Fatalf("%s page is not admitted writable by this process alone", name)
+		}
+	}
+	firstCtx, first := admitSchemaSocket(t, service, artifactID, token, losing, true)
+	secondCtx, second := admitSchemaSocket(t, service, artifactID, token, losing, true)
+	controlCtx, control := admitSchemaSocket(t, service, artifactID, strconv.Itoa(version+1), staying, true)
+
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a pass under this process alone: %v", err)
+	}
+	requireRecheckCounts(t, service, "after a pass under this process alone", 1, 0)
+	fleetProcess(t, service, version+2, version+1, store.OwnerLockProtocol, 0)
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("the pass after a process creating version %d joined: %v", version+1, err)
+	}
+	requireRecheckCounts(t, service, fmt.Sprintf("after the pass that closed the two pages reading version %d", version), 2, 2)
+	for what, ctx := range map[string]context.Context{"the first": firstCtx, "the second": secondCtx} {
+		if cause := context.Cause(ctx); !errors.Is(cause, errSchemaRevoked) {
+			t.Errorf("%s socket reading version %d ended with %v, want the revoke's cause", what, version, cause)
+		}
+	}
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("a second pass over the same registered admissions: %v", err)
+	}
+	requireRecheckCounts(t, service, "after a second pass over the same registered admissions, the two closing already and the third admitted", 3, 2)
+	service.schemaAdmissions.mu.Lock()
+	registered := len(service.schemaAdmissions.sockets)
+	_, firstHeld := service.schemaAdmissions.sockets[first]
+	_, secondHeld := service.schemaAdmissions.sockets[second]
+	service.schemaAdmissions.mu.Unlock()
+	if registered != 3 || !firstHeld || !secondHeld {
+		t.Fatalf("%d admissions are registered after the passes, the revoked two among them = %t, %t; want all 3 registered: no ServeHTTP removed any, so the second pass walked the revoked two",
+			registered, firstHeld, secondHeld)
+	}
+	if controlCtx.Err() != nil || !service.schemaAdmissions.writable(control, artifactID, strconv.Itoa(version+1)) {
+		t.Errorf("the page reading version %d, which the fleet admits throughout, was closed (%v) or is no longer writable", version+1, controlCtx.Err())
+	}
+}
+
+// requireRecheckCounts fails the test unless service's re-check has counted passes passes and
+// closed closed sockets since it started; when names the moment the counts are read.
+func requireRecheckCounts(t *testing.T, service *Service, when string, passes, closed int64) {
+	t.Helper()
+	if gotPasses, gotClosed := service.schemaRechecks.passes.Load(), service.schemaRechecks.closed.Load(); gotPasses != passes || gotClosed != closed {
+		t.Fatalf("%s the re-check counted %d passes and %d closed sockets, want %d and %d", when, gotPasses, gotClosed, passes, closed)
 	}
 }
 
@@ -614,7 +767,7 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
 // the connection between two of ygo's frames: it waits up to a second for the frame already going
-// out and never cuts into one (cmd/dispatch/README.md, "Two builds at once"). ygo sends a page the
+// out and never cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the
 // document in frames of at most 64 KiB, so here the document is sized past what the server's send
 // buffer and the page's receive buffer hold together, and the page reads nothing until the
 // re-check has revoked its socket: the server's writer stops inside a frame of the document, and
@@ -766,15 +919,9 @@ func spanningParagraph() string {
 	return spanningRevokeMarker + strings.Repeat(" spanning", 2*pageFrameBytes/len(" spanning"))
 }
 
-// postRevokeMarker is the word the edit made straight after the revoke writes into every
-// paragraph, so that edit is told apart from the seeded text in both places it matters: the bytes
-// the server writes to the revoked socket, where it must never appear, and the document the
-// page's reconnect syncs, where it must.
-const postRevokeMarker = "afterrevoke"
-
 // A page on a slow link takes nothing from its socket for longer than the revoked close waits, so
 // it reads the connection's end as 1006 rather than 4412 and loses nothing by it; the rule is in
-// packages/envoy/cmd/dispatch/README.md, "Two builds at once". This pins what the revoke promises
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once". This pins what the revoke promises
 // a page owed a document far bigger than its buffers, on real sockets, and nothing else. The
 // server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
 // document is seeded at a size that grant holds whole (slowPageDocumentSize): past 64 KB, so ygo
@@ -791,10 +938,12 @@ const postRevokeMarker = "afterrevoke"
 //     returns, once ygo's closing handshake, which the page never answers, has run out; a socket
 //     that ends with no such write ended for another reason;
 //   - no document byte reaches that socket after the revoke: one more edit goes into the room
-//     straight after it, and no write that began after the revoke carries a byte that is not the
-//     admission-revoked close frame, nor does any write carry a byte once the socket is closed. A
-//     write that began before the revoke and returned after it is the message already in flight,
-//     which the close waits for;
+//     straight after it, and of the frames the socket carries past those its connection had let
+//     out when the revoke came (socketEnd), the only frame allowed is the admission-revoked close
+//     frame; no write carries a byte once the socket is closed; and that edit's own mark is in no
+//     byte the socket carries. That boundary is the connection's own count, taken under the lock
+//     every frame is decided under, so the verdict is the order of the revoke and the frames and
+//     no clock's;
 //   - the bytes the server wrote to that socket are whole websocket frames throughout, and end
 //     either on that close frame or at a cut the page reads as 1006 - never a frame cut in half
 //     and resumed, never another close code, and never a byte after a close;
@@ -805,9 +954,10 @@ const postRevokeMarker = "afterrevoke"
 //     an edit while the closing handshake holds its socket open, and that edit is in neither the
 //     room, the stored history nor the document a reader is served;
 //   - nor does a message the page began before the revoke and finishes once the close frame is
-//     out: ygo's read loop takes its first frame before the revoke and reads it whole during the
-//     closing handshake, so the room refuses it on the revoked socket's ended context, and that
-//     edit too is in neither the room, the stored history nor the document a reader is served;
+//     out: ygo's read loop takes its first frame before the revoke, and the socket's connection
+//     hands ygo every byte of it but the last, which the page sends after the end, so ygo never
+//     holds it whole (socketEnd), and that edit too is in neither the room, the stored history
+//     nor the document a reader is served;
 //   - the page's reconnect syncs the server's whole document, the edit made after the revoke
 //     included.
 //
@@ -862,7 +1012,8 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	// The slow page begins one more message before the revoke and finishes it only once the
 	// revoke's close frame is out, as a page on a slow link does with an edit it was part way
 	// through sending. ygo's read loop checks for the close only as a message's first frame
-	// arrives, so the room must refuse this message itself.
+	// arrives, so it is the socket's connection that keeps this message from the room: it holds
+	// back the message's last byte, which the page sends after the end (socketEnd).
 	spanning := hocuspocusSyncMessage(artifactID, ygsync.EncodeUpdate(typedParagraph(t, spanningParagraph())))
 	if len(spanning) <= pageFrameBytes+1 {
 		t.Fatalf("the spanning message is %d bytes, want more than the %d the page writes of it before the revoke", len(spanning), pageFrameBytes+1)
@@ -903,8 +1054,9 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 
 	// One more edit, straight after the revoke. The room broadcasts each update to every socket it
 	// still serves, so a revoke that has not ended this one sends this edit down it too.
-	editAsBrowser(t, service, artifactID, writer,
-		strings.ReplaceAll(markdown, "document ", postRevokeMarker+" "))
+	// This mark identifies the post-revoke edit in the socket's bytes and the reconnect's document.
+	mark := "afterrevoke" + uuid.NewString()
+	editAsBrowser(t, service, artifactID, writer, strings.ReplaceAll(markdown, "document ", mark+" "))
 
 	// The revoked page types once the revoke's close frame is out, as a page with queued typing
 	// does: ygo's closing handshake holds its socket open for ygoCloseHandshakeTimeout after that
@@ -930,11 +1082,16 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 		t.Fatal("the server never closed its side of the revoked page's socket, though its ServeHTTP returned")
 	}
 	requireTheRevokesCloseFrame(t, writes, revokedAt, closedAt)
-	requireNothingWrittenAfterTheRevoke(t, writes, revokedAt, closedAt)
+	framesBefore, _ := revoked[0].end.framesWrittenBeforeEnd()
+	stream := streamOf(writes)
+	requireNothingAfterTheRevoke(t, writes, stream, framesBefore)
+	if at := bytes.Index(stream, []byte(mark)); at >= 0 {
+		t.Fatalf("the edit made after the revoke reached the revoked page's socket: its mark %q is %d bytes into what the server wrote there", mark, at)
+	}
 
 	// What the page reads, read off the bytes the server wrote to it: TCP delivers exactly these,
 	// in this order, and then the connection's end.
-	read, err := readServerStream(streamOf(writes))
+	read, err := readServerStream(stream)
 	if err != nil {
 		t.Fatalf("the bytes the server wrote to the revoked page are not an end its provider reconnects on: %v", err)
 	}
@@ -952,8 +1109,8 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 		t.Fatalf("flush the document's room to the store: %v", err)
 	}
 	history := storedHistory(t, service.store, artifactID)
-	if !historyCarries(history, postRevokeMarker) {
-		t.Fatalf("the stored history does not hold the edit made after the revoke (%q), so its silence about the revoked page's edit would prove nothing", postRevokeMarker)
+	if !historyCarries(history, mark) {
+		t.Fatalf("the stored history does not hold the edit made after the revoke (%q), so its silence about the revoked page's edit would prove nothing", mark)
 	}
 	if historyCarries(history, revokedPageMarker) {
 		t.Fatalf("the stored history holds the edit the revoked page sent during the closing handshake (%q): a page whose write access was revoked wrote the document", revokedPageMarker)
@@ -965,8 +1122,8 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the server's document: %v", err)
 	}
-	if !strings.Contains(want, postRevokeMarker) {
-		t.Fatalf("the server's document does not hold the edit made after the revoke (%q), so the reconnect below would prove nothing about it", postRevokeMarker)
+	if !strings.Contains(want, mark) {
+		t.Fatalf("the server's document does not hold the edit made after the revoke (%q), so neither the check of the revoked socket's bytes above nor the reconnect below proves anything about it", mark)
 	}
 	if strings.Contains(want, revokedPageMarker) {
 		t.Fatalf("the document a reader is served holds the edit the revoked page sent during the closing handshake (%q)", revokedPageMarker)
@@ -1162,38 +1319,44 @@ func requireRevokedSocketEnded(t *testing.T, admissions *schemaAdmissions, admis
 	}
 }
 
-// requireNothingWrittenAfterTheRevoke fails unless every write to a revoked socket that began
-// after revokedAt carried nothing but, at most, one admission-revoked close frame, and no write at
-// all carried a byte once the server had closed the socket at closedAt. A write that began before
-// the revoke and returned after it is the message the close waits for, and is left alone. A write
-// with no bytes recorded was still running when the record was taken, which cannot happen here:
-// the caller reads the record once ServeHTTP has returned and the connection is closed.
-func requireNothingWrittenAfterTheRevoke(t *testing.T, writes []socketWrite, revokedAt, closedAt time.Time) {
+// requireNothingAfterTheRevoke fails unless, of the frames a revoked socket's writes carried,
+// every one past the first framesBefore - those its connection had let out when the revoke came -
+// is the one admission-revoked close frame, and no write carried a byte once the server had closed
+// the socket.
+func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []byte, framesBefore int) {
 	t.Helper()
-	closes := 0
 	for i, write := range writes {
-		if len(write.bytes) == 0 {
-			continue
+		if write.afterClose && len(write.bytes) > 0 {
+			t.Fatalf("write %d of %d to the revoked page's socket carried %d bytes, having begun once the server had closed that socket",
+				i+1, len(writes), len(write.bytes))
 		}
-		if write.startedAt.After(closedAt) {
-			t.Fatalf("write %d of %d to the revoked page's socket carried %d bytes, having begun %v after the server closed that socket",
-				i+1, len(writes), len(write.bytes), write.startedAt.Sub(closedAt))
+	}
+	head := bytes.Index(stream, []byte("\r\n\r\n"))
+	if head < 0 {
+		t.Fatalf("the %d bytes the server wrote to the revoked page hold no whole HTTP response head", len(stream))
+	}
+	closes := 0
+	for i, rest := 0, stream[head+4:]; len(rest) > 0; i++ {
+		frame, after, err := nextServerFrame(rest)
+		if err != nil {
+			t.Fatalf("frame %d of the revoked page's stream: %v", i+1, err)
 		}
-		if !write.startedAt.After(revokedAt) {
-			continue
+		if i >= framesBefore {
+			switch {
+			case frame.opcode == opcodeClose && len(frame.payload) >= 2:
+				if code := int(binary.BigEndian.Uint16(frame.payload)); code != contracts.DocumentAdmissionRevokedCloseCode {
+					t.Fatalf("frame %d of the revoked page's stream, after the revoke, closes with code %d, want the admission-revoked %d, which the provider reconnects on",
+						i+1, code, contracts.DocumentAdmissionRevokedCloseCode)
+				}
+				if closes++; closes > 1 {
+					t.Fatalf("the server wrote %d close frames to the revoked page's socket after the revoke, want at most one", closes)
+				}
+			default:
+				t.Fatalf("frame %d of the revoked page's stream came after the revoke (its connection had let out %d frames when the revoke came) and is a frame of opcode %#x carrying %d bytes, not the admission-revoked close: the revoke must end that socket before the room's next update reaches it",
+					i+1, framesBefore, frame.opcode, frame.length)
+			}
 		}
-		code, isClose := closeFrameCode(write.bytes)
-		if !isClose {
-			t.Fatalf("write %d of %d to the revoked page's socket began %v after the revoke and carried %d bytes that are not a close frame (first bytes %x): the revoke must end that socket before the room's next update reaches it",
-				i+1, len(writes), write.startedAt.Sub(revokedAt), len(write.bytes), write.bytes[:min(len(write.bytes), 16)])
-		}
-		if code != contracts.DocumentAdmissionRevokedCloseCode {
-			t.Fatalf("write %d of %d to the revoked page's socket began %v after the revoke and carried a close frame with code %d, want the admission-revoked %d, which the provider reconnects on",
-				i+1, len(writes), write.startedAt.Sub(revokedAt), code, contracts.DocumentAdmissionRevokedCloseCode)
-		}
-		if closes++; closes > 1 {
-			t.Fatalf("the server wrote %d close frames to the revoked page's socket after the revoke, want at most one", closes)
-		}
+		rest = after
 	}
 }
 

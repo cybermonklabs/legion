@@ -18,6 +18,7 @@ go_test(
         "envoy_test.go",
         "title_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":wake"],
     deps = [
         "//packages/envoy/internal/logtest",

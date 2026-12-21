@@ -11,7 +11,7 @@ The daemon and Dispatch deploy in either order: a Dispatch without the plan rout
 The way back in the header of `20261117023932_outbox_kinds_with_the_plan_record.up.sql` deletes the project's queued plans and ratings: run it with the daemon of the project that rolls back stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before its earlier image is pinned, with `<PROJECT>` replaced by that project's key.
 
 **Each project rolls back on its own.**
-Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and the outbox is one table for all of them, but each daemon runs only its own project's rows (`DueRows` in `record/store.go`).
+Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and the outbox is one table for all of them, but each daemon runs only its own project's rows (`DueRows` in `record/store_outbox_readers.go`).
 So one project can roll back while another stays on this release, and each delete names the project: a daemon left on this release still sends its own plans and ratings.
 
 Each deleted row is a write the daemon does not send again; the rollback deletes no node of Dispatch.

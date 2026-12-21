@@ -46,7 +46,8 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans and its role holders (api's
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
@@ -82,21 +83,18 @@ const ScopeRead = "read"
 // ReadTokenScopes are the words a read-only personal token may hold.
 var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 
-// ActorAct names the agent that acted when a credential acted for its person, so a write records
-// which credential made it and not only whom it was made for: Session is the session a
-// broker-issued token proved, TokenID and TokenName the personal token presented, and Scopes the
-// scopes of Scopes that credential holds (api's actScopes: a Legion daemon's ScopeLegionStatus is
-// never recorded). A browser's cookie is the person themselves acting, so it names
-// no agent and carries none of this.
+// ActorAct names the credential or session that acted: a person's agent, an owned session's
+// own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
+// name a personal token. Scopes snapshots the credential's scopes that an approval reader
+// needs; a delegation carries none.
 //
 // Scopes is a snapshot of the credential as it stood at the act, and is never read back from the
 // token: a person who narrows a token afterwards narrows what it may do next, and must not
 // retroactively un-approve what it approved while it held approve (docs.carryVerdict reads these
 // scopes to decide whether an answer can carry an approval).
 //
-// SessionProven says the credential itself proved Session - a broker-issued token's own session -
-// rather than the request naming it (a personal token's `?session=` or body actor). Absent means
-// Dispatch did not see the credential prove it, which is also every act recorded before the mark.
+// SessionProven distinguishes a session the credential proved, including a delegation's daemon,
+// from one the request named. Older records carry no mark.
 type ActorAct struct {
 	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`
@@ -157,6 +155,10 @@ type Credential struct {
 	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
 	// before anything else the route does. False for every other credential.
 	ApproveOnly bool
+	// Delegated narrows a registered subject's credential to reads and its project's text
+	// answer writes. ActingSession is the daemon the broker proved beside that subject.
+	Delegated     bool
+	ActingSession string
 	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
 	// approve-only proxy token. It cannot create or approve credentials.
 	SignInApprove bool
@@ -181,6 +183,13 @@ type Credential struct {
 	// token as, which a successor's reply is held to (api's callerPrincipal and
 	// actsForSuccessorPrincipal). Empty for every other credential.
 	Principal string
+	// PersonPod is a broker-issued token the secrets broker minted for a person's pod
+	// (ciphertoken.Caller.PersonPod): an agent in that person's pod, acting for them. It writes
+	// what any of the person's agents writes, and is refused where a route records a person's own
+	// decision rather than a write made for them: the answer, the approval, the decline and the
+	// hand-on of that person's ask, and the close of another session's approval request
+	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
+	PersonPod bool
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, and
 	// nil for every other credential until a later slice sets a personal token's
 	// agent_tokens.projects. Empty is a credential that names none. What a list decides is
@@ -200,6 +209,15 @@ type Credential struct {
 	// run's commit, repository and check run, and its stored columns come from this one reading.
 	// Nil for every other credential.
 	CI *oauthwire.Run
+	// ServiceAccount is a Kubernetes projected service-account token verified by
+	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
+	// other credential, the deployment's shared agent token included.
+	ServiceAccount bool
+	// ServiceAccountIssuer is the name DISPATCH_OIDC_ISSUER gives the issuer that signed a
+	// ServiceAccount credential's token, and empty for its one bare issuer URL and for every other
+	// credential. A subject (Actor.Service) is one service account only beside its issuer: two
+	// trusted clusters can each run a service account of one name.
+	ServiceAccountIssuer string
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -238,10 +256,8 @@ type Actor struct {
 	Owner   *string      `json:"owner,omitempty"`
 	Service *string      `json:"service,omitempty"`
 	Project *string      `json:"project,omitempty"`
-	// Act names the agent that made this act for the person, and is set only where a
-	// credential acted as its person (actingPerson). A browser's act carries none, and so
-	// does an agent's own write on a route that always took tokens, which is recorded as the
-	// session it always was.
+	// Act names the credential or session that acted beside the recorded author: a person's
+	// agent, an owned session's own broker credential, or a delegated write's checked daemon.
 	Act *ActorAct `json:"act,omitempty"`
 	// Proven says a credential itself proved Kind and ID: a browser's cookie its person, a
 	// broker-issued token its session, and actingPerson's person. It is set by the server and
@@ -292,6 +308,12 @@ func (a Actor) Reader() Actor {
 	a.Credential = nil
 	return a
 }
+
+// DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
+// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// the one rule and a process of the release before, which ranked each project by its own setting,
+// answers no decision.
+var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
 
 // MemberKind is how a person belongs to the deployment: a full member signed in under the
 // sign-in domain, and a restricted member signed in because a project's access list names them.
@@ -545,12 +567,33 @@ type Project struct {
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
 	ProvenSessions bool `json:"proven_sessions"`
-	// RankOrder is the project's delivery-rank setting: priority_first uses an issue's
-	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
-	// A project with no stored value reads priority_first. A reader treats an absent
-	// rank_order from an older release as priority_first.
-	RankOrder string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
-	CreatedAt time.Time `json:"created_at"`
+	// RankRevision is the project's delivery-rank revision, which a change of its visibility, or
+	// of the rank setting that the delivery-rank cutover stores, advances; a project whose setting
+	// and visibility never changed is at 0. The project reads answer it, and project.created and
+	// project.updated carry it as their row.
+	RankRevision *int64    `json:"rank_revision,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p Project) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
+// ProjectCreatedPayload is `project.created`'s row: the project as the create wrote it, and its
+// visibility after the write, which Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). The project reads answer
+// Project, which carries no visibility.
+type ProjectCreatedPayload struct {
+	Project
+	Visibility string `json:"visibility" enum:"public,private"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
 }
 
 // The two visibilities a project has (projects.visibility). Every full member sees a public
@@ -672,18 +715,31 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project and which change it
-// was, and nothing else: every reader of the project's events reads it - the event log, the live
-// socket's events view and the bus, credentials without the person scope included - so it carries
-// no email, group name or channel id. Who the change named, and the project's owner and visibility
-// as it left them, are the server's own record of the event (project_access_changes), which a
-// later slice's live resume is to read to tell whether the change moved what its caller sees. A
-// reader that needs the list reads it under the read rule of the route a later slice adds, and
-// every reader that resolved a viewer resolves again. It is owned by the project and never
-// notifies.
+// visibility, access list or Slack channels committed. It names the project, which change it was,
+// the project's visibility as the write left it and its delivery-rank revision, and nothing else:
+// every reader of the project's events reads it - the event log, the live socket's events view and
+// the bus, credentials without the person scope included - so it carries no email, group name or
+// channel id. The visibility is what Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). Who the change named, and
+// the project's owner as it left it, are the server's own record of the event
+// (project_access_changes), which a later slice's live resume is to read to tell whether the
+// change moved what its caller sees. A reader that needs the list reads it under the read rule of
+// the route a later slice adds, and every reader that resolved a viewer resolves again. It is
+// owned by the project and never notifies.
 type ProjectAccessEventPayload struct {
 	Project string `json:"project"`
 	Change  string `json:"change"`
+	// Visibility is ProjectPublic or ProjectPrivate, the project's visibility after the write.
+	Visibility string `json:"visibility" enum:"public,private"`
+	// RankRevision is the project's delivery-rank revision after the change, which a change of
+	// its visibility advances.
+	RankRevision *int64 `json:"rank_revision,omitempty"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectAccessEventPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
 }
 
 // The Change of a ProjectAccessEventPayload.
@@ -713,6 +769,26 @@ const (
 	AccessGroupUpdated = "updated"
 	AccessGroupDeleted = "deleted"
 )
+
+// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
+// appends when a verified GitHub event ends the authority of one or more repositories
+// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
+const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
+
+// GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
+// event moved the invalidation generation of the repositories it names. RepositoryIDs are their
+// numeric GitHub ids as decimal strings, the ids that the snippet route sends in
+// X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
+// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
+// named repository, and each kept answer without lines, which names no repository; it withdraws
+// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
+// them again on a body already open. The event grants nothing, and it changes no document. A
+// repository belongs to no project, so the event names no owner: the outbox publishes it
+// nowhere, and it never notifies (events.Quiet).
+type GitHubRepositoryInvalidatedEventPayload struct {
+	RepositoryIDs   []string `json:"repository_ids"`
+	EveryRepository bool     `json:"every_repository"`
+}
 
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.
@@ -985,6 +1061,9 @@ type Issue struct {
 	// kept for one release: compat-objects
 	DecisionsArtifactID string `json:"decisions_artifact_id"`
 	LastSeq             int    `json:"last_seq"`
+	// RankRevision advances only when a delivery-rank input of this issue changes. A read that
+	// does not load it leaves it out, so a reader compares sequences instead.
+	RankRevision *int64 `json:"rank_revision,omitempty"`
 }
 
 // Route statuses: whether an issue's route reaches a running session right now.
@@ -1091,6 +1170,7 @@ type IssueSummary struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ClosedAt          *time.Time    `json:"closed_at"`
 	LastSeq           int           `json:"last_seq"`
+	RankRevision      *int64        `json:"rank_revision,omitempty"`
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
@@ -1565,10 +1645,11 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
-	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
-	// when, and the actor that deleted it. Both are set together and cleared together by its
-	// restore (artifact_deletions_deleted_together), and a live document carries neither, so its JSON is
-	// what it was before documents were deleted.
+	// DeletedAt and DeletedBy are the mark of a document a build of the marked delete deleted
+	// (artifact_deletions): when, and the actor that deleted it. Both are set together and were
+	// cleared together by that build's restore (artifact_deletions_deleted_together); no route of
+	// this build writes either. A live document carries neither, so its JSON is what it was before
+	// documents were deleted.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
@@ -1813,6 +1894,10 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
+	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
+	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -2079,6 +2164,27 @@ type CheckResultRetraction struct {
 	EventSeq  *int64    `json:"event_seq,omitempty"`
 }
 
+// CheckBranch names an exact head ref, in any repository or in one lowercased owner/name.
+type CheckBranch struct {
+	Repo string
+	Ref  string
+}
+
+// CheckBranchSet is the parsed branch entries a results comparison matches heads against.
+type CheckBranchSet map[CheckBranch]struct{}
+
+// Matches reports whether a branch-only or repository-qualified entry matches the head.
+func (branches CheckBranchSet) Matches(repo, ref string) bool {
+	if len(branches) == 0 {
+		return false
+	}
+	if _, ok := branches[CheckBranch{Ref: ref}]; ok {
+		return true
+	}
+	_, ok := branches[CheckBranch{Repo: strings.ToLower(repo), Ref: ref}]
+	return ok
+}
+
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI
 // proves answered (CheckCI.State): the named run passed, it failed, nothing the read found proves
 // the check either way, or a read that decides it did not answer: GitHub's, or Dispatch's own read
@@ -2095,14 +2201,17 @@ const (
 // the check's issue, in the repository of that head's pull request: the run's name, the state of
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
-// check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
-// commit too, in each repository where it heads an open or a merged pull request of the issue;
-// for a check that carries `ci_repo`, at those heads of the issue's pull requests in that
-// repository alone. A check's own `ci` is the read of the open pull request of the highest number
-// among them, or in a read at a commit the read at the first head that commit is, and the check's
-// pass_stands, not its `ci`, is the verdict there; each subject of the check carries the read at
-// its head.
+// check. With no named commit, Dispatch reads it at each subject, and each subject carries its
+// own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
+// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
+// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// alone.
+//
+// With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
+// final head of the latest merge, of the check's `ci_repo` alone where it carries one. It also
+// reads the named commit in each repository among those where it heads an open or merged pull
+// request of the issue. The first matching head supplies `ci`. The check's pass_stands, not its
+// `ci`, is the verdict for that commit.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
@@ -2154,6 +2263,74 @@ type CheckResultRetractedEventPayload struct {
 	CheckBlockID string `json:"check_block_id"`
 	CommitSHA    string `json:"commit_sha"`
 	Reason       string `json:"reason"`
+}
+
+// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
+// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
+// changes.
+const CheckStateChangedEventType = "check.state_changed"
+
+// CheckStatesActor writes every check.state_changed: a system actor, since the state is what
+// Dispatch computed from the results, not something a person or a session wrote. Broker.Notify is
+// false for a system actor, so the event reaches no inbox; the outbox still publishes it.
+var CheckStatesActor = Actor{Kind: "system", ID: "dispatch-check-states"}
+
+// CheckStateChangedEventPayload is the payload of check.state_changed, appended on the check's
+// issue: the state of one before_merge check at one head, as passStandsOf computed it. The head is
+// open, or one an open pull request has left (a former head): PullRequests names the open pull
+// requests at the head, or that were at it.
+// Check, CheckVersion and State are nil in the set form: the event that tells a head's set of
+// checks when no check's own event tells it (a head with no check, a check removed).
+// CheckArtifactID is nil where the issue has no Verification document.
+type CheckStateChangedEventPayload struct {
+	Issue           string   `json:"issue"`
+	CheckArtifactID *string  `json:"check_artifact_id"`
+	Repo            string   `json:"repo"`
+	Head            string   `json:"head"`
+	PullRequests    []int    `json:"pull_requests"`
+	Checks          []string `json:"checks"`
+	Check           *string  `json:"check"`
+	CheckVersion    *int     `json:"check_version"`
+	State           *string  `json:"state" enum:"yes,no,unknown"`
+	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
+	Roles           []string `json:"roles"`
+	Results         []string `json:"results"`
+	// CICase is the `ci.case` of a check CI proves at this head ("not_completed" while its run
+	// goes on), "" for every other check: a case where the job ended
+	// (contracts.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
+	// of contracts.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
+	// struct tag cannot name a constant, so the tag spells the list out, and
+	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts and
+	// contracts.CheckCICasesNotEnded, in their order.
+	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
+	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
+	// issue across all its heads.
+	Serial int64 `json:"serial"`
+	// Quiet marks an event that tells a follower of no change it can act on: a state a release
+	// that withheld check.state_changed stored before this process's settler started, unchanged
+	// since, the backlog the first start of a release that appends the event publishes (api's
+	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
+	// that held no state, such as each check of a push's new head, or after a state of no result
+	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
+	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
+	// as every other. Any other change of state never sets it.
+	Quiet bool `json:"quiet,omitempty"`
+}
+
+// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
+func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
+	type encoded CheckStateChangedEventPayload
+	shape := encoded(payload)
+	if shape.PullRequests == nil {
+		shape.PullRequests = []int{}
+	}
+	for _, list := range []*[]string{&shape.Checks, &shape.Roles, &shape.Results} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	return json.Marshal(shape)
 }
 
 // RoleUndeliveredEventType is the event Dispatch's outbox appends on an event's own owner when its
@@ -2267,12 +2444,80 @@ type TextAsk struct {
 // under, the value the block holds, as its opening line writes it with no escape and no quotes
 // (pmdoc.TypedBlockAttributes), and the kind the block schema declares that attribute
 // (pmdoc.BlockAttributeSchema.Kind). A reader follows a block[] attribute's value as the block
-// references it holds and reads every other kind as text, rather than taking a value for a
+// references it holds, reads a minutes attribute's value as the whole number of minutes its JSON
+// number holds (MarshalJSON), and reads every other kind as text, rather than taking a value for a
 // pointer because it reads like one: a check's run may quote a dispatch:// URL.
 type BlockAttributeValue struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 	Kind  string `json:"kind"`
+	// Minutes is a minutes attribute's whole number of minutes as plain base-10 digits, the count
+	// pmdoc read from the value (pmdoc.TypedBlockAttributes, pmdoc.VersionSource), which MarshalJSON
+	// writes as the JSON number in Value's place. It is "" for every other kind, and for a value
+	// UnmarshalJSON read, which holds the number as Value's text.
+	Minutes string `json:"-"`
+}
+
+// blockAttributeWire is the JSON of a BlockAttributeValue, its value held raw: a JSON number for a
+// minutes attribute and a JSON string for every other kind.
+type blockAttributeWire struct {
+	Name  string          `json:"name"`
+	Value json.RawMessage `json:"value"`
+	Kind  string          `json:"kind"`
+}
+
+// MarshalJSON writes the count a minutes attribute's producer read (Minutes) as the JSON number of
+// its value, so each route that lists a block's attributes gives the estimate as a number, and
+// every other value as the JSON string Value holds, as the fields say.
+func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
+	if v.Minutes == "" {
+		type fields BlockAttributeValue
+		return json.Marshal(fields(v))
+	}
+	return json.Marshal(blockAttributeWire{Name: v.Name, Value: json.RawMessage(v.Minutes), Kind: v.Kind})
+}
+
+// UnmarshalJSON reads what MarshalJSON writes: a value that is a JSON number is held as the text
+// of that number, so a Go reader of a route that lists a block's attributes holds a minutes value
+// as the decimal text of the number the route served. An absent value or a null is held as "".
+func (v *BlockAttributeValue) UnmarshalJSON(data []byte) error {
+	var wire blockAttributeWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	var text string
+	if len(wire.Value) > 0 {
+		if err := json.Unmarshal(wire.Value, &text); err != nil {
+			var number json.Number
+			if json.Unmarshal(wire.Value, &number) != nil {
+				return fmt.Errorf("attribute %q holds %s, which is neither a JSON string nor a JSON number", wire.Name, wire.Value)
+			}
+			text = number.String()
+		}
+	}
+	*v = BlockAttributeValue{Name: wire.Name, Value: text, Kind: wire.Kind}
+	return nil
+}
+
+// JSONSchemaBytes is the schema the OpenAPI emitter writes for this type, which jsonschema-go asks
+// a type that describes itself for (its RawExposer): MarshalJSON, not the fields, decides the JSON
+// type of the value. The bytes are built per call, since the emitter writes on the schema it takes.
+func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name": map[string]any{"type": "string"},
+			"value": map[string]any{
+				"type": []any{"string", "integer"},
+				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
+					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
+					"as a JSON number",
+			},
+			"kind": map[string]any{"type": "string"},
+		},
+		"required":             []any{"name", "value", "kind"},
+		"additionalProperties": false,
+	})
 }
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
@@ -2419,6 +2664,17 @@ func StateFileTokens(kind string, versions []Version) {
 // nor reads its markdown, out of TOAST or otherwise.
 const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 
+// KeptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
+// under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
+// keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
+// counted only where the artifact has no row there: one whose versions were all written before
+// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// version written since its creation. Postgres reads the count's subquery only for such an
+// artifact, so a kept count reads no version. At a cut the table answers no row (asof's
+// noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
+// newest version's number: an import that keeps the numbers its events name can skip one.
+const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id))`
+
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
 	ID         string  `json:"id"`
@@ -2453,7 +2709,7 @@ type Ask struct {
 	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
 	// Revision is the current revision of the ask's parts, the number a reference to one of them
 	// pins (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched with the part ids of the options
-	// and the answer (api.attachAskPartIDs), so it is absent from /api/v1's ask write answers,
+	// and the answer (api.applyAskPartIDs), so it is absent from /api/v1's ask write answers,
 	// present in /api/v2's (api.writtenAskV2's readBack), and zero while the ask's parts are not
 	// indexed yet, where no revision can be pinned.
 	Revision int     `json:"revision,omitempty"`
@@ -2646,14 +2902,14 @@ type AskEventPayload struct {
 	ReferenceChangesPayload
 	Restored bool `json:"restored,omitempty"`
 	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
-	// that no one is told of: on a closed issue, the delete of a document rewrites each ask the
-	// close withdrew to document_deleted, and the restore rewrites each such ask back to
-	// withdrawn (api's withdrawDocumentAsks and restoreDocumentAsks). The ask was closed before
-	// the event and stays closed after it; the event is appended so that the read at a past time
-	// (asof's ask shadow) reads the resolution the live read does. Such an event wakes no route,
-	// claimant or author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's
-	// follower routes), and the Legion daemon reads no close from it, while the event log and the
-	// event feed carry it as they carry every event. No other event sets it.
+	// that no one is told of: on a closed issue, an earlier build's delete of a document rewrote
+	// each ask the close withdrew to document_deleted, and its restore rewrote each such ask back
+	// to withdrawn; no route of this build writes one. The ask was closed before the event and
+	// stays closed after it; the event is appended so that the read at a past time (asof's ask
+	// shadow) reads the resolution the live read does. Such an event wakes no route, claimant or
+	// author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's follower
+	// routes), and the Legion daemon reads no close from it, while the event log and the event
+	// feed carry it as they carry every event. No other event sets it.
 	Quiet bool `json:"quiet,omitempty"`
 	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
 	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
@@ -2751,6 +3007,23 @@ type IssueEventPayload struct {
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// Cause is present only on an issue.updated that another issue's write appended on this one: a
+	// board move between equal neighbours rewrites the rank of each issue of their run, in any
+	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
+	// move's writer and whose Cause is {kind: "rank", issue: the moved issue}. The rewrite keeps the
+	// issue's place, so such an event asks nobody anything (events.Quiet).
+	Cause *IssueEventCause `json:"cause,omitempty"`
+}
+
+// IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
+// equal neighbours appended on an issue of their run.
+const IssueEventCauseRank = "rank"
+
+// IssueEventCause is IssueEventPayload.Cause: the kind of write that changed the issue, and the
+// issue that write was of.
+type IssueEventCause struct {
+	Kind  string `json:"kind"`
+	Issue string `json:"issue"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -2786,6 +3059,13 @@ func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPaylo
 // (events.Broker.QueueAppend) and no writer counts the events queued before its own.
 func (p IssueEventPayload) WithOwnerLastSeq(seq int) any {
 	p.LastSeq = seq
+	return p
+}
+
+// WithRankRevision records the rank revision from the issue row at event insertion, as the
+// issue's own rank_revision (Issue.RankRevision): the payload names it once.
+func (p IssueEventPayload) WithRankRevision(revision *int64) any {
+	p.Issue.RankRevision = revision
 	return p
 }
 
@@ -2838,13 +3118,16 @@ const RewriteByPerson = "person"
 // AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
 // whether the rewrite read the asking session's answer to Dispatch's side question, and
 // QuestionMessage the message that keeps that question and its answer, on the asking session's
-// own conversation, absent where no side question was sent.
+// own conversation, absent where no side question was sent. Original is set on a refine alone, the
+// edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
+// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
 type AskRewriteEdit struct {
-	By              string `json:"by"`
-	AskedBy         Actor  `json:"asked_by"`
-	Reason          string `json:"reason"`
-	AgentAnswer     bool   `json:"agent_answer"`
-	QuestionMessage string `json:"question_message,omitempty"`
+	By              string       `json:"by"`
+	AskedBy         Actor        `json:"asked_by"`
+	Reason          string       `json:"reason"`
+	AgentAnswer     bool         `json:"agent_answer"`
+	QuestionMessage string       `json:"question_message,omitempty"`
+	Original        *TextWording `json:"original,omitempty"`
 }
 
 // The states of a rewrite (TextRewrite.State).
@@ -2936,7 +3219,7 @@ type BlockInvalidEventPayload struct {
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
-// an ask's options carries (api.attachAskPartIDs) and no write accepts: a caller that sends an
+// an ask's options carries (api.applyAskPartIDs) and no write accepts: a caller that sends an
 // option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {
@@ -2997,6 +3280,61 @@ type OpenAskDocument struct {
 	Project string `json:"project"`
 	Slug    string `json:"slug"`
 	Name    string `json:"name"`
+}
+
+// MyAnswerToken is the personal token an answer was made through, as the act of its event
+// recorded it: the session that presented it, the token's name, and the scopes it held. Scopes
+// are the act's own snapshot (ActorAct.Scopes); where the act recorded none, they are the token's
+// scopes as its row holds them now, and empty where neither holds any. ScopeApprove is among them
+// only where the token held it.
+type MyAnswerToken struct {
+	Session   string   `json:"session,omitempty"`
+	TokenName string   `json:"token_name,omitempty"`
+	Scopes    []string `json:"scopes"`
+}
+
+// MyAgreementRow is one of the caller's agree marks: the answer it endorses, named by the id of
+// that answer's ask.answered event and its `at`, when its maker marked it, whether that answer is
+// still its ask's current one, the first answer the ask took after it, absent while it took none,
+// and the agent's act the mark was made through (a personal token or a signed-in session), absent
+// on a mark the person made in the browser.
+type MyAgreementRow struct {
+	AskID         string             `json:"ask_id"`
+	AnswerEventID int64              `json:"answer_event_id"`
+	AnswerAt      time.Time          `json:"answer_at"`
+	AgreedAt      time.Time          `json:"agreed_at"`
+	Current       bool               `json:"current"`
+	Change        *MyAgreementChange `json:"change,omitempty"`
+	// ThroughToken names the agent's act that made the mark - a personal token, or a session the
+	// person signed in - so a mark the person's agent made for them (the owner proxy of
+	// dispatch://INFRA-2897) is not read as the person's own word: only a mark without it, made in
+	// the browser, is the person's agreement.
+	ThroughToken *MyAgreementToken `json:"through_token,omitempty"`
+}
+
+// MyAgreementToken is the agent's act an agree mark was made through: the session the act of the
+// mark's write named, and the name of the personal token it presented as its row of agent_tokens
+// holds it now, each absent where there is none (a signed-in session presents no personal token).
+type MyAgreementToken struct {
+	Session   string `json:"session,omitempty"`
+	TokenName string `json:"token_name,omitempty"`
+}
+
+// MyAgreementChange is the first answer an ask took after a marked one: the id of its
+// ask.answered event, its `at`, and the actor that event records, with the act of the agent that
+// gave it for the person where one did.
+type MyAgreementChange struct {
+	AnswerEventID int64     `json:"answer_event_id"`
+	At            time.Time `json:"at"`
+	By            Actor     `json:"by"`
+}
+
+// MyAgreementsResponse is a page of the caller's agree marks, newest mark first.
+type MyAgreementsResponse struct {
+	Rows   []MyAgreementRow `json:"rows"`
+	Total  int              `json:"total"`
+	Limit  int              `json:"limit"`
+	Offset int              `json:"offset"`
 }
 
 // MyReviewDocument identifies the document a direct review was given on.
@@ -3206,15 +3544,14 @@ const AskResolutionDeclined = "declined"
 // (docs) read it, and api imports docs, so docs cannot import api.
 const AskResolutionWithdrawn = "withdrawn"
 
-// AskResolutionDocumentDeleted is the AskResolution kind the delete of a document records on each
-// ask it withdraws: the document's open block asks and its open approval requests, and on a closed
-// issue the asks of the document its close withdrew (AskResolutionWithdrawn). Only the server
-// writes it, so the kind alone tells which asks the delete withdrew, apart from the close's: the
-// document's restore opens every ask resolved so (on a closed issue it makes each withdrawn,
-// for the reopen), the issue's reopen and the ask repair, which read AskResolutionWithdrawn alone,
-// leave them closed, and a settlement takes none as the source of a copy. It is a constant of this
-// package for the reason AskResolutionWithdrawn is: the delete and the restore (api) and the
-// settlement and the approval carry (docs) read it.
+// AskResolutionDocumentDeleted is the AskResolution kind an earlier build's delete of a document
+// recorded on each ask it withdrew: the document's open block asks and its open approval requests,
+// and on a closed issue the asks of the document its close withdrew (AskResolutionWithdrawn). No
+// route of this build writes it. Only the server wrote it, so the kind alone tells which asks that
+// delete withdrew, apart from the close's: the issue's reopen and the ask repair, which read
+// AskResolutionWithdrawn alone, leave them closed, and a settlement takes none as the source of a
+// copy. It is a constant of this package, beside AskResolutionWithdrawn, and the settlement (docs)
+// reads it.
 const AskResolutionDocumentDeleted = "document_deleted"
 
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
@@ -3574,8 +3911,8 @@ const (
 // them and read the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
 // TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a guard reading a statement's SQL can read it (the keyed-write guard of
-// internal/dispatch/api).
+// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
+// keyedwrite, internal/lint/keyedwrite).
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -3627,7 +3964,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
 // internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call
-// (TestOnlyHolderReadsTheCopyRule).
+// (the code-rule analyzer copyrule, internal/lint/copyrule).
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all
@@ -4277,14 +4614,23 @@ type MessageWithdrawnEventPayload struct {
 // /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST
 // /api/v2/issues/{key}/handoffs answers it. Phase is a lowercase slug (Legion writes plan,
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
-// session that wrote it.
+// session that wrote it. CheckStatesSerial is the serial of the issue's newest
+// check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
+// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
+// Legion daemon of the issue's own project names when it writes the handoff a step's completion
+// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
-	ID        string    `json:"id"`
-	IssueKey  string    `json:"issue_key"`
-	Phase     string    `json:"phase"`
-	Version   int       `json:"version"`
-	Author    Actor     `json:"author"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                string    `json:"id"`
+	IssueKey          string    `json:"issue_key"`
+	Phase             string    `json:"phase"`
+	Version           int       `json:"version"`
+	Author            Actor     `json:"author"`
+	CreatedAt         time.Time `json:"created_at"`
+	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
+	StepSession       *string   `json:"step_session,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
@@ -4329,7 +4675,10 @@ type HandoffRecordedEventPayload struct {
 // write them). StartCommit and EndCommit are the commits the task's head was at when the run
 // started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
 // fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
-// /api/v1 and /api/v2 both serve, writes them).
+// /api/v1 and /api/v2 both serve, writes them). Repo and PullRequest are the pull request the run
+// worked on, its repository as owner/name and its number, both null where the record holds none:
+// a run of a Legion daemon before the field, or one that named no pull request (PUT
+// /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4358,6 +4707,8 @@ type StepRecord struct {
 	StartCommit  *string      `json:"start_commit"`
 	EndCommit    *string      `json:"end_commit"`
 	FixCheck     *string      `json:"fix_check"`
+	Repo         *string      `json:"repo"`
+	PullRequest  *int         `json:"pull_request"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
@@ -4365,6 +4716,40 @@ type StepRecord struct {
 type StepAnswer struct {
 	Model string `json:"model"`
 	Calls int64  `json:"calls"`
+}
+
+// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
+// or review step of the Legion daemon gave on the work of one task (PUT
+// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
+// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
+// the attested task, the attesting task and the place of the attesting step in that task. Step is
+// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
+// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
+// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
+// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+type AttestationRecord struct {
+	Issue      string    `json:"issue"`
+	Generation int64     `json:"generation"`
+	Task       string    `json:"task"`
+	Attester   string    `json:"attester"`
+	Place      int       `json:"place"`
+	Step       string    `json:"step"`
+	Entry      int64     `json:"entry"`
+	Attempt    int64     `json:"attempt"`
+	SourceHead string    `json:"source_head"`
+	ReadHead   string    `json:"read_head"`
+	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
+	Report     *string   `json:"report"`
+	Writer     Actor     `json:"writer"`
+	WrittenAt  time.Time `json:"written_at"`
+}
+
+// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
+// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
+// and place; [] for an issue no daemon attested.
+type IssueAttestations struct {
+	Issue        string              `json:"issue"`
+	Attestations []AttestationRecord `json:"attestations"`
 }
 
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
@@ -4384,7 +4769,8 @@ type StepTask struct {
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
-// from 1, the plan's word for it (a role or `role:key`), and where it stands in the run of the
+// from 1, the plan's word for it (a role or `role:key`, each step of a word that joins steps with
+// `+` at a place of its own with its own word), and where it stands in the run of the
 // issue the plan is of, read from that run's records alone: `not started` where none of them is a
 // run of the step, `running` while the newest such run has no end, and that run's result
 // (`passed`, `failed` or `stopped`) once it has one. The enum tag is contracts'
@@ -4410,13 +4796,26 @@ type IssueSteps struct {
 
 // PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
 // an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
-// steps in order, each a role or `role:key`, and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs. It
-// has the fields of workflowstore.PlanTask, which the route converts it from.
+// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
+// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
+// for a task that needs none and null where the write that recorded the plan carried no needs.
+// Attesters are the steps of the plan that attest this task's work, each its task and its place in
+// that task: [] where the plan requires no attestation of it, and null where the write that recorded
+// the plan carried none, which no check reads as none required. It has the fields of
+// workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs"`
+	ID        string          `json:"id"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs"`
+	Attesters *[]PlanAttester `json:"attesters"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
+// and the place of the step in it, from 1. It is the one type of the pair in the route's body, the
+// store and the answer (workflowstore.PlanAttester), so a task converts between them whole.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
 }
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that

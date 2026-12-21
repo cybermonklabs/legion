@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -115,7 +116,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: mainPathProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: mainPathProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, mainPathProject, quietLogger())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	// The hold of what a root architect's task names is the claim store's own write
@@ -126,12 +127,13 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	asked := &rootHearsCalls{}
 	if wired {
 		// The daemon's own reading of whether a root architect's task may be sent
-		// (workflowRuntime.rootHears), over this rig's pool and store, exactly as daemon.go wires it.
+		// (workflowRuntime.rootHears), over this rig's pool and store, exactly as
+		// daemon_supervision.go wires it.
 		sup.deps.RootHears = asked.wrap((&workflowRuntime{pool: pool, records: records}).rootHears)
 	}
 	// The daemon's own writing of a root architect's task at its send (workflowRuntime.rootTask),
-	// wired either way, as daemon.go wires it beside every workflow: an answered root's resume is
-	// queued with no text and written there (supervise.Delivery.Resume).
+	// wired either way, as daemon_supervision.go wires it beside every workflow: an answered root's
+	// resume is queued with no text and written there (supervise.Delivery.Resume).
 	sup.deps.RootTask = (&workflowRuntime{pool: pool, records: records, gatedSteps: config.DesignGateRootIssues.Steps()}).rootTask
 	conn := fake.NewConn()
 	token := mustClaimToken(t, mainPathRoot, claim.RoleArchitect)
@@ -146,6 +148,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + mainPathRoot}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }

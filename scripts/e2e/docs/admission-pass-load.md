@@ -34,7 +34,7 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
   Each of the 300 seeded roots of the line has a `blocked_by` link to a running issue that no step finishes, and every event of such a root keeps that link, so only the roots a step mints compete for the free slots; the first boot's settle fails the run unless the state route's free count (`cap - inUse + p0`) equals the seed's.
   The blocked roots stay in the line, so every pass still reads and judges all 300, and the `c-same-decisions` dump holds them, identical on both arms.
   Every seeded slot holder is in a phase that keeps its slot without a review binding, so the boot gives none back.
-  After the records, the seed writer writes the `step_starts` row of each run in progress with the engine's own boot pass (`workflow.Engine.OpenUncountedRuns`), in one transaction on the direct connection, as a production daemon holds those rows; each boot of each arm then fails the run, naming the count, when it logs `opened the runs a start of an earlier release began` with a count above 0.
+  The seed writes each issue past `admitted` where it stands with `recordtest.SeedAt`, the `step_starts` row of each run in progress among it, as a production daemon holds those rows, so the engine's own boot pass (`workflow.Engine.OpenUncountedRuns`), which the seed writer runs after the records in one transaction on the direct connection, opens none; each boot of each arm then fails the run, naming the count, when it logs `opened the runs a start of an earlier release began` with a count above 0.
   It then applies the cutover merger repair once, the real fact under its one event id `cutover-merger-repair:ACME`, as a production daemon's `processed_events` already holds it; each boot fails the run when its repair line shows the repair ran rather than being taken as a duplicate (`… the repair ran at an earlier boot`).
   Every other boot step up to the consumers' start runs at every boot, as in production, so a delay at which one of them overruns its bound is `not-run`, with that step's error as the reason.
 
@@ -55,7 +55,7 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
 - reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the temporary `daemon: live records refresh timing (temporary)` where the arm's tree writes it, each boot's `opened the runs a start of an earlier release began` and cutover merger repair line, and each `intake: a Dispatch event that Dispatch does not store was dropped`), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
   It reads the log from where its last read ended, and the live records read's counter by its `queryid`, found once, so its own reads add little to the database it measures.
 
-The readers of those lines and reads carry no build tag (`admission_load_readers_test.go`), and their unit tests hold them to the lines under `packages/daemon/internal/daemon/testdata/admission-load/`, each captured from a real run.
+The readers of those lines and reads are in `admission_load_readers_test.go`, which carries `//go:build e2e` as the driver does.
 
 A run whose daemon logs `delivery rank fallback: Dispatch serves no delivery-rank route`, and a run whose publisher reached less than 95% of a stated rate, is `not-run`.
 An arm whose daemon's log in a mode holds any `intake: a Dispatch event that Dispatch does not store was dropped` line ran less load than the mode states, so that arm's result for the mode is `not-run`, naming how many such lines the log holds, whatever the check's rule read.
@@ -282,6 +282,8 @@ The minute lines cannot see a consumer that stops fetching: its `prefixLagSecond
 JetStream's view can.
 From the deploy, run `bash scripts/e2e/consumer-lag-sample.sh --until <start + 24h> --out <file> -- <legion state arguments>`, which appends one line a minute with `legion state --json`'s `daemon.project`, `daemon.startedAt`, `daemon.boots`, each consumer's `name`, `waiting`, `oldestAgeSeconds`, `lastHandledAt`, `stalled` and `unavailable`, and `intakeGiveUps`:
 each entry of the state's `intakeGiveUps.consumers` as its `name` and `open`, or null when the body has no such list (never an empty list in its place).
+The `legion state` arguments name the daemon and the operator's bearer, which every state read presents, as `--config <the pod's legion.yaml>`, whose `operator_token_file` it reads, or as `--port <port> --operator-token-file <file>`.
+With `--port` alone each read answers 403 and appends `{at, error}`.
 It ends the whole `legion state` command after 60 s, process start included.
 A read that failed, ran longer or answered a body that is no state appends `{at, error}`.
 It parses only the command's standard output;

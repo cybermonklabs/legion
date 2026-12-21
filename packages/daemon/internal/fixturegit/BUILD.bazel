@@ -7,6 +7,7 @@ go_library(
         "fixturegit.go",
         "githost.go",
         "github.go",
+        "httporigin.go",
         "layout.go",
         "packedrefs.go",
         "pinned.go",
@@ -29,6 +30,7 @@ go_library(
 go_test(
     name = "fixturegit_test",
     srcs = ["pinned_test.go"],
+    deadline = 900,  # keep
     embed = [":fixturegit"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/fixtureenv"],

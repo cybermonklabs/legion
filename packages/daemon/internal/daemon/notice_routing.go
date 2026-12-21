@@ -40,11 +40,11 @@ const noticeOrigin = "daemon"
 // the notice, with `"origin": "daemon"`, its class (record.NoticeClass), and `key`, the outbox key
 // it was published under (record.OutboxKey), at the payload's top level. The class is `wake` or
 // `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
-// logged as undelivered (controllerNotice). The delivery is a hint and no proof: the
-// controller's plugin reads the notice under `key` back from the daemon with its controller grant
-// and shows the notice the daemon answers, never the hint's own body, so a session that copies
-// this shape delivers nothing. The mark is added at the publish, so a row an earlier release
-// queued is marked too and the stored row's shape does not move.
+// logged as undelivered (controllerNotice). The controller's plugin shows the delivery to the
+// session as Envoy delivered it, mark included; the mark proves nothing, since a session can write
+// the same shape, and the daemon's read of a published notice (api's controllerNoticeRead) answers
+// a caller that asks. The mark is added at the publish, so a row an earlier release queued is
+// marked too and the stored row's shape does not move.
 // packages/contracts/fixtures/daemon-notice holds the published texts, which pi-envoy's tests read.
 type markedNotice struct {
 	record.Notice
@@ -153,7 +153,7 @@ type treeSnapshot struct {
 // tellAtOnce) and, where no role runs the checks after the merge, on an open next change too
 // (tellAtOnce, through judgeOpenChange). The delivery cannot tell those forms apart: not by the
 // project's production check setting, since a check opened under a role keeps that role after the
-// setting goes off, and not by record.OnNextChange, which stays true after a person closes the
+// setting goes off, and not by record.OnNextChange, which stays true after a person parks the
 // issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
 // So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
 // an open next change. close-waits is not judged: its set-back form is queued on the issue of the
@@ -371,6 +371,14 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // all ask this, so each finds a notice the same architect. project is the tree's claim project
 // token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.Kind == record.CoreObligationOwnerNotice {
+		ownerProject, ok := notice.Claim.Project()
+		_, _, valid := notice.Claim.Cut()
+		if !ok || !valid || ownerProject != project {
+			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+		}
+		return notice.Claim, nil
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}

@@ -139,8 +139,8 @@ function projectDocumentBody(project = "DSP", name = "guide.md") {
 
 /** The fake Dispatch: one fixed answer per route every command here reaches. `body` is what the
  *  request carried, which the one route that answers with the caller's own text reads, and
- *  `query` the request's query, which tells a list asked `include_deleted=true` from a default
- *  one. */
+ *  `query` the request's query, which `GET /api/v1/issues` reads and which tells a list asked
+ *  `include_deleted=true` from a default one. */
 function answerFor(
   method: string,
   pathname: string,
@@ -162,7 +162,23 @@ function answerFor(
     case "POST /api/v1/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v1/issues":
-      return response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 });
+      return query.has("limit")
+        ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
+        : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "POST /api/v1/delivery-rank":
+      return response({
+        order: [
+          {
+            issue: "CORE-1",
+            inherits: false,
+            rank_chain: [],
+            rank_inputs: [],
+            done_boundary: [],
+          },
+        ],
+        stack_lending: [],
+        read_at: AT,
+      });
     case "GET /api/v1/projects":
       return response([{ key: "DSP", name: "Dispatch", created_at: AT }]);
     case "POST /api/v1/projects":
@@ -181,6 +197,8 @@ function answerFor(
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case "GET /api/v2/merge-bot/staging":
+      return response({ stagings: [] });
     // An arbitrary rendering response, not a valid empty comparison day from the server.
     case "GET /api/v2/merge-bot/shadow":
       return response({
@@ -441,13 +459,6 @@ function answerFor(
       );
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
-    }
-    if (rest === "delivery-rank") {
-      return response({
-        project: segments[3],
-        unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
-        read_at: AT,
-      });
     }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest === "architecture-sources/sync" && method === "POST")
@@ -1046,7 +1057,7 @@ describe("the Dispatch command surface", () => {
     expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
   });
 
-  test("holds one refusal run for each refusal a command can give", () => {
+  test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
       runs: RecordedRun[];
     };

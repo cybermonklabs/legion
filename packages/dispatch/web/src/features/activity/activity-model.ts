@@ -4,6 +4,7 @@ import type { Actor, DispatchEvent } from "../../api/types";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
+  checkStateSentence,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
@@ -101,12 +102,16 @@ function describe(
       return "read a thread";
     case "decision.kept":
       return "kept a decision";
+    case "github_repository.invalidated":
+      return "invalidated GitHub snippet authority";
     case "priority.updated":
       return `${event.payload.change} priority ${event.payload.id}`;
     case "references.published":
       return `published references from version ${event.payload.version}`;
     case "project.access_changed":
       return `changed access: ${event.payload.change.replace("_", " ")}`;
+    case "access_group.changed":
+      return `${event.payload.change} access group ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "cleared the controller" : "registered a controller";
     case "issue.created":
@@ -364,6 +369,8 @@ function describe(
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "check.state_changed":
+      return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
       // The reason is drawn as characters: the reading list's

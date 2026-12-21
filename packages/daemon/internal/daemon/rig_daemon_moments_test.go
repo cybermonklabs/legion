@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -205,16 +206,11 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 		transfer()
 		r.passSteps(acceptance-1, acceptance)
 	case "implementing":
-		if file.MoveBack != nil {
-			passAll()
-			r.moveBackFromMerge(file.MoveBack, transfer)
-		} else {
-			// A case cut after a planner step passes the steps before the implementer, and the
-			// implementer's first launch is the pane's (paneStartsFirst), as the reviewer's is at
-			// reviewing. No fresh session: one in implementing restarts the phase, and the pane's
-			// task would name the operator's retry, which the recorded history never had.
-			r.passSteps(0, before("implementer"))
-		}
+		// A case cut after a planner step passes the steps before the implementer, and the
+		// implementer's first launch is the pane's (paneStartsFirst), as the reviewer's is at
+		// reviewing. No fresh session: one in implementing restarts the phase, and the pane's
+		// task would name the operator's retry, which the recorded history never had.
+		r.passSteps(0, before("implementer"))
 	case "reviewing":
 		r.passSteps(0, before("reviewer"))
 	case "retro-closed", "retro-merged":
@@ -294,25 +290,6 @@ func (r *rigDaemon) passRetro() {
 	r.stepOn(claim.RoleImplementer, "", r.retroAt(r.world.head), phase.Merging)
 }
 
-func (r *rigDaemon) moveBackFromMerge(move *rigMoveBack, transfer func()) {
-	r.t.Helper()
-	r.passRetro()
-	r.wantPhaseAfter("the fake implementer's retro", move.From)
-	// A fresh session in implementing would replace the task's move-back reason with the
-	// operator's retry reason. Switch while the merger still owns the phase instead.
-	transfer()
-	merger := r.worker(claim.RoleMerger)
-	r.taskOf(merger)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
-		GrantID: merger.grant(), To: phase.Implementing, Reason: move.Reason,
-	}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the merger's backward move of %s = %d %s, want 200", r.key, status, body)
-	}
-	merger.endTurn()
-	r.waitPhase(phase.Implementing)
-}
-
 func (r *rigDaemon) mergeAtMoment() {
 	r.t.Helper()
 	r.standIn.merge(r.number, doneByChecksMergeCommit)
@@ -370,9 +347,6 @@ func fakeMomentFile(name string) rigWorldFile {
 	case "accept-unmet":
 		file.Moment = "accepting"
 		file.MergeHolds = true
-	case "lane-queue":
-		file.Moment = "implementing"
-		file.MoveBack = &rigMoveBack{From: phase.Merging, Reason: "The merge queue found a failing check."}
 	case "word-test-broken":
 		file.Moment = "implementing"
 	case "planned-implementing":
@@ -416,7 +390,6 @@ func testRigMoments(t *testing.T) {
 		at    phase.Phase
 	}{
 		{"accept-unmet", phase.Accepting},
-		{"lane-queue", phase.Implementing},
 		{"word-test-broken", phase.Implementing},
 		{"planned-implementing", phase.Implementing},
 		{"word-test-new", phase.Reviewing},
@@ -448,10 +421,12 @@ func testRigMoments(t *testing.T) {
 			}
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
-				r.relayMomentReview(rigPaneReview{Pull: r.number, Event: "REQUEST_CHANGES", Head: r.world.head}, pane.session)
-				handoffID, version := r.writeHandoffOf(r.key, pane.session, "review")
+				if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
+					Body: "Changes needed."}); submitted.Head != r.world.head {
+					t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
+				}
 				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "reviewed the changes", Commit: r.world.head, HandoffID: handoffID, HandoffVersion: version,
+					Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
 				}); status != http.StatusOK {
 					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
 				}
@@ -558,50 +533,13 @@ func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	})
 }
 
-// rigPaneReview is the successful review observation written by gh-standin.ts for either
-// gh pr review or the REST create-review endpoint.
-type rigPaneReview struct {
-	Pull  int    `json:"pull"`
-	Event string `json:"event"`
-	Body  string `json:"body"`
-	Head  string `json:"head"`
-}
-
-func (r *rigDaemon) relayMomentReview(review rigPaneReview, session string) {
-	r.t.Helper()
-	if review.Pull != r.number || review.Head == "" {
-		return
-	}
-	var state string
-	switch review.Event {
-	case "REQUEST_CHANGES":
-		state = "CHANGES_REQUESTED"
-	case "APPROVE":
-		state = "APPROVED"
-	default:
-		return
-	}
-	// The pane's gh wrapper is the fixture, not the production gh wrapper that adds a
-	// Legion footer. The workflow identifies its own reviewer by App login and this session.
-	body := review.Body + legionFooter(session, review.Head)
-	r.standIn.mu.Lock()
-	github := &githubReview{ID: int64(review.Pull*10 + r.reviews + 1), State: state, CommitID: review.Head,
-		Body: body, SubmittedAt: time.Now().UTC()}
-	github.User.Login = reviewAppLogin
-	r.standIn.pulls[review.Pull].rigReview = github
-	r.standIn.mu.Unlock()
-	event := r.publishReviewBy(review.Pull, review.Head, state, reviewAppLogin, "\n\n"+body)
-	r.awaitProcessed("github", event)
-	r.t.Logf("GitHub recorded %s of #%d at %s as %s, envelope %s", state, review.Pull, review.Head, reviewAppLogin, event)
-}
-
 func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at phase.Phase) {
 	r.t.Helper()
 	switch file.Moment {
 	case "accepting":
 		previous := stepPhase(r.t, file.Steps[slices.Index(file.Steps, "acceptance:owner")-1])
 		r.wantMomentNotice(pane.token, "the preceding step's phase-finished notice", func(n record.Notice) bool {
-			return n.Kind == "phase-finished" && n.Role == phase.RoleFor(previous) && n.Phase == previous
+			return n.Kind == "phase-finished" && n.Role == recordtest.LineRole(previous) && n.Phase == previous
 		})
 	case "child-status":
 		child := r.issueRow(file.Child.Issue)
@@ -609,7 +547,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			child.Tree != r.key || child.Parent == nil || *child.Parent != r.key {
 			r.t.Fatalf("the child record %+v, want %s at admitted/todo under %s", child, file.Child.Title, r.key)
 		}
-		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, false)
+		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, true)
 		var root api.Issue
 		if status != http.StatusOK || json.Unmarshal(answer, &root) != nil || root.Key != r.key || root.Phase != at {
 			r.t.Fatalf("read_record of %s = %d %s, want 200 in %s", r.key, status, answer, at)
@@ -631,9 +569,6 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			}
 		default:
 			want = []string{string(at)}
-			if file.MoveBack != nil {
-				want = append(want, "Reason: "+file.MoveBack.Reason)
-			}
 		}
 		if file.Parent != "" {
 			row, root := r.issueRow(r.key), r.issueRow(r.treeKey())
@@ -650,7 +585,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 		want = append(want, r.key)
 		// The first implementing task can be composed before GitHub's open event. That
 		// moment's pull request is checked separately through the daemon's record.
-		if file.Moment != "implementing" || file.MoveBack != nil {
+		if file.Moment != "implementing" {
 			want = append(want, fmt.Sprintf("#%d", r.number))
 		}
 		task := r.taskOf(pane)

@@ -8,12 +8,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -110,9 +111,8 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	var elapsed atomic.Int64
-	opened := time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC)
-	spec.Now = func() time.Time { return opened.Add(time.Duration(elapsed.Load())) }
+	clock := clocktest.New(time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC))
+	spec.Clock = clock
 	stop := startConsume(t, js, spec, pool, writeHandler("applied", nil))
 	defer stop()
 	dispatch := dispatchConsumerName(spec.Project)
@@ -140,7 +140,7 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	if got := strings.Count(logs.String(), oldFormLine); got != 1 {
 		t.Fatalf("%d old-form lines inside one minute, want 1:\n%s", got, logs)
 	}
-	elapsed.Store(int64(time.Minute))
+	clock.Advance(time.Minute)
 	last = publish(t, js, "notifications.dispatch.issue.LEGION-8.issue.updated", capturedIssueUpdatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, last)
 	requireLogLine(t, logs, oldFormLine, "subject=notifications.dispatch.issue.LEGION-8.issue.updated", "legacy_count=3")
@@ -220,7 +220,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 		t.Fatalf("take the pool's fact turn: %v", err)
 	}
 	defer turn()
-	locker, err := raw.Begin(ctx)
+	locker, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the fact lock: %v", err)
 	}

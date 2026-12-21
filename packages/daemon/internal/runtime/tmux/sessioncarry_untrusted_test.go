@@ -21,6 +21,7 @@ import (
 // named a pane user; a recorded path under no sessions directory of this daemon's panes is not
 // one, and is resumed from nowhere.
 func TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession(t *testing.T) {
+	t.Parallel()
 	// What stands in the daemon's legion.yaml. It is written with no password in it, so the line
 	// itself carries no credential; the file is the daemon's key all the same (config.DaemonKeyFiles).
 	const dsn = "postgres_dsn: postgres://db.internal.example/legion?sslmode=verify-full\n"

@@ -82,6 +82,13 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			}
 			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{}, paneuser.Lines{})
 		}},
+		{"the outbox removes an issue and its task copies", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
+			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return newPaneActs(pane, nil, "").RemoveIssue(ctx, located, &sync.Mutex{}, paneuser.Lines{})
+		}},
 		{"the outbox reads why a workspace needs provisioning", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
 			if err != nil {
@@ -221,15 +228,17 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 		finished <- err
 	}()
 
-	err := testwait.ReceiveWithin(t, paneusertest.RowBound+paneusertest.Past, "the stopped helper's act's answer",
-		"it holds the store lock past its op's bound", first)
+	// An act that holds the store lock past its op's bound holds it for ever: its helper is
+	// stopped. The test binary's deadline catches that.
+	err := testwait.Receive(t, "the stopped helper's act's answer", first)
 	var bound *paneuser.BoundError
 	if !errors.As(err, &bound) || bound.Op != paneuser.OpWorkspace || bound.Bound != paneusertest.RowBound {
 		t.Fatalf("the stopped helper's act answered %v, want the end of its bound of %s", err, paneusertest.RowBound)
 	}
 	stopped.Gone(t)
-	if err := testwait.ReceiveWithin(t, paneusertest.Past, "the second provision's answer",
-		"it waits for a store lock the stopped act should have let go", finished); err != nil {
+	// A second provision whose lock the stopped act never let go waits the workspace op's four
+	// hours, past the test binary's deadline, which catches it.
+	if err := testwait.Receive(t, "the second provision's answer", finished); err != nil {
 		t.Fatalf("the second provision of the repository failed: %v", err)
 	}
 	if !store.free() {
@@ -248,13 +257,12 @@ func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	waiting := paneusertest.StandIn(t, boundRowAccount(t), asksForTheLockAndWaits)
 	ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 	defer stop()
-	answered := make(chan error, 1)
-	go func() {
+	// An act that waits for the store lock past its context's end waits for ever: the row holds
+	// the lock until the act has answered. The test binary's deadline catches that (Ended).
+	err := paneusertest.Ended(t, paneuser.OpWorkspace, func() error {
 		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemove}, PaneAnswers{Store: store})
-		answered <- err
-	}()
-	err := testwait.ReceiveWithin(t, paneusertest.RowBound+paneusertest.Past, "the act's answer",
-		"it waits for the store lock past its context's end", answered)
+		return err
+	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the act answered %v, want the end of its context", err)
 	}

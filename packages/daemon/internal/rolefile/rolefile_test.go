@@ -666,3 +666,64 @@ func link(t *testing.T, target, path string) string {
 	}
 	return path
 }
+
+// Both renames take a free name and answer EEXIST for a taken one, a symlink there included,
+// moving nothing and following no link: RenameUnlessThere is what RenameNoReplace runs on a file
+// system without the flag, as a gVisor volume its gofer serves is.
+func TestARenameTakesOnlyAFreeName(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		rename func(dirfd int, from, to string) error
+	}{
+		{"RenameNoReplace", RenameNoReplace},
+		{"RenameUnlessThere", RenameUnlessThere},
+	} {
+		t.Run(c.name, func(t *testing.T) { requireTakesOnlyAFreeName(t, c.rename) })
+	}
+}
+
+// requireTakesOnlyAFreeName fails t unless rename answers EEXIST onto a taken name and onto a
+// symlink, keeping the one and making nothing at the other's target, and takes a free name, both
+// by path and under a directory descriptor with bare names, as paneuser's rename aside calls it.
+func requireTakesOnlyAFreeName(t *testing.T, rename func(dirfd int, from, to string) error) {
+	t.Helper()
+	t.Run("by path", func(t *testing.T) {
+		dir := t.TempDir()
+		takesOnlyAFreeName(t, dir, unix.AT_FDCWD, func(name string) string { return filepath.Join(dir, name) }, rename)
+	})
+	t.Run("under a directory descriptor", func(t *testing.T) {
+		dir := t.TempDir()
+		dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("open %s: %v", dir, err)
+		}
+		t.Cleanup(func() { _ = unix.Close(dirfd) })
+		takesOnlyAFreeName(t, dir, dirfd, func(name string) string { return name }, rename)
+	})
+}
+
+// takesOnlyAFreeName is requireTakesOnlyAFreeName in dir, whose names rename is given as named
+// says, under dirfd.
+func takesOnlyAFreeName(t *testing.T, dir string, dirfd int, named func(string) string, rename func(dirfd int, from, to string) error) {
+	t.Helper()
+	write(t, filepath.Join(dir, "from"), []byte("moved\n"))
+	taken := write(t, filepath.Join(dir, "taken"), []byte("kept\n"))
+	link(t, filepath.Join(dir, "elsewhere"), filepath.Join(dir, "linked"))
+	for _, to := range []string{"taken", "linked"} {
+		if err := rename(dirfd, named("from"), named(to)); !errors.Is(err, unix.EEXIST) {
+			t.Errorf("rename onto %s = %v, want EEXIST", to, err)
+		}
+	}
+	if body, err := os.ReadFile(taken); err != nil || string(body) != "kept\n" {
+		t.Errorf("the taken name holds %q, %v; want it kept", body, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link's target was made: %v", err)
+	}
+	if err := rename(dirfd, named("from"), named("free")); err != nil {
+		t.Fatalf("rename onto a free name = %v, want it taken", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "free")); err != nil || string(body) != "moved\n" {
+		t.Errorf("the free name holds %q, %v; want the moved file", body, err)
+	}
+}

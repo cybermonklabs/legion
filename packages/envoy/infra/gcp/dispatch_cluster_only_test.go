@@ -192,6 +192,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeWindowQueueCaps", func(a *gcp.DispatchArgs) { a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6} }},
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
+		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
@@ -199,6 +200,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = dispatchNatsAudience }},
 		{"agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://example-broker.internal.example" }},
 		{"agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "example-broker-audience" }},
+		{"brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://example-broker.internal.example" }},
+		{"brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://example-broker.internal.example:3128" }},
+		{"brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = "example-airlock-ca-cert" }},
 		{"oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = dispatchOidcAudience }},
 		{"oidcIssuer", func(a *gcp.DispatchArgs) { a.OidcIssuer = dispatchOidcIssuer }},
 		{"projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "owner@example.com" }},
@@ -206,16 +210,22 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"appId", func(a *gcp.DispatchArgs) { a.AppId = "123456" }},
 		{"appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = "example-app-key" }},
 		{"appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = "private-key.b64" }},
+		{"githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = "example-github-link-oauth" }},
+		{"githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = "link-key-not-a-secret" }},
 		{"verdictAppId", func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }},
 		{"mergeGroupCancels", func(a *gcp.DispatchArgs) { a.MergeGroupCancels = []string{"acme/widgets/ci.yaml"} }},
 		{"databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_18") }},
 		{"databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef("db-custom-4-15360") }},
 		{"databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef("REGIONAL") }},
 		{"databaseWaitsFor", func(a *gcp.DispatchArgs) { a.DatabaseWaitsFor = pulumi.String("example-ordering-value") }},
+		{"databaseName", func(a *gcp.DispatchArgs) { a.DatabaseName = pulumi.StringRef(exampleDatabaseName) }},
+		{"databaseUser", func(a *gcp.DispatchArgs) { a.DatabaseUser = pulumi.StringRef(exampleDatabaseUser) }},
+		{"databasePassword", func(a *gcp.DispatchArgs) { a.DatabasePassword = pulumi.String(exampleDatabasePassword) }},
 		{"namespace", func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef("example-namespace") }},
 		{"existingNamespace", func(a *gcp.DispatchArgs) { a.ExistingNamespace = pulumi.BoolRef(true) }},
 		{"existingCluster", func(a *gcp.DispatchArgs) { a.ExistingCluster = exampleExistingCluster() }},
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
+		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
 		{"frontDoorReplicas", func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }},
 		{"listenerReplicas", func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(1) }},
@@ -260,6 +270,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"chatEndpoint", func(a *gcp.DispatchArgs) { a.ChatEndpoint = pulumi.String(chatEndpointURL) }},
 		{"chatModel", func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }},
 		{"chatTokenSecret", func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }},
+		{"legionStateTokens", func(a *gcp.DispatchArgs) {
+			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
+		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},
@@ -287,6 +300,18 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 	// The same inputs unset, which is what a cluster-only consumer sends, resolve.
 	_, err := gcp.ResolveDispatch(dispatchClusterOnlyArgs())
 	require.NoError(t, err)
+}
+
+func TestMergeBotModesRefusedUnderClusterOnly(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"stage", "land"} {
+		t.Run(mode, func(t *testing.T) {
+			args := dispatchClusterOnlyArgs()
+			args.MergeBotModes = map[string]string{"owner-a/repo-a": mode}
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, "mergeBotModes configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly")
+		})
+	}
 }
 
 // The refusal table above is exactly DispatchArgs' inputs less the six the mode keeps live, so an

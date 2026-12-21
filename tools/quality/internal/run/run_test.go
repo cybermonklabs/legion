@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -323,73 +324,158 @@ func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
 	}
 }
 
+// TestDeadlineIsFailed: the base side's Run, which its side's deadline ends, is FAILED with that
+// deadline. It runs in a testing/synctest bubble for the reason
+// TestSideDeadlineWaitsForTheRunsCleanupError gives.
 func TestDeadlineIsFailed(t *testing.T) {
-	tool := shellTool()
-	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-		<-ctx.Done()
-		return Result{}, ctx.Err()
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	env.Deadline = 50 * time.Millisecond
-	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-	requireStatus(t, row, StatusFailed)
-	requireReason(t, row, "did not end within 50ms")
+	synctest.Test(t, func(t *testing.T) {
+		tool := shellTool()
+		tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		env.Deadline = 50 * time.Millisecond
+		row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 50ms"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+	})
 }
 
+// TestToolsOwnDeadlineReplacesTheEnvsDeadline: a tool that env.Deadlines names runs each side
+// under that deadline: a side longer than env.Deadline and shorter than the tool's own is compared,
+// and one longer than the tool's own is FAILED with it and compares nothing. A tool it does not
+// name keeps env.Deadline. It runs in a testing/synctest bubble for the reason
+// TestSideDeadlineWaitsForTheRunsCleanupError gives.
+func TestToolsOwnDeadlineReplacesTheEnvsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		env := fakeEnv(t, map[string]string{"a.go": "go", "a.sh": "shell"})
+		env.Deadline = 50 * time.Millisecond
+		env.Deadlines = map[string]time.Duration{"golangci-lint": 200 * time.Millisecond}
+		changes := []gitx.Change{{Status: 'M', Path: "a.go"}, {Status: 'M', Path: "a.sh"}}
+		golangci := func(run func(ctx context.Context, side Side) (Result, error)) *fakeTool {
+			tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
+			tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
+				return Plan{Units: []string{"."}}, nil
+			}
+			tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) { return run(ctx, side) }
+			return tool
+		}
+
+		slow := golangci(func(_ context.Context, side Side) (Result, error) {
+			time.Sleep(100 * time.Millisecond)
+			res := Result{Version: "2.15.0", Inputs: 1}
+			if side.Name == "head" {
+				res.Findings = []diag.Finding{{Tool: "golangci-lint", Rule: "errcheck", Path: "a.go", Message: "Error return value is not checked"}}
+			}
+			return res, nil
+		})
+		row := Execute(context.Background(), slow, env, changes)
+		requireStatus(t, row, StatusRan)
+		if row.Inputs != [2]int{1, 1} || len(row.Delta.New) != 1 {
+			t.Fatalf("Inputs %v, %d new; want [1 1] and the head's 1 new finding", row.Inputs, len(row.Delta.New))
+		}
+
+		hung := golangci(func(ctx context.Context, _ Side) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		})
+		row = Execute(context.Background(), hung, env, changes)
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 200ms"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+		if !reflect.DeepEqual(row.Delta, diag.Delta{}) || row.Inputs != [2]int{} {
+			t.Fatalf("Delta %+v, Inputs %v; want no comparison from a side that did not end", row.Delta, row.Inputs)
+		}
+		if hung.ran("head") {
+			t.Fatal("the head side ran after the base side did not end")
+		}
+
+		shell := shellTool()
+		shell.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		}
+		row = Execute(context.Background(), shell, env, changes)
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 50ms"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+	})
+}
+
+// TestRunThatIgnoresItsDeadlineIsAbandoned: a base Run that ignores its context is left behind
+// once its side's deadline and sideAbandonAfter have passed, and the row names the deadline. It
+// runs in a testing/synctest bubble for the reason TestSideDeadlineWaitsForTheRunsCleanupError
+// gives.
 func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, 20*time.Millisecond
 	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	tool := shellTool()
-	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
-		<-release
-		return Result{}, nil
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	env.Deadline = 30 * time.Millisecond
-	done := make(chan Row, 1)
-	go func() { done <- Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
-	select {
-	case row := <-done:
-		requireStatus(t, row, StatusFailed)
-		requireReason(t, row, "did not end within 30ms")
-	case <-time.After(10 * time.Second):
-		t.Fatal("Execute waited for a Run that ignores its context")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		tool := shellTool()
+		tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
+			<-release
+			return Result{}, nil
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		env.Deadline = 30 * time.Millisecond
+		done := make(chan Row, 1)
+		go func() { done <- Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
+		select {
+		case row := <-done:
+			requireStatus(t, row, StatusFailed)
+			if want := "base: did not end within 30ms"; row.Reason != want {
+				t.Fatalf("Reason = %q, want %q", row.Reason, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Execute waited for a Run that ignores its context")
+		}
+	})
 }
 
 // TestSideDeadlineWaitsForTheRunsCleanupError: a Run that returns its own error some time after
 // its side's deadline, later than abandonAfter and sooner than sideAbandonAfter, reaches the row
-// with that error.
+// with that error. It runs in a testing/synctest bubble, whose clock moves only while every
+// goroutine of the bubble is durably blocked: the Plan runs under the side's deadline too, so on
+// the machine's clock a loaded machine could end the Plan's deadline rather than the Run's.
 func TestSideDeadlineWaitsForTheRunsCleanupError(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
 	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
-	tool := shellTool()
-	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-		<-ctx.Done()
-		time.Sleep(100 * time.Millisecond)
-		return Result{}, errors.New("cleanup x: its tails")
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	env.Deadline = 200 * time.Millisecond
-	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-	requireStatus(t, row, StatusFailed)
-	if want := "base: did not end within 200ms: cleanup x: its tails"; row.Reason != want {
-		t.Fatalf("Reason = %q, want %q", row.Reason, want)
-	}
-	if !tool.ran("base") {
-		t.Fatalf("the base side did not run: %v", tool.calls)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		tool := shellTool()
+		tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			time.Sleep(100 * time.Millisecond)
+			return Result{}, errors.New("cleanup x: its tails")
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		env.Deadline = 200 * time.Millisecond
+		row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 200ms: cleanup x: its tails"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+		if !tool.ran("base") {
+			t.Fatalf("the base side did not run: %v", tool.calls)
+		}
+	})
 }
 
 // TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon: once the report's context has ended, a Run
 // that ignores its context is left behind after abandonAfter, not sideAbandonAfter, whether the
 // report's context ends first or ends while within waits on the side's own deadline, and the row
 // names the report's cause. The Run records whether the report's context had ended when its own
-// context did, so each subtest fails unless its order held.
+// context did, so each subtest fails unless its order held. Each subtest runs in a testing/synctest
+// bubble, whose clock moves only while every goroutine of the bubble is durably blocked: the
+// report's deadline also covers the configs and the Plan, and the side's deadline the Plan, so on
+// the machine's clock a loaded machine could spend either before the base side's Run starts.
 func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
@@ -403,55 +489,64 @@ func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
 		{"the side's deadline ends first", 200 * time.Millisecond, time.Second, false},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			reportCtx, cancel := context.WithTimeoutCause(context.Background(), order.report, errors.New("the report's 14m0s deadline passed"))
-			defer cancel()
-			release := make(chan struct{})
-			t.Cleanup(func() { close(release) })
-			reportEnded := make(chan bool, 1)
-			tool := shellTool()
-			tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-				<-ctx.Done()
-				reportEnded <- reportCtx.Err() != nil
-				<-release
-				return Result{}, nil
-			}
-			env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-			env.Deadline = order.side
-			done := make(chan Row, 1)
-			go func() { done <- Execute(reportCtx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
-			select {
-			case row := <-done:
-				requireStatus(t, row, StatusFailed)
-				if want := "base: the report's 14m0s deadline passed"; row.Reason != want {
-					t.Fatalf("Reason = %q, want %q", row.Reason, want)
+			synctest.Test(t, func(t *testing.T) {
+				reportCtx, cancel := context.WithTimeoutCause(context.Background(), order.report, errors.New("the report's 14m0s deadline passed"))
+				defer cancel()
+				release := make(chan struct{})
+				t.Cleanup(func() { close(release) })
+				reportEnded := make(chan bool, 1)
+				tool := shellTool()
+				tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+					<-ctx.Done()
+					reportEnded <- reportCtx.Err() != nil
+					<-release
+					return Result{}, nil
 				}
-				if !tool.ran("base") {
-					t.Fatalf("the base side did not run: %v", tool.calls)
+				env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+				env.Deadline = order.side
+				done := make(chan Row, 1)
+				go func() { done <- Execute(reportCtx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
+				select {
+				case row := <-done:
+					requireStatus(t, row, StatusFailed)
+					if want := "base: the report's 14m0s deadline passed"; row.Reason != want {
+						t.Fatalf("Reason = %q, want %q", row.Reason, want)
+					}
+					if !tool.ran("base") {
+						t.Fatalf("the base side did not run: %v", tool.calls)
+					}
+					// Execute has returned, so within has cancelled the Run's context, and the Run has
+					// sent or is about to send.
+					if ended := <-reportEnded; ended != order.reportFirst {
+						t.Fatalf("the report's context had ended (%v) when the Run's context ended, want %v", ended, order.reportFirst)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("Execute waited toward sideAbandonAfter for a Run that ignores the report's deadline")
 				}
-				// Execute has returned, so within has cancelled the Run's context, and the Run has
-				// sent or is about to send.
-				if ended := <-reportEnded; ended != order.reportFirst {
-					t.Fatalf("the report's context had ended (%v) when the Run's context ended, want %v", ended, order.reportFirst)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("Execute waited toward sideAbandonAfter for a Run that ignores the report's deadline")
-			}
+			})
 		})
 	}
 }
 
+// TestReportContextEndingNamesItsCause: the base side's Run, which the report's context ends, is
+// FAILED with the report's cause. It runs in a testing/synctest bubble for the reason
+// TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon gives.
 func TestReportContextEndingNamesItsCause(t *testing.T) {
-	tool := shellTool()
-	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-		<-ctx.Done()
-		return Result{}, ctx.Err()
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	ctx, cancel := context.WithTimeoutCause(context.Background(), 30*time.Millisecond, errors.New("the report's 14m0s deadline passed"))
-	defer cancel()
-	row := Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-	requireStatus(t, row, StatusFailed)
-	requireReason(t, row, "the report's 14m0s deadline passed")
+	synctest.Test(t, func(t *testing.T) {
+		tool := shellTool()
+		tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		ctx, cancel := context.WithTimeoutCause(context.Background(), 30*time.Millisecond, errors.New("the report's 14m0s deadline passed"))
+		defer cancel()
+		row := Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+		requireStatus(t, row, StatusFailed)
+		if want := "base: the report's 14m0s deadline passed"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+	})
 }
 
 func TestUnreadableIsFailedWithItsReason(t *testing.T) {

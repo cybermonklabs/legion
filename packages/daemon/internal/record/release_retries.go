@@ -4,9 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// ReleaseRetry is the bounded wait for a released todo child whose parent event has not reached the
+// daemon yet. A changed Dispatch sequence begins a fresh bounded attempt.
+type ReleaseRetry struct {
+	Issue     string
+	Sequence  int64
+	Attempts  int
+	NextAt    time.Time
+	Exhausted bool
+}
 
 func (s *Postgres) ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error) {
 	var retry ReleaseRetry

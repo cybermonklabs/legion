@@ -23,11 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/routing"
@@ -92,7 +94,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	people := store.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
+	people := peoplestore.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
 	for _, login := range []string{"alice", "bob"} {
 		if err := people.Record(t.Context(), login); err != nil {
 			t.Fatal(err)
@@ -100,7 +102,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	}
 	documents := docs.New(docs.Deps{Store: f.db, Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Error(err)
 		}
 	})
@@ -227,7 +229,8 @@ func audienceOf(t *testing.T, response *httptest.ResponseRecorder) model.WriteRe
 	return *answer.Recipients
 }
 
-// Each row drives the real v1 or v2 handler and then lets the publisher process the events.
+// Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
+// row builds a fixture of its own, database, server and listener, so the rows run beside each other.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -272,6 +275,7 @@ func TestWriteAnswersNameEventDestinations(t *testing.T) {
 		}, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecipientFixture(t)
 			path := strings.NewReplacer("{issue}", f.issue, "{document}", f.document, "{project_document}", f.projectDocument, "{direct}", f.direct, "{mentioned}", f.mentioned).Replace(row.path)
 			answer := audienceOf(t, f.request(t, http.MethodPost, path, row.body(f), row.agent, uuid.NewString(), false))

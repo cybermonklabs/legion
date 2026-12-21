@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -41,20 +42,21 @@ import (
 // supersede, a give-back of what the agent read), the daemon restarts, the claim store fails a
 // write and its repair, and a generation is cleared under the reviewer's claim, which is kept with
 // whatever it holds: a person sets the child back to todo (a re-entry, its next run brought back to
-// reviewing), or closes the root and sets it back to todo inside the linger (a re-admission of the
-// tree, whose architect registers its approved spec again).
+// its reviewer's step), or closes the root and sets it back to todo inside the linger (a re-admission
+// of the tree, whose architect registers its approved spec again).
 //
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
-// stops in testing while a person approves a version that changes the work, its tester takes the
-// phase task that tells it and completes in that turn, and the reviewer, a fresh agent of the run,
-// starts from the tester's record as every reader reads it, the tester's credit, not final while the
-// tester's turn runs, copied onto the reviewer's record and bound to the tester's confirmation
-// (record.Store.BaselineAgentTold); a person approves another version, and the reviewer's phase start
-// tells that one from there. A seed makes two: the first tester's turn ends in a provider error once
-// the reviewer has taken that news to its result, which gives the tester's credit back on the
-// tester's record and the reviewer's copy of it, so the reviewer is owed the tester's version again;
-// the second tester's turn runs on to the end of the drive, under whatever clear comes, so a credit
-// of a run that ended stands in the next. And the tree root's architect is handed the task of a new
+// stops at its tester's step while a person approves a version that changes the work, and its
+// tester takes the phase task that tells it and completes in that turn. The reviewer, a fresh agent
+// of the run, then starts from the tester's record as every reader reads it, the tester's credit,
+// not final while the tester's turn runs, copied onto the reviewer's record and bound to the
+// tester's confirmation (record.Store.BaselineAgentTold). A person then approves another
+// version, and the reviewer's phase start tells that one from there. A seed makes two: the first
+// tester's turn ends in a provider error once the reviewer has taken that news to its result, which
+// gives the tester's credit back on the tester's record and on any copy of it the reviewer's holds,
+// so a reviewer that took the tester's credit is owed the tester's version again; the second
+// tester's turn runs on to the end of the drive, under whatever clear comes, so a credit of a run
+// that ended stands in the next. And the tree root's architect is handed the task of a new
 // entry that names two decisions a person made while nobody could hear them and carries the
 // architect's news, and a newer decision replaces one of the two before the task is sent, so its
 // send narrows it to the decision that stays (supervise's currentRootTask, the daemon's rootTask)
@@ -117,13 +119,13 @@ import (
 //
 // With no variable set it runs newsModelCISeed and newsModelReplacementSeed for 40 steps each, a few
 // seconds: a seed whose run reaches eighteen of the twenty kinds of step and that each of the
-// record's rules, put back wrong one at a time, fails (newsModelCISeed says how that was read), and a
-// seed that fails where a running turn's task is replaced by a step that cannot replace it
-// (newsModelReplacementSeed). LEGION_NEWS_MODEL_SEED runs one seed,
-// LEGION_NEWS_MODEL_RUNS runs seeds 1 to that many (1 runs seed 1 alone), LEGION_NEWS_MODEL_STEPS
-// sets the steps each drives, and LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each
-// left. A seed's steps are its own: every step waits for the machines before the next (wait), and
-// the machines' timers fire only when a step fires them.
+// record's rules, put back wrong one at a time, fails (newsModelCISeed says how that was read), and
+// a seed that fails where a running turn's task is replaced by a step that cannot replace it
+// (newsModelReplacementSeed). LEGION_NEWS_MODEL_SEED runs one seed, LEGION_NEWS_MODEL_RUNS runs
+// seeds 1 to that many (1 runs seed 1 alone), LEGION_NEWS_MODEL_STEPS sets the steps each drives,
+// and LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each left. A seed's steps are
+// its own: every step waits for the machines before the next (wait), and the machines' timers fire
+// only when a step, or the run's end (quiesce), fires them.
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
@@ -134,9 +136,9 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			t.Fatalf("LEGION_NEWS_MODEL_SEED=%q is no seed: %v", named, err)
 		}
 		seeds = []int64{seed}
-	} else if runs := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); runs > 0 {
+	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); count > 0 {
 		seeds = seeds[:0]
-		for seed := int64(1); seed <= int64(runs); seed++ {
+		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
 		}
 	}
@@ -157,7 +159,38 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			ambiguous.add(m.ambiguity)
 		})
 	}
-	t.Logf("%d seeds of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
+	t.Logf("%d runs of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
+}
+
+// A reviewer's turn of its confirmed task ends in a provider error whose give-back the claim store
+// refuses, and the daemon restarts before the ladder sends the task again: the booted machine reads
+// the task the store still holds, confirmed with no result of its prompt, so its confirmation is in
+// doubt, and the agent holds no prompt. Only the bound of that doubt sends the task again
+// (supervise's TimerRestoredResult, armed at the hello a Timeouts.RPC ahead), which a running
+// daemon's clock fires by itself, so quiesce fires it too. The default seeds' 40 steps make no
+// restart, so the test makes this state of these steps, each one the model enables where it comes
+// (direct).
+func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(t *testing.T) {
+	t.Parallel()
+	m := newNewsModel(t, 0)
+	m.direct("approve-changed", "reconcile", "starts", "turn-start", "fail-writes", "provider-error", "restart")
+	rev := m.reviewer
+	pending := rev.machine.Claim().Pending
+	if pending == nil {
+		m.fail("after the restart the reviewer's claim holds no task, want the one its turn confirmed")
+	}
+	if pending.ConfirmedAt.IsZero() || pending.Ran {
+		m.fail("after the restart the reviewer's claim holds task %s confirmed at %v, ran %t; want it confirmed with no result of it",
+			pending.ID, pending.ConfirmedAt, pending.Ran)
+	}
+	if ladder := m.clock.armedLadder(); rev.turn != "" || rev.next != "" || ladder {
+		m.fail("after the restart the reviewer's agent holds %q in a turn and %q not started, and a ladder wait is armed: %t; want nothing but the bound to send the task",
+			rev.turn, rev.next, ladder)
+	}
+	if live := m.clock.liveOfKind(supervise.TimerRestoredResult); live != 1 {
+		m.fail("after the restart %d timers of kind %s are live, want the one the hello armed", live, supervise.TimerRestoredResult)
+	}
+	m.quiesce()
 }
 
 // newsModelCISeed is the seed the model test runs where no variable names one. Its 40 steps reach
@@ -667,7 +700,8 @@ func (a newsModelAmbiguity) String() string {
 }
 
 // newsModel is one seed's run: the rig, the machines' clock, the two rows and their claims, and
-// what the model says of the gate and of each run.
+// what the model says of the gate and of each run. Each run walks the serial default steps, whose
+// reviewer enters after the tester's pass.
 type newsModel struct {
 	t      *testing.T
 	seed   int64
@@ -783,10 +817,12 @@ func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 // own, at 4 (record.Store.BaselineAgentTold: no step of its task ran before it), and the tester has none.
 // The child's tester and the root's architect have no claim until a step starts one. The review
 // history names, for each version, the one below it: every version of a run is approved when it is
-// saved.
+// saved. Each run walks the serial default steps; the reviewer enters after the tester's pass,
+// inheriting the tester's credit.
 func newNewsModel(t *testing.T, seed int64) *newsModel {
 	t.Helper()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
+	defaults := newsModelStepsBefore
+	r := newNewsPathRigOn(t, defaults, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
@@ -823,6 +859,11 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	}
 	return m
 }
+
+// newsModelStepsBefore is the release before's default steps, the tester before the reviewer: the
+// steps of each run of the model's child where it walks no join (newNewsModel).
+var newsModelStepsBefore = []stepplan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"},
+	{Role: "acceptance", Key: "owner"}}
 
 // markOpenings reads the opening number each record of rows holds now, and takes the opening that
 // stands as one nothing owes it: a record an entry wrote, or a clear emptied, owes no opening.
@@ -903,23 +944,40 @@ func (m *newsModel) fail(format string, args ...any) {
 	m.t.Fatalf("seed %d, step %d: %s\nsteps:\n  %s", m.seed, m.step, fmt.Sprintf(format, args...), strings.Join(m.trace, "\n  "))
 }
 
-// drive runs steps random steps, each chosen among the ones the model enables, and holds the told
-// rows to the model after each.
+// drive runs steps random steps, each chosen among the ones the model enables (take).
 func (m *newsModel) drive(steps int) {
 	for m.step = 1; m.step <= steps; m.step++ {
 		ops := m.enabled()
-		name := ops[m.rng.IntN(len(ops))]
-		m.trace = append(m.trace, name)
-		m.ran[name]++
-		m.kinds[name] = true
-		m.do(name)
-		m.observe()
-		m.check()
-		m.trace[len(m.trace)-1] += " → " + m.state()
+		m.take(ops[m.rng.IntN(len(ops))])
 	}
 	if os.Getenv("LEGION_NEWS_MODEL_TRACE") != "" {
 		fmt.Fprintf(os.Stderr, "seed %d steps:\n  %s\n", m.seed, strings.Join(m.trace, "\n  "))
 	}
+}
+
+// direct runs names in order (take), each a step the model enables where it comes, so the run is
+// one a seed's drive can make.
+func (m *newsModel) direct(names ...string) {
+	m.t.Helper()
+	for _, name := range names {
+		m.step++
+		if ops := m.enabled(); !slices.Contains(ops, name) {
+			m.fail("the model does not enable %q here, only %v", name, slices.Compact(slices.Sorted(slices.Values(ops))))
+		}
+		m.take(name)
+	}
+}
+
+// take runs the step name and holds the told rows to the model after it.
+func (m *newsModel) take(name string) {
+	m.t.Helper()
+	m.trace = append(m.trace, name)
+	m.ran[name]++
+	m.kinds[name] = true
+	m.do(name)
+	m.observe()
+	m.check()
+	m.trace[len(m.trace)-1] += " → " + m.state()
 }
 
 // state is what a step left, for the trace: of each record, what the record and the model say its
@@ -1075,9 +1133,11 @@ func newsModelSameLinks(a, b []newsModelLink) bool {
 	return slices.Equal(slices.SortedFunc(slices.Values(a), order), slices.SortedFunc(slices.Values(b), order))
 }
 
-// quiesce ends the run: no write is refused, every row runs, and each agent of the child takes
-// every prompt it is given to its result, until nothing is left to send. The reviewer has then taken
-// the approved version and owes no opening, and the model says it was told that much.
+// quiesce ends the run: no write is refused, every row runs, the machines' waits that a running
+// daemon's clock ends by itself end (the provider error's ladder, and the bound of a confirmation a
+// restart left in doubt), and each agent of the child takes every prompt it is given to its result,
+// until nothing is left to send. The reviewer has then taken the approved version and owes no
+// opening, and the model says it was told that much.
 func (m *newsModel) quiesce() {
 	m.t.Helper()
 	rev := m.reviewer
@@ -1096,6 +1156,9 @@ func (m *newsModel) quiesce() {
 		} else {
 			if m.clock.armedLadder() {
 				m.do("ladder")
+			}
+			if m.clock.fireKind(supervise.TimerRestoredResult) > 0 {
+				m.wait()
 			}
 			// The shim's hello, as the sweep's observation in production: a decision of the
 			// machine's, at whose head it makes every write it owes after a failed write

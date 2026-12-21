@@ -28,7 +28,7 @@ import (
 // (keepStream) about the server it writes to, which a deployed program reads off its connection
 // (serverDefaultsAnUnsetCap): that this server caps a stream carrying no consumer cap at a
 // default of its own, rather than leaving such a stream unlimited. Every server a test of this
-// package runs in process is the module's nats-server, v2.15.1 (go.mod), which caps such a
+// package runs in process is the module's nats-server, v2.15.4 (go.mod), which caps such a
 // stream at JSDefaultMaxConsumersPerStream, 1000, so a test of anything but the cap hands this.
 // A test of the cap itself names a server version and reads the answer from the predicate
 // (TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne).
@@ -210,7 +210,7 @@ func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T)
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
 	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T)
 		t.Fatalf("create legacy stream: %v", err)
 	}
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect and migrate stream: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	t.Parallel()
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	if err != nil {
 		t.Fatalf("start legacy durable consumer: %v", err)
 	}
-	if err := legacyConn.Flush(); err != nil {
+	if err := legacyConn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush legacy durable consumer: %v", err)
 	}
 	if _, err := legacyJS.Publish("notifications.role.legion-replay", []byte("legacy role message")); err != nil {
@@ -326,7 +326,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	_ = legacySub
 	legacyConn.Close()
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("migrate stream: %v", err)
 	}
@@ -575,9 +575,9 @@ func TestEnsureStreamWithConfigReplacesTheLegacyRoleLaneCatchAll(t *testing.T) {
 	}
 }
 
-// Several deployments ensure one stream: the listener and Dispatch run from one image but deploy
-// separately, and a rollback or a restart during a rollout starts a binary compiled with a
-// different subject list. Whichever starts must leave every subject the other still needs.
+// Several shared listeners ensure one stream. A rollback or a restart during a rollout starts a
+// binary compiled with a different subject list. Whichever starts must leave every subject the
+// other still needs.
 func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -592,15 +592,15 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	}
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment creates the stream: %v", err)
 	}
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary connects: %v", err)
 	}
@@ -608,7 +608,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
 
 	// The other deployment restarts while this binary is still live.
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment restarts: %v", err)
 	}
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
@@ -677,14 +677,14 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 			uri := testnats.URL(t)
 			conn := testnats.Connect(t, uri)
 			t.Cleanup(conn.Close)
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream: %v", err)
 			}
 			if err := js.DeleteStream(Stream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 				t.Fatalf("reset stream: %v", err)
 			}
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &tc.deployed, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &tc.deployed, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("the deployed binary creates the stream: %v", err)
 			}
 			for _, step := range []struct {
@@ -695,7 +695,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 				{name: "the rollback starts", cfg: tc.deployed},
 				{name: "the new binary starts again", cfg: tc.start},
 			} {
-				if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &step.cfg, capsAnUnsetStream, atStart); err != nil {
+				if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &step.cfg, capsAnUnsetStream, atStart); err != nil {
 					t.Fatalf("%s: %v", step.name, err)
 				}
 				info, err := js.StreamInfo(Stream)
@@ -859,16 +859,35 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	}
 }
 
-// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet.
+// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet,
+// whose every request waits the span testnats.MaxWait reads once, as the context is made, from the
+// time left to the end of a wait on the server's own fact, not nats.go's five seconds.
 func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	return js
+}
+
+// answeredStart is the context a row hands ensureStreamWithConfig over a server's JetStream when
+// it needs the start answered: the shared wait's context (testwait.Context), carrying as the
+// start's hang guard the time left to the test's give-up (testwait.GiveUpAt, withStartGuard), as
+// answered gives a client's start through WithStartHangGuard. The bus's own guard, startHangGuard's
+// 36 s, which a start whose ctx carries none takes, is a margin a loaded runner can pass with
+// nothing wrong. The span is read once, here. Under -timeout 0, whose waits have no end, it carries
+// no guard and the start keeps the bus's.
+func answeredStart(t *testing.T) context.Context {
+	t.Helper()
+	ctx := testwait.Context(t)
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return ctx
+	}
+	return withStartGuard(ctx, time.Until(end))
 }
 
 func deployedStream(t *testing.T, js nats.JetStreamContext) *nats.StreamInfo {
@@ -888,7 +907,7 @@ func TestEnsureStreamWithConfigCreatesTheStreamWithAFreshID(t *testing.T) {
 	for _, name := range []string{"first stream", "second stream"} {
 		t.Run(name, func(t *testing.T) {
 			js := streamTestJetStream(t)
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("create stream: %v", err)
 			}
 			id := deployedStream(t, js).Config.Metadata[StreamIDMetadataKey]
@@ -923,7 +942,7 @@ func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) 
 	}
 	before := deployedStream(t, js).Config
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -939,7 +958,7 @@ func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) 
 	if !reflect.DeepEqual(info.Config, want) {
 		t.Fatalf("stream config = %+v, want the deployed one with only the id and the generation added: %+v", info.Config, want)
 	}
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("second start: %v", err)
 	}
 	if again := deployedStream(t, js).Config.Metadata[StreamIDMetadataKey]; again != id {
@@ -963,7 +982,7 @@ func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t 
 		t.Fatalf("create the deployed stream: %v", err)
 	}
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -982,7 +1001,7 @@ func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t 
 func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary connects: %v", err)
 	}
@@ -994,20 +1013,20 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
 	other := *streamCfg
 	other.Subjects = append(slices.Clone(streamCfg.Subjects), "notifications.retired.>")
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment starts: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
 		t.Fatalf("stream id = %q after the other deployment's start, want %q", got, id)
 	}
 
-	restarted, err := ConnectOwningStream([]string{uri})
+	restarted, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary restarts: %v", err)
 	}
@@ -1016,7 +1035,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 		t.Fatalf("stream id = %q after a restart, want %q", got, id)
 	}
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), &createdMeanwhileJetStream{JetStreamContext: otherJS}, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), &createdMeanwhileJetStream{JetStreamContext: otherJS}, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start that found no stream before another created it: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
@@ -1065,7 +1084,7 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 		Config:  *streamCfg,
 		Created: time.Date(2026, 10, 27, 9, 30, 0, 123456789, time.UTC),
 	}}
-	for _, start := range []string{"the listener", "Dispatch's server"} {
+	for _, start := range []string{"the listener", "the provisioning step"} {
 		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 			t.Fatalf("%s starts: %v", start, err)
 		}

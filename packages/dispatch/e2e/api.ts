@@ -5,7 +5,6 @@ import {
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
-  type paths,
 } from "@legion/contracts";
 import type { Cookie } from "@playwright/test";
 import {
@@ -13,6 +12,7 @@ import {
   type Op,
   type PathParams,
   type PathsOf,
+  type paths,
   type Query,
   type QueryParams,
   type RequestBody,
@@ -23,7 +23,14 @@ import {
 import type { Actor, GatedStep } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import {
+  cookieHeader,
+  forgetVerifiedSessions,
+  verifiedPersonOf,
+  verifiedSessionCookies,
+} from "./verified-identity";
 
 /** The Dispatch server a process of `env`'s stack addresses: the deployed server `env` names,
  *  else the harness server of that stack, whose port e2e/global-setup.ts writes into the
@@ -138,7 +145,7 @@ export function devSignInError(login: string, status: number, responseText: stri
 }
 
 /** The people the reset re-creates, each with a `user_sessions` row at generation 0
- *  (`resetDatabaseOnce`, e2e/seed.ts): the only logins whose session cookie outlives a reset. */
+ *  (`resetDatabaseOnce`, e2e/reset.ts): the only logins whose session cookie outlives a reset. */
 export const resetLogins: readonly string[] = ["alice", "bob"];
 
 /** One cached session cookie, of one login signed in at one process. */
@@ -148,7 +155,7 @@ interface CachedSession {
    *  is not a login. */
   login: string;
   /** Whether the cookie names generation 0, which is where the reset puts `user_sessions` back
-   *  (e2e/seed.ts). A cookie minted after a sign-out names a later generation, and the server
+   *  (e2e/reset.ts). A cookie minted after a sign-out names a later generation, and the server
    *  admits only the login's current one (identity.CookieIdentity.Login), so the reset would
    *  leave such a cookie refused rather than usable. */
   atGenerationZero: boolean;
@@ -221,7 +228,7 @@ export function reusableSessionCookie(login: string): Promise<Cookie> | undefine
  *  `resetDatabase` calls it after emptying the tables.
  *
  *  The cookies of `resetLogins`, alice and bob, are kept: the reset re-inserts their people rows
- *  and their `user_sessions` rows at generation 0 (e2e/seed.ts), the generation a cookie minted
+ *  and their `user_sessions` rows at generation 0 (e2e/reset.ts), the generation a cookie minted
  *  after the previous reset names, so those two cookies authenticate again and the next row pays
  *  no sign-in for them. Every other login's cookie is forgotten, since the reset re-creates no
  *  other person, and so is a kept login's cookie minted at a later generation, which a sign-out
@@ -234,17 +241,36 @@ export function forgetSessions(): void {
     }
   }
   reusedSignIns.clear();
+  forgetVerifiedSessions();
 }
 
 /** Headers that make a plain fetch act as `login`: the session cookie (signed by `target` when it
  *  is given), and the dashboard origin the server requires on every cookie-authenticated write
- *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). */
+ *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). Under
+ *  `DISPATCH_E2E_SIGNIN=oidc`, where the servers mount no dev sign-in, the cookies are those of a
+ *  verified sign-in of the person `login` names (e2e/verified-identity.ts), every cookie of it. */
 export async function userHeaders(
   login = "alice",
   target?: DispatchProcess
 ): Promise<Record<string, string>> {
+  if (harnessSignIn === "oidc") {
+    const cookies = await verifiedSessionCookies(verifiedPersonOf(login), target);
+    return { Cookie: cookieHeader(cookies), Origin: dashboardOrigin };
+  }
   const cookie = await sessionCookie(login, target);
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
+}
+
+/** A call the server answered with an error status: the status, the `code` of a JSON answer that
+ *  carries one (empty otherwise), and a message that names the call and quotes the answer. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string
+  ) {
+    super(message);
+  }
 }
 
 async function request<T>(
@@ -280,7 +306,26 @@ async function request<T>(
   });
 
   if (!response.ok) {
-    throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+    const text = await response.text();
+    let code = "";
+    try {
+      const answer: unknown = JSON.parse(text);
+      if (
+        typeof answer === "object" &&
+        answer !== null &&
+        "code" in answer &&
+        typeof answer.code === "string"
+      ) {
+        code = answer.code;
+      }
+    } catch {
+      // An answer that is no JSON carries no code.
+    }
+    throw new ApiError(
+      response.status,
+      code,
+      `${method} ${path} failed: ${response.status} ${text}`
+    );
   }
 
   return (response.status === 204 ? undefined : await response.json()) as T;
@@ -422,6 +467,11 @@ export async function mintAgentToken(name: string, login: string): Promise<strin
 
 export function getIssue(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}", { params: { key } }, options);
+}
+
+/** The issue's own read at a cut, including its primary document's task count at that cut. */
+export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {}) {
+  return get("/api/v1/issues/{key}", { params: { key }, query: { as_of: asOf } }, options);
 }
 
 /** `GET /api/v1/issues/{key}/decisions`: the issue's Decisions read, whose `entries` are its
@@ -1176,6 +1226,15 @@ export function getArtifactVersion(id: string, version: number, options: ApiOpti
   );
 }
 
+/** A past version's own blocks, with the text their source ranges index. */
+export function getArtifactVersionBlocks(id: string, version: number, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/artifacts/{id}/versions/{number}",
+    { params: { id, number: String(version) }, query: { blocks: true } },
+    options
+  );
+}
+
 export function editArtifact(
   id: string,
   input: Body<"/api/v1/artifacts/{id}/edits", "post">,
@@ -1474,13 +1533,12 @@ export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
 }
 
 /**
- * Makes every keyed `method` request to `path` (the exact request path) take `delayMs` longer on
- * the server: once Dispatch has claimed its key, the run waits that long on the handler's own
- * context before the handler runs, so a write Dispatch is slow to finish is slow server-side
- * rather than held in the browser; a context that ends during the wait answers
- * `503 SLOW_WRITE_CUT_OFF` and the handler never runs. Each call replaces the delay for that
- * method and path, and `delayMs` 0 removes it. Test-only endpoint (mounted when
- * DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person: its body takes no `actor`.
+ * Holds every keyed `method` request to the exact `path` on the server after Dispatch claims its
+ * key. The handler runs when `delayMs` expires or the route is disarmed. If the handler's context
+ * ends while it waits, it answers `503 SLOW_WRITE_CUT_OFF` without running the handler.
+ * Each call replaces the route's delay. Setting `delayMs` to 0 disarms the route and releases
+ * every run still waiting on it. This test-only endpoint is mounted when DISPATCH_TEST_HOOKS=1
+ * (see run-server.sh) and is called as a person: its body takes no `actor`.
  */
 export function slowWrites(
   method: "PATCH" | "POST",

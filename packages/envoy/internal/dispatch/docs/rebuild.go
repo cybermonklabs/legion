@@ -123,7 +123,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)
@@ -224,8 +224,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
 			prior = latestTree
 		}
-		introduced := introducedCIChecks(tree, prior)
+		checks := checkBlockNodes(tree)
+		introduced := introducedCIChecks(checks, prior)
 		if err := refuseCICheckText(introduced); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		if err := refuseCheckBranches(checks, prior); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
@@ -382,7 +386,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 }
 
 // The shared causes of person-directed and automatic rebuild refusals, and the next steps of
-// liveRebuildRefusal and uploadRebuildRefused.
+// liveRebuildRefusal and capRebuildRefused (an upload's or an edit's).
 const (
 	roomOpenHere       = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere  = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
@@ -395,6 +399,10 @@ const (
 	uploadAfterAnswer  = "Upload again after two minutes"
 	uploadAfterDeploy  = "Upload again once the deploy has ended, in a few minutes"
 	readThenUpload     = "Read the document again, then upload again"
+	closeThenEdit      = "Close it in every browser, then edit again after two minutes"
+	editAfterAnswer    = "Edit again after two minutes"
+	editAfterDeploy    = "Edit again once the deploy has ended, in a few minutes"
+	readThenEdit       = "Read the document again, then edit again"
 )
 
 // liveRebuildRefusal is every ErrDocumentLive refusal of a rebuild that names what a rebuild would

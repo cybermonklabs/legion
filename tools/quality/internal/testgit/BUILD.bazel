@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "testgit_test",
     srcs = ["testgit_test.go"],
+    deadline = 900,  # keep
     deps = [":testgit"],
 )

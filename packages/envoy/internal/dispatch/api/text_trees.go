@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // storeDisplayTrees stores the display tree of every text a committed write stored, so a read of
@@ -36,7 +36,8 @@ import (
 // mode keeps for a document (pmdoc.DisplayBody), so its writer stores that mode instead
 // (storeBodyDisplayTrees): a body's row in the latest mode is a row no reader asks for. A past
 // version is read in the version mode, which no write produces, so its tree is stored by the first
-// read of it (getArtifactVersion) and by nothing else.
+// read of it (getArtifactVersion) and by nothing else. No document write stores a tree at all: the
+// first display read of a version's text stores its latest-mode tree (readDisplayTrees).
 //
 // The trees are read from the texts on the store's own goroutine (texttrees.Table.Store), so the
 // request does not parse them either; texts is handed over, and the caller writes to it no more.
@@ -164,9 +165,9 @@ type readDisplayText struct {
 
 // readDisplayTrees is the reader of a request that answers stored texts in the latest mode - an
 // ask's texts, a document's head, a review's reason and every other stored text but a body - and
-// each body it registers (body) in the body mode, which is the mode every write stores each of
-// those in. trees is what the caller asked for (wantsDisplayTrees), a false answering no reader
-// at all.
+// each body it registers (body) in the body mode, the modes each of those is stored in: by its
+// write, but for a document's head, whose first such read stores it. trees is what the caller
+// asked for (wantsDisplayTrees), a false answering no reader at all.
 func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayLatest, trees)
 }
@@ -174,8 +175,8 @@ func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeR
 // readVersionDisplayTrees is readDisplayTrees for a past version's text, which is read in the
 // version mode because the attributes the server wrote into that text are part of what the
 // version said. No write stores that mode, so the first read of a version stores its tree and
-// every later read of it copies those bytes - the one place a read, rather than a write, is
-// where a tree first reaches the table.
+// every later read of it copies those bytes, as readDisplayTrees does for a document's head, which
+// no write stores a tree of either.
 func (s *server) readVersionDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayVersion, trees)
 }
@@ -348,7 +349,7 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 // A caller still holding a pooled connection reads nothing from the table and stores nothing: a
 // document load and a compaction shape their answers inside read-only transactions
 // (docs/persistence.go, docs/compaction.go), and a second connection taken while one is held is
-// the deadlock store.ErrNestedAcquire refuses. The reader then builds every tree, which is the
+// the deadlock poolguard.ErrNestedAcquire refuses. The reader then builds every tree, which is the
 // one thing it is always allowed to fall back to. A failed query costs the same and no answer.
 func (r *displayTreeReader) resolve() {
 	if r == nil || len(r.texts) == 0 {
@@ -427,7 +428,7 @@ func (r *displayTreeReader) resolve() {
 // failed - each of which leaves every text to be read for display, as it was before there was a
 // table.
 func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {
-	if r.server == nil || len(keys) == 0 || store.HoldsPooledConnection(r.ctx) {
+	if r.server == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return nil
 	}
 	stored, err := texttrees.For(r.server.deps.Store).ReadKeys(r.ctx, keys)
@@ -477,7 +478,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 // at a cut stores nothing either: the store refuses each write under a cut (asof.Bind), and the
 // present read stores the same trees, which are keyed by their text alone.
 func treesStorable(ctx context.Context) bool {
-	if store.HoldsPooledConnection(ctx) {
+	if poolguard.HoldsPooledConnection(ctx) {
 		return false
 	}
 	_, atCut := asof.CutFrom(ctx)
@@ -494,17 +495,17 @@ func treesStorable(ctx context.Context) bool {
 // It runs on ctx detached from its cancellation and its line (detachedFrom), since a caller who
 // goes away must not leave the saving to the next reader, and bounded by storeTreesTimeout, which
 // is what bounds it once cancellation no longer does. The hold mark is the goroutine's own
-// (store.ForConcurrentWorker), as the fill's connections are marked and as every other detached
+// (poolguard.ForConcurrentWorker), as the fill's connections are marked and as every other detached
 // run of this server is: the request's mark is still in use when the handler returns -
 // keyedWrites settles the Idempotency-Key on it - and the pool refuses a second connection under
-// a mark that already holds one (store.ErrNestedAcquire). A store that fails or runs out of time
+// a mark that already holds one (poolguard.ErrNestedAcquire). A store that fails or runs out of time
 // is logged under attrs and dropped, and costs the next reader of those texts a reading of the
 // markdown, which stores the trees itself.
 func (s *server) storeTreesDetached(ctx context.Context, write func(context.Context, texttrees.Table) error, attrs ...any) {
 	if !treesStorable(ctx) {
 		return
 	}
-	storing := store.ForConcurrentWorker(detachedFrom(ctx))
+	storing := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	table, hold := texttrees.For(s.deps.Store), s.beforeTreeStore
 	s.detached.Go(func() {
 		if hold != nil {
@@ -513,7 +514,7 @@ func (s *server) storeTreesDetached(ctx context.Context, write func(context.Cont
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
 		if err := write(ctx, table); err != nil {
-			slog.Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
+			s.log().Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
 		}
 	})
 }

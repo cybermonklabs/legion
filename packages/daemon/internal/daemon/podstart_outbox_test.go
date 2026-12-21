@@ -207,7 +207,7 @@ func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {
 	}
 	st := outboxTreeStore(t, pool, roots...)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
-		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger()}
+		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &podStopRig{pool: pool, st: st, sup: sup, runner: runner, rt: rt, logs: logs}
 }
 
@@ -229,7 +229,9 @@ func testerSuspendRow(t *testing.T, _ *podStopRig) record.OutboxRow {
 func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
 	t.Helper()
 	marked, err := r.st.ReleaseIdleIssue(context.Background(), "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{{Role: claim.RoleTester}}}, time.Now())
+		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
+			{Token: mustClaimToken(t, pauseIssue, claim.RoleTester), Role: claim.RoleTester},
+		}}, time.Now())
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the release of %s = %t, %v", pauseIssue, marked, err)
@@ -252,7 +254,7 @@ func testerPauseStopRow(t *testing.T, pause int64) record.OutboxRow {
 // sup's.
 func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 	return &outbox{pool: p.pool, records: record.NewStore(), supervisor: sup, trees: p.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // TestAPodStartsItsRolesOneLoadAtATime is the daemon's half of the check of the same name

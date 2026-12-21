@@ -216,6 +216,7 @@ export function RefRowLabel({
       max={REF_PICKER_TEXT_MAX}
       source={row.prose.source}
       surface="ref-picker-row-label"
+      taskComments={row.prose.taskComments}
       tree={row.prose.tree}
     >
       {(line) => <span className={className}>{line ?? row.label}</span>}

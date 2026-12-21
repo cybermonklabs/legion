@@ -53,9 +53,21 @@ export const REPLY_DRAFTS: DraftKind<ReplyDraft> = {
  */
 const store = draftStore("reply", REPLY_DRAFTS);
 
-/** Drops an ask's draft once its reply is sent, only while its text is still the text sent. */
-export function clearReplyDraft(askId: string, sent: string): void {
-  if (store.read(askId).text.trim() === sent) store.set(askId, EMPTY_REPLY_DRAFT);
+/** Drops an ask's draft once its reply is sent, only while its text is still the text sent. Both
+ *  are read without whitespace at their ends: the build before this one sent a reply trimmed, so
+ *  a reply it kept that lands from a reload of this one carries the draft trimmed. Says whether it
+ *  dropped the draft. */
+export function clearReplyDraft(askId: string, sent: string): boolean {
+  if (store.read(askId).text.trim() !== sent.trim()) return false;
+  store.set(askId, EMPTY_REPLY_DRAFT);
+  return true;
+}
+
+/** What the reader has typed into the ask's reply box and not sent, read without subscribing to
+ *  it, as `answerDraft` reads an answer: the Inbox asks at the commit that drops the ask's thread
+ *  row (`threadReplyWritten`), not at every keystroke in the column. */
+export function replyDraft(askId: string): string {
+  return store.read(askId).text;
 }
 
 /**
@@ -79,6 +91,10 @@ export function useReplyDraft(
   );
   return [draft, write];
 }
+
+/** What `select` reads of an ask's draft, re-rendering only when that value changes, for the
+ *  thread's unsent reply (`useUnsentReply`, `DraftStore.useSelected`). */
+export const useReplyDraftSelected = store.useSelected;
 
 /** Writes an ask's draft by the ask's id, from outside every composer for it: where an upload
  *  pasted into a composer adds its reference once a host draws the composer for another ask

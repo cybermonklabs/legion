@@ -10,10 +10,13 @@ import {
   duplicateRows,
   type ListedRow,
   listedProjects,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   outOfDefaultProjectNames,
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
+  verifiedGithubSpecs,
   viewAckTimingProjectNames,
   viewAckTimingSpecPattern,
 } from "../configurations";
@@ -72,6 +75,16 @@ const outOfDefaultListing =
         )
       )
     : undefined;
+
+// The verified OIDC two-process profile's own listing, which only the verified GitHub specs' row
+// reads. It names that profile itself rather than taking the ambient count, so it holds the same
+// rows in either mode.
+const verifiedListing = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {
+    DISPATCH_E2E_PROCESSES: "2",
+    DISPATCH_E2E_SIGNIN: "oidc",
+  })
+);
 
 /** The configuration each row runs in. A project the map holds no key for gets a configuration of
  *  its own, so its rows are never read as repeats of another project's; the assertion on
@@ -158,6 +171,12 @@ test(
           .map((row) => row.project),
         "the Dismissed timing runs once, only in Chromium on its own worker"
       ).toEqual(["chromium-alone"]);
+      const layoutRows = rows.filter((row) => nestingLayoutSpecs.test(row.file));
+      expect(layoutRows.length, "the nesting-layout rows").toBeGreaterThan(0);
+      expect(
+        [...new Set(layoutRows.map((row) => row.project))],
+        "the complete nesting-layout specs run in their separate Chromium project alone"
+      ).toEqual([nestingLayoutProjectName]);
     }
 
     // The config as it stands has no repeat - that is what this run found when it was first
@@ -356,6 +375,38 @@ test("`bun run e2e:bus` names every bus project", () => {
       "packages/dispatch/package.json as `--project=<name>`, in the list's order."
   ).toEqual([...busProjectNames]);
 });
+
+// The verified GitHub specs (UI, ACCOUNT and CACHE) run in the OIDC two-process run's one project
+// and nowhere else: an ordinary listing holds none of their rows, rather than holding them
+// skipped, and the OIDC listing holds rows of each, none of them skipped.
+test(
+  "the verified GitHub specs list only in the OIDC two-process run, with no row skipped",
+  async () => {
+    const ordinary = rowsOfListing(await realListing);
+    expect(
+      ordinary
+        .filter((row) => verifiedGithubSpecs.test(`/${row.file}`))
+        .map((row) => `${row.project} ${row.file}`),
+      "rows of a verified GitHub spec in an ordinary listing"
+    ).toEqual([]);
+    const verified = rowsOfListing(await verifiedListing);
+    expect(new Set(verified.map((row) => row.file.replace(/^.*\//, "")))).toEqual(
+      new Set([
+        "signin.multiprocess.e2e.ts",
+        "github-line-snippets.e2e.ts",
+        "github-account-link.multiprocess.e2e.ts",
+        "github-snippet-cache.multiprocess.e2e.ts",
+      ])
+    );
+    expect(
+      verified
+        .filter((row) => row.expectedStatus !== "passed")
+        .map((row) => `${row.file} ${row.title}`),
+      "rows the OIDC listing holds skipped or expected to fail"
+    ).toEqual([]);
+  },
+  rowLimit({ atOnce: ["listing", "listing"] })
+);
 
 // What a view-switch timing row's reading rests on: that it runs only where a command names its
 // project, never in CI or in `bun run e2e:clock`, one row at a time with no retry and no trace,

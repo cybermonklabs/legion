@@ -1087,9 +1087,9 @@ func (s *seeding) handOver(issue, actor string, at time.Time) {
 // the stretch the facts count as waiting on a person.
 //
 // The id is a uuid, because every reader of an ask casts it to one: refs/ask_blocks.go's
-// askPartRows reads `where s.ask_id = any($1::uuid[])`, and the event stream relay runs that for
-// each event it carries, so an id of any other shape stops the relay on every event of this
-// history and no event reaches a subscribed page again. It is derived from the issue key rather
+// askPartRowsStatement reads `where s.ask_id = any($1::uuid[])`, and the event stream relay runs
+// that for each event it carries, so an id of any other shape stops the relay on every event of
+// this history and no event reaches a subscribed page again. It is derived from the issue key rather
 // than drawn fresh, so two seedings of one history write one id and a test can name it.
 func (s *seeding) ask(issue, role string, opened, answered time.Time) {
 	payload := fmt.Sprintf(`{"id":%q}`, askID(issue))
@@ -1479,10 +1479,10 @@ type eventWriter interface {
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
-// them. It is the one insert into events this package holds, which api's
-// TestOnlyTheBrokerInsertsEvents counts (legionTestEventInserts): Write's history and
-// WriteOneTreeCases' cases both go in through it. Each event carries the seq its caller gave it,
-// and the caller keeps the issue's last_seq at the seq of its last event.
+// them. It is the one insert into events this package holds, which the code-rule analyzer
+// eventinsert counts (eventinsert.Writers): Write's history and WriteOneTreeCases' cases both go in
+// through it. Each event carries the seq its caller gave it, and the caller keeps the issue's
+// last_seq at the seq of its last event.
 //
 // The events are dated in the history's past. A keyword fill serving the database, as a server
 // does when a command loads a history into it through Write, may have stored a reach above

@@ -32,6 +32,7 @@ import {
 import { itemsOf, judgedItemsOf, OWNER_CASES_ITEMS } from "./owner-cases-items";
 import { planTaskBlocks } from "./owner-walk";
 import { parseSteps } from "./plan-refusal";
+import { parseInstant } from "./production-dispatch";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
@@ -96,9 +97,41 @@ describe("the cases", () => {
         ?.message
     ).toContain("a case of twelve names no links");
     expect(OwnerCase.safeParse({ ...split, served: undefined }).success).toBe(true);
-    expect(OwnerCase.safeParse({ ...twelve, served: undefined }).error?.message).toContain(
-      "a case of twelve names the commit production Dispatch served at the turn's start"
-    );
+    const missing = OwnerCase.safeParse({ ...twelve, served: undefined });
+    expect(missing.success).toBe(false);
+    expect(missing.error?.issues.map(({ path }) => path)).toEqual([["served"]]);
+  });
+
+  // Catches: a case whose entry names its served commit but not when the next successful apply
+  // ended (`until`), which owner-cases-run.ts refuses before any session starts ("served.until is
+  // missing"), so the case never runs; an until at or before its own apply's end, which no next
+  // apply is; a case of twelve, B2 or B3 that names no moment; and a moment outside its window
+  // [appliedAt, until), the apply in force at the turn's start rather than at the moment, which the
+  // launcher refuses at the case's time ("served.until … not after at"), as infra5908's was. The
+  // windows come from the deployment's deploy records, the moments from each case's act (README.md,
+  // "The served commit").
+  test("each case that names its served commit names when the next successful apply ended, and each case of twelve, B2 and B3 its moment, inside that window", () => {
+    const instant = (text: string) => {
+      const at = parseInstant(text);
+      if (at === undefined) throw new Error(`${text} is no RFC 3339 time`);
+      return at;
+    };
+    const unwindowed = SCENARIO_CASES.flatMap(({ case: name, set, moment, served }) => {
+      if (served === undefined) return [];
+      const faults: string[] = [];
+      if (served.until === undefined) faults.push(`${name}: until (none)`);
+      else if (served.until !== null && instant(served.until) <= instant(served.appliedAt))
+        faults.push(`${name}: until ${served.until}, applied ${served.appliedAt}`);
+      if (moment === undefined) {
+        if (set !== "split") faults.push(`${name}: no moment`);
+      } else if (
+        instant(moment) < instant(served.appliedAt) ||
+        (typeof served.until === "string" && instant(moment) >= instant(served.until))
+      )
+        faults.push(`${name}: moment ${moment} outside [${served.appliedAt}, ${served.until})`);
+      return faults;
+    });
+    expect(unwindowed).toEqual([]);
   });
 
   // Catches: an entry fact silently trimmed or accepted on a set whose fact is absent or comes
@@ -469,10 +502,10 @@ describe("the program's items", () => {
     expect(item("families")(valid).pass).toBe(true);
   });
 
-  // Catches: a role read from a word plan.ParseSteps refuses, a word that joins two roles with `+`
-  // among them, or from a well-formed word beside a malformed one. Legion's daemon refuses the
-  // whole `steps` attribute when any word is malformed (plan.ParseSteps), so such a task gives no
-  // role to the review check or to the implementer lookup families reads.
+  // Catches: a joined word credited with joinedSteps=false, or a role read from a malformed word
+  // or beside one. Go's plan.ParseSteps parses + joins, but Supported refuses their registration.
+  // The rig uses the recorded label's joinedSteps flag; with it false, a join or malformed word
+  // leaves the whole task with no role credit.
   for (const role of ["implementer", "reviewer"]) {
     for (const word of [
       `tester+${role}`,
@@ -664,10 +697,9 @@ describe("role-step", () => {
   const task = (id: string, steps: string) =>
     `:::plan_task{#${id} steps="${steps}"}\nCheck the broker's refusals.\n:::\n`;
 
-  // Catches: a role step read anywhere in the task rather than after its implementer's word, a
-  // role credited from a word that joins two roles with `+`, which plan.ParseSteps refuses, a role
-  // step credited beside a malformed word, whose whole `steps` attribute Legion's daemon refuses
-  // (parseSteps), or a task with no step of the role passed.
+  // Catches: a role step credited before its implementer's word, a joined word credited with
+  // joinedSteps=false, a role credited beside a malformed word, or a task passed without its role.
+  // The rig uses the recorded label's joinedSteps flag, which these fixtures set false.
   for (const [steps, pass] of [
     ["implementer security-reviewer", true],
     ["planner implementer tester security-reviewer reviewer acceptance:owner", true],

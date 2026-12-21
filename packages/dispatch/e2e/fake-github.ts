@@ -1,3 +1,34 @@
+import { createHash } from "node:crypto";
+
+import {
+  accessToken,
+  addHold,
+  authorizeDecision,
+  authorizePage,
+  changeUser,
+  credentialOf,
+  expireAccessTokens,
+  fixtureResponse,
+  installationRateHeaders,
+  listHolds,
+  type OAuthSeed,
+  oauthState,
+  providerFixture,
+  type RepositoryArrival,
+  recordArrival,
+  releaseHold,
+  revoke,
+  seedOAuth,
+  setRate,
+  spendInstallationGraphql,
+  spendUserCore,
+  spendUserGraphql,
+  userAnswer,
+  userMayRead,
+  userOfToken,
+  userRateHeaders,
+  waitForHolds,
+} from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
 
 // Minimal GitHub App API for the architecture-source access check, the
@@ -7,9 +38,10 @@ import { harnessPorts } from "./harness-ports";
 // the commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
 // holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
 // request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs, and its commits. Tests seed per-repository state through /__fixture/repos and read
-// /__fixture/requests for check_runs counts by repository and commit and paths counts of
-// non-fixture GETs by pathname; the server reaches this via DISPATCH_GITHUB_API_BASE.
+// runs, its commits, and the GraphQL read of a GitHub snippet. Tests seed per-repository state
+// through /__fixture/repos and read /__fixture/requests for the check_runs counts by repository
+// and commit, each snippet's file reads, and the paths counts of non-fixture GETs by pathname;
+// the server reaches this via DISPATCH_GITHUB_API_BASE.
 //
 // Every request outside the fixture routes is also counted by the dependency it reads (its route
 // family, its key, its page and its attempt), which /__fixture/requests answers beside those
@@ -18,8 +50,24 @@ import { harnessPorts } from "./harness-ports";
 // (/__fixture/faults), and gate an installation's requests behind the first answer of a route
 // (/__fixture/gate). None of them is set until a fixture sets it. A seed (PUT /__fixture/repos)
 // and PUT /__fixture/requests clear every count.
+//
+// It is also the GitHub a person links an account at (e2e/fake-github-oauth.ts): the web flow
+// at /login/oauth/*, which Dispatch reaches through DISPATCH_GITHUB_WEB_ORIGIN, GET /user, token
+// revocation, each user's read authority, each repository's visibility, and every preview read's
+// count by kind (file, visibility, proof) and by the token that made it, kept apart from the
+// OAuth and installation-token bootstrap traffic, which `GET /__fixture/requests` counts on its
+// own.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
+
+/** GitHub cuts a blob's GraphQL `text` at this many bytes and sets `isTruncated` for any larger
+ *  blob (testdata/github-provider/graphql/README.md, "What the captures show"). */
+const GRAPHQL_TEXT_LIMIT = 512_000;
+
+/** The shape of a measured snippet answer, for the rate-limit headers every one carries. */
+const publicAnswer = providerFixture("graphql/public-text-at-branch.live.json");
+/** GitHub's answer to a read of a repository the token cannot see, the same as an absent one. */
+const notVisible = providerFixture("graphql/private-not-visible-to-token.live.json");
 
 /** A pull request the GitHub link reads: its title, state and head commit, and the branch,
  *  base and body Dispatch's pull-request head tracking attributes it by. */
@@ -52,9 +100,11 @@ interface FakePull {
  *  `completed_at`, `html_url` and `output`, so the fake does too: a run that leaves
  *  `completed_at` unset answers null, as a run not yet completed does, one that leaves
  *  `html_url` unset answers the run's page on github.com, and one that leaves `output` unset
- *  answers a null title and summary, as a GitHub Actions job does. */
+ *  answers a null title and summary, as a GitHub Actions job does. A run that leaves `app_id`
+ *  unset answers GitHub Actions' App (15368), and one whose `app_id` is null answers a null
+ *  `app`, a run GitHub names no App for. */
 interface FakeCheckRun {
-  readonly app_id?: number;
+  readonly app_id?: number | null;
   readonly check_suite_id: number;
   readonly completed_at?: string | null;
   readonly conclusion: string | null;
@@ -144,9 +194,43 @@ interface FakeRepo {
    *  answers 200 for beside the commits the fields above imply. A fixture that wants a commit
    *  refused simply leaves it out of every one of them. */
   readonly commits?: readonly string[];
-  /** A repository Dispatch's App is not installed on: every read of it answers, but the
-   *  installation lookup is GitHub's 404, so the server can reach no token for it. */
+  /** A repository Dispatch's App is not installed on: the installation lookup is GitHub's 404, so
+   *  the server can reach no installation token for it, and a user's token, which GitHub limits to
+   *  the App's installations beside public repositories, reads it only where it is PUBLIC. */
   readonly installation_missing?: boolean;
+  /** The webhook events the App's installation on the repository subscribes to, as GitHub's
+   *  installation object lists them (`events`): `["repository"]` unless a row names another list,
+   *  `[]` for a repository whose installation sends Dispatch no repository event. */
+  readonly installation_events?: readonly string[];
+  /** Files of the repository by path, which a GitHub snippet's GraphQL read
+   *  (`query GitHubSnippet`) answers in each commit a ref of it names: a commit the repository
+   *  holds, or a branch of `branches`, at the repository's head. Any other ref names nothing, as
+   *  on GitHub, so Dispatch can tell a branch whose name holds a `/` from the path after it. */
+  readonly source_files?: Record<string, string>;
+  /** Paths of `source_files` GitHub reads as binary: `isBinary` true and `text` null, as
+   *  graphql/public-binary-blob.live.json. */
+  readonly binary_files?: readonly string[];
+  /** What a read that selects `visibility` gets: GitHub's own value, or `omit` for an answer that
+   *  leaves the field out and `null` for one that answers null, as the two mutated fixtures do
+   *  (graphql/repository-visibility-absent.mutated.json, -null.mutated.json). Unset is `omit`: a
+   *  row that wants lines names the visibility it means. */
+  readonly visibility?: "PUBLIC" | "PRIVATE" | "INTERNAL" | "omit" | "null";
+  /** The repository's numeric id (a webhook's `repository.id`, GraphQL `databaseId`) and node id
+   *  (`repository.node_id`, GraphQL `id`); each derived from the name when unset. */
+  readonly database_id?: number;
+  readonly node_id?: string;
+}
+
+/** The numeric id GitHub gives `fullName`, or the one its fixture names: what a webhook names the
+ *  repository by, so an event row names the repository the snippet read. */
+function databaseIdOf(fullName: string, repo: FakeRepo): number {
+  if (repo.database_id !== undefined) return repo.database_id;
+  const digest = createHash("sha256").update(fullName).digest();
+  return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
+}
+
+function nodeIdOf(fullName: string, repo: FakeRepo): string {
+  return repo.node_id ?? `R_e2e${createHash("sha256").update(fullName).digest("hex").slice(0, 12)}`;
 }
 
 /** Deterministic commit sha for a repository's current files. */
@@ -177,6 +261,11 @@ function permissionsOf(repo: FakeRepo): Record<string, string | undefined> {
   return { actions: repo.actions, contents: repo.contents, pull_requests: repo.pull_requests };
 }
 
+/** The events an installation subscribes to, in both installation answers. */
+function eventsOf(repo: FakeRepo): readonly string[] {
+  return repo.installation_events ?? ["repository"];
+}
+
 // "owner/repo" → its installation; a missing repository answers 404 (App not
 // installed).
 let repos = new Map<string, FakeRepo>();
@@ -193,6 +282,315 @@ function countCheckRunRead(repo: string, sha: string): void {
   const commits = checkRunReads.get(repo) ?? new Map<string, number>();
   commits.set(sha, (commits.get(sha) ?? 0) + 1);
   checkRunReads.set(repo, commits);
+}
+
+// "owner/repo" → blob → how many GraphQL reads of a GitHub snippet the fake has answered or
+// forwarded for that blob (what a link names after `blob/`, its first candidate's ref and path
+// joined) since the last seed. GET /__fixture/requests answers it as `snippets`, and every PUT
+// /__fixture/repos and PUT /__fixture/requests empties it.
+let snippetReads = new Map<string, Map<string, number>>();
+
+function countSnippetRead(variables: Record<string, string>): void {
+  const repo = `${variables.owner}/${variables.name}`;
+  const blob = `${variables.e0}/${variables.p0}`;
+  const blobs = snippetReads.get(repo) ?? new Map<string, number>();
+  blobs.set(blob, (blobs.get(blob) ?? 0) + 1);
+  snippetReads.set(repo, blobs);
+}
+
+function readsOf(reads: Map<string, Map<string, number>>): Record<string, Record<string, number>> {
+  return Object.fromEntries([...reads].map(([repo, counts]) => [repo, Object.fromEntries(counts)]));
+}
+
+/** Every read of a repository's files or authority, over GraphQL or REST, as it arrived: recorded
+ *  before its credential is checked or a bucket charged (`RepositoryArrival`), so an attempt the
+ *  fake refused counts as surely as one it answered, and each issued token is named by its numeric
+ *  user and sequence, never its value. `GET /__fixture/requests` answers them as `previews`, in
+ *  arrival order, and every PUT /__fixture/repos and PUT /__fixture/requests empties them. */
+let previewReads: RepositoryArrival[] = [];
+
+/** The installation lookups, the App's installations list and the installation-token mints, kept
+ *  apart from the preview reads they enable: none of them is a preview read. */
+let bootstrap = { installation_lookup: 0, installations_list: 0, token_mint: 0 };
+
+/** `DISPATCH_E2E_GITHUB_READ_THROUGH_URL`: where a GitHub snippet's GraphQL read goes in place
+ *  of the fixture's `source_files`, for an observation that must read real GitHub through the
+ *  App on a harness whose sign-in stays the dev one. It is accepted only as
+ *  `http://127.0.0.1:<port>/graphql`, a loopback endpoint that its runner starts beside the
+ *  harness and that holds the App's credential itself; any other value stops the fake as it
+ *  starts. The fake holds no credential: it forwards the read's JSON as the server sent it, with
+ *  no Authorization header, and answers the endpoint's status and body. The read's variables
+ *  `owner` and `name` name the repository, so the endpoint can refuse any other. The
+ *  installation lookup, the token mint and every other route answer from the fixture as
+ *  before. Unset or empty, the fake answers the read itself (`snippetAnswer`). */
+const readThroughURL = readThroughEndpoint(process.env.DISPATCH_E2E_GITHUB_READ_THROUGH_URL);
+
+function readThroughEndpoint(value: string | undefined): string | null {
+  if (value === undefined || value === "") return null;
+  const port = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/graphql$/.exec(value)?.[1];
+  if (port === undefined || Number(port) < 1 || Number(port) > 65_535) {
+    const wanted = "http://127.0.0.1:<port>/graphql";
+    throw new Error(
+      `DISPATCH_E2E_GITHUB_READ_THROUGH_URL must be ${wanted}, got ${JSON.stringify(value)}`
+    );
+  }
+  return value;
+}
+
+/** Forwards a snippet's GraphQL read, `body` as the server sent it, to `endpoint`, and answers
+ *  its status and body. The forward ends when the server's own request does (`signal`). */
+async function readThrough(endpoint: string, body: string, signal: AbortSignal): Promise<Response> {
+  const answer = await fetch(endpoint, {
+    body,
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+    signal,
+  });
+  return new Response(await answer.arrayBuffer(), {
+    headers: { "Content-Type": answer.headers.get("Content-Type") ?? "application/json" },
+    status: answer.status,
+  });
+}
+
+/** The commit `ref` names in `repo` for a snippet's read: a commit it holds, or a branch of
+ *  `branches` at its head; null for any other ref. */
+function snippetCommit(repo: FakeRepo, ref: string): string | null {
+  if (/^[0-9a-f]{40}$/.test(ref)) return heldCommits(repo).has(ref) ? ref : null;
+  return (repo.branches ?? ["main"]).includes(ref) ? commitFor(repo) : null;
+}
+
+/** The repository fields a read selects beside its aliases: GraphQL answers what a query asks,
+ *  so a read that asks for no `visibility` gets none. */
+function selectedFields(query: string): { id: boolean; databaseId: boolean; visibility: boolean } {
+  const selection = query.slice(query.indexOf("repository("));
+  return {
+    databaseId: /\bdatabaseId\b/.test(selection),
+    id: /[{\s]id[\s}]/.test(selection),
+    visibility: /\bvisibility\b/.test(selection),
+  };
+}
+
+/** GitHub's answer to a read of a repository the token cannot see, or one that does not exist:
+ *  the same NOT_FOUND at `["repository"]` (graphql/private-not-visible-to-token.live.json), which
+ *  is no evidence of visibility, with the rate headers of the bucket the read was charged to. */
+function notVisibleAnswer(fullName: string, rate: Readonly<Record<string, string>>): Response {
+  const body = notVisible.body as { errors: { message: string }[] };
+  return fixtureResponse(
+    notVisible,
+    {
+      ...body,
+      errors: body.errors.map((error) => ({
+        ...error,
+        message: `Could not resolve to a Repository with the name '${fullName}'.`,
+      })),
+    },
+    rate
+  );
+}
+
+/** The answer to a repository read (githubapp's FileAtRefs, or a proof read that selects the
+ *  repository alone), as GitHub gave it for cybermonklabs/legion: the repository's `id`,
+ *  `databaseId` and `visibility` where the query selects them, and each alias c<i> the commit its
+ *  ref $e<i> names, null for none, with the file at $p<i> in that commit, a null file with a
+ *  NOT_FOUND error for a path it does not hold, a binary blob with null text, and a text over
+ *  GitHub's GraphQL limit cut there and marked truncated; with the rate headers of the bucket the
+ *  read was charged to (the numeric user's, or the App installation's). */
+function repositoryAnswer(
+  fullName: string,
+  repo: FakeRepo,
+  query: string,
+  variables: Record<string, string>,
+  rate: Readonly<Record<string, string>>
+): Response {
+  const fields = selectedFields(query);
+  const found: Record<string, unknown> = {};
+  if (fields.id) found.id = nodeIdOf(fullName, repo);
+  if (fields.databaseId) found.databaseId = databaseIdOf(fullName, repo);
+  if (fields.visibility && repo.visibility !== undefined && repo.visibility !== "omit") {
+    found.visibility = repo.visibility === "null" ? null : repo.visibility;
+  }
+  const errors: unknown[] = [];
+  for (let index = 0; `e${index}` in variables; index++) {
+    const alias = `c${index}`;
+    const commit = snippetCommit(repo, variables[`e${index}`] ?? "");
+    if (commit === null) {
+      found[alias] = null;
+      continue;
+    }
+    const path = variables[`p${index}`] ?? "";
+    const text = repo.source_files?.[path];
+    if (text === undefined) {
+      errors.push({
+        message: `Could not resolve file for path '${path}'.`,
+        path: ["repository", alias, "file"],
+        type: "NOT_FOUND",
+      });
+    }
+    const byteSize = text === undefined ? 0 : Buffer.byteLength(text);
+    const binary = repo.binary_files?.includes(path) ?? false;
+    found[alias] = {
+      file:
+        text === undefined
+          ? null
+          : {
+              object: {
+                byteSize,
+                isBinary: binary,
+                isTruncated: !binary && byteSize > GRAPHQL_TEXT_LIMIT,
+                text: binary
+                  ? null
+                  : Buffer.from(text).subarray(0, GRAPHQL_TEXT_LIMIT).toString("utf8"),
+              },
+            },
+      oid: commit,
+    };
+  }
+  const body =
+    errors.length === 0 ? { data: { repository: found } } : { data: { repository: found }, errors };
+  return fixtureResponse(publicAnswer, body, rate);
+}
+
+/** A GraphQL read of one repository: recorded as it arrives (`RepositoryArrival`), before its
+ *  credential or quota is checked; then charged to the bucket of the numeric user whose token made
+ *  it (or the App's installation) and answered as that token may read it — a user token reads only
+ *  what its user may read or a PUBLIC repository, and a token this fake did not issue, that lapsed
+ *  or that was revoked is GitHub's 401 — and, while a row holds reads of the repository
+ *  (`repository` holds), answered only once released, with the answer as of its arrival: a read
+ *  GitHub answered before a change of visibility still says what GitHub said then. */
+async function repositoryRead(
+  request: Request,
+  query: string,
+  variables: Record<string, string>,
+  body: string
+): Promise<Response> {
+  const fullName = `${variables.owner}/${variables.name}`;
+  const fileRead = query.includes("object(expression:");
+  const authorization = request.headers.get("Authorization");
+  const credential = credentialOf(authorization);
+  const arrival = recordArrival({
+    ...credential,
+    blob: fileRead ? `${variables.e0}/${variables.p0}` : undefined,
+    kind: fileRead ? "file" : credential.user_id === undefined ? "visibility" : "proof",
+    outcome: "answered",
+    repo: fullName,
+    transport: "graphql",
+  });
+  previewReads.push(arrival);
+  const snippetQuery = query.startsWith("query GitHubSnippet(");
+  if (snippetQuery) countSnippetRead(variables);
+  if (snippetQuery && readThroughURL !== null)
+    return readThrough(readThroughURL, body, request.signal);
+  const answer = repositoryAnswerFor(fullName, query, variables, authorization, arrival);
+  // Bun.serve closes a connection idle for 10 s; a held read lifts that bound, so Dispatch's own
+  // read deadline is what ends the wait.
+  server.timeout(request, 0);
+  await waitForHolds("repository", { login: credential.login, repo: fullName });
+  return answer;
+}
+
+/** What GitHub answers a GraphQL repository read made with `authorization`, setting the arrival's
+ *  outcome: the refusal of a credential that is no live token, a rate-limit refusal, the
+ *  repository where the credential may read it, or GitHub's NOT_FOUND. */
+function repositoryAnswerFor(
+  fullName: string,
+  query: string,
+  variables: Record<string, string>,
+  authorization: string | null,
+  arrival: RepositoryArrival
+): Response {
+  const user = arrival.token === "installation" ? undefined : userOfToken(authorization);
+  if (arrival.token !== "installation" && user === undefined) {
+    arrival.outcome = "bad_credentials";
+    return Response.json(
+      { documentation_url: "https://docs.github.com/graphql", message: "Bad credentials" },
+      { status: 401 }
+    );
+  }
+  const repo = repos.get(fullName);
+  const limited =
+    user !== undefined
+      ? spendUserGraphql(user.state)
+      : repo === undefined
+        ? undefined
+        : spendInstallationGraphql(repo.installation_id);
+  if (limited !== undefined) {
+    arrival.outcome = "rate_limited";
+    return limited;
+  }
+  const rate =
+    user !== undefined
+      ? userRateHeaders(user.state, "graphql")
+      : repo === undefined
+        ? {}
+        : installationRateHeaders(repo.installation_id);
+  // Any user token reads a PUBLIC repository, as on GitHub. The App reads only where it is
+  // installed, and so does a user's token of it beyond PUBLIC ones: GitHub limits a GitHub App's
+  // user access token to the repositories both its user and the App's installations reach.
+  const readable =
+    repo !== undefined &&
+    (user === undefined
+      ? repo.installation_missing !== true
+      : repo.visibility === "PUBLIC" ||
+        (repo.installation_missing !== true && userMayRead(user.state, fullName)));
+  if (!readable) {
+    arrival.outcome = "not_visible";
+    return notVisibleAnswer(fullName, rate);
+  }
+  return repositoryAnswer(fullName, repo, query, variables, rate);
+}
+
+/** What GitHub answers `GET /repos/{owner}/{repo}` made with `authorization`, setting the
+ *  arrival's outcome as `repositoryAnswerFor` sets a GraphQL read's. */
+function restRepositoryAnswer(
+  fullName: string,
+  authorization: string | null,
+  arrival: RepositoryArrival
+): Response {
+  if (arrival.token === "unknown" || arrival.token === "none") {
+    arrival.outcome = "requires_authentication";
+    return Response.json({ message: "Requires authentication" }, { status: 401 });
+  }
+  const reader = arrival.token === "installation" ? undefined : userOfToken(authorization);
+  if (arrival.token !== "installation" && reader === undefined) {
+    arrival.outcome = "bad_credentials";
+    return Response.json(
+      { documentation_url: "https://docs.github.com/rest", message: "Bad credentials" },
+      { status: 401 }
+    );
+  }
+  if (reader !== undefined) {
+    const limited = spendUserCore(reader.state);
+    if (limited !== undefined) {
+      arrival.outcome = "rate_limited";
+      return limited;
+    }
+  }
+  const repo = repos.get(fullName);
+  const rate = reader === undefined ? {} : userRateHeaders(reader.state, "core");
+  const readable =
+    repo !== undefined &&
+    (repo.visibility === "PUBLIC" ||
+      (repo.installation_missing !== true &&
+        (reader === undefined || userMayRead(reader.state, fullName))));
+  if (!readable) {
+    arrival.outcome = "not_visible";
+    return Response.json({ message: "Not Found" }, { headers: rate, status: 404 });
+  }
+  const visible =
+    repo.visibility !== undefined && repo.visibility !== "omit" && repo.visibility !== "null";
+  return Response.json(
+    {
+      default_branch: repo.default_branch ?? "main",
+      full_name: fullName,
+      id: databaseIdOf(fullName, repo),
+      node_id: nodeIdOf(fullName, repo),
+      ...(reader === undefined ? {} : { permissions: { pull: true } }),
+      ...(visible
+        ? { private: repo.visibility !== "PUBLIC", visibility: repo.visibility?.toLowerCase() }
+        : {}),
+    },
+    { headers: rate }
+  );
 }
 
 /** The dependency one request reads, keyed as Dispatch's results read keys it: a repository and a
@@ -361,6 +759,9 @@ let gate:
 
 function forgetRequests(): void {
   checkRunReads = new Map();
+  snippetReads = new Map();
+  previewReads = [];
+  bootstrap = { installation_lookup: 0, installations_list: 0, token_mint: 0 };
   pathReads = {};
   answeredLog = [];
   answeredDropped = 0;
@@ -538,11 +939,48 @@ const fake = {
       return Response.json({ ok: true });
     }
 
+    // A change of one seeded repository (its visibility, its files) that keeps every count, as a
+    // repository changes on GitHub while Dispatch keeps reading it; and its deletion.
+    const changed = url.pathname.match(/^\/__fixture\/repos\/([^/]+)\/([^/]+)$/);
+    if ((request.method === "PATCH" || request.method === "DELETE") && changed !== null) {
+      const fullName = `${changed[1]}/${changed[2]}`;
+      const repo = repos.get(fullName);
+      if (repo === undefined) {
+        return Response.json({ error: `no seeded repository ${fullName}` }, { status: 404 });
+      }
+      if (request.method === "DELETE") repos.delete(fullName);
+      else repos.set(fullName, { ...repo, ...((await request.json()) as Partial<FakeRepo>) });
+      return Response.json({ ok: true });
+    }
+
+    // A rename or a transfer: the repository answers under its new full name alone, keeping its
+    // numeric and node ids, as GitHub keeps them, and its old name names nothing.
+    if (request.method === "POST" && url.pathname === "/__fixture/repos/rename") {
+      const { from, to } = (await request.json()) as { from: string; to: string };
+      const repo = repos.get(from);
+      if (repo === undefined)
+        return Response.json({ error: `no seeded repository ${from}` }, { status: 404 });
+      repos.delete(from);
+      repos.set(to, {
+        ...repo,
+        database_id: databaseIdOf(from, repo),
+        node_id: nodeIdOf(from, repo),
+      });
+      return Response.json({ ok: true });
+    }
+
     if (request.method === "GET" && url.pathname === "/__fixture/requests") {
       return Response.json({
-        check_runs: Object.fromEntries(
-          [...checkRunReads].map(([repo, commits]) => [repo, Object.fromEntries(commits)])
+        bootstrap,
+        check_runs: readsOf(checkRunReads),
+        previews: previewReads,
+        repositories: Object.fromEntries(
+          [...repos].map(([fullName, repo]) => [
+            fullName,
+            { database_id: databaseIdOf(fullName, repo), node_id: nodeIdOf(fullName, repo) },
+          ])
         ),
+        snippets: readsOf(snippetReads),
         ...answeredRequests(),
         paths: pathReads,
       });
@@ -583,8 +1021,67 @@ const fake = {
       return Response.json({ fired: gate.fired, ok: true });
     }
 
+    if (request.method === "POST" && url.pathname === "/__fixture/oauth/expire") {
+      const { login } = (await request.json()) as { login: string };
+      return Response.json({ expired: expireAccessTokens(login) });
+    }
+
+    if (url.pathname === "/__fixture/oauth") {
+      if (request.method === "PUT") {
+        seedOAuth((await request.json()) as OAuthSeed | undefined);
+        return Response.json({ ok: true });
+      }
+      if (request.method === "GET") return Response.json(oauthState());
+    }
+
+    const user = url.pathname.match(/^\/__fixture\/github\/users\/([^/]+)$/);
+    if (request.method === "PATCH" && user !== null) {
+      const refused = changeUser(decodeURIComponent(user[1] ?? ""), await request.json());
+      return refused === undefined
+        ? Response.json({ ok: true })
+        : Response.json({ error: refused }, { status: 404 });
+    }
+
+    if (request.method === "PATCH" && url.pathname === "/__fixture/rate") {
+      const refused = setRate(await request.json());
+      return refused === undefined
+        ? Response.json({ ok: true })
+        : Response.json({ error: refused }, { status: 400 });
+    }
+
+    if (url.pathname === "/__fixture/holds") {
+      if (request.method === "POST") return Response.json({ id: addHold(await request.json()).id });
+      if (request.method === "GET") return Response.json(listHolds());
+    }
+    const released = url.pathname.match(/^\/__fixture\/holds\/([^/]+)\/release$/);
+    if (request.method === "POST" && released !== null) {
+      return releaseHold(released[1] ?? "")
+        ? new Response(null, { status: 204 })
+        : Response.json({ error: "no such hold" }, { status: 404 });
+    }
+
+    // The web flow, at the deployment-controlled DISPATCH_GITHUB_WEB_ORIGIN this listener serves.
+    if (url.pathname === "/login/oauth/authorize") {
+      if (request.method === "GET") return authorizePage(url, request);
+      if (request.method === "POST") return authorizeDecision(request);
+    }
+    if (request.method === "POST" && url.pathname === "/login/oauth/access_token") {
+      server.timeout(request, 0);
+      return accessToken(request);
+    }
+    if (request.method === "GET" && url.pathname === "/user") return userAnswer(request);
+    const revocation = url.pathname.match(/^\/applications\/([^/]+)\/(token|grant)$/);
+    if (request.method === "DELETE" && revocation !== null) {
+      return revoke(
+        request,
+        decodeURIComponent(revocation[1] ?? ""),
+        revocation[2] as "token" | "grant"
+      );
+    }
+
     const installation = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);
     if (request.method === "GET" && installation !== null) {
+      bootstrap.installation_lookup++;
       const repo = repos.get(`${installation[1]}/${installation[2]}`);
       // A repository nobody seeded, and one seeded as not installed on: both are GitHub's 404,
       // the answer the Go client reads as ErrNoInstallation.
@@ -593,6 +1090,7 @@ const fake = {
       }
       return Response.json({
         app_slug: "dispatch-e2e",
+        events: eventsOf(repo),
         id: repo.installation_id,
         permissions: permissionsOf(repo),
       });
@@ -602,6 +1100,7 @@ const fake = {
       request.method === "POST" &&
       /^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)
     ) {
+      bootstrap.token_mint++;
       return Response.json(
         {
           expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -612,12 +1111,14 @@ const fake = {
     }
 
     if (request.method === "GET" && url.pathname === "/app/installations") {
+      bootstrap.installations_list++;
       const installations = new Map<number, FakeRepo>();
       for (const repo of repos.values()) installations.set(repo.installation_id, repo);
       return Response.json(
         [...installations.values()].map((repo) => ({
           account: { login: "acme" },
           app_slug: "dispatch-e2e",
+          events: eventsOf(repo),
           id: repo.installation_id,
           permissions: permissionsOf(repo),
         }))
@@ -636,6 +1137,11 @@ const fake = {
     }
 
     if (request.method === "POST" && url.pathname === "/graphql") {
+      const body = await request.text();
+      const read = JSON.parse(body) as { query?: string; variables?: Record<string, string> };
+      if (read.query?.includes("repository(") === true) {
+        return repositoryRead(request, read.query, read.variables ?? {}, body);
+      }
       return Response.json({
         data: {
           search: { issueCount: 0, nodes: [], pageInfo: { endCursor: "", hasNextPage: false } },
@@ -755,7 +1261,7 @@ const fake = {
         check_runs: pageOf(runs, url).map(
           ({ app_id, check_suite_id, completed_at, html_url, output, ...run }) => ({
             ...run,
-            app: { id: app_id ?? 15368, slug: "github-actions" },
+            app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
             check_suite: { id: check_suite_id },
             completed_at: completed_at ?? null,
             html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
@@ -877,18 +1383,30 @@ const fake = {
       });
     }
 
+    // The repository read: the minted installation token's proof for an architecture source, and
+    // a visibility or reader-proof read when Dispatch makes one over REST. It is recorded as it
+    // arrives, before its credential or quota is checked, as every GraphQL repository read is. A
+    // user token reads a PUBLIC repository, or one the App is installed on that its user may read,
+    // charged to that user's REST bucket; the App reads only where it is installed, or a PUBLIC
+    // repository; GitHub answers both an absent repository and one the token cannot see 404. A
+    // `repository` hold holds it as it holds the GraphQL read, with its answer as of its arrival.
     const repository = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/);
     if (request.method === "GET" && repository !== null) {
-      if (!request.headers.get("Authorization")?.startsWith("Bearer ghs_fake_")) {
-        return Response.json({ message: "Requires authentication" }, { status: 401 });
-      }
-      if (!repos.has(`${repository[1]}/${repository[2]}`)) {
-        return Response.json({ message: "Not Found" }, { status: 404 });
-      }
-      return Response.json({
-        default_branch: repos.get(`${repository[1]}/${repository[2]}`)?.default_branch ?? "main",
-        full_name: `${repository[1]}/${repository[2]}`,
+      const fullName = `${repository[1]}/${repository[2]}`;
+      const authorization = request.headers.get("Authorization");
+      const credential = credentialOf(authorization);
+      const arrival = recordArrival({
+        ...credential,
+        kind: credential.user_id === undefined ? "visibility" : "proof",
+        outcome: "answered",
+        repo: fullName,
+        transport: "rest",
       });
+      previewReads.push(arrival);
+      const answer = restRepositoryAnswer(fullName, authorization, arrival);
+      server.timeout(request, 0);
+      await waitForHolds("repository", { login: credential.login, repo: fullName });
+      return answer;
     }
 
     if (url.pathname === "/healthz") return Response.json({ ok: true });

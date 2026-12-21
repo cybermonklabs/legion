@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -44,18 +45,13 @@ func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Con
 		serve(recorder)
 		answered <- recorder
 	}()
-	waitFor(t, "the publish to go out on the frozen connection", func() bool {
-		return closing.Stats().OutMsgs > before
+	testwait.Until(t, "the publish to go out on the frozen connection", func() (uint64, bool) {
+		sent := closing.Stats().OutMsgs
+		return sent, sent > before
 	})
 	closing.Close()
 	thaw()
-	select {
-	case recorder := <-answered:
-		return recorder
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the publish whose connection closed under it did not answer")
-		return nil
-	}
+	return testwait.Receive(t, "the publish whose connection closed under it to answer", answered)
 }
 
 // ownCopyAnswer is what a resent request answered, as these rows read it.
@@ -133,6 +129,9 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		rig, server := newSenderLimitRigOnServer(t)
 		rig.limit(60, 5)
 		const sender = "ses_resent_publish_sender"
+		// Keep the sender stamp in memory, so the close cuts off the message's publish, not
+		// a read the route makes before it (senderStamp).
+		rig.knownSender(t, sender)
 		subject := "notifications.team.resent-" + id.New()
 		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"sent once, maybe twice","idempotency_key":%q}`, subject, sender, uuid.NewString())
 		logged := len(rig.harness.logs.String())
@@ -218,6 +217,9 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 	}
 
 	rig := newSenderLimitRig(t)
+	// The routes are put back on the real clock, which the rig holds: the last control waits for
+	// the role send's window to end (publishDeliveryWindow), which only the clock ends.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	rig.limit(60, 10)
 	// roleSend publishes one role message whose forwards the stream answers with verdict, handed
 	// each forward's number from 1, and returns the route's answer and the forwards it made.

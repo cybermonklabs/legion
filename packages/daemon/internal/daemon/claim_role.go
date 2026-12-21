@@ -34,7 +34,7 @@ func (read planRoleReader) of(ctx context.Context, issue string, role claim.Role
 
 // planRoleIn is the reader for a caller that already holds tx, a transaction of the daemon's
 // store: the role is read through tx, since the pool refuses a caller that holds a connection a
-// second one of its own (store.ErrNestedAcquire). The state's snapshot is such a caller
+// second one of its own (poolguard.ErrNestedAcquire). The state's snapshot is such a caller
 // (stateNoPluginInstall).
 func planRoleIn(tx pgx.Tx) planRoleReader {
 	records := record.NewStore()
@@ -74,14 +74,19 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 // everything a launch derives from it: its type, its model and its harness (def), whose
 // definition the name takes (source: Legion's, the issue's plan's or the deployment's, by
 // stepplan.SourceOf), the plan's prompt for a role of the plan (a role of the deployment runs the
-// daemon's copy of its prompt file, config.RolePromptCopy), and the App it acts as
-// (appauth.AppRoleFor). A role nobody defines resolves with source SourceNone and no App, and its
-// launch is refused (specs.rolePromptPaths).
+// daemon's copy of its prompt file, config.RolePromptCopy), the App it acts as
+// (appauth.AppRoleFor), and commits, whether the role commits in its phase
+// (stepplan.Deployment.CommitsInPhase), by the role of the name the plan in force of the issue
+// defines, else the deployment's, else Legion's: a review role commits nothing in its phase, is
+// given the commits it reviews (specs.reviewCommits) and, on the daemon's host, its review
+// environment (specs.reviewerEnvironment). A role nobody defines resolves with source SourceNone
+// and no App, and its launch is refused (specs.rolePromptPaths).
 type claimRole struct {
-	def    stepplan.RoleDef
-	source stepplan.Source
-	prompt string
-	app    appauth.AppRole
+	def     stepplan.RoleDef
+	source  stepplan.Source
+	prompt  string
+	app     appauth.AppRole
+	commits bool
 }
 
 // resolveClaimRole is the one resolution of a claim's role on its issue, which the launch, its git
@@ -114,7 +119,7 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roleOf func(clai
 			apps = deploymentApps([]config.Role{deployed})
 		}
 	}
-	resolved := claimRole{}
+	resolved := claimRole{commits: d.CommitsInPhase(role, planned)}
 	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, d)
 	if resolved.source == stepplan.SourcePlan {
 		resolved.prompt = planned.Prompt
@@ -147,6 +152,26 @@ func roleApps(deployed appauth.DeploymentApps, read planRoleReader) appauth.Role
 		}
 		return appauth.Planned{Defines: found, Type: defined.Type}, nil
 	}}
+}
+
+// roleCommits is the daemon's one reader of whether a role commits in its phase on an issue, and so
+// of whether it reviews a recorded head (stepplan.RoleCommits): d's policy over the deployment's
+// roles (config.Config.Deployment) with the role of the name the plan in force of the issue
+// defines, read through read (planRoleReader.of: no read for a role of Legion's, a claim of no
+// issue, or a nil read), whose type decides over d's role of the name, as the plan decides every
+// other part of the role (resolveClaimRole). A plan's role of type review is then a review role as
+// the deployment's is, and a plan's role of any other type commits in its phase. The boot builds
+// one over its reader of the store (openSupervision) and shares it: each claim's machine
+// (supervise.Deps.RoleCommits), which hands the runtime its answer in the spec of each launch
+// (runtime.SpawnSpec.PhaseCommits), and the outbox's held messages, read once for each attempt
+// (mergeForwardMessage, conflictRoleMessage, heldMessage.reviews). The launch and the pod-update
+// walk read the plan's role once of their own (resolveClaimRole, supervision.readPodPlanRoles) and
+// ask d's rule of it (stepplan.Deployment.CommitsInPhase).
+func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommits {
+	return d.CommitsOf(func(ctx context.Context, issue string, role claim.Role) (stepplan.PlanRole, bool, error) {
+		row, found, err := read.of(ctx, issue, role)
+		return row.PlanRole(), found, err
+	})
 }
 
 // roleBackend is the harness role runs on for a claim of issue (roleBackends).

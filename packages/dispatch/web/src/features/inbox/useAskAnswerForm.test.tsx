@@ -1133,7 +1133,10 @@ for (const outcome of ["refused", "stopped"] as const) {
       act(() => card.getByRole("radio", { name: "Ship" }).focus());
       await userEvent.setup().keyboard("b");
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
-      expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: "Which region?" });
+      expect(posted.mock.calls[1]?.[1]).toEqual({
+        ask_id: open.id,
+        body: `Which region?${outcome === "stopped" ? "\n" : " "}`,
+      });
       await act(async () => resent.reject(new ApiError(400, { error: "Still refused." })));
       await card.findByRole("alert");
       const editedBox = card.getByLabelText("Your answer");
@@ -1146,6 +1149,25 @@ for (const outcome of ["refused", "stopped"] as const) {
     }
   });
 }
+
+// A question back goes as the reader wrote it, so the indented code it opens with stays code; a
+// box of whitespace alone sends nothing.
+test("a question back from b goes as written, and whitespace alone sends nothing", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const client = signedInClient();
+  const page = render(keyedPage(client, open));
+  try {
+    await askBackWithB("Ship", " \n\t\n ");
+    await userEvent.setup().clear(screen.getByLabelText(ASK_FORM_WORDS.your_answer));
+    await askBackWithB("Ship", "\n    code\n1) b  \n");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: "\n    code\n1) b  \n" });
+  } finally {
+    act(() => writesOf(client).clear());
+    page.unmount();
+  }
+});
 
 test("discarding a kept question back from b releases the hold on Answer", async () => {
   answerDraftsSignedIn("alice");
@@ -1558,6 +1580,32 @@ for (const { name, ask, pick, box, selected } of [
     }
   });
 }
+
+// An approval's answer is the ask's answer, which the ask keeps as sent, so the reason of a
+// Request changes goes as the reader wrote it: the indented code it opens with stays code.
+test("an approval's reason goes as written", async () => {
+  const open = openApproval();
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const client = signedInClient();
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+  try {
+    const user = userEvent.setup();
+    const card = within(view.container);
+    await user.click(await card.findByRole("radio", { name: /^Request changes/ }));
+    await user.click(card.getByLabelText(ASK_FORM_WORDS.reason_required));
+    await user.paste("\n    code\n1) b  \n");
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual({
+      expected_edited_at: null,
+      selected: ["Request changes"],
+      text: "\n    code\n1) b  \n",
+    });
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
 
 /** Picks `picks` on a card drawn for `open` and writes `words` in its box, then leaves without
  *  sending: the card unmounts and the pick and the words stay the ask's draft. */
@@ -2458,5 +2506,33 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
       page.unmount();
       writes.clear();
     }
+  }
+});
+
+// Unchecking Other empties the answer, a write of the whole draft, also where the box is empty
+// already: words typed and taken back with Ctrl+Z before it do not come back on Ctrl+Shift+Z.
+test("Clear Other of an answer already empty after an undo leaves nothing to redo", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, multiple: true, state: "open" });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  try {
+    const card = within(view.container);
+    const other = await card.findByRole("checkbox", { name: "Other" });
+    await user.click(other);
+    const answer = card.getByLabelText("Your answer");
+    await user.click(answer);
+    await user.keyboard("abc");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(answer).toHaveValue("");
+
+    await user.click(other);
+    expect(other).not.toBeChecked();
+    await user.click(answer);
+    await user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(answer).toHaveValue("");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(answer).toHaveValue("");
+  } finally {
+    view.unmount();
   }
 });

@@ -15,7 +15,7 @@ related_issues:
 
 # A job that restores the Go build cache passes `-count=1` to every `go test`
 
-Extends docs/solutions/github/join-a-job-to-the-ci-router.md.
+Extended the router guide that docs/solutions/github/join-a-job-to-the-ci-router.md held before the Bazel graph chose CI's work.
 
 - A CI job that restores `~/.cache/go-build` passes `-count=1` to every `go test` it runs.
   `GOCACHE` holds Go's test results, not only its compiled packages, so a restored cache answers

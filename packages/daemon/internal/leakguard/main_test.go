@@ -10,16 +10,22 @@ import (
 
 // TestMain takes out of the test process every variable that could lead a git to a workspace,
 // repository, remote or credential not the test's own (docs/testing.md, "A test that starts jj or
-// git inherits no pod's environment"). This package's own code starts git to read a push's
-// records, and its fixtures build the repository those records come from, so both sides need the
-// guard; in a Legion issue pod an unguarded run would read the pod's live workspace through the
-// GIT_DIR its environment carries. It also points roleStateBase at a temporary directory so no
-// test reaches the pod's real /var/run/legion/state volume, and makes PrepushHarnessDir, which it
-// removes once every test has run.
+// git inherits no pod's environment"), but PrepushStraceVar. This package's own code starts git to
+// read a push's records, and its fixtures build the repository those records come from, so both
+// sides need the guard; in a Legion issue pod an unguarded run would read the pod's live workspace
+// through the GIT_DIR its environment carries. It also points roleStateBase at a temporary
+// directory so no test reaches the pod's real /var/run/legion/state volume; a test that keeps a
+// visibility answer gives its guard a directory of its own (Options.RoleState), since the tests
+// beside it share roleStateBase. It also makes PrepushHarnessDir, which it removes once every test
+// has run.
 func TestMain(m *testing.M) {
-	fixtureenv.MustGuard()
+	fixtureenv.MustGuard(PrepushStraceVar)
 	os.Exit(runWithTempDirs(m))
 }
+
+// PrepushStraceVar names the push tests' recorder (prepush_rig_test.go's prepushRecorderPath).
+// TestMain keeps it, where Guard would take it out with the other LEGION_* variables.
+const PrepushStraceVar = "LEGION_PREPUSH_STRACE"
 
 // PrepushHarnessDir is the directory of the push step's harness (prepush_step_test.go, of package
 // leakguard_test, which this test binary holds beside this package): the legion it builds once for

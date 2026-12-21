@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Authenticated callers can read one pull-request head's verification revision and
+  stream identity with GET /api/v1/ci-verification or /api/v2/ci-verification.
+  The read requires a visible issue whose effective repository matches the head,
+  returns exact decimal strings, and distinguishes missing records from read failures.
+time: 2026-12-13T03:00:00Z
+custom:
+  Issue: ci-verification-stamp

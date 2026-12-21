@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -20,6 +20,12 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
+# What a target that packs the plugin reads beside _PACK_DATA: `bun pm pack` (scripts/pack-check.sh,
+# and scripts/e2e/lib/pack-plugin.sh, which scripts/prepack.test.ts runs) resolves each
+# `workspace:` dependency through the manifests of the install's workspaces, which the install's key
+# does not put in the copy.
+_PACKS = ["//:bun_install_inputs"]
+
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
 # pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
 # the daemon's prompts.
@@ -30,36 +36,112 @@ _TEST_DATA = _PACK_DATA + [
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the package's test script (`bun run test`), with
-# LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
-# Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
-# passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
-# four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
-# NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
-# runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import,
-# reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
-# The retention regression's real role takeover preflight checks bin/envoy-channel.ts for
-# readability; the fixture exits at trap installation without running the server.
+# The package's `test` script is three `bun run`s, and each is a lane of this file, so Bazel's JUnit
+# flags reach each: `test:main` (bun_test), `test:answers-omp` (bun_test_answers_omp) and
+# `test:delivery-omp` (bun_test_delivery_omp). Each lane's `before` holds the script to those
+# three, so a command the script gains fails here rather than running in no target. One `bun test`
+# of every file ran its rows one after another for about 600 s on four CPUs of its own, and past
+# its 900 s timeout beside other targets; the files that run the pinned Oh My Pi take nearly all
+# of that, so each lane runs a part of them in a process of its own.
+# @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import, reads
+# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
+# the committed entries, so each lane's copy holds it (API_GENERATED).
+_SAME_TEST_SCRIPT = same_test_script(
+    "packages/pi-envoy",
+    "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
+)
+
+# What each lane reads beside its test files. The retention regression's real role takeover
+# preflight checks bin/envoy-channel.ts for readability; the fixture exits at trap installation
+# without running the server.
+_SUITE_DATA = _TEST_DATA + [
+    "//packages/claude-envoy:bin/envoy-channel.ts",
+]
+
+# The files each Oh My Pi lane runs, which `test:main` ignores (--path-ignore-patterns). Each runs
+# the Oh My Pi of the declared omp tool (bazel/tools/defs.bzl), whose path with-tools.sh sets in
+# LEGION_TEST_OMP, against stand-ins on the sandbox's loopback, and refuses on GitHub Actions
+# without it. The tool is x86_64 alone, so each lane carries that tag. They stay in bun_test's
+# copy, since src/fixture-secrets.test.ts reads every test file of the package.
+_ANSWERS_OMP = [
+    "extensions/session-answers-omp.test.ts",
+    "extensions/stale-asks-omp.test.ts",
+    "extensions/ask-nudge-omp.test.ts",
+    "extensions/dispatch-first-omp.test.ts",
+]
+
+_DELIVERY_OMP = [
+    "extensions/card-delivery-omp.test.ts",
+    "extensions/session-surface-omp.test.ts",
+    "extensions/live-stop-omp.test.ts",
+    "extensions/tmux-place-omp.test.ts",
+]
+
+# Job test-x86_64: the test script's first command (`bun run test:main`): every test file but the
+# Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
+# under the runner's Docker. That daemon is outside the sandbox's mounts, so the target runs outside
+# it, as every target that uses Docker does.
+# resources:memory: its processes held 2,034 MB at once (run 50601219288's test-x86_64 (8), its
+# leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
     timeout = "long",
-    srcs = glob(["**/*.test.ts"]),
-    before = GEN_API,
-    data = _TEST_DATA + [
-        "//packages/claude-envoy:bin/envoy-channel.ts",
-    ],
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _ANSWERS_OMP + _DELIVERY_OMP,
+    ),
+    before = _SAME_TEST_SCRIPT,
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
     env = {"LEGION_E2E": "1"},
+    env_inherit = ["LEGION_TEST_OMP"],
+    overlay = API_GENERATED,
+    script = "test:main",
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2300",
         "x86_64",
     ],
 )
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the typecheck (`bun run typecheck`: contracts'
-# gen-api.ts, then tsc).
+# Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
+# a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
+bun_test(
+    name = "bun_test_answers_omp",
+    timeout = "long",
+    srcs = _ANSWERS_OMP,
+    before = _SAME_TEST_SCRIPT,
+    data = _SUITE_DATA,
+    overlay = API_GENERATED,
+    script = "test:answers-omp",
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+# Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
+# server of the target's own (the nats service, which gives LEGION_TEST_NATS_URL): cards and a
+# person's Send, the session surface's frames, a live stop, and a session's tmux place, which runs
+# the binary in a tmux of its own: the declared tmux tool, which names its wrapper in
+# LEGION_TEST_TMUX, the tmux the case runs and links first on the pane's PATH for the session.
+# session-surface-omp.test.ts needs a process where no file mocked the `nats` package before it, as
+# envoy.test.ts does; this lane holds no such file.
+bun_test(
+    name = "bun_test_delivery_omp",
+    timeout = "long",
+    srcs = _DELIVERY_OMP,
+    before = _SAME_TEST_SCRIPT,
+    data = _SUITE_DATA,
+    overlay = API_GENERATED,
+    script = "test:delivery-omp",
+    services = ["nats"],
+    tags = ["x86_64"],
+    tools = [
+        "omp",
+        "tmux",
+    ],
+)
+
+# Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
@@ -68,36 +150,44 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the release's pack (scripts/pack-check.sh): the tarball
-# goes to the target's undeclared outputs, from which the job uploads pi-envoy-pr.
+# The test-x86_64 leg retains //packages/pi-envoy:pack's tarball in its undeclared outputs.
+# Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
     command = [
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
     tags = ["x86_64"],
 )
 
-# The session-stall job's suites of this package: each starts the Envoy stack of
-# packages/envoy-client/test/envoy-stack.ts, whose natsd and listener the host go builds in
-# packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
-# //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). In the job they, and the role takeover
-# smoke below, use the natsd, fixturebuckets and listener the job links before Bazel runs
-# (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build none of them.
+# The session-stall suites of this package, and the role takeover smoke below, start the natsd,
+# fixturebuckets and listener of //packages/envoy:envoy_stack_binaries, which each holds in its
+# data: the leg that runs them builds the bundle before any test and names its copy in
+# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs the
+# host go. None reads the bundle in its own copy of the tree, so the runner copies none of its
+# binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
+# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
+# test's key. Each runs outside the sandbox, as the session-stall suites of //packages/envoy-client
+# do, so the natsd of every stack on the runner claims its loopback address in the one claim
+# directory under /tmp.
+_STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
-# pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
-# the script's own is the suite's guard: bun takes the
-# last `--timeout` of its command line (.github/workflows/ci-job-envoy-session-stall.yaml's
-# comment on its Bazel step says how it was sized). envoy.test.ts imports route-answers, so the
-# copy assembles the API document first, as for bun_test (GEN_API).
+_STALL_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    "LEGION_E2E_DISPATCH_STACK": "1",
+    "LEGION_E2E_ENVOY_STACK": "1",
+}
+
+# Job test-arm64: the stall test of pi-envoy, the test:main script on extensions/envoy.test.ts (one
+# test, by name): the `test` script is the three lanes', so a target of one file runs the one
+# `bun test` of test:main, which runs no Oh My Pi file. The `--timeout` after the script's own is
+# the suite's guard: bun takes the last `--timeout` of its command line. envoy.test.ts imports
+# route-answers, so the copy holds the API document, as for bun_test (API_GENERATED).
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],
-    before = GEN_API,
     bun_args = [
         "extensions/envoy.test.ts",
         "-t",
@@ -105,60 +195,56 @@ bun_test(
         "--timeout",
         "310000",
     ],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
-    env = {
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
+    data = _STALL_DATA,
+    deadline = 900,
+    env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
+    script = "test:main",
     tags = [
         "no-sandbox",
         "requires-network",
     ],
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): role topics across a
-# relaunch (the test script on extensions/role-topics.test.ts).
+# Job test-arm64: role topics across a relaunch (the test:main script on
+# extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
-    env = {
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
+    data = _STALL_DATA,
+    deadline = 900,
+    env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    script = "test:main",
     tags = [
         "no-sandbox",
         "requires-network",
     ],
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the role takeover smoke
-# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd,
-# fixturebuckets and the listener with the host go as test/envoy-stack.ts does,
-# and drives each row with real clients: Oh My Pi Envoy extension instances
-# (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
-# channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on
-# PATH and the install's nats package. It runs outside the sandbox for its Go build, as the suites
-# above do.
+# Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`
+# from the root). It starts natsd, fixturebuckets and the listener of
+# //packages/envoy:envoy_stack_binaries, as test/envoy-stack.ts does, and drives each row with real
+# clients: Oh My Pi Envoy extension instances (scripts/role-takeover/omp-client.ts, this package's
+# extensions/envoy.ts) and the Claude Code channel server (packages/claude-envoy/bin/envoy-channel.ts);
+# it needs bun, curl and jq on PATH and the install's nats package. It runs outside the sandbox, as
+# the suites above do. Unlike them it has no row that skips: it starts its stack on every run, so it reads neither
+# LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
     ],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/claude-envoy:channel_server",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _STALL_DATA + ["//packages/claude-envoy:channel_server"],
+    deadline = 900,
     directory = "",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    },
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -184,10 +270,11 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
@@ -209,8 +296,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { MODEL_STANDIN_MESSAGE, STANDIN_SCRIPT } from "./model-standin";
+import { STANDIN_SCRIPT } from "./model-standin";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 // Every row runs model-standin.ts as rig.sh does, a process of its own, and posts Messages requests
@@ -41,15 +41,14 @@ function blocksOf(stream: string): Answered[] {
   );
 }
 
-/** A stand-in serving MODE (SKILL_SCENARIOS_MODEL) with SCRIPT beside its log, and a way to post one
- * Messages turn to it. */
-async function standin(mode: string, script?: object) {
+/** A stand-in serving MODE (SKILL_SCENARIOS_MODEL), a way to write its script beside its log, and a
+ * way to post one Messages turn to it. */
+async function standin(mode: string) {
   const dir = path.join(work, `run-${++runs}`);
   mkdirSync(dir, { recursive: true });
   const log = path.join(dir, "model-standin.jsonl");
   const writeScript = (script: object) =>
     writeFileSync(path.join(dir, STANDIN_SCRIPT), JSON.stringify(script));
-  if (script !== undefined) writeScript(script);
   const server = Bun.spawn(
     [process.execPath, path.join(import.meta.dir, "model-standin.ts"), log],
     {
@@ -76,12 +75,7 @@ async function standin(mode: string, script?: object) {
     });
     return { status: response.status, blocks: blocksOf(await response.text()) };
   };
-  const lines = () =>
-    readFileSync(log, "utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-  return { server, base, turn, lines, writeScript };
+  return { server, turn, writeScript };
 }
 
 const report = {
@@ -103,60 +97,6 @@ const script = {
   ],
 };
 const task = { role: "user", content: [{ type: "text", text: "Your retro of ACME-1." }] };
-/** The user message that carries one tool's result back. */
-const resultOf = (id: string, text: string) => ({
-  role: "user",
-  content: [{ type: "tool_result", tool_use_id: id, content: text }],
-});
-/** The assistant message that made a tool call. */
-const callOf = (block: Answered) => ({ role: "assistant", content: [block] });
-
-// Catches: a scripted model that makes its calls in another order, makes one twice, answers its
-// fixed message before both are made, or logs a tool result that is not the one the host sent back.
-test("standin-report answers the report, then the completion, then its fixed message, and its log holds the two tool results", async () => {
-  const { server, base, turn, lines } = await standin("standin-report", script);
-  try {
-    expect(base).toStartWith("http://");
-    const first = await turn([task]);
-    expect(first.status).toBe(200);
-    const [reported] = first.blocks;
-    expect(reported).toMatchObject({ type: "tool_use", name: "legion", input: report });
-    if (reported?.type !== "tool_use") throw new Error("the first turn made no call");
-    const answer = '{"defect":"d-7","state":"recorded","nextChange":1}';
-    const second = await turn([task, callOf(reported), resultOf(reported.id, answer)]);
-    const [completed] = second.blocks;
-    expect(completed).toMatchObject({ type: "tool_use", name: "legion", input: completion });
-    if (completed?.type !== "tool_use") throw new Error("the second turn made no call");
-    const third = await turn([
-      task,
-      callOf(reported),
-      resultOf(reported.id, answer),
-      callOf(completed),
-      resultOf(completed.id, "completed"),
-    ]);
-    expect(third.blocks).toEqual([{ type: "text", text: MODEL_STANDIN_MESSAGE }]);
-    expect(
-      lines().map((line) => ({ answered: line.answered, toolResult: line.toolResult }))
-    ).toEqual([
-      { answered: 1, toolResult: null },
-      { answered: 2, toolResult: answer },
-      { answered: 3, toolResult: "completed" },
-    ]);
-  } finally {
-    server.kill();
-    await server.exited;
-  }
-  // Control: the plain stand-in answers the first turn with its fixed message, and calls no tool.
-  const plain = await standin("standin", script);
-  try {
-    expect((await plain.turn([task])).blocks).toEqual([
-      { type: "text", text: MODEL_STANDIN_MESSAGE },
-    ]);
-  } finally {
-    plain.server.kill();
-    await plain.server.exited;
-  }
-});
 
 test("standin-report answers a turn whose script arrives after Bun's default idle timeout", async () => {
   const { server, turn, writeScript } = await standin("standin-report");

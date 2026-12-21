@@ -63,8 +63,8 @@ var errEarlierAttemptInProcess = errors.New("the request ended while an earlier 
 // A send of the call that went out unanswered (bus.ErrUnacknowledged) may have stored the copy
 // itself, whether it came before a refusal or after one: a stream leader change drops the ids the
 // stream holds in process, and the next send under one is stored as a new copy. So the answer
-// after such a send says so as the bus's own resend does: a duplicate comes back Resent, which may
-// name this call's own copy (bus.StoredAck.Resent), and a failure wraps bus.ErrUnacknowledged
+// after such a send records that uncertainty: a duplicate comes back Resent, which may name this
+// call's own copy (bus.StoredAck.Resent), and a failure wraps bus.ErrUnacknowledged
 // (mayHaveStored), also when ctx's end replaces the last send's own error.
 func publishPastInProcess(ctx context.Context, clk clock.Clock, publish func() (bus.StoredAck, error)) (bus.StoredAck, error) {
 	// refusal is the stream's last refusal of a send of this call as in process, and ownSend

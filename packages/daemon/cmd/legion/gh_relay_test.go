@@ -31,11 +31,12 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -138,7 +139,7 @@ func ghRelayUpstream(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 func ghRelayStartTLS(t *testing.T, server *httptest.Server) string {
 	t.Helper()
 	_ = server.Listener.Close()
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +236,57 @@ func TestTheRelayClosesActiveRequestsWhenTheCallEnds(t *testing.T) {
 	testwait.Receive(t, "the upstream to receive gh's request", started)
 	relays.close()
 	testwait.Receive(t, "the call's end to cancel the upstream", canceled)
+}
+
+// The relay of the guard's visibility read serves from the moment runGh makes it
+// (ghVisibilityReadChild), and runGh then records the read on the call (guardReads), which sets
+// the call's kind, while every request a relay observes reads that kind (countRequest). The
+// request here is sent from a goroutine started before guardReads runs, so nothing but the
+// record's own lock orders the relay's read of the kind against guardReads' write of it: under
+// -race, a write outside that lock fails this test, as it failed the built `legion gh` of the
+// gh-relay tests with exit 66.
+func TestARequestTheRelayObservesWhileTheReadIsRecordedIsNoDataRace(t *testing.T) {
+	t.Parallel()
+	_, routed := gitCredentialBundle(t)
+	call := ghCallForTest(t, nil)
+	// As runGh sets it for the guard's visibility read, before any relay serves.
+	call.kind = ghKindGuardRead
+	// The proxy refuses, so the relay observes the request's attempt and aborts it unanswered.
+	environ, err := call.relays.child([]string{"GH_CONFIG_DIR=" + routed, "HTTPS_PROXY=http://" + testport.Refused(t)}, ghKindGuardRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := ghRelaySocket(t, envValue(environ, "GH_CONFIG_DIR"))
+	aborted := make(chan error, 1)
+	go func() {
+		conn, err := net.Dial("unix", socket)
+		if err != nil {
+			aborted <- err
+			return
+		}
+		defer conn.Close()
+		request, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
+		if err == nil {
+			err = request.Write(conn)
+		}
+		if err == nil {
+			_, err = io.ReadAll(conn)
+		}
+		aborted <- err
+	}()
+	call.guardReads(ghrepo.MustParse("acme/widgets"), environ)
+	if err := testwait.Receive(t, "the relay to observe and abort the request", aborted); err != nil {
+		t.Fatalf("the request through the relay: %v", err)
+	}
+	call.mu.Lock()
+	counted := call.gh
+	guardREST := call.guardREST
+	call.mu.Unlock()
+	// The proof that the relay observed the request at all, which the race needs: the call is the
+	// read itself, so its own request is the call's, and not the guard's.
+	if counted.REST != 1 || guardREST != 0 || counted.OtherHosts != 0 {
+		t.Errorf("the relay counted rest=%d, guard_rest=%d, other_hosts=%d; want 1, 0 and 0", counted.REST, guardREST, counted.OtherHosts)
+	}
 }
 
 func TestTheRelayUsesOnlyPrivateTmpWithASharedTmpdir(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 // records the ready of the agent that came up after it: LastDeathAt dates the death, and a
 // LastDeathAt before LastReady is a death the running agent survived.
 func TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	if h.claim().LastReady.IsZero() {
@@ -55,6 +56,7 @@ func TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied(t *testing.T) {
 // two and the claim is relaunched again. A death in a turn counts whether or not a task is
 // pending — the second and third turns here are an Envoy message's, with nothing delivered.
 func TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -86,6 +88,7 @@ func TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount(t
 // A death with nothing pending and no turn open is the environment killing a parked agent: it is
 // relaunched however often it happens, and nothing is charged against it.
 func TestADeathWithNoTurnOpenAndNothingPendingIsNotCounted(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	if p := h.claim().Pending; p != nil {
@@ -108,6 +111,7 @@ func TestADeathWithNoTurnOpenAndNothingPendingIsNotCounted(t *testing.T) {
 // relaunched agent, idle with nothing pending, had every later death charged against it until the
 // claim failed (dispatch://INFRA-714 finding 6).
 func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	// A message's turn, some time after the idle claim's last one ended and running when the pod
@@ -141,6 +145,7 @@ func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing
 // start and a claim that keeps dying are different questions, and neither answer overwrites the
 // other.
 func TestAFailedStartIsKeptBesideTheLastDeathsCause(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -169,6 +174,7 @@ func TestAFailedStartIsKeptBesideTheLastDeathsCause(t *testing.T) {
 // shown a refusal from before the agent last ran as the reason it is not running now
 // (dispatch://INFRA-5463). The death's cause stays, since the record of that death names it.
 func TestAFailedStartsCauseGoesWhenTheAgentComesUp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -203,6 +209,7 @@ func TestAFailedStartsCauseGoesWhenTheAgentComesUp(t *testing.T) {
 // time and leaves the death's, and a turn and some minutes after that move neither. The stored
 // claim holds what the machine holds at every step.
 func TestAClaimCauseTimeIsRecordedAgainForTheSameText(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	// Two deaths and two refused starts with no ready between them charge four launch failures,
 	// more than the harness's limit of three allows.
@@ -265,6 +272,7 @@ func TestAClaimCauseTimeIsRecordedAgainForTheSameText(t *testing.T) {
 // failure's time with it, and leaves a claim whose agent has not been ready since as it stands,
 // time and all (DropStaleStartFailure, #5349).
 func TestTheBootsClearOfAStaleStartFailureTakesItsTime(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		state   ClaimState
 		dropped bool
@@ -289,6 +297,7 @@ func TestTheBootsClearOfAStaleStartFailureTakesItsTime(t *testing.T) {
 // A claim rebuilt from the store answers with the causes and the ready time it was written with:
 // the operator reading a claim after a restart is the one who has to act on them.
 func TestTheCausesAndTheReadyTimeSurviveARestart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})

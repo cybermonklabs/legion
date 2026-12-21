@@ -217,8 +217,6 @@ export type CheckoutEnvoyConfig =
       readonly dispatch: DispatchFileSettings;
       /** Set when the file holds an `envoy` section, which a checkout cannot write. */
       readonly envoyError: string | null;
-      /** Set when the file holds an `askgate` section, which only the session's file sets. */
-      readonly askgateError: string | null;
       /** Set when the file holds an `askNudge` section, which only the session's file sets. */
       readonly askNudgeError: string | null;
     }
@@ -705,9 +703,6 @@ export async function readEnvoyConfig(
       envoyError: Object.hasOwn(checkoutFile.settings, "envoy")
         ? `${checkoutPath}: envoy is not read from a checkout's envoy.json; put it in ${filePath}`
         : null,
-      askgateError: Object.hasOwn(checkoutFile.settings, "askgate")
-        ? `askgate in ${checkoutPath} is not read; set it in ${filePath}`
-        : null,
       askNudgeError: Object.hasOwn(checkoutFile.settings, "askNudge")
         ? `askNudge in ${checkoutPath} is not read; set it in ${filePath}`
         : null,
@@ -751,34 +746,15 @@ export async function readEnvoyConfig(
 }
 
 /**
- * AskGate's switch in the session's envoy.json at `filePath`, read now, without holding the event
- * loop. No file, no `askgate` section, or `enabled: true` leaves it on; `enabled: false` turns it
- * off. A section that does not parse, or a file that cannot be read or is not JSON, leaves it on
- * with an `error` that names the file and `askgate.enabled`.
- */
-export function askgateSetting(filePath: string): Promise<SessionSwitchSetting> {
-  return sessionSwitchSetting(filePath, "askgate");
-}
-
-/**
- * Read only `askNudge` from the session's envoy.json, as `askgateSetting` reads its own section.
+ * Read only `askNudge` from the session's envoy.json at `filePath`, now, without holding the event
+ * loop.
  * Missing or invalid settings return `enabled: true` for the file switch.
  * Invalid settings also return an `error` naming the file and `askNudge.enabled`.
  * The error does not state the effective check state.
  * The caller combines this file setting with the environment switch.
  */
-export function askNudgeSetting(filePath: string): Promise<SessionSwitchSetting> {
-  return sessionSwitchSetting(filePath, "askNudge");
-}
-
-async function sessionSwitchSetting(
-  filePath: string,
-  section: "askgate" | "askNudge"
-): Promise<SessionSwitchSetting> {
-  const stayOn = (reason: string): SessionSwitchSetting => ({
-    enabled: true,
-    error: section === "askgate" ? `${reason}; AskGate stays on` : reason,
-  });
+export async function askNudgeSetting(filePath: string): Promise<SessionSwitchSetting> {
+  const unread = (error: string): SessionSwitchSetting => ({ enabled: true, error });
   let raw: string;
   try {
     raw = await readFile(filePath, "utf-8");
@@ -786,8 +762,8 @@ async function sessionSwitchSetting(
     if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
       return { enabled: true, error: null };
     }
-    return stayOn(
-      `${filePath}: could not be read (${messageFor(error)}); ${section}.enabled is not read`
+    return unread(
+      `${filePath}: could not be read (${messageFor(error)}); askNudge.enabled is not read`
     );
   }
   let parsedJson: unknown;
@@ -796,21 +772,21 @@ async function sessionSwitchSetting(
   } catch {
     const position = jsonErrorPosition(raw);
     const at = position === undefined ? "" : ` at ${position}`;
-    return stayOn(`${filePath}: invalid JSON${at}; ${section}.enabled is not read`);
+    return unread(`${filePath}: invalid JSON${at}; askNudge.enabled is not read`);
   }
-  if (typeof parsedJson !== "object" || parsedJson === null || !(section in parsedJson)) {
+  if (typeof parsedJson !== "object" || parsedJson === null || !("askNudge" in parsedJson)) {
     return { enabled: true, error: null };
   }
-  const parsed = z.object({ [section]: SessionSwitchSectionSchema }).safeParse(parsedJson);
+  const parsed = z.object({ askNudge: SessionSwitchSectionSchema }).safeParse(parsedJson);
   if (!parsed.success) {
     // An unknown key is named as the other sections name one, and then the one key the section
     // takes; any other issue is the switch's type.
     const unknownKey = parsed.error.issues[0]?.code === "unrecognized_keys";
-    return stayOn(
+    return unread(
       unknownKey
-        ? `${describeSchemaIssue(filePath, parsed.error)}; the one ${section} key is ${section}.enabled, true or false`
-        : `${filePath}: ${section}.enabled must be true or false`
+        ? `${describeSchemaIssue(filePath, parsed.error)}; the one askNudge key is askNudge.enabled, true or false`
+        : `${filePath}: askNudge.enabled must be true or false`
     );
   }
-  return { enabled: parsed.data[section]?.enabled ?? true, error: null };
+  return { enabled: parsed.data.askNudge.enabled ?? true, error: null };
 }

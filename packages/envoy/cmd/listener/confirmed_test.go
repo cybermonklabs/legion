@@ -44,16 +44,17 @@ func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.
 
 // publishDeps is the harness's stores as main hands them to the /v1 routes, with the delivery
 // handlers' own config and a confirmation record of the route's own, as main wires the publish
-// route.
+// route. Its routes' bounds are held (holdRouteBounds): the rows that take it assert what a route
+// answers, not how soon, and a row that asserts a bound sets a clock of its own in its clock field.
 func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 	t.Helper()
-	return &listenerDeps{
+	return holdRouteBounds(&listenerDeps{
 		client:    h.client,
 		registry:  h.registry,
 		sessions:  h.sessions,
 		delivery:  &h.config,
 		confirmed: newConfirmedRecord(t),
-	}
+	})
 }
 
 // newConfirmedRecord is the publish route's own confirmation record as main makes it, stopped
@@ -117,7 +118,10 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		now:                 time.Now,
 		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at
 		// each call: the rig opens no session delivery, whose answer main.go wires.
-		consumerGrant: answeredBy(func(ctx context.Context) bool { return d.client.ProbeConsumerCalls(ctx) == nil }),
+		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
+			err := d.client.ProbeConsumerCalls(ctx)
+			return err == nil, err
+		}),
 	}
 	return d
 }
@@ -203,7 +207,7 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 // gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
+	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
@@ -584,16 +588,19 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	noFurtherFrame(t, harness.client.Conn, "ses_holder", frames)
 }
 
-// A forward copy the stream stored on a session's agent subject reaches every listener's durable;
-// the durable acknowledges it and delivers it to nobody, so a session subscribed to the copy's
-// topic is not given the message a second time.
-func TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing(t *testing.T) {
+// A forward copy the stream stored on a session's agent subject reaches every listener's durable,
+// which decides it as a message on that agent subject (storedForwardDelivery) and delivers it to
+// nobody, so a session subscribed to the copy's own topic is not given the message a second time.
+// The copy's session here has no record, so the durable waits once and then reports its wake,
+// which takes two deliveries. A durable that acknowledged every stored forward copy at its first
+// delivery, whatever its holder's state, left a holder whose process had ended never woken for it.
+func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const topic = "notifications.team.stored-copy"
 	harness.registerFanoutTarget(t, "ses_subscriber", topic, nil)
 	consumer := "listener-forward-copy-" + id.New()
-	subscription, err := startListenerSubscription(harness.client, consumer, harness.handler)
+	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}
@@ -602,17 +609,17 @@ func TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing(t *testing.T) {
 	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
-	info := testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
+	testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 		if err != nil {
 			t.Fatalf("read the durable: %v", err)
 		}
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if info.Delivered.Consumer != 1 {
-		t.Fatalf("the durable delivered the copy %d times, want once", info.Delivered.Consumer)
-	}
 	if harness.config.dedupeCache.Seen(forwardCopy.DedupeKey, "ses_subscriber") {
 		t.Fatalf("the durable delivered the stored copy to the topic's subscriber, which is sent nothing for it")
+	}
+	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {
+		t.Fatalf("want one wake line naming the copy's session ses_self_subscribed, which has no record, got %+v", reports)
 	}
 }

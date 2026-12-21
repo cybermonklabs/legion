@@ -13,25 +13,18 @@ import (
 // The lookup of the client that owns a connection (clientOwning) waits for no client's own lock
 // (c.mu), which a client can hold while it waits for nats.go's connection lock (Close, the
 // reconnect callback). Two clients share an account of the row's own on the shared server. While
-// the row holds the first client's lock, the lookup of the first client's connection returns the
-// first client, the lookup of the second client's connection returns the second client, and the
-// first window pin of the second client ends with no error. That pin is the first to follow the
-// second client's connection (lifeOf), which looks up the clock of the client that owns it
-// (clockOwning). The row waits for each of the three through testwait, so one that waits for the
-// held lock fails at the give-up naming it rather than hanging the test binary. The second client's
-// windows run on a clock nothing moves (clocktest.Held), so only the pin ends its wait for a
-// connection.
+// the row holds the first client's lock, each connection lookup returns its own client, the clock
+// lookup returns the second client's own clock, and its first window pin ends with no error.
+// Startup may already follow that connection (lifeOf), so the clock lookup is exercised directly
+// (clockOwning), not left to a pin that can reuse the life. Each call runs through testwait while
+// the first client's lock is held, so one that waits for it fails naming that call. The second
+// client's windows run on a clock nothing moves (clocktest.Held), so only the pin ends its wait.
 func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 	t.Parallel()
 	first := sharedServerClient(t)
-	second := sharedServerClient(t, WithWindowClock(clocktest.Held()))
+	secondClock := clocktest.Held()
+	second := sharedServerClient(t, WithClock(secondClock), WithWindowClock(secondClock))
 	firstConn, secondConn := first.Connection(), second.Connection()
-	connLives.mu.Lock()
-	_, followed := connLives.of[secondConn]
-	connLives.mu.Unlock()
-	if followed {
-		t.Fatal("control: the second client's connection is followed before its first window pin, so that pin would not look up its clock")
-	}
 
 	first.mu.Lock()
 	// The row lets the lock go once the three have ended. When a wait gives up, this cleanup lets
@@ -52,9 +45,14 @@ func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 	if secondOwner != second {
 		t.Errorf("clientOwning of the second client's connection = %p, want the second client %p", secondOwner, second)
 	}
+	testwait.Returns(t, "clockOwning of the second client's connection while the row holds the first client's lock", func() {
+		if got := clockOwning(secondConn); got != secondClock {
+			t.Errorf("clockOwning of the second client's connection = %v, want its own clock %v", got, secondClock)
+		}
+	})
 	w := second.WindowUntil(nil).(*window)
 	var pinned error
-	testwait.Returns(t, "the first window pin of the second client, which follows its connection (lifeOf), while the row holds the first client's lock", func() {
+	testwait.Returns(t, "the first window pin of the second client while the row holds the first client's lock", func() {
 		pinned = w.pinToSend()
 	})
 	if pinned != nil {

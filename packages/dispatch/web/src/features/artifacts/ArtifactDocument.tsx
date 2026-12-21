@@ -9,6 +9,7 @@ import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { useWholeRouteRead } from "../refs/reference-target";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
@@ -76,6 +77,8 @@ export function ArtifactDocument({
   artifact,
   askId,
   commentId,
+  firstTextTiming,
+  onFirstText,
   highlightTerm,
   isClosed,
   owner,
@@ -88,6 +91,8 @@ export function ArtifactDocument({
   artifact: Artifact;
   askId?: string;
   commentId?: string;
+  firstTextTiming?: ProofDocumentProps["firstTextTiming"];
+  onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
   owner: MarginOwner;
@@ -100,6 +105,7 @@ export function ArtifactDocument({
   version: number | undefined;
 }): ReactNode {
   const user = useQuery(whoAmIQuery());
+  usePageReadsPending(user.isPending);
   const selected: SelectedItem | undefined =
     commentId === undefined
       ? askId === undefined
@@ -173,6 +179,8 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        firstTextTiming={firstTextTiming}
+        onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
         insertMenus

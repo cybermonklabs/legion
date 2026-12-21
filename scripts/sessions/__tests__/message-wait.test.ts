@@ -13,7 +13,6 @@ import {
   type ProxyCanary,
   proxyCanary,
   type Requested,
-  SLOW_BUCKET,
   StandInArchive,
   serveBucket,
   serveTrickle,
@@ -474,8 +473,6 @@ let proxyRequests: readonly Requested[] = [];
 let canaryConnections = -1;
 let withoutArchive: Run;
 
-// Creating the database, writing the fixture and spawning the script take longer than the five
-// seconds a hook is given by default, whenever the server answers slowly.
 beforeAll(async () => {
   await admin.unsafe(`create database ${DATABASE} strategy file_copy`);
   await createTables(store);
@@ -836,17 +833,26 @@ test("a short window asks the archive nothing, also for a row gone by the time i
   let running: Promise<Run> | null = null;
   await holder.begin(async (tx) => {
     await tx`lock table public.omp_session_files_parts in access exclusive mode`;
-    running = measured("1h", `gs://${BUCKET}`, bucketEnv(), db.dsnFile);
+    const started = measured("1h", `gs://${BUCKET}`, bucketEnv(), db.dsnFile);
+    running = started;
     // The run is another process, and its wait shows only in pg_locks, which signals nothing, so
-    // this reads pg_locks until the wait is there.
-    for (const started = Date.now(); ; await Bun.sleep(25)) {
+    // this reads pg_locks until the wait is there. A run that ends first never waited there: its
+    // end is the other event this waits for, so no clock of the test's says when to give up.
+    let ended = false;
+    const end = (): void => {
+      ended = true;
+    };
+    started.then(end, end);
+    for (; ; await Bun.sleep(25)) {
       const [{ waiting }]: { waiting: number }[] = await tx`
         select count(*)::int as waiting from pg_locks l join pg_class c on c.oid = l.relation
         where c.relname = 'omp_session_files_parts' and not l.granted
           and l.database = (select oid from pg_database where datname = current_database())`;
       if (waiting > 0) break;
-      if (Date.now() - started > 30_000) {
-        throw new Error("the run never waited at its text read, so no row went missing under it");
+      if (ended) {
+        throw new Error(
+          "the run ended without waiting at its text read, so no row went missing under it"
+        );
       }
     }
     await tx`delete from public.omp_session_files where path = ${path}`;
@@ -860,10 +866,11 @@ test("a short window asks the archive nothing, also for a row gone by the time i
   expect(bucket.requests.slice(from)).toEqual([]);
 });
 
-// Sixteen sessions' manifests are read at once, and a session's competing copies, two of one
-// write each here, one after the other: the bucket holds each manifest read open a while and
-// counts the most it held at once.
-test("at most 16 manifest reads are open at once, however many copies a session has", async () => {
+// A crowd of sessions, each with competing copies, two of one write here: every session is
+// counted once, with its arrival. Which copy is the newest is checked by the rows that read a
+// session's text; how many manifest reads run at once, and that a session's copies are read one
+// after the other, by archive-mapped.test.ts and archive-rows.test.ts.
+test("every session of a crowd with competing copies is counted once, with its arrival", async () => {
   const db = await scratchDatabase("crowd");
   const crowd: Fixture[] = Array.from({ length: 20 }, (_, place) => ({
     id: `01a20000-0000-7000-8000-${String(place).padStart(12, "0")}`,
@@ -880,14 +887,9 @@ test("at most 16 manifest reads are open at once, however many copies a session 
     });
     await copyOf(archive, session, { finishedAtUs: 2, generation: 2, database: db.name });
   }
-  const bucket = standIn();
-  bucket.resetPeak();
-  const run = await measured(ARCHIVE_WINDOW, `gs://${SLOW_BUCKET}`, bucketEnv(), db.dsnFile);
+  const run = await measured(ARCHIVE_WINDOW, `gs://${BUCKET}`, bucketEnv(), db.dsnFile);
   ran(run);
   expect(run.printed[0]).toBe(scopeLine(crowd.length, crowd.length));
-  // More than one at once, so the count can see reads pile up; no more than the bound.
-  expect(bucket.peak()).toBeGreaterThan(1);
-  expect(bucket.peak()).toBeLessThanOrEqual(16);
 });
 
 // `report` breaks a tie in the wait by the order of the session paths, so that order must not

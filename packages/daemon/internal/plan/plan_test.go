@@ -1,12 +1,15 @@
 package plan
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -18,16 +21,6 @@ func oneTask(id, steps string) Plan {
 		panic("oneTask(" + id + ", " + steps + "): " + err.Error())
 	}
 	return Plan{Tasks: []Task{{ID: id, Steps: parsed}}}
-}
-
-// defaultSteps is the project's default steps as the configuration ships them.
-func defaultSteps(t *testing.T) []Step {
-	t.Helper()
-	steps, err := ParseSteps("planner implementer tester reviewer acceptance:owner")
-	if err != nil {
-		t.Fatalf("ParseSteps of the default steps: %v", err)
-	}
-	return steps
 }
 
 // A step is a role or a role and a key, each matching [a-z][a-z0-9-]*, with one space between
@@ -120,10 +113,10 @@ func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
 	}
 }
 
-// The default steps walk today's line: the five steps' phases in order, then Legion's own retro
-// and merge.
+// The default steps walk today's serial line: the five steps' phases in order, the tester before
+// the reviewer, then Legion's own retro and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
-	if got := Line(defaultSteps(t), true); !reflect.DeepEqual(got, phase.Order) {
+	if got := Line(DefaultSteps(), true); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)
 	}
 	steps, _ := ParseSteps("implementer reviewer")
@@ -222,10 +215,117 @@ func TestADeploymentDefinesTheRolesOfItsTable(t *testing.T) {
 	}
 }
 
+// CommitsInPhase is false for the reviewer, for any review role the deployment defines, and for
+// the project controller; it is true for every role that commits to the issue's shared working
+// copy in its phase: planner, implementer, tester, merger, architect, and any non-review role the
+// deployment defines.
+func TestCommitsInPhaseForBuiltinAndDeploymentRoles(t *testing.T) {
+	custom := Deployment{Roles: BuiltinRoles()}
+	custom.Roles["security-reviewer"] = RoleDef{Name: "security-reviewer", Type: TypeReview}
+	custom.Roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting}
+	custom.Roles["coder"] = RoleDef{Name: "coder", Type: TypeImplementation}
+	for _, tc := range []struct {
+		name string
+		d    Deployment
+		role claim.Role
+		want bool
+	}{
+		{"planner", Deployment{Roles: BuiltinRoles()}, claim.RolePlanner, true},
+		{"implementer", Deployment{Roles: BuiltinRoles()}, claim.RoleImplementer, true},
+		{"tester", Deployment{Roles: BuiltinRoles()}, claim.RoleTester, true},
+		{"reviewer", Deployment{Roles: BuiltinRoles()}, claim.RoleReviewer, false},
+		{"merger", Deployment{Roles: BuiltinRoles()}, claim.RoleMerger, true},
+		{"architect", Deployment{Roles: BuiltinRoles()}, claim.RoleArchitect, true},
+		{"controller", Deployment{Roles: BuiltinRoles()}, claim.RoleController, false},
+		{"deployment review role", custom, "security-reviewer", false},
+		{"deployment testing role", custom, "checker", true},
+		{"deployment implementation role", custom, "coder", true},
+		{"reviewer on zero Deployment", Deployment{}, claim.RoleReviewer, false},
+		{"tester on zero Deployment", Deployment{}, claim.RoleTester, true},
+	} {
+		if got := tc.d.CommitsInPhase(tc.role, nil); got != tc.want {
+			t.Errorf("%s: CommitsInPhase(%q) = %t, want %t", tc.name, tc.role, got, tc.want)
+		}
+	}
+}
+
+// A role the issue's plan defines commits in its phase by the plan's type, as a role of the
+// deployment does by its own: a plan's role of type review commits nothing, is a review worker and
+// is read so on its issue alone (RoleCommits), and a plan's role of any other type commits. Where
+// the plan and the deployment define one name, the plan's type decides, both ways. A plan names no
+// role of Legion's, so a role of the plan of a Legion name is not read. A read of the plan that
+// fails is the reading's error, with no answer, and a nil RoleCommits reads the built-in roles.
+func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
+	deployment := Deployment{Roles: BuiltinRoles()}
+	deployment.Roles["critic"] = RoleDef{Name: "critic", Type: TypeTesting}
+	deployment.Roles["auditor"] = RoleDef{Name: "auditor", Type: TypeReview}
+	review, testing := &PlanRole{Name: "critic", Type: TypeReview}, &PlanRole{Name: "critic", Type: TypeTesting}
+	for _, tc := range []struct {
+		name    string
+		d       Deployment
+		role    claim.Role
+		planned *PlanRole
+		want    bool
+	}{
+		{"a plan-only review role", Deployment{Roles: BuiltinRoles()}, "critic", review, false},
+		{"a plan-only testing role", Deployment{Roles: BuiltinRoles()}, "critic", testing, true},
+		{"a plan review role over a deployment testing role", deployment, "critic", review, false},
+		{"a plan testing role over a deployment review role", deployment, "auditor", &PlanRole{Name: "auditor", Type: TypeTesting}, true},
+		{"a plan implementation role over a deployment review role", deployment, "auditor", &PlanRole{Name: "auditor", Type: TypeImplementation}, true},
+		{"the deployment's review role with no plan role", deployment, "auditor", nil, false},
+		{"a plan role named reviewer", Deployment{Roles: BuiltinRoles()}, claim.RoleReviewer, &PlanRole{Name: "reviewer", Type: TypeTesting}, false},
+		{"a plan role named tester", Deployment{Roles: BuiltinRoles()}, claim.RoleTester, &PlanRole{Name: "tester", Type: TypeReview}, true},
+	} {
+		if got := tc.d.CommitsInPhase(tc.role, tc.planned); got != tc.want {
+			t.Errorf("%s: CommitsInPhase(%q, %+v) = %t, want %t", tc.name, tc.role, tc.planned, got, tc.want)
+		}
+		if got := tc.d.ReviewsRecordedHead(tc.role, tc.planned); got != !tc.want {
+			t.Errorf("%s: ReviewsRecordedHead(%q, %+v) = %t, want %t", tc.name, tc.role, tc.planned, got, !tc.want)
+		}
+	}
+
+	ctx := context.Background()
+	var asked []string
+	commits := deployment.CommitsOf(func(_ context.Context, issue string, role claim.Role) (PlanRole, bool, error) {
+		asked = append(asked, issue+"/"+string(role))
+		if issue == "LEGION-43" && role == "critic" {
+			return *review, true, nil
+		}
+		return PlanRole{}, false, nil
+	})
+	for _, tc := range []struct {
+		issue   string
+		reviews bool
+	}{{"LEGION-43", true}, {"LEGION-44", false}} {
+		if got, err := commits.ReviewsRecordedHead(ctx, tc.issue, "critic"); err != nil || got != tc.reviews {
+			t.Errorf("the critic on %s reviews a recorded head = %t, %v; want %t", tc.issue, got, err, tc.reviews)
+		}
+	}
+	if want := []string{"LEGION-43/critic", "LEGION-44/critic"}; !slices.Equal(asked, want) {
+		t.Errorf("the reading asked the plan for %v, want %v", asked, want)
+	}
+	if got, err := commits.ReviewsRecordedHead(ctx, "LEGION-43", claim.RoleController); err != nil || got {
+		t.Errorf("the controller reviews a recorded head = %t, %v; want false", got, err)
+	}
+	unread := errors.New("the store did not answer")
+	failing := deployment.CommitsOf(func(context.Context, string, claim.Role) (PlanRole, bool, error) {
+		return PlanRole{}, false, unread
+	})
+	if got, err := failing.ReviewsRecordedHead(ctx, "LEGION-43", "auditor"); !errors.Is(err, unread) || got {
+		t.Errorf("a reading whose plan read fails = %t, %v; want false and %v", got, err, unread)
+	}
+	var none RoleCommits
+	for role, want := range map[claim.Role]bool{claim.RoleReviewer: true, claim.RoleTester: false, "critic": false} {
+		if got, err := none.ReviewsRecordedHead(ctx, "LEGION-43", role); err != nil || got != want {
+			t.Errorf("a nil reading's %s reviews a recorded head = %t, %v; want %t", role, got, err, want)
+		}
+	}
+}
+
 // A task with neither steps nor a sub-owner runs the project's default steps, and a block
 // whose `steps` is empty is the same as a block with none. Neither check refuses such a plan.
 func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
-	defaults := defaultSteps(t)
+	defaults := DefaultSteps()
 	if got := StepsOf(Task{ID: "a"}, defaults); !reflect.DeepEqual(got, defaults) {
 		t.Fatalf("StepsOf(a task with no steps) = %+v, want the defaults %+v", got, defaults)
 	}

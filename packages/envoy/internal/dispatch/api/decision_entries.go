@@ -53,8 +53,8 @@ import (
 // changed, and changed_since_tie, true when the node's text changed after the tuple
 // (model.DecisionLink). readings are the `reading` nodes, at any state but gone, whose part_of
 // reaches this node, each with its node state and the far end of its authored_by tuple, null where
-// it holds none; a reading whose own document a delete marked is left out, its node and tuples
-// kept, so the restore lists it again.
+// it holds none; a reading whose own document an earlier build's delete marked is left out, its
+// node and tuples kept (this build marks and restores no document).
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`
@@ -159,9 +159,9 @@ var entryFactKinds = []string{
 // decisionEntriesRead is the statement decisionEntries reads an issue's entries with, bound to
 // the issue $1, the acting credential $2 (refs.VisibilityArg) and entryFactKinds $3. It reads no
 // node of another issue: the asks by asks.issue_key, and the decisions from the issue's own
-// documents (artifacts.issue_key) that no delete has marked (artifact_deletions), each document through
-// its own rows, so a deleted document's decisions, and the readings inside them, are listed again
-// only once it is restored. A reading of any entry whose own document is deleted - one in a copy
+// documents (artifacts.issue_key) that no delete of an earlier build has marked
+// (artifact_deletions), each document through its own rows, so a marked document's decisions, and
+// the readings inside them, are left out. A reading of any entry whose own document is deleted - one in a copy
 // of an answered ask on another document - is left out the same way (reading_document), the
 // document found by its ref_key, which opens the reading's address, as decisionread's nodesRead
 // finds a block node's. A document the block index has indexed lists its decisions in its

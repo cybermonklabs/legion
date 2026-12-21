@@ -6,9 +6,10 @@
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
+# `release-section`, `restart`, `push-tag`, `push-pin`, `hand-over`, `plugin-pair` and
 # `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
-# `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
+# `fold-orphans`, `fold-check` and `version-paths` are a pull request's; `pin-commit` is for
+# whoever opens or updates the release-pin pull request.
 #
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
@@ -205,6 +206,38 @@
 #            the pinned ones; GitHub publishes them at `gh api meta --jq
 #            .ssh_keys`, which release-push.test.sh compares with these when
 #            it can reach GitHub.
+# push-pin:  for the release <tag> names, which must be the run's commit
+#            $GITHUB_SHA, write the commit that moves PREVIOUS_RELEASE_COMMIT
+#            of packages/envoy/scripts/dispatch-build-pins.txt to $GITHUB_SHA,
+#            on $GITHUB_SHA, with git's plumbing alone (no checkout, index or
+#            work tree of the clone is written), force-push it to the branch
+#            release-pin with the deploy key, as push-tag pushes a tag, and
+#            read the branch back. One branch, moved to each release, so no
+#            release leaves a branch nobody merges; INFRA's controller opens or
+#            updates the one pull request from it (INFRA-7803's spec, "Who
+#            moves the pins"), and no workflow does, since GitHub starts no
+#            workflow for a pull request GITHUB_TOKEN opened, which could then
+#            never pass its checks. A tag outside legion-envoy-v*, a file with
+#            no single PREVIOUS_RELEASE_COMMIT line, a tag this clone lacks, a
+#            tag on another commit, a refused push, and a branch that after the
+#            push holds another commit, are each an ::error::, with nothing
+#            pushed or the branch head named. The commit is pin_commit_for's,
+#            one value for a release wherever it is written, which pin-commit
+#            prints. Before the push it exits 0 with a ::notice::, pushing
+#            nothing, where $GITHUB_SHA is an ancestor of the commit main pins
+#            (a re-run of an older release's job after the pin pull request
+#            merged), or of the commit the branch pins while the branch's head
+#            is that later release's own pin commit (a re-run after a later
+#            release moved the branch). Any other head is replaced.
+# pin-commit: print the commit push-pin pushes for the release <tag> names,
+#            written as push-pin writes it (pin_commit_for): its author is
+#            github-actions[bot], both its dates the release commit's, and its
+#            message names the release, with a type that bumps no version. It
+#            needs no key and no GITHUB_SHA, and pushes nothing, so whoever opens
+#            or updates the release-pin pull request compares the branch's head
+#            with it (.github/ci-notes/release-envoy-listener.md). A tag this
+#            clone lacks, and a file with no single PREVIOUS_RELEASE_COMMIT line,
+#            are each an ::error::.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -239,8 +272,8 @@
 #            packages/claude-envoy/legion under the repository's root (`git
 #            rev-parse --show-toplevel`) are replaced by the tar's content, so
 #            a file the tar lacks is deleted; a failed extraction is an
-#            ::error::. ci.yaml's claude-envoy job runs it to pack the build
-#            into the pull request's tarball, in its own disposable checkout.
+#            ::error::. release.yaml's claude_envoy_build runs it to pack the
+#            build into the release's tarball, in its own disposable checkout.
 #            Neither directory is tracked, and nothing a person runs locally
 #            writes them.
 # handed:    check what a build job handed a publish job before the publish job
@@ -278,10 +311,10 @@
 #            check-legion-release-paths.sh, a pull request's release path
 #            check; `legion-assets`, which release.yaml's publish job runs and
 #            which names the archives it checks after them; and
-#            go-release-notices.sh, which writes each
-#            target's notices in lint and in ci-caches.yaml. No other reader
-#            holds a rule of the list: a list this refuses fails lint's notices
-#            step and its release path check, which a change to the list
+#            go-release-notices.sh, which writes each target's notices and
+#            checks Bazel's legion builds (//.github/scripts:go_release_notices).
+#            No other reader holds a rule of the list: a list this refuses fails
+#            that target and check_legion_release_paths, which a change to the list
 #            runs. Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
@@ -330,8 +363,8 @@
 #            `git archive` copy) is an ::error::, never that exit 0. It reads
 #            HEAD's tree alone - no history, no tag, no working tree, no
 #            CHANGELOG.md - so a shallow checkout without the tags is enough
-#            for it. ci.yaml's lint job runs it over
-#            .github/changelog-packages on every pull request, inside a
+#            for it. //.github/scripts:release_push_fold_orphans runs it over
+#            .github/changelog-packages in a test leg of ci.yaml, inside a
 #            required check: a fragment of a package no release and no
 #            documentation page renders is refused there. Each <package-dir>
 #            is a relative path of letters, digits, '.', '_' and '-'; no
@@ -378,6 +411,10 @@
 #            `version` holds its three: `notes=true` when <notes-file> was
 #            written and is not empty, else `notes=false`, which the caller
 #            appends to $GITHUB_OUTPUT. Every log line goes to stderr.
+#            Before it reads the commits, it writes HEAD's commit graph with
+#            changed-path filters into the clone (.git/objects/info): an index
+#            alone, which speeds the walk once per fragment; a write that
+#            fails is a ::warning:: and the same answer.
 # fold-check: render every changelog fragment HEAD holds under each
 #            <package-dir>'s .changes/unreleased/ with changie, writing
 #            nothing, and fail with one ::error:: naming every fragment
@@ -400,10 +437,10 @@
 #            fix merges. The fragments and their refusals are fold-notes', and
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
-#            and refuses naming it where it is not on PATH. ci.yaml's
-#            tooling-checks job runs it over .github/changelog-packages, with
-#            the changie it installs as the test job does for the
-#            release-push.test.sh cases that need it.
+#            and refuses naming it where it is not on PATH.
+#            //.github/scripts:release_push_fold_check runs it over
+#            .github/changelog-packages in a test leg of ci.yaml, with the
+#            changie the leg installs (.github/actions/install-changie).
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
@@ -425,7 +462,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -485,7 +522,7 @@ leak_engine=''
 # it. That rule file alone is run, and no shared check: this job holds no
 # credential for the private repository that publishes the shared one and needs
 # none, since every refusal of the measured window was of this repository's own
-# four classes.
+# classes.
 #
 # <write> names the write in the refusal. It is a fixed phrase, never anything
 # read from the release, so the refusal carries no private name of its own. An
@@ -586,7 +623,7 @@ leak_guard() {
   # name carrying that comment would publish a private name this lane is here
   # to refuse. The daemon's own engine is turned off the same way
   # (packages/daemon/internal/leakguard/rules.go). The cost is that a
-  # legitimate text holding those two words beside a name of one of the four
+  # legitimate text holding those two words beside a name of one of the three
   # classes is refused like any other, and its writer rewrites the name.
   printf '%s' "$material" |
     "$leak_engine" stdin --config "$leak_rules" --no-banner \
@@ -943,6 +980,68 @@ run_commit_sha() {
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
 }
 
+# The branch push-pin moves to each release: one branch, so no release leaves a branch nobody
+# merges, and INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec,
+# "Who moves the pins"; .github/ci-notes/release-envoy-listener.md).
+readonly pin_branch=release-pin
+readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
+readonly pin_tag_prefix=legion-envoy-v
+
+# pin_commit_for <tag> [<run commit>]: write the commit that moves PREVIOUS_RELEASE_COMMIT of
+# $pins_file to the release commit <tag> names, on that commit, with git's plumbing alone (no
+# checkout, index or work tree of the clone is written), and set pin_commit to it. Its author is
+# github-actions[bot], both its dates are the release commit's, it is never signed, and its
+# message names the release, so one release has one pin commit wherever it is written: push-pin
+# pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
+# anything is written. It also sets release_commit, pinned (the commit the release's file pins)
+# and pin_message.
+pin_commit_for() {
+  local tag=$1 listed mode text blob scratch tree date
+  release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
+    fail_error "this clone has no tag $(quote_all "$tag")"
+  [ -z "${2:-}" ] || [ "$release_commit" = "$2" ] ||
+    fail_error "the tag $(quote_all "$tag") names $release_commit, not the run's commit $2"
+  listed=$(git ls-tree "$release_commit" -- "$pins_file") || fail_error "reading $pins_file at $release_commit failed"
+  [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] ||
+    fail_error "$release_commit holds no regular file $pins_file"
+  mode=${listed%% *}
+  text=$(git cat-file blob "$release_commit:$pins_file") || fail_error "reading $pins_file at $release_commit failed"
+  pinned=$(printf '%s\n' "$text" | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p')
+  is_commit_sha "$pinned" ||
+    fail_error "$pins_file at $release_commit gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
+  pin_message="ci(dispatch): the two-build tests' previous release is $tag"
+  blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
+    git hash-object -w --stdin) || fail_error "writing the moved $pins_file failed"
+  scratch=$(mktemp -d)
+  on_exit_remove "$scratch"
+  GIT_INDEX_FILE=$scratch/index git read-tree "$release_commit" || fail_error "reading the tree of $release_commit failed"
+  GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$mode,$blob,$pins_file" || fail_error "moving $pins_file in the index failed"
+  tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
+  # Gone before any push, so nothing of this command is on disk while it pushes.
+  rm -rf -- "$scratch"
+  date=$(git -c log.showSignature=false log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
+  # The identity as environment variables, which git takes over any user.name or GIT_AUTHOR_* of
+  # the reader's own, so pin-commit in an agent's pane prints the commit push-pin pushed.
+  pin_commit=$(GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
+    git -c i18n.commitEncoding=UTF-8 commit-tree --no-gpg-sign "$tree" -p "$release_commit" -m "$pin_message") ||
+    fail_error "writing the commit failed"
+}
+
+# genuine_pin <head> <held>: true when <head> is the commit pin-commit gives a $pin_tag_prefix tag
+# of this clone that names <held>, as push-pin pushed it; a head anyone else wrote is not.
+genuine_pin() {
+  local head=$1 held=$2 candidate expected
+  while IFS= read -r candidate; do
+    # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
+    # the list it holds, and a copy holding push-pin's key directory would delete the key on exit.
+    expected=$( (exit_removes=(); pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
+    [ "$expected" = "$head" ] && return 0
+  done < <(git tag --points-at "$held" --list "$pin_tag_prefix*")
+  return 1
+}
+
 # checkout_run_commit: put the checkout back on $GITHUB_SHA, the commit the run
 # releases, with nothing untracked left in it, so what a publish step names from
 # the checkout's files is that commit's. git's lines go to stderr: stdout is
@@ -1216,8 +1315,11 @@ case "$command" in
     # The tags are fetched so a tag pushed since the checkout is seen: a
     # re-run, or a second run on this commit, reuses it instead of failing to
     # make it. Nothing is committed and nothing is written: the tag names the
-    # commit the run started on, and the tags record every version.
-    git fetch --tags origin
+    # commit the run started on, and the tags record every version. The tags
+    # alone, which is what `--tags` adds, without the remote's branches beside
+    # them: a checkout that fetched only its own history would otherwise fetch
+    # every branch here.
+    git fetch origin 'refs/tags/*:refs/tags/*'
     if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
       tagged_commit=$(git rev-parse "$tag^{commit}")
       if [ "$tagged_commit" != "$sha" ]; then
@@ -1626,6 +1728,62 @@ case "$command" in
     deploy_key_env
     git push "$remote" "refs/tags/$tag"
     ;;
+  push-pin)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
+    tag=$2
+    [[ $tag == "$pin_tag_prefix"* ]] ||
+      fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
+    run_commit_sha
+    pin_commit_for "$tag" "$GITHUB_SHA"
+    # Before the deploy key is written at all: the branch's name and the commit's message are what
+    # this write puts on GitHub beside the moved line.
+    leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
+    commit=$pin_commit
+    deploy_key_env
+    # A re-run of an older release's job must not move the pin back. main is protected, so a main
+    # that already pins a commit this release's commit is an ancestor of (as after the pin pull
+    # request merged and the branch was deleted) means no move. The branch is not protected, so it
+    # is believed only when its head is the pin commit of the release it names (genuine_pin);
+    # any other head is replaced.
+    main_head=$(git ls-remote "$remote" refs/heads/main | cut -f1) || fail_error "reading main's head failed"
+    if [ -n "$main_head" ]; then
+      git fetch -q --no-tags --no-write-fetch-head "$remote" "$main_head" ||
+        fail_error "fetching main's head $main_head failed"
+      main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || main_pin=
+      if is_commit_sha "$main_pin" && git merge-base --is-ancestor "$GITHUB_SHA" "$main_pin" 2> /dev/null; then
+        echo "::notice::main already pins $main_pin, which holds this release's $GITHUB_SHA, so $pin_branch is left as it is"
+        exit 0
+      fi
+    fi
+    branch_head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1) ||
+      fail_error "reading the head of $pin_branch failed"
+    if [ -n "$branch_head" ]; then
+      git fetch -q --no-tags --no-write-fetch-head "$remote" "$branch_head" ||
+        fail_error "fetching $pin_branch's head $branch_head failed"
+      held=$(git cat-file blob "$branch_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || held=
+      if is_commit_sha "$held" && [ "$held" != "$GITHUB_SHA" ] &&
+        git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null && genuine_pin "$branch_head" "$held"; then
+        echo "::notice::$pin_branch already pins $held, a later release than this release's $GITHUB_SHA, so it stays at $branch_head"
+        exit 0
+      fi
+    fi
+    # One branch for every release, moved to each, so no release leaves a branch nobody merges:
+    # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
+    # moves the pins").
+    if ! git push --force "$remote" "$commit:refs/heads/$pin_branch"; then
+      head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
+      fail_error "pushing $pin_branch was refused; its head is $(quote_all "${head:-none}"), not this job's commit $commit"
+    fi
+    head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
+    [ "$head" = "$commit" ] ||
+      fail_error "after the push, $pin_branch holds $(quote_all "${head:-none}"), not this job's commit $commit"
+    echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
+    ;;
+  pin-commit)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh pin-commit <tag>"
+    pin_commit_for "$2"
+    printf '%s\n' "$pin_commit"
+    ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"
     check_built "$2"
@@ -1709,6 +1867,14 @@ case "$command" in
     # refused rather than read as a release with no entries.
     changie_config_at_head "$dir" ||
       fail_error "$dir holds no .changie.yaml at HEAD to render its fragments with"
+    # added_in_group walks HEAD's history once per fragment, and every fragment
+    # a release shipped stays, so the walks are what this command costs:
+    # changed-path filters let each skip the trees of the commits that touched
+    # no such path (release-envoy-listener.yaml's 1,499 fragments took 144 s
+    # without them and 18 s with them). They are an index alone, so a failed
+    # write leaves the walks as they were and the answer the same.
+    git rev-parse HEAD | git commit-graph write --stdin-commits --changed-paths >&2 ||
+      echo "::warning::release-push.sh fold-notes: writing the commit graph of HEAD's history failed, so each fragment's walk reads every tree" >&2
     group_commits "$prefix" "$version"
     # The release's own entries: the fragments the commits of this release
     # first added, which is what its tag will hold and no tag before it does.

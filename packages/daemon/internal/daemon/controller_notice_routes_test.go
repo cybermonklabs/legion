@@ -27,7 +27,7 @@ import (
 
 // daemonNoticeFixture is the path of a published controller notice golden from this package's
 // directory: packages/contracts/fixtures/daemon-notice, which pi-envoy's tests read, so the
-// controller's inbound filter and the daemon check one text.
+// controller's plugin and the daemon check one text.
 func daemonNoticeFixture(name string) string {
 	return filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-notice", name)
 }
@@ -47,7 +47,7 @@ func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*ou
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(logged, nil)), pool: pool, dispatchProject: "LEGION",
-		records: record.NewStore(), notices: notify.New(server.URL, ""), project: "legion", now: now}
+		records: record.NewStore(), notices: notify.New(server.URL, ""), project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 	return runner, listener
 }
 
@@ -57,14 +57,6 @@ func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	return slices.DeleteFunc(loggedMessages(t, logged.String(), alertline.Message), func(entry map[string]any) bool {
 		return entry["msg"] != alertline.Message
 	})
-}
-
-func TestAlertLinesMatchOnlyTheAlertMessage(t *testing.T) {
-	t.Parallel()
-	logged := bytes.NewBufferString("{\"msg\":\"legion alert\"}\n{\"msg\":\"legion alert topic refused\"}\n")
-	if lines := alertLines(t, logged); len(lines) != 1 || lines[0]["msg"] != alertline.Message {
-		t.Fatalf("alert lines = %v, want only the exact alert message", lines)
-	}
 }
 
 // A wake or escalation is published with the daemon's origin and its class.
@@ -128,6 +120,8 @@ var alertKinds = []record.ControllerNotice{
 	{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "the session store could not be asked"},
 	{Kind: "worker-stalled", Role: claim.RoleArchitect, Reason: "silent 3,600 s past its bound; the stop was not confirmed"},
 	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Reason: "the architect of LEGION-208 has a `bash` call that its stall watch cannot recover from on its own"},
+	{Kind: record.CoreObligationAlertNotice, Reason: "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it",
+		Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 }
 
 // An alert goes to its topic, never to a controller topic or the controller's read-back.

@@ -23,21 +23,17 @@ import (
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. A string → its trimmed
 // issue key, which must be non-empty. Anything else → 400 PARENT_INPUT.
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var key string
-	if err := json.Unmarshal(raw, &key); err != nil {
-		return nil, true, errorf(apicode.ParentInput, "parent must be an issue key or null")
-	}
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return nil, true, errorf(apicode.ParentInput, "parent must not be blank")
-	}
-	return &key, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var key string
+		if err := json.Unmarshal(raw, &key); err != nil {
+			return nil, errorf(apicode.ParentInput, "parent must be an issue key or null")
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return nil, errorf(apicode.ParentInput, "parent must not be blank")
+		}
+		return &key, nil
+	})
 }
 
 // parentDepthCap is the most links an issue may sit below its root: a create or reparent that
@@ -136,29 +132,18 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-// normalizeIssueBlockers holds the issue keys of field, needs_add or needs_remove, to
-// contracts.MaxIssueBlockers, counted before repeats are removed, and answers them sorted without
-// repeats. A refusal names field.
-func normalizeIssueBlockers(field string, targets []string) ([]string, error) {
-	if len(targets) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(apicode.BlockedByInput, field, len(targets), contracts.MaxIssueBlockers)
-	}
-	slices.Sort(targets)
-	return slices.Compact(targets), nil
-}
-
 // normalizeNeedsChange is the keys of a write's needs_add (add) and needs_remove (remove), each
-// held and sorted as normalizeIssueBlockers holds a list, and nil for a member the write leaves
-// out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write does not say whether the
-// issue keeps that link.
+// held and sorted as boundedIssueKeys holds a list, a refusal naming its member, and nil for a
+// member the write leaves out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write
+// does not say whether the issue keeps that link.
 func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err error) {
 	if add != nil {
-		if adds, err = normalizeIssueBlockers("needs_add", *add); err != nil {
+		if adds, err = boundedIssueKeys(apicode.BlockedByInput, "needs_add", *add); err != nil {
 			return nil, nil, err
 		}
 	}
 	if remove != nil {
-		if removes, err = normalizeIssueBlockers("needs_remove", *remove); err != nil {
+		if removes, err = boundedIssueKeys(apicode.BlockedByInput, "needs_remove", *remove); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -660,7 +645,10 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, targets); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
+	// Only changed edges are written, so an unchanged set does not advance the rank revision.
+	if _, err := tx.Exec(ctx, `
+		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key <> all($2::text[])
+	`, issue, targets); err != nil {
 		return err
 	}
 	if len(targets) == 0 {
@@ -668,7 +656,10 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	}
 	_, err := tx.Exec(ctx, `
 		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
+		select $1, 'blocked_by', wanted.target_key from unnest($2::text[]) as wanted(target_key)
+		where not exists (
+			select 1 from issue_links held
+			where held.issue_key = $1 and held.kind = 'blocked_by' and held.target_key = wanted.target_key)
 	`, issue, targets)
 	return err
 }

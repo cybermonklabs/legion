@@ -416,9 +416,9 @@ func deltaRows(t *testing.T, database *store.Store) int64 {
 	return rows
 }
 
-// requirePoolWriteKept is requireWriteKept for a write of this package that sends its one
-// statement on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so
-// that the test holds no transaction of it: each is one update of rows of embeddings, which writes
+// requirePoolWriteKept is requireWriteKept for a write of this package that sends its statements
+// on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so that the
+// test holds no transaction of them: each is an update of rows of embeddings, which writes
 // no other counted table, so the rows it changed are the rows it answers (run's answer), and the
 // delta rows it inserted are how many more search_coverage_deltas holds after it, since nothing in
 // the test folds or recounts. It answers those delta rows.

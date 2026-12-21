@@ -154,7 +154,7 @@ onto the default branch.
 ## Merge
 
 When the task's steps have passed, the merger merges each pull request of the issue itself, a
-linked one only where an approval stands at its head, while the
+linked one only where an approval stands at its head and it is not a draft on GitHub, while the
 implementer's retro runs beside it: the pass of the last step starts the two together, and the retro
 moves no work back and holds neither the merge nor the close; on a task with no acceptance step it
 reports a requirement it finds unmet as a defect. An issue whose run started before the retro moved
@@ -210,7 +210,11 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   Dispatch carries in your name from
   an earlier one does not queue it. An approval that Legion applies after the issue's status
   changed again (it reached Legion late, or the operator replayed it) does not queue the issue
-  either: set it to `todo`. The tree starts over as a new generation, from its architect.
+  either: set it to `todo`. Where the issue's record shows no merge, the tree starts over as a new
+  generation, from its architect. Where its work merged, `todo` starts one next change of the issue,
+  and its tree does not run again ([The close](/legion/legion/concepts/#the-close)). A closed issue
+  whose record shows no merge waits while Legion looks for its merge. To run its tree again, set it
+  to `backlog`, then `todo`, from the dashboard: that confirms that its work never merged.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
@@ -227,10 +231,11 @@ a running tree out, and the controller moves a root whose work is folded into an
 longer needed to `backlog` or `icebox`, because it cannot close a running root `done`. When a
 session outside the tree writes a status on a running root, the daemon sets it back and tells the
 root's architect who wrote it. A move of your own between the workflow's own statuses —
-`in_progress`, `testing`, `needs_review`, `retro`, and `todo` on a root (on a child, `todo` reruns
-it) — on a running issue does not stay either: the daemon's status repair writes back the status
-of the phase the issue stands in, at each boot and then every `controller_wake_interval_seconds`
-(an hour by default). `backlog` or `icebox` is how you stop the work.
+`in_progress`, `testing`, `needs_review`, `retro`, and `todo` on a root not in `verifying` (on a
+closed child, or on an issue in `verifying`, `todo` runs the issue again: as one next change where
+its work merged) — on a running issue does not stay either: the daemon's status repair writes back
+the status of the phase the issue stands in, at each boot and then every
+`controller_wake_interval_seconds` (an hour by default). `backlog` or `icebox` is how you stop the work.
 
 ## What each status means
 

@@ -234,7 +234,8 @@ source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-[ -f "$root/node_modules/nats/package.json" ] || refuse "$root/node_modules has no nats package: run bun install"
+# The drivers ($drivers, packages/pi-envoy/scripts/role-takeover) import nats from pi-envoy's own install.
+[ -f "$root/packages/pi-envoy/node_modules/nats/package.json" ] || refuse "$root/packages/pi-envoy/node_modules has no nats package: run bun install"
 # lib/model-endpoint.sh's own messages go out through these two.
 note() { echo "   $*"; }
 fail() { refuse "$*"; }
@@ -568,7 +569,7 @@ if [ "$hosts" = plugins ]; then
 omp_home=$work/omp-home
 mkdir -p "$omp_home/cwd"
 jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
-  '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+  '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
 # Every client closes the ends this shell holds of every client's fifo (close_held_fifos), so it
@@ -623,7 +624,7 @@ else
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
-    '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+    '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"$omp_home/home/.config/legion/envoy.json"
   [ ! -d "$natives" ] || ln -sfT "$natives" "$omp_home/home/.omp/natives"
   mkfifo "$omp_home/stdin"

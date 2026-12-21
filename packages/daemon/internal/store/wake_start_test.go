@@ -496,7 +496,7 @@ func TestACancelKeepsThePausesOwedLaunchOfARoleAnOperatorTookOver(t *testing.T) 
 	pause, _ := pauseLegion(t, st, time.Now().UTC())
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakePause, time.Now().UTC(), pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakePause, time.Now().UTC(), pause.ID); err != nil || !taken {
 			t.Fatalf("take the pause's owed launch of the implementer = %t, %v; want it taken", taken, err)
 		}
 		return nil

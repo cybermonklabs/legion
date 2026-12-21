@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -73,6 +74,10 @@ type ArchitectStart struct {
 	// task says so in the words the merge's notice uses (otherIssueBaseReason). The reader reads it
 	// with PhaseFinished, from the one row that answers both (phaseFinishedBy).
 	StackedMerge *record.PullRequest
+	// Runs is the root's open runs (record.Store.OpenRuns), which say the role that works the phase
+	// a carried root stands in (record.Issue.RunWorkerAt), whose start its task names. The reader
+	// reads them for a carried root alone, as it reads PhaseFinished.
+	Runs []record.Run
 	// Gate is the steps the deployment gates and the design gate rows the root holds now
 	// (record.Store.GatesOf). The zero value is a root that has registered nothing.
 	Gate record.TreeGate
@@ -101,6 +106,11 @@ type ArchitectStart struct {
 	// Decided is what a person decided on the tree while nobody in it could hear them, as
 	// KeptDecisionsTask writes it, empty where there is nothing.
 	Decided string
+	// Requested says the root's open next change carries a request for new work (D17): its
+	// generation is a next change (record.OnNextChange) and a request row stands carried by it.
+	// The derivation reads it before any other rule, so the owner is told the request's
+	// instruction (requestInstruction) whatever else holds of the root.
+	Requested bool
 }
 
 // ArchitectStartOf reads from the record what the first task of root's architect is derived from
@@ -121,8 +131,9 @@ type ArchitectStart struct {
 // (record.Store.UnclaimedKept), and it takes a lock on every decision of the tree besides.
 //
 // The hand-over row is read only for a root past phase.Admitted, the one root the derivation
-// reads Carried for (its first rule). At admission's promotion that row already stands for a root
-// a hand-over carried in with its phase: the re-admission that carried it (admit's readmit) writes
+// reads Carried for (its first rule, and its rule 0 where a hand-over carried the root in). At
+// admission's promotion that row already stands for a root a hand-over carried in with its phase:
+// the re-admission that carried it (admit's readmit) writes
 // it at the generation it opens, in the promotion's own pass or one before it, and nothing raises
 // a queued root's generation before its promotion. A root whose mark says it left another tree
 // without its run (record.Issue.HandedOverFrom) holds no row, and it stands at phase.Admitted,
@@ -160,6 +171,9 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	if start.Resting, err = restingRootsTask(ctx, tx, store, root.Key); err != nil {
 		return ArchitectStart{}, err
 	}
+	if start.Requested, err = changeCarriesRequest(ctx, tx, store, root); err != nil {
+		return ArchitectStart{}, err
+	}
 	if root.Phase == phase.Admitted {
 		if start.MembersRun, err = store.TreeMembersRun(ctx, tx, root.Tree); err != nil {
 			return ArchitectStart{}, err
@@ -172,7 +186,10 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	}
 	if handed != nil {
 		start.Carried, start.GateCarried = true, handed.GateCarried
-		finishedBy, err := phaseFinishedBy(ctx, store, renames, tx, root)
+		if start.Runs, err = store.OpenRuns(ctx, tx, []string{root.Key}); err != nil {
+			return ArchitectStart{}, err
+		}
+		finishedBy, err := phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
 		if err != nil {
 			return ArchitectStart{}, err
 		}
@@ -201,9 +218,16 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 //
 // The derivation serves two roots: one standing at phase.Admitted, which is where every tree the
 // workflow opens stands, and one a hand-over carried in, past phase.Admitted in the run that
-// hand-over carried it into. It gives every other root nothing. Which of five shapes a root it
+// hand-over carried it into. It gives every other root nothing. Which of its shapes a root it
 // serves gets is read here rather than by each caller. The first rule that holds wins:
 //
+//  0. The root's open next change carries a request for new work (Requested, D17). Whatever
+//     phase it stands in and whatever its gate, it is told that its work merged, that a request
+//     started this change, and what the request asks of it (requestedTask). It names none of
+//     the change's reasons: the first start of the change's phase names each. Where rule 1's
+//     hand-over carried it in, as it carries a child that a request made a root of its own
+//     (admit's carryGateTo), the hand-over's lines follow the request's (writeCarriedPhase), so
+//     its architect reads that a hand-over made it a root, with the gate where one came.
 //  1. A hand-over carried the root in (Carried) and it is past phase.Admitted. It came into that
 //     run with its phase records, its pull request and, where the row says so, its design gate
 //     (GateCarried), so it is told to take up the phase it stands in and that it decomposes
@@ -306,7 +330,8 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // label of its own shape alone.
 func ArchitectStartTask(start ArchitectStart) string {
 	lead := architectLead(start)
-	if start.Root.Phase != phase.Admitted && !start.Carried {
+	carried := start.Carried && start.Root.Phase != phase.Admitted
+	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
 		return lead
 	}
 	var task strings.Builder
@@ -315,7 +340,13 @@ func ArchitectStartTask(start ArchitectStart) string {
 		task.WriteString("\n\n")
 	}
 	switch {
-	case start.Root.Phase != phase.Admitted:
+	case start.Requested:
+		task.WriteString(requestedTask(start.Root))
+		if carried {
+			task.WriteString(" ")
+			writeCarriedPhase(&task, start)
+		}
+	case carried:
 		writeCarriedPhase(&task, start)
 	case start.Gate.ToldOpen():
 		writeGateOpen(&task, start)
@@ -341,6 +372,21 @@ func architectLead(start ArchitectStart) string {
 		return start.Decided
 	}
 	return start.Decided + "\n\n" + start.Resting
+}
+
+// changeCarriesRequest says whether issue's open next change (record.OnNextChange) carries a request
+// for new work that still holds: a request row its generation carries that no withdrawal ended.
+func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
+	if !record.OnNextChange(issue) {
+		return false, nil
+	}
+	open, err := store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(open, func(defect record.Defect) bool {
+		return defect.Kind == record.DefectKindRequest && defect.CarriedBy == issue.Generation
+	}), nil
 }
 
 // writeFreshTree writes the task of a tree nobody has architected: the whole first act, since
@@ -382,12 +428,12 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // (merged, transition), so the sentence says what the merge's notice says of a root
 // (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase and that
 // a person closes the root. Otherwise it turns on the role that works the root at that phase
-// (record.Issue.WorkerAt: phase.RoleFor's role, and at step the role of the root's running step
-// that its plan names): the worker of a step a worker works is started by the daemon — by that
-// promotion where the carry put the root there, by the transition that moved it where it moved on
-// — admitted and accepting are the architect's own phases, and a phase no role works, which is
-// held or a wait on a person, starts no worker until the architect retries it or the person
-// answers.
+// (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at
+// step the role of the open run of the root's step there, else of the step its plan names there):
+// the worker of a step a worker works is started by the daemon — by that promotion where the
+// carry put the root there, by the transition that moved it where it moved on — admitted and
+// accepting are the architect's own phases, and a phase no role works, which is held or a wait on
+// a person, starts no worker until the architect retries it or the person answers.
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	gate := ", and that hand-over brought no design gate"
 	if start.GateCarried {
@@ -408,7 +454,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 			"verifying, where it waits for its checks and the rest of its tree before the daemon closes it.")
 		return
 	}
-	switch start.Root.WorkerAt(start.Root.Phase) {
+	switch start.Root.RunWorkerAt(start.Runs, "", start.Root.Phase) {
 	case claim.RoleArchitect:
 		task.WriteString(" That phase is your own, so the daemon starts no worker for it.")
 	case "":

@@ -8,9 +8,10 @@ import (
 // A bound the routes wrap (sendRequestBound) is itself at production's budget, to the nanosecond,
 // whatever its size, so every deployed build keeps each value; the 350 ms test build
 // (shortBudgetListenerBinary) scales each down by a tenth, and the alone rigs' 2 h build
-// (aloneListenerBinary) scales each up, so a bound of a second or more is past envoy-go-race's
-// 30-minute -timeout for cmd/listener there and still inside the build's own budget. This binary
-// sets no sendRequestBudgetBuild, so the known-session record's write keeps its second.
+// (aloneListenerBinary) scales each up, so a bound of a second or more is past the 1800 s deadline
+// of //packages/envoy/cmd/listener:listener_test and its parts there and still inside
+// the build's own budget. This binary sets no sendRequestBudgetBuild, so the known-session
+// record's write keeps its second.
 func TestARouteBoundIsExactAtProductionsBudgetAndScalesWithATestBuildsBudget(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []time.Duration{time.Nanosecond, unwiredRepositoryWarningTimeout, time.Second, roleHolderReadTimeout, sessionConsumerCallTimeout, 1<<62 + 1} {

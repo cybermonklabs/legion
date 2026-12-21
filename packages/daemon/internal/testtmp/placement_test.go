@@ -59,6 +59,7 @@ func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 func placements(t *testing.T, root string) []string {
 	t.Helper()
 	var offences []string
+	read := 0
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -86,11 +87,15 @@ func placements(t *testing.T, root string) []string {
 			t.Logf("not read: %s (%s)", relative, reason)
 			return nil
 		}
+		read++
 		offences = append(offences, placementsInFile(t, path, relative)...)
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("read the module's test files: %v", err)
+	}
+	if read == 0 {
+		t.Fatalf("read no test file under %s: a check that reads nothing cannot fail", root)
 	}
 	slices.Sort(offences)
 	return offences

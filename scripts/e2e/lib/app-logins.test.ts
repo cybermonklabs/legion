@@ -20,14 +20,14 @@ function shellQuote(value: string): string {
 // installation token of one of its Apps, and the two App-JWT routes a key-configured App is
 // proved through to a request signed with that App's own key; it refuses every other request,
 // GET /app among them.
-const { url: standIn, seen, verified, dir } = standInGitHub("app-logins-test");
+const { url: standIn, seen, verified, mintBodies, dir } = standInGitHub("app-logins-test");
 const script = join(import.meta.dir, "app-logins.ts");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
 
-const releaseIDs = [101, 202, 303, 404];
+const releaseIDs = [101, 202, 303, 404, 505];
 // The stand-in Apps whose own key a row puts behind a private_key_command.
-const keyIDs = [101, 202, 404];
+const keyIDs = [101, 202, 404, 505];
 // The home, the releases and the keys this file's children read, staged before the first row:
 // `dir` is reserved where `standInGitHub` was called and made by the hook that reservation
 // registered, so a run that selects no row of this file stages nothing and leaves nothing behind.
@@ -109,16 +109,23 @@ describe("app-logins.ts", () => {
     holdsNoToken(stderr);
   });
 
-  test("an App without its role's write permission is refused, the two Apps swapped whole too", async () => {
+  test("the implement App can serve the review role when it has pull request write", async () => {
+    const source: AppCredentialSource = {
+      appId: "101",
+      kind: "token_command",
+      command: `cat ${shellQuote(join(dir, "release-101.json"))}`,
+    };
+    expect(await appLogin("review", source, standIn)).toBe("example-implement[bot]");
+  });
+
+  test("a review App without pull request write is refused", async () => {
     const { code, stdout, stderr } = await run(
-      config(app("202", `cat ${shellQuote(join(dir, "release-202.json"))}`), app("101"))
+      config(app("202", `cat ${shellQuote(join(dir, "release-202.json"))}`), app("505"))
     );
     expect(code).toBe(1);
     expect(stdout).toBe("");
-    // The implement role on the review App passes (contents: write); the review role on the
-    // implement App does not.
-    expect(stderr).toMatch(namesApp("review", "101"));
-    expect(stderr).toContain('answered permissions.checks "read", want write');
+    expect(stderr).toMatch(namesApp("review", "505"));
+    expect(stderr).toContain('answered permissions.pull_requests "read", want write');
     holdsNoToken(stderr);
   });
 
@@ -233,11 +240,7 @@ describe("app-logins.ts", () => {
     expect(stderr).toContain("both github_apps roles are the App example-review[bot]");
   });
 
-  // The daemon's own setting for a test deployment that runs one App in both roles, as the Claude
-  // Code test deployment's proxy route does (lib/github-apps.sh, write_github_apps --proxy). App 202
-  // holds contents and checks at write, as Legion's own implement App does on GitHub, so both roles'
-  // write checks pass and the one-App rule alone decides each run: the setting takes one login for
-  // both roles, and a block that sets it false, or not at all, is refused as above.
+  // Both roles can use the same App when the configuration enables that mode.
   test("two roles on one App are taken where github_apps sets one_app_for_both_roles: true, and refused where it does not", async () => {
     const oneApp = (setting: string) => {
       const path = join(dir, `legion-${++configs}.yaml`);
@@ -265,11 +268,36 @@ describe("app-logins.ts", () => {
     }
   });
 
+  // The daemon reads a block that turns one_app_for_both_roles on and leaves the review role out
+  // as the review role working as the implement App (internal/config, readGitHubApps), so the
+  // proof does too: it proves that App for both roles, each against its own role's permission.
+  // Without the setting the review role is required, as the daemon requires it.
+  test("a block that leaves the review role out under one_app_for_both_roles proves the implement App for both roles", async () => {
+    const leftOut = (setting: string) => {
+      const path = join(dir, `legion-${++configs}.yaml`);
+      writeFileSync(path, `project: ACME\ngithub_apps:\n${setting}  implement:\n${app("202")}\n`);
+      return path;
+    };
+    const taken = await run(leftOut("  one_app_for_both_roles: true\n"));
+    expect(taken.stderr).toBe("");
+    expect(taken.code).toBe(0);
+    expect(JSON.parse(taken.stdout)).toEqual({
+      implement: "example-review[bot]",
+      review: "example-review[bot]",
+    });
+    holdsNoToken(taken.stdout);
+    const refused = await run(leftOut(""));
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).toContain("github_apps.review.app_id is not set");
+  });
+
   // The key path, which lib/github-apps.sh writes for the review role: the App's own key behind
   // a private_key_command, out of which this mints the App's installation token and then proves
   // exactly what the token path proves.
   test("an App proved from its key prints its bot login, its two JWT routes asked before the viewer", async () => {
     seen.length = 0;
+    mintBodies.length = 0;
     const { code, stdout, stderr } = await run(config(app("101"), keyApp("202")));
     expect(stderr).toBe("");
     expect(code).toBe(0);
@@ -288,6 +316,7 @@ describe("app-logins.ts", () => {
       "POST /graphql",
       "GET /apps/example-review",
     ]);
+    expect(mintBodies).toEqual([{ permissions: { metadata: "read" } }]);
     holdsNoToken(stdout);
     holdsNoKey(stdout, keyIDs);
   });
@@ -307,13 +336,12 @@ describe("app-logins.ts", () => {
   });
 
   test("an App without its role's write permission is refused from its key", async () => {
-    // The two Apps swapped, the review role on the implement App's key: GitHub answers that
-    // App's id, and checks: read.
-    const { code, stdout, stderr } = await run(config(app("202"), keyApp("101")));
+    // The review role uses an App without pull request write.
+    const { code, stdout, stderr } = await run(config(app("202"), keyApp("505")));
     expect(code).toBe(1);
     expect(stdout).toBe("");
-    expect(stderr).toMatch(namesApp("review", "101"));
-    expect(stderr).toContain('answered permissions.checks "read", want write');
+    expect(stderr).toMatch(namesApp("review", "505"));
+    expect(stderr).toContain('answered permissions.pull_requests "read", want write');
     holdsNoToken(stderr);
     holdsNoKey(stderr, keyIDs);
   });

@@ -10,6 +10,7 @@ import (
 // outranks the daemon's, which is a park, a linger, a close or a carry of the claim's issue, since
 // it holds against every rule, and ranks under the operator's.
 func TestSuspensionRankPutsTheControllerUnderTheOperator(t *testing.T) {
+	t.Parallel()
 	ordered := []SuspendSource{SuspendedByReleased, SuspendedByDaemon, SuspendedByController, SuspendedByOperator}
 	for i, source := range ordered {
 		if got, want := suspensionRank(source), i+1; got != want {
@@ -26,6 +27,7 @@ func TestSuspensionRankPutsTheControllerUnderTheOperator(t *testing.T) {
 // The negative control is RuleHoldError without its controller's arm: its rows then wrap the
 // operator's wait.
 func TestARuleHoldErrorNamesTheSuspensionThatHolds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		by   SuspendSource
 		wait error
@@ -50,6 +52,7 @@ func TestARuleHoldErrorNamesTheSuspensionThatHolds(t *testing.T) {
 // workflow's task waits it out (ErrHeldByController), and the phase's task goes through it kept,
 // since a resume starts the agent again on the phase its claim was suspended in.
 func TestTheControllersSuspensionHoldsAsTheOperatorsDoes(t *testing.T) {
+	t.Parallel()
 	if !SuspendedByController.Holds() || SuspendedByController.RetiresPhaseTask() || SuspendedByController.ByRule() {
 		t.Fatalf("the controller's source holds %t, retires the phase's task %t, is the rule's %t; want true, false, false",
 			SuspendedByController.Holds(), SuspendedByController.RetiresPhaseTask(), SuspendedByController.ByRule())
@@ -74,6 +77,7 @@ func TestTheControllersSuspensionHoldsAsTheOperatorsDoes(t *testing.T) {
 // (ErrOperatorHolds) with nothing of the claim changed; the operator's resume lifts the
 // controller's as it lifts every other.
 func TestTheControllersResumeLiftsEverySuspensionButTheOperators(t *testing.T) {
+	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByController, SuspendedByDaemon, SuspendedByReleased} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
@@ -111,6 +115,7 @@ func TestTheControllersResumeLiftsEverySuspensionButTheOperators(t *testing.T) {
 // (ErrOperatorHolds), landed or held for the agent's turn; the operator's suspend of an agent the
 // controller holds takes it over, landed or held, so the controller's resume lifts it no more.
 func TestTheOperatorsSuspensionOutranksTheControllers(t *testing.T) {
+	t.Parallel()
 	t.Run("the controller's suspend of the operator's landed suspension", func(t *testing.T) {
 		h := newHarness(t)
 		suspendedBy(h, SuspendedByOperator)
@@ -185,6 +190,7 @@ func TestTheOperatorsSuspensionOutranksTheControllers(t *testing.T) {
 // hold. Its stop of an agent it suspended itself retires it, and the operator's stop is refused
 // nothing here.
 func TestTheControllersStopOfAnAgentTheOperatorHoldsIsRefused(t *testing.T) {
+	t.Parallel()
 	t.Run("the operator's landed suspension", func(t *testing.T) {
 		h := newHarness(t)
 		suspendedBy(h, SuspendedByOperator)
@@ -228,6 +234,7 @@ func TestTheControllersStopOfAnAgentTheOperatorHoldsIsRefused(t *testing.T) {
 // so a forget let through would drop the session of an agent the controller could then not start.
 // The operator's own forget drops it.
 func TestAForgetIsRefusedForAnAgentASuspensionAboveTheAskerTookOver(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		asker, holder SuspendSource
 		want          error
@@ -262,6 +269,7 @@ func TestAForgetIsRefusedForAnAgentASuspensionAboveTheAskerTookOver(t *testing.T
 // holds: an agent the controller or the operator suspended stays that holder's, and its resume
 // still lifts it. A released agent is taken over, as every daemon suspension takes it over.
 func TestTheDaemonsSuspensionTakesOverNoSourceThatHolds(t *testing.T) {
+	t.Parallel()
 	daemons := RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}
 	for _, by := range []SuspendSource{SuspendedByController, SuspendedByOperator} {
 		t.Run(string(by), func(t *testing.T) {
@@ -292,7 +300,7 @@ func startInFlight(t *testing.T, h *harness) *int {
 	t.Helper()
 	cancelled := 0
 	h.m.startMu.Lock()
-	h.m.cancelStart, h.m.startStopped = func() { cancelled++ }, false
+	h.m.cancelStart, h.m.startStopped = func(error) { cancelled++ }, false
 	h.m.startMu.Unlock()
 	t.Cleanup(func() {
 		h.m.startMu.Lock()
@@ -307,6 +315,7 @@ func startInFlight(t *testing.T, h *harness) *int {
 // left for a later suspension to read (Handle, stoppedAStart). The operator's own suspension of
 // the same agent still cancels the start at its arrival, so the gate is the controller's alone.
 func TestTheControllersRefusedSuspensionCancelsNoStartInFlight(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		hold func(h *harness)
@@ -344,5 +353,29 @@ func TestTheControllersRefusedSuspensionCancelsNoStartInFlight(t *testing.T) {
 				t.Fatal("the operator's suspension cancelled no start in flight, want it cancelled at its arrival")
 			}
 		})
+	}
+}
+
+// An operator's stop of the controller's claim cancels no start in flight. The runtime can refuse
+// to release the controller's pod (the sandbox runtime's guardControllerVolumeReap, while its
+// session is not stored where a new pod reads it), and a stop that had cut the controller's start
+// and then been refused would leave the controller launching, with no start in flight and no
+// process, until a suspension or the next boot. The stop waits for the start instead, as every
+// stop did before stops cut a start. The negative control: the operator's stop of a workflow
+// role's claim cancels its start at its arrival.
+func TestAnOperatorsStopOfTheControllerCancelsNoStartInFlight(t *testing.T) {
+	t.Parallel()
+	controller := newHarnessOf(t, controllerClaim())
+	cancelled := startInFlight(t, controller)
+	_ = controller.handle(RequestStop{Claim: controller.token, By: SuspendedByOperator, Asked: true})
+	if *cancelled != 0 {
+		t.Fatalf("the operator's stop of the controller cancelled its start in flight %d times, want none", *cancelled)
+	}
+
+	worker := newHarness(t)
+	cancelled = startInFlight(t, worker)
+	_ = worker.handle(RequestStop{Claim: worker.token, By: SuspendedByOperator, Asked: true})
+	if *cancelled != 1 {
+		t.Fatalf("the operator's stop of a workflow role cancelled its start in flight %d times, want once", *cancelled)
 	}
 }

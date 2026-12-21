@@ -34,9 +34,10 @@ func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *
 
 // requireLostAtTheReconnect arms relay to drop the next send of its subject, makes call on a
 // goroutine of its own, and cuts every link of the relay once that send is out. The request must
-// still be pending before the cut and answer bus.ErrRequestLostWithConnection after reconnect.
-// call and every request it makes wait until the test's give-up (relayedRegistry), so a call that
-// waits out its bound instead fails the wait for its answer.
+// still be pending before the cut and have answered bus.ErrRequestLostWithConnection once the
+// connection is back: at the drop, or at the latest at the reconnect. call and every request it
+// makes wait until the test's give-up (relayedRegistry), so a call that waits out its bound
+// instead fails the wait for its answer.
 func requireLostAtTheReconnect(t *testing.T, relay *testnats.UnansweredRelay, conn *natsgo.Conn, what string, call func(context.Context) error) {
 	t.Helper()
 	relay.Arm(1)
@@ -65,7 +66,7 @@ func requireLostAtTheReconnect(t *testing.T, relay *testnats.UnansweredRelay, co
 
 // A deregistration's delete of a session's interest record (Registry.Remove with no topics, whose
 // delete is deleteInterest) whose leader read reached the socket and died with it fails with
-// bus.ErrRequestLostWithConnection at the reconnect, rather than waiting out its bound for an
+// bus.ErrRequestLostWithConnection at the drop, rather than waiting out its bound for an
 // answer nothing will send: nats.go fails no request its connection drops. The read is
 // bus.KeyValue.DeleteAtRead's, a stream message get, `$JS.API.STREAM.MSG.GET.KV_<interest
 // bucket>`, on the registry's handle, which is opened on the connection of the client that
@@ -73,10 +74,10 @@ func requireLostAtTheReconnect(t *testing.T, relay *testnats.UnansweredRelay, co
 // Remove reads the record by a direct get and releases the session's role claim before that
 // delete, so the claim found free after the cut says the request lost was the delete's, and not
 // the record's read, which a relay armed on the direct get would lose. The deregistration waits
-// until the test's give-up, so only the reconnect ends it (requireLostAtTheReconnect); the
-// deregistration made again on the connection that came back reads the record and deletes it.
+// until the test's give-up, so only the connection's loss ends it (requireLostAtTheReconnect);
+// the deregistration made again on the connection that came back reads the record and deletes it.
 // Control: without bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
-func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const (
 		holder = "ses_interest_delete_leader_lost"
@@ -108,13 +109,13 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 // A read of the holders of the controller notice lanes a session's topics name
 // (Registry.ReadLaneHolders, which decides that session's consumer filter) whose read of the
 // controller role's claim from the role bucket stream's leader (roleClaimFromLeader) reached the
-// socket and died with it fails with bus.ErrRequestLostWithConnection at the reconnect, rather
+// socket and died with it fails with bus.ErrRequestLostWithConnection at the drop, rather
 // than waiting out its bound. The topic is a controller notice lane, so the claim is read: a
 // stream message get, `$JS.API.STREAM.MSG.GET.KV_<role bucket>`, which the relay drops before the
-// cut. The read waits until the test's give-up, so only the reconnect ends it
+// cut. The read waits until the test's give-up, so only the connection's loss ends it
 // (requireLostAtTheReconnect); the read made again names the claim's holder. Control: without
 // bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
-func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestALaneHoldersReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const holder = "ses_lane_holders_leader_lost"
 	role := contracts.ControllerRoleToken("lost")
@@ -140,14 +141,14 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 
 // A plan made again after a refused registration write (Registry.PlanInterestAfterConflict) whose
 // read of the session's interest record from the bucket stream's leader (readInterest, readLeader)
-// reached the socket and died with it fails with bus.ErrRequestLostWithConnection at the
-// reconnect, rather than waiting out its bound. The read is bus.KeyValue.ReadFromLeader's, a
+// reached the socket and died with it fails with bus.ErrRequestLostWithConnection at the drop,
+// rather than waiting out its bound. The read is bus.KeyValue.ReadFromLeader's, a
 // stream message get, `$JS.API.STREAM.MSG.GET.KV_<interest bucket>`, which the relay drops before
-// the cut. The plan waits until the test's give-up, so only the reconnect ends it
+// the cut. The plan waits until the test's give-up, so only the connection's loss ends it
 // (requireLostAtTheReconnect); the plan made again is over the stored record, at its revision.
 // Control: without bus.BoundedOn, the leader read waits for an answer nothing sends and the row
 // fails.
-func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const (
 		sessionID = "ses_plan_leader_read_lost"
@@ -176,14 +177,14 @@ func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBoun
 
 // A read of a session's interest record from the bucket rather than the cache (Registry.RefreshAt,
 // the read a relay restart makes of the session's row) whose request reached the socket and died
-// with it fails with bus.ErrRequestLostWithConnection at the reconnect, rather than waiting out its
+// with it fails with bus.ErrRequestLostWithConnection at the drop, rather than waiting out its
 // bound. It is readInterest's other read, bus.KeyValue.ReadStored (latestStored for a caller that
 // plans a write), and the record is the session's own row, so it is the direct get alone,
 // `$JS.API.DIRECT.GET.KV_<interest bucket>.$KV.<interest bucket>.<session id>`, which the relay
-// drops before the cut. The read waits until the test's give-up, so only the reconnect ends it
-// (requireLostAtTheReconnect); the read made again answers the record. Control: without
+// drops before the cut. The read waits until the test's give-up, so only the connection's loss
+// ends it (requireLostAtTheReconnect); the read made again answers the record. Control: without
 // bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
-func TestAnInterestRefreshLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAnInterestRefreshLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const (
 		sessionID = "ses_interest_refresh_lost"

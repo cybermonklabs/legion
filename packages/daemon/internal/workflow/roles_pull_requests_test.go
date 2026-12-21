@@ -28,7 +28,7 @@ func cleanMergeState(t *testing.T, pool *pgxpool.Pool, repo string, number int) 
 
 func reviewerReview(repo string, number int, head, state string, id int64) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: head, HeadSHA: head,
-		Author: testReviewApp, Body: reviewBody("review "+state, head),
+		Author: testReviewApp, Body: "review " + state, Submitted: reviewerSubmitted(head),
 		SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 }
 
@@ -66,6 +66,7 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		t.Helper()
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, at)
+		seedAt(t, pool, root, at)
 		linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, "fix/deploy")
 		return pool, engine, root
 	}
@@ -90,9 +91,10 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Run("the merger, started at the retro's completion", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, root := seed(t, phase.Retro)
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-		mustSpend(t, "retro completes", applyFacts(t, pool, engine)("retro-done", intake.HandoffComplete{
-			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
+		implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{
+			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer, Summary: "retro done", Commit: "head"}))
 		namesBoth(t, "started merger", lastStart(t, pool, root.Key, claim.RoleMerger))
 	})
 
@@ -101,6 +103,7 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		t.Parallel()
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
+		seedAt(t, pool, root, phase.Reviewing)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -134,15 +137,11 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			at, err := engine.standingPart(t.Context(), tx, s, nil)
+			at, err := engine.standingPart(t.Context(), tx, s, nil, taskPull{})
 			if err != nil {
 				return err
 			}
-			pr, err := engine.store.MergePullRequestRow(t.Context(), tx, root.Key)
-			if err != nil {
-				return err
-			}
-			taskText = retroAfterCloseTask(root, at, pr, "notifications.role.legion-legion-legion-208-architect")
+			taskText = retroAfterCloseTask(root, at, "notifications.role.legion-legion-legion-208-architect")
 			return nil
 		})
 		namesBoth(t, "retro after close", taskText)
@@ -158,6 +157,7 @@ func reviewingWithLink(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intak
 	t.Helper()
 	pool, engine := migratedPool(t), noCheckEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -266,8 +266,8 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
-		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-			Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: headOne}))
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+			Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 		merger := lastStart(t, pool, root.Key, claim.RoleMerger)
 		namesBoth(t, "started merger", merger)
 		if want := linkedPR + " (linked on the issue; an approval stands at its head, so merge it too)"; !strings.Contains(merger, want) {
@@ -290,7 +290,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Branch: "legion/LEGION-208", Base: "legion/LEGION-208-ci-base", HeadSHA: "head-43", Failing: []string{}})
 		refused := func(repo string, number int, head string, id int64) intake.PullRequestReview {
 			return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: "approved", CommitID: head, Author: testReviewApp,
-				Body: reviewBody("ship it", headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
+				Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 		}
 		mustSpend(t, "the refused review of sjawhar/legion#43", apply("refused-43", refused("sjawhar/legion", 43, "head-43", 5)))
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.ReviewDecision != nil {
@@ -298,7 +298,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		}
 		mustSpend(t, "the refused review of "+linkedPR, apply("refused-linked", refused(deployLink.Repo, deployLink.Number, reviewLinkedHead, 6)))
 		if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
-			!strings.Contains(pr.ReviewDecision.Refused, "footer names "+headTwo) {
+			!strings.Contains(pr.ReviewDecision.Refused, "it was submitted at "+headTwo) {
 			t.Fatalf("after the refused review of %s it is %+v, want no decision and the refusal kept for the stuck notice", linkedPR, pr)
 		}
 	})
@@ -311,6 +311,68 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Snapshot: "head-6990-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}})
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head-6990", "build")
 	})
+}
+
+func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		own       bool
+		draft     bool
+		state     string
+		wantOwn   string
+		wantPhase phase.Phase
+	}{
+		{"excluded linked draft requests changes", false, true, "changes_requested", "", phase.Reviewing},
+		{"excluded linked draft approves", false, true, "approved", "", phase.Reviewing},
+		{"included ready link", false, false, "changes_requested", "changes_requested", phase.Implementing},
+		{"task own linked draft", true, true, "changes_requested", "changes_requested", phase.Implementing},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, _, apply, root := reviewingWithLink(t)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim})
+			sharedAt := linkedAt.Add(time.Minute)
+			mustSpend(t, "the linked pull request reaches the shared head", apply("shared-head", intake.PullRequestSynchronized{
+				Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy", Before: reviewLinkedHead,
+				HeadSHA: headOne, UpdatedAt: sharedAt}))
+			review := reviewerReview(deployLink.Repo, deployLink.Number, headOne, row.state, 3)
+			if row.own {
+				mustSpend(t, "the task's own pull request is also linked", apply("own-also-linked",
+					linkEvent(t, pool, root.Key, "", 3, deployLink, intake.PullRequestLink{Repo: root.Repo, Number: 42})))
+				review.Repo, review.Number = root.Repo, 42
+			}
+			review.SubmittedAt = sharedAt.Add(time.Minute)
+			if row.draft {
+				mustSpend(t, "the origin becomes draft after the review was submitted", apply("origin-draft", intake.PullRequestDraft{
+					Repo: review.Repo, Number: review.Number, HeadSHA: headOne, Draft: true,
+					UpdatedAt: review.SubmittedAt.Add(time.Minute)}))
+			}
+			origin := storedPullRequest(t, pool, review.Repo, review.Number)
+			if origin == nil || origin.HeadSHA != headOne || origin.Draft != row.draft {
+				t.Fatalf("before the delayed review the origin is %+v, want head %s and draft %t", origin, headOne, row.draft)
+			}
+			if row.own && !origin.Linked {
+				t.Fatal("the task's own draft is not linked")
+			}
+			stillOpen(t, pool, root.Key, phase.Reviewing, "before the delayed review")
+			if d := reviewerRow(t, pool).Decision; d != nil {
+				t.Fatalf("before the delayed review the own decision is %+v, want none", d)
+			}
+
+			mustSpend(t, "the delayed review", apply("delayed-review", review))
+			decisionOf(t, pool, deployLink.Repo, deployLink.Number, row.state, headOne, "the delayed review")
+			d := reviewerRow(t, pool).Decision
+			if row.wantOwn == "" {
+				if d != nil {
+					t.Errorf("the excluded draft changed the own decision to %+v, want none", d)
+				}
+			} else if d == nil || d.State != row.wantOwn || d.Head != headOne {
+				t.Errorf("after the delayed review the own decision is %+v, want %s at %s", d, row.wantOwn, headOne)
+			}
+			stillOpen(t, pool, root.Key, row.wantPhase, "the delayed review")
+		})
+	}
 }
 
 // Each merge of the issue's set, a linked one of a second repository included, opens its own
@@ -343,6 +405,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 			clock := &checkClock{now: stepClock}
 			engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, engine)
 			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 
@@ -417,6 +480,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		clock := &checkClock{now: stepClock}
 		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the first read of "+linkedPR+", merged", apply("read-6990",
@@ -444,6 +508,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		clock := &checkClock{now: stepClock}
 		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		own, linked := ownMerge, deployMerged
@@ -473,4 +538,43 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEveryGitHubDraftObservationUpdatesTheLinkedRow(t *testing.T) {
+	t.Parallel()
+	at := linkedAt.Add(time.Minute)
+	for _, source := range []string{"opened", "synchronize", "unchanged link read"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			pool, _, apply, root := reviewingWithLink(t)
+			number, head := deployLink.Number, reviewLinkedHead
+			var fact intake.Fact
+			switch source {
+			case "opened":
+				number, head = 7001, reviewLinkedHeadNext
+				mustSpend(t, "a new link", apply("new-link", linkEvent(t, pool, root.Key, "", 3, deployLink,
+					intake.PullRequestLink{Repo: deployLink.Repo, Number: number})))
+				fact = intake.PullRequestOpened{Repo: deployLink.Repo, Number: number, Branch: "fix/later", HeadSHA: head,
+					Base: "main", Draft: new(true), UpdatedAt: at}
+			case "synchronize":
+				fact = intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: number, Branch: "fix/deploy",
+					HeadSHA: head, Draft: new(true), UpdatedAt: at}
+			case "unchanged link read":
+				read := linkRead(root.Key, deployLink.Repo, number, record.PullRequestOpen, "fix/deploy")
+				read.HeadSHA, read.Draft, read.UpdatedAt = head, true, at
+				fact = read
+			}
+			mustSpend(t, source, apply("draft-observed", fact))
+			mustSpend(t, "an older ready observation", apply("older-ready", intake.PullRequestDraft{Repo: deployLink.Repo, Number: number,
+				HeadSHA: head, UpdatedAt: linkedAt}))
+			if source == "synchronize" {
+				mustSpend(t, "a listener with no draft field", apply("unknown-draft", intake.PullRequestSynchronized{Repo: deployLink.Repo,
+					Number: number, Branch: "fix/deploy", HeadSHA: head, UpdatedAt: at.Add(time.Minute)}))
+			}
+			pr := storedPullRequest(t, pool, deployLink.Repo, number)
+			if pr == nil || !pr.Draft || !pr.DraftAt.Equal(at) {
+				t.Fatalf("after %s the linked row is %+v, want draft at %s despite the older ready and absent flag", source, pr, at)
+			}
+		})
+	}
 }

@@ -30,7 +30,7 @@ func heldTaskClock(clock *heldClock) heldTaskOption {
 // A root architect's start task names a decision a person made while nobody in the root's tree
 // could hear it, and the turn that serves the task starts late: Oh My Pi acknowledges the prompt,
 // spends longer than the five-second wait on its pre-turn work, so the daemon takes the task back
-// under a new id (supervise's noTurn), and the next send of it is answered busy, because Oh My Pi
+// under its id (supervise's noTurn), and the next send of it is answered busy, because Oh My Pi
 // is preparing that very turn. When the turn starts it is the first prompt's, still outstanding
 // (supervise.Machine.outstanding), so it confirms the task, and the write that records the
 // confirmation tells the decision the task's delivery holds (store's tellKeptDecisions): its row
@@ -64,15 +64,15 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	}
 	r.wantHeldBy(ref, first)
 
-	// Oh My Pi's pre-turn work outlasts the wait for the turn: the task goes back under a new id,
-	// and the first prompt stays outstanding.
+	// Oh My Pi's pre-turn work outlasts the wait for the turn: the task goes back to waiting under
+	// its id, and the first prompt stays outstanding.
 	if fired := clock.fire(heldTaskTurnBound); fired != 1 {
 		t.Fatalf("firing the wait for the turn ran %d timers, want 1", fired)
 	}
 	machine.Wait()
 	taken := r.pending()
-	if taken == nil || taken.ID == first || !taken.ConfirmedAt.IsZero() {
-		t.Fatalf("the architect holds %#v after the wait ran out, want the task back under an id of its own, unconfirmed", taken)
+	if taken == nil || taken.ID != first || !taken.ConfirmedAt.IsZero() {
+		t.Fatalf("the architect holds %#v after the wait ran out, want the task back under its id %s, unconfirmed", taken, first)
 	}
 	r.wantHeldBy(ref, taken.ID)
 
@@ -84,8 +84,8 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	machine.Wait()
 	r.conn.FailPrompt(nil)
 	prompts = r.conn.Prompts()
-	if len(prompts) != 2 || prompts[1].DeliveryID == first || !strings.Contains(prompts[1].Message, ref) {
-		t.Fatalf("the architect was prompted %#v, want the task sent once more under an id of its own", prompts)
+	if len(prompts) != 2 || prompts[1].DeliveryID != first || !strings.Contains(prompts[1].Message, ref) {
+		t.Fatalf("the architect was prompted %#v, want the task sent once more under its id %s", prompts, first)
 	}
 
 	// The first prompt's turn starts, late.

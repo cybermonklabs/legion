@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "execfile_test",
     srcs = ["execfile_test.go"],
+    deadline = 900,  # keep
     embed = [":execfile"],
     tags = ["x86_64"],
 )

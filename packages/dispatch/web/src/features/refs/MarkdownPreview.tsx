@@ -2,11 +2,13 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
+import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
@@ -72,6 +74,7 @@ export function MarkdownPreview({
   markdown,
   source,
   surface,
+  taskComments,
   tree,
   wholeText = false,
 }: {
@@ -100,6 +103,10 @@ export function MarkdownPreview({
    *  unit test ties each mount to its row (`surface-lists.test.ts`), and the plain-text title
    *  is drawn on the same surface. */
   surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the preview and its
+   *  title draw as nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the
+   *  producer's cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the preview draws; absent only for a text
    *  Dispatch does not store (`MarkdownBody`). */
   tree?: DisplayTree;
@@ -139,6 +146,8 @@ export function MarkdownPreview({
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
       rawHtml: "text",
       references,
+      taskComments,
+      wholeText,
     }
   );
   // The whole text for a pointer reader is the one plain-text projection, where a reference
@@ -149,8 +158,11 @@ export function MarkdownPreview({
   const { reads, text: title } = usePlainHeadline(
     fullTitle ? tree : undefined,
     fullTitle ? markdown : undefined,
-    { source, surface }
+    { source, surface, taskComments }
   );
+  // A collapsed comment card draws no byline: in the Conversation tab's first card, its preview
+  // is the box that holds the card's first text (`components/turn-first-screen.ts`).
+  const firstScreen = useTurnFirstScreen();
 
   return (
     <span
@@ -160,6 +172,7 @@ export function MarkdownPreview({
       data-markdown-preview=""
       ref={root}
       title={title?.text}
+      {...firstScreen}
     >
       {reads}
       {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}

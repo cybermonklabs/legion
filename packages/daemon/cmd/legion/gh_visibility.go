@@ -242,7 +242,12 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 // runGh's ghVisibilityCall mode and ghGuardRead's read, which the guard runs in this process, both
 // record the read here, so their lines never part.
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
-	c.kind, c.command = ghKindGuardRead, "api"
+	// runGh records its read here after the read's relay serves, and the relay reads kind for every
+	// request it observes (countRequest), so kind is written under mu.
+	c.mu.Lock()
+	c.kind = ghKindGuardRead
+	c.mu.Unlock()
+	c.command = "api"
 	c.guardRepository(repo, childEnv)
 }
 
@@ -301,10 +306,9 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 			call.startReporting()
 		})
 	}
-	visibility, err := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindGuardRead),
-		GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
-	}).FreshVisibility(bounded, repo.String())
+	visibility, err := leakguard.New(leakguardOptions(leakguard.Options{
+		OnCurl: call.curlRead(ghKindGuardRead), GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
+	})).FreshVisibility(bounded, repo.String())
 	if status, ok := signalled(ctx); ok {
 		return status
 	}
@@ -330,11 +334,9 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 // gh reads /dev/null on standard input and writes stdout and stderr itself, which runGh hands it
 // as this process's own descriptors, as runGhChild hands them to gh. This exits with gh's status.
 //
-// gh's requests go through call's relay as the guard's reads do (ghVisibilityReadChild), under the
-// session's REST budget, and call counts them as the check's visibility read's are counted
-// (ghCallRecord.guardReads): no line of the call log, and its counts handed to the call whose
-// check runs it, or a line of its own. A request the budget refuses reaches gh as the relay's 429,
-// or 503 where the budget's state cannot be read (ghBudgetResponse), and gh's exit is the lookup's.
+// gh's requests go through call's relay as the guard's reads do (ghVisibilityReadChild), and call
+// counts them as the check's visibility read's are counted (ghCallRecord.guardReads): no line of
+// the call log, and its counts handed to the call whose check runs it, or a line of its own.
 //
 // gh runs in a process group of its own (procgroup.Configure), under visibilityAnswerBound
 // counted from started, the moment runGh started: the check gives a try of the lookup 20 s for the

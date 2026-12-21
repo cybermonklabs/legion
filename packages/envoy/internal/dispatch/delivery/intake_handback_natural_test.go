@@ -40,34 +40,11 @@ func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// A lost hold ends the connection of a pending hand-back even while a read of that connection waits
-// for nats.go's lock. The holder's stop holds two messages of a pull request behind the one in its
-// handler. The first hand-back's publish waits behind a held write, which holds nats.go's lock, and
-// the second's connected read (mayHandBack's natsConnected) waits for that lock and is left
-// running: it takes the bus client's lock only to read the connection (bus.Client.Connection) and
-// waits holding none of the client's. The holder's renewals are then refused: the connection that
-// carries the pending hand-back must be closed before the standby can take the durable over, and no
-// -NAK may reach the server after the standby's creation of it. A sever that waited for nats.go's
-// lock would wait behind the held write. The holder writes with a deadline of a day
-// (stalledWriteDeadline), so only the sever ends the held write: a sever that waits behind it never
-// comes, and the row fails at its wait for the connection to close. A sever behind a caller that
-// holds the client's lock while it waits for nats.go's (bus.Client.ResendRefusedCore) is
-// internal/bus's row, TestASeverDoesNotWaitForACallerHoldingTheClientsLock in sever_lock_test.go.
-//
-// The stop's deadline is on the holder's stop clock (heldDurable.clock), a fake the row moves once
-// the write is held (passStop), after it has waited for the first hand-back's publish and the
-// second's connected read to park on nats.go's lock and passed each one's call wait
-// (passCallWaitOnceParked): a mayHandBack that reads the client's flag (bus.Client.Connected), which
-// waits on no lock, fails there by name. The hold runs on a fake of its own
-// (heldDurable.holdClock), which renews nothing, so the row keeps the hold's row live as the
-// renewals would (keepHoldRowLive): the row moves the hold clock to the loss deadline and past the
-// wait the loss watcher arms for a flush's answer there, until the connection is closed
-// (loseHoldUntilSevered), and only then lapses the hold's row on the database's clock
-// (lapseHoldRow), so the standby, which tries for the hold only where the row moves its own fake
-// (holdTries), takes the durable over. Once the standby has created it, the row lets the link move,
-// waits until the hand-back's publish has returned, flushes the holder's connection unless it has
-// closed, and takes a barrier of its watch before it reads the events.
-func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
+// A lost hold severs every pending hand-back behind a live write. Both messages queued
+// behind the handler must pass the stop's connection check even though the first publish
+// still waits for nats.go's lock. Neither publish may reach the standby's recreated durable.
+// The write's deadline is past the run, so only the sever ends it.
+func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	// The hand-backs are what must bring the messages to the standby, so the server's own redelivery
@@ -98,9 +75,7 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 	})
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
-	// The two later messages have to be in the holder's hands, queued behind the first, before the
-	// stop begins: the second's hand-back is the connected read left running. The durable's count of
-	// messages outstanding does not say that (stopWithAHeldHandBack).
+	// Both later messages must be queued before the stop so both hand-backs meet the held write.
 	row.delivery = subscribedDelivery(holder.intake)
 	waitFor(t, func() bool { return queuedBehindKeys(row.delivery) == 2 }, func() string {
 		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second and third messages: %s", queuedBehindKeys(row.delivery), consumerState(publisher))
@@ -140,7 +115,20 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 	stopping := testwait.Receive(t, "the stop's goroutine id, sent before held closed", stopID)
 	row.thaw = testwait.Receive(t, "the hook's stalled write, sent before held closed", thawed)
 	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", handBackPublish...)
-	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's connected read", mayHandBackRead...)
+	testwait.Until(t, "the second hand-back to pass its connection check while the live write is held", func() (string, bool) {
+		row.delivery.mu.Lock()
+		pending, allowed := row.delivery.publishing, row.delivery.handBackAllowed
+		row.delivery.mu.Unlock()
+		if !allowed {
+			t.Fatal("the second hand-back was withheld because a write held the lock on a live connection")
+		}
+		if pending == 2 {
+			return "both hand-backs admitted", true
+		}
+		passNextWait(row.callClock, callWait(t))
+		return fmt.Sprintf("%d hand-back publish(es) pending, want 2", pending), false
+	})
+	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's publish", handBackPublish...)
 	row.passStop(t)
 	if !row.handBackPending() {
 		t.Fatal("control: the stop's hand-back reached NATS while the write was held")

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,10 +135,19 @@ func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	}
 }
 
-// buildSearchIndex builds index on search_items with its own statement.
+// buildSearchIndex builds index on search_items with its own statement, its text configuration
+// marker replaced, as the store's builder replaces it, with the schema-qualified literal of the
+// configuration search_items_bm25_config() names.
 func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchIndex) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), index.Statement); err != nil {
+	var config string
+	if err := database.Pool.QueryRow(context.Background(), `select quote_literal(format('%I.%I', n.nspname, c.cfgname))
+		from pg_ts_config c join pg_namespace n on n.oid = c.cfgnamespace
+		where c.oid = search_items_bm25_config()`).Scan(&config); err != nil {
+		t.Fatalf("read the BM25 text configuration for %s: %v", index.Name, err)
+	}
+	statement := strings.ReplaceAll(index.Statement, "__dispatch_bm25_config__", config)
+	if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 		t.Fatalf("build %s: %v", index.Name, err)
 	}
 }

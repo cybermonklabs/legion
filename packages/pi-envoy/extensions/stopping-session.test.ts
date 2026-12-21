@@ -263,8 +263,8 @@ async function startInstance(
   const scratch = mkdtempSync(join(tmpdir(), "envoy-stopping-session-"));
   scratches.add(scratch);
   const configFile = join(scratch, "envoy.json");
-  // No Dispatch or Envoy section, and AskGate off: Envoy comes from the variables below alone.
-  writeFileSync(configFile, `${JSON.stringify({ askgate: { enabled: false } })}\n`);
+  // No Dispatch or Envoy section: Envoy comes from the variables below alone.
+  writeFileSync(configFile, "{}\n");
   const child = Bun.spawn([process.execPath, "--preload", HOST_STUB, CHILD], {
     cwd: scratch,
     env: {

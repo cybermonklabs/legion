@@ -40,7 +40,7 @@ import (
 const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 
 // idleRigDeadlineVariable names, in the same environment, the moment a role process's requests to
-// the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: idleRigRequestSpare before the
+// the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: replySpare before the
 // test binary's deadline. The rig's own requests end at that moment, and when the test binary's
 // -timeout is more than 60 s, that is after every wait of the rig has given up. The process
 // re-enters the test binary with -test.timeout=0, so it has no deadline of its own to read that
@@ -136,8 +136,14 @@ type idleRigAdoption struct {
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, which sets it
 // before the boot; a plan for a woken process is set before its wake.
+//
+// HoldsTurn is a turn the test holds open: at its task the process sends agent_start, then asks
+// the rig's service when to end the turn (/agent/turn, idleRigAgents.releaseTurn) and sends
+// agent_end only once the test lets it, while its frame loop goes on answering the daemon. It is
+// read at each task, as TakeTurn is, and outranks it.
 type idleRigPlan struct {
 	TakeTurn                    bool     `json:"takeTurn"`
+	HoldsTurn                   bool     `json:"holdsTurn"`
 	Topics                      []string `json:"topics"`
 	Background                  []string `json:"background"`
 	StopDelaySeconds            int      `json:"stopDelaySeconds"`
@@ -168,6 +174,10 @@ type idleRigAgents struct {
 	plans   map[string]idleRigPlan
 	// plan is the plan a role with none of its own gets.
 	plan idleRigPlan
+	// turns is, by "<pod>/<role>", the release of the turn a role holds (idleRigPlan.HoldsTurn),
+	// closed once the test lets it end, and held how many such turns have asked when to end.
+	turns map[string]chan struct{}
+	held  map[string]int
 	// envoyHeld holds every role process before the Envoy listener, as a plan with
 	// HoldsBeforeEnvoy does, whatever plan the role has (holdEnvoy).
 	envoyHeld bool
@@ -176,7 +186,7 @@ type idleRigAgents struct {
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
 	t.Helper()
 	a := &idleRigAgents{t: t, pool: pool, private: map[string]string{}, roles: map[string]*idleRigRole{},
-		plans: map[string]idleRigPlan{}, plan: idleRigPlan{TakeTurn: true}}
+		plans: map[string]idleRigPlan{}, plan: idleRigPlan{TakeTurn: true}, turns: map[string]chan struct{}{}, held: map[string]int{}}
 	server := httptest.NewServer(a)
 	t.Cleanup(server.Close)
 	a.url = server.URL
@@ -266,6 +276,8 @@ func (a *idleRigAgents) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.servePlan(w, r)
 	case "/agent/stopping":
 		a.stopping(w, r)
+	case "/agent/turn":
+		a.turn(w, r)
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
 	}
@@ -379,6 +391,57 @@ func (a *idleRigAgents) stopping(w http.ResponseWriter, r *http.Request) {
 	seen.Stopping++
 	a.mu.Unlock()
 	writeIdleRigJSON(w, map[string]string{})
+}
+
+// turn answers a role process's held turn (idleRigPlan.HoldsTurn) once the test lets the turn end
+// (releaseTurn), counting it among the turns held as it arrives.
+func (a *idleRigAgents) turn(w http.ResponseWriter, r *http.Request) {
+	var request struct{ Pod, Role string }
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.mu.Lock()
+	key := idleRigKey(request.Pod, request.Role)
+	release := a.turnRelease(key)
+	a.held[key]++
+	a.mu.Unlock()
+	select {
+	case <-release:
+	case <-r.Context().Done():
+		return
+	}
+	writeIdleRigJSON(w, map[string]string{})
+}
+
+// turnRelease is the release channel for key's held turns, creating it if absent. Called with mu
+// held.
+func (a *idleRigAgents) turnRelease(key string) chan struct{} {
+	release, ok := a.turns[key]
+	if !ok {
+		release = make(chan struct{})
+		a.turns[key] = release
+	}
+	return release
+}
+
+// heldTurns is how many held turns the role's processes have begun.
+func (a *idleRigAgents) heldTurns(pod, role string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.held[idleRigKey(pod, role)]
+}
+
+// releaseTurn lets every held turn of the role end, the one open now and each one after it.
+func (a *idleRigAgents) releaseTurn(pod, role string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	release := a.turnRelease(idleRigKey(pod, role))
+	select {
+	case <-release:
+	default:
+		close(release)
+	}
 }
 
 func (a *idleRigAgents) servePlan(w http.ResponseWriter, r *http.Request) {
@@ -612,10 +675,29 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 }
 
 // run connects, registers, waits while its plan holds it (idleRigPlan.HoldsBeforeEnvoy),
-// registers with the Envoy listener, claims the role, reports ready, and then serves the daemon's
-// frames until it is shut down: by the daemon, or by a SIGTERM, which its plan may hold
-// (holdStop).
+// registers with the Envoy listener, claims the role, serves the daemon's frames, reports ready,
+// and then serves those frames until it is shut down: by the daemon, or by a SIGTERM, which its
+// plan may hold (holdStop).
 func (p *idleRigRoleProcess) run() error {
+	// SIGTERM is taken from the start. A stop can come while this process is still in a call to
+	// the daemon that the stop's own decision holds: its first activity report, whose answer waits
+	// for that decision while the decision waits for this process to end. A SIGTERM that comes
+	// before the process serves its stop below ends it there, as it ends an agent that has not
+	// started yet; left to the binary, it did not, and the stop waited out its whole grace
+	// (worker_stop_timeout_seconds) before the launcher's kill. One that comes after is handed on.
+	stopping, serving := make(chan os.Signal, 1), make(chan struct{})
+	stopped := make(chan struct{})
+	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(stopping)
+	go func() {
+		<-stopping
+		select {
+		case <-serving:
+			close(stopped)
+		default:
+			os.Exit(0)
+		}
+	}()
 	bootToken, err := p.bootToken()
 	if err != nil {
 		return err
@@ -667,6 +749,14 @@ func (p *idleRigRoleProcess) run() error {
 	if plan.ExitBeforeReady {
 		return fmt.Errorf("the rig's role process exits before readiness")
 	}
+	// The shim reads the daemon's frames from the moment it is connected, beside whatever its agent
+	// is doing (internal/shim), so the frames are served before the ready is posted. The daemon's
+	// decision of the ready holds the ready's answer while it asks this process on the worker stream
+	// (supervise's sendPending, whose get_state goes before the task): read only after that answer,
+	// the question would wait out worker_rpc_timeout_seconds, and the task would come that much later.
+	readDone = make(chan struct{})
+	served := make(chan error, 1)
+	go func() { served <- p.serve(reading, readDone) }()
 	if err := p.ready(); err != nil {
 		return err
 	}
@@ -679,31 +769,30 @@ func (p *idleRigRoleProcess) run() error {
 	// role claim and interest record still naming the session. A message published to the role
 	// topic then finds a holder that is not live: the listener keeps it for the role's next live
 	// holder (kept_reason holder_lapsed), or answers one that keeps nothing 404 holder_lapsed, and
-	// reports the wake either way. A record left standing would have the message forwarded to a
-	// session nothing is left of instead.
+	// reports the wake either way. A record left standing has the message forwarded to a session
+	// nothing is left of instead, which the listener holds for that session's consumer and wakes
+	// the session for once nothing took it.
 	//
 	// The default stand-in leaves that state itself: it deletes its registration as it stops
 	// (unregister), so its session is gone whether or not the daemon's stop reached the listener
-	// first. Oh My Pi's plugin sends its own DELETE of the registration in its session_shutdown
-	// handler, but at a production release that DELETE does not take effect. A process whose plan
-	// sets ExitsAsReleasedInProduction ends that way: it registers again while it runs, as the
-	// plugin's heartbeat does, and deletes nothing as it stops, so the daemon's clean stop is what
-	// makes its session gone.
+	// first. Oh My Pi's plugin sends its own DELETE of the registration (client_instance_id) in its
+	// session_shutdown handler, and a production release's SIGTERM and grace leave it time to send
+	// it, but a process killed at the grace, or whose DELETE does not reach the listener, deletes
+	// nothing. A process whose plan sets ExitsAsReleasedInProduction is that case: it registers
+	// again while it runs, as the plugin's heartbeat does, and deletes nothing as it stops, so the
+	// daemon's clean stop is what makes its session gone. Until that stop lands the listener reads
+	// the session live, and holds a message sent to it in that time until the session's consumer
+	// takes it, reporting the session's wake under the message's own key once nothing did.
 	end = p.unregister
 	if plan.ExitsAsReleasedInProduction {
 		go p.refreshRegistration(plan.Topics)
 		end = p.stopRefreshing
 	}
-	stopping := make(chan os.Signal, 1)
-	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(stopping)
-	readDone = make(chan struct{})
-	served := make(chan error, 1)
-	go func() { served <- p.serve(reading, readDone) }()
+	close(serving)
 	select {
 	case err := <-served:
 		return err
-	case <-stopping:
+	case <-stopped:
 	}
 	// The plan is read at the stop, not at the start, so a test holds the stop it names and no
 	// later one. A plan that cannot be read holds nothing.
@@ -1165,6 +1254,29 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	plan, err := p.plan()
 	if err != nil {
 		return err
+	}
+	if plan.HoldsTurn {
+		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
+			return err
+		}
+		// The turn ends once the test lets it, on a goroutine of its own, so the frame loop goes on
+		// answering the daemon while the turn is open, as Oh My Pi's does mid-turn.
+		go func() {
+			err := p.post(p.rig+"/agent/turn", map[string]any{"pod": p.pod, "role": p.role}, nil)
+			if err == nil {
+				err = p.writer.WriteFrame(shimwire.AgentEnd{})
+			}
+			if err == nil {
+				err = p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+			}
+			if err == nil {
+				err = p.reportActivity()
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "idle rig role process: the held turn of %s/%s: %v\n", p.pod, p.role, err)
+			}
+		}()
+		return nil
 	}
 	if plan.TakeTurn {
 		p.turnMu.Lock()

@@ -10,8 +10,14 @@
     "fact": {
       "type": "string"
     },
+    "head": {
+      "type": "string"
+    },
     "number": {
       "type": "integer"
+    },
+    "rank": {
+      "$ref": "#/components/schemas/MergeBotRankV2"
     },
     "reason": {
       "enum": [
@@ -23,17 +29,22 @@
         "draft",
         "issue_results_not_passed",
         "issue_acceptance_not_passed",
+        "design_gate_not_open",
         "beyond_size",
         "waits_for_layer",
+        "stack_not_proven",
         "waits_for_cap",
         "not_judged",
-        "fact_not_read"
+        "fact_not_read",
+        "left_staging"
       ],
       "type": "string"
     }
   },
   "required": [
     "number",
+    "head",
+    "rank",
     "reason",
     "check",
     "behind",

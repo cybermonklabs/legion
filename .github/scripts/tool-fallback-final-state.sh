@@ -5,15 +5,14 @@
 # installed.
 #
 # Who runs it: the step "Print what every tool answers now" of
-# .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job;
-# .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals says
-# what each install left behind and why. It takes no argument. That job checks this repository
-# out in its
-# first step, above every step below it, so this script, the helper it sources and the rig it runs
-# are all in the checkout when the step runs.
+# .github/workflows/tool-fallback.yaml's tool-fallback job. ci-tools.sh verifies the bytes before
+# it puts them at their destination, so a refused fetch leaves nothing behind. It takes no
+# argument. That job checks this repository out in its first step, above every step below it, so
+# this script, the helper it sources and the rig it runs are all in the checkout when the step
+# runs.
 #
 # Run from the repository root: .github/scripts/tool-fallback-final-state.sh
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the step "Print what every tool
+# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Print what every tool
 # answers now".
 set -euo pipefail
 

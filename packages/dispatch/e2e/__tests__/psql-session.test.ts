@@ -1,34 +1,31 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
-import { hostTool } from "@legion/test-fixtures/host-tools";
+import { type HostGate, hostGate, skipWithout } from "@legion/test-fixtures/host-tools";
 
 import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
 import { bounds, eventually, rowLimit } from "./bounded-subprocess";
 
 /** The PostgreSQL server this run may make a database on: an issue pod names it, a developer
- *  names it, and the `dispatch` CI job has no Postgres at all, so these cases skip there. The
- *  session protocol is psql's answer to real statements, so the cases that need a database are
- *  skipped where no server is named rather than faked against a mock psql that could agree with a
- *  wrong reading of the protocol. */
+ *  names it, and the CI target that runs this file starts one
+ *  (//packages/dispatch:bun_test_harness_cached's postgres_bun service). The session protocol is
+ *  psql's answer to real statements, so the cases that need a database run against a real server
+ *  rather than a mock psql that could agree with a wrong reading of the protocol. */
 const server = process.env.LEGION_TEST_PG_DSN ?? "";
-/** Everything those cases need and this host or run does not have. The psql half is the gate
- *  `skipWithout("psql")` is, composed here rather than called: it prints a line of its own, and a
- *  host that has neither psql nor a server would get one line for each half rather than one
- *  naming both (harness-stacks.test.ts composes its Playwright gate the same way). */
-const missing = [
-  ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
-  ...(server === ""
-    ? ["LEGION_TEST_PG_DSN, naming a server this run may create a database on"]
-    : []),
-];
-const live = missing.length === 0;
-if (!live) {
-  console.warn(
-    `Skipped the tests in ${import.meta.path} that need a database. This run does not have: ` +
-      `${missing.join("; ")}. Supply what is missing and run the tests again.`
-  );
-}
+/** Whether psql, a program, is missing from this host's PATH: those cases then skip on any host. */
+const withoutPsql = skipWithout("psql");
+/** With psql there and no server named, those cases skip outside CI and fail under
+ *  GITHUB_ACTIONS, naming the variable (hostGate): the CI target starts the server, so a skip there
+ *  would be a pass that tested nothing, and the remote cache would keep it. */
+const postgres = hostGate({
+  reason:
+    withoutPsql || server !== ""
+      ? ""
+      : "LEGION_TEST_PG_DSN names no Postgres server this run may create a database on.",
+});
+/** Whether those cases run: their setup hooks do their work only then. */
+const live = !withoutPsql && !postgres.missing;
+const databaseTest: HostGate["test"] = withoutPsql ? test.skip : postgres.test;
 
 /** The database of this run alone, made in `beforeAll` and dropped in `afterAll`. The cases here
  *  create temporary tables and read pg_stat_activity, so they run on a database nobody else is
@@ -106,7 +103,7 @@ test("refuses when neither PLAYWRIGHT_DATABASE_URL nor DATABASE_URL names a data
 
 // A temporary table lives in its own connection, so one that answers a later call is itself the
 // proof that every call ran on the one psql this process started.
-test.skipIf(!live)(
+databaseTest(
   "stops at the first failing statement, on a session that outlives the call",
   async () => {
     await sql("CREATE TEMP TABLE statement_log (ran int)");
@@ -128,31 +125,28 @@ test.skipIf(!live)(
 
 // A table of its own, holding a row committed before the failed call, so the case reads only what
 // it wrote whichever case ran before it.
-test.skipIf(!live)(
-  "rolls back the transaction a failure aborted before the next call",
-  async () => {
-    await sql("CREATE TEMP TABLE rollback_log (ran int)", "INSERT INTO rollback_log VALUES (1)");
+databaseTest("rolls back the transaction a failure aborted before the next call", async () => {
+  await sql("CREATE TEMP TABLE rollback_log (ran int)", "INSERT INTO rollback_log VALUES (1)");
 
-    await expect(
-      sql(
-        "BEGIN",
-        "INSERT INTO rollback_log VALUES (2)",
-        "SELECT nosuchcolumn",
-        "COMMIT",
-        "INSERT INTO rollback_log VALUES (4)"
-      )
-    ).rejects.toThrow(/nosuchcolumn/);
+  await expect(
+    sql(
+      "BEGIN",
+      "INSERT INTO rollback_log VALUES (2)",
+      "SELECT nosuchcolumn",
+      "COMMIT",
+      "INSERT INTO rollback_log VALUES (4)"
+    )
+  ).rejects.toThrow(/nosuchcolumn/);
 
-    // Without the ROLLBACK the session sends, this INSERT would be refused as part of an aborted
-    // transaction; with it, the insert lands and nothing of the failed call did.
-    await sql("INSERT INTO rollback_log VALUES (5)");
-    expect(
-      await sql("SELECT coalesce(string_agg(ran::text, ',' ORDER BY ran), '') FROM rollback_log")
-    ).toBe("1,5");
-  }
-);
+  // Without the ROLLBACK the session sends, this INSERT would be refused as part of an aborted
+  // transaction; with it, the insert lands and nothing of the failed call did.
+  await sql("INSERT INTO rollback_log VALUES (5)");
+  expect(
+    await sql("SELECT coalesce(string_agg(ran::text, ',' ORDER BY ran), '') FROM rollback_log")
+  ).toBe("1,5");
+});
 
-test.skipIf(!live)("keeps each caller's statements together when two calls overlap", async () => {
+databaseTest("keeps each caller's statements together when two calls overlap", async () => {
   const [first, second] = await Promise.all([
     sql("SELECT 'a1'", "SELECT 'a2'"),
     sql("SELECT 'b1'", "SELECT 'b2'"),
@@ -164,7 +158,7 @@ test.skipIf(!live)("keeps each caller's statements together when two calls overl
 // e2e/keyed-writes.e2e.ts holds a row locked in one call while it watches pg_stat_activity for
 // that wait in another, so an overlapping call must reach the database beside the session's
 // transaction rather than behind it.
-test.skipIf(!live)(
+databaseTest(
   "runs a call that overlaps another on a second connection",
   async () => {
     await sql("CREATE TABLE overlap_release (released int)");
@@ -211,7 +205,7 @@ test.skipIf(!live)(
 // A NOTICE and a WARNING go to the same pipe an error does, so what a statement wrote there is
 // not what it is judged by: e2e/failed-room.e2e.ts drops a trigger that is not there between its
 // rows, and Postgres answers that with a NOTICE.
-test.skipIf(!live)("keeps a statement psql only wrote a notice or a warning for", async () => {
+databaseTest("keeps a statement psql only wrote a notice or a warning for", async () => {
   await sql("CREATE TEMP TABLE notice_log (ran int)");
   // psql prints a command's own tag before the next statement's rows, `-tA` and all.
   expect(await sql("DROP TRIGGER IF EXISTS never_made ON notice_log; SELECT 'dropped'")).toBe(
@@ -224,9 +218,9 @@ test.skipIf(!live)("keeps a statement psql only wrote a notice or a warning for"
 
 // A warning a statement raises reaches a Playwright row's output only as this copy on the
 // process's stderr, which is how the reset's WARNING lines - the backends it ended, the table it
-// waits for and who holds it - are read when the row hangs in it (e2e/seed.ts). The copy is made
+// waits for and who holds it - are read when the row hangs in it (e2e/reset.ts). The copy is made
 // as psql prints the line, before the call returns.
-test.skipIf(!live)("copies a warning a statement raises to this process's stderr", async () => {
+databaseTest("copies a warning a statement raises to this process's stderr", async () => {
   const written = spyOn(process.stderr, "write");
   try {
     await sql("DO $$ BEGIN RAISE WARNING 'a warning for the row''s output'; END $$");
@@ -242,7 +236,7 @@ test.skipIf(!live)("copies a warning a statement raises to this process's stderr
 // server answers that with WARNING 25P01, "there is no transaction in progress": a line no caller
 // sent a statement for, which would end every failed call's output as if it said something. A
 // warning of the next call is copied again.
-test.skipIf(!live)("copies no warning of its own rollback after a failed statement", async () => {
+databaseTest("copies no warning of its own rollback after a failed statement", async () => {
   const written = spyOn(process.stderr, "write");
   try {
     await expect(sql("SELECT nosuchcolumn")).rejects.toThrow(/nosuchcolumn/);
@@ -258,7 +252,7 @@ test.skipIf(!live)("copies no warning of its own rollback after a failed stateme
 // Both spellings a caller sends: a statement it terminated itself leaves psql an empty query
 // after it, whose own verdict is success, and one it left open is run by the terminator the
 // session appends.
-test.skipIf(!live)("rejects a statement that really failed with psql's own text", async () => {
+databaseTest("rejects a statement that really failed with psql's own text", async () => {
   await expect(sql("SELECT nosuchcolumn")).rejects.toThrow(/nosuchcolumn/);
   await expect(sql("SELECT nosuchcolumn;")).rejects.toThrow(/nosuchcolumn/);
   expect(await sql("SELECT 'alive'")).toBe("alive");

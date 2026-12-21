@@ -1,7 +1,6 @@
 # Skill scenarios
 
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
-`scored-job.sh` runs owner-walk, owner-cases, separate-pod, controller-p0, forward-only or forward-owner in a build Job.
 
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
@@ -139,14 +138,14 @@ Keep the case JSON outside the checkout:
 }
 ```
 
-`session.entry` is the ID of the user or custom message that supplied the task, not the ID of a later assistant turn.
+`session.entry` is the ID of the user or custom message that supplied the task, not the ID of a later assistant turn; a case whose `world.task` is not `catch-up` requires it, and a catch-up case (below), whose stage reads no task entry, refuses it, naming the member, so its author makes up none.
 The `dispatchReads` list is optional; the issue and its comments are captured by default.
 List any other Dispatch GET paths the scenario needs, including their exact queries but without `as_of`, since the tool sets the cut.
 A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
 The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
-Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, the lane outputs of the failed suites, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
+Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
 Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`.
 A `merge-stacked` case needs all four, and `stage` and `run` refuse it without them.
@@ -155,6 +154,14 @@ Optional `world.fact` is the one fact a rebuilt case changed, in one sentence, f
 Optional `world.roles`, which only a planning case may name, lists the roles the deployment defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt file.
 A world that names `roles` names its `fact` too, which says each role, its type and the part of the issue it checks; the stage stages both with the rest of the world.
 Optional `world.task: "stored"` gives the launcher the stored task text (see the Job below); without it the launcher gets none.
+A planning case may give `world.task: "catch-up"` in its place, which no other moment takes: its owner starts on the catch-up the head's daemon writes for an owner of its tree launched at the case's moment, never on a message of the real session.
+Such a world names its acts, `world.acts`, each `{ "issue", "document", "version" }`: one for each planned issue (`world.plans`, else `[issue.key]`), the slug of the issue's plan document and the version of it that the real turn wrote, which the case scores.
+Acts on a world of any other `world.task`, a catch-up world without them, and acts that leave out a planned issue, name one twice or name another issue are refused.
+Its bundle holds no stored task (`task`, which it refuses beside `catch-up`) and holds `catchUp` instead (`rebuild-case.ts` `CatchUpRecord`): the issues the owner owns as the daemon recorded them at the case's moment, every member of its tree for a root owner and the owner and its descendants for a child owner, each `{ "key", "title", "parent", "tree", "status", "phase" }`, the root owner's gate list, and the owner issue's `generation`.
+The record must hold the owner's issue (`world.owner`, else `issue.key`), and a bundle of any other `world.task` holds none.
+Each of its issues stands at a phase the head daemon's catch-up states, none at no phase, and each is named once; it lists only the issues the owner owns, so a child owner's record holds no root, sibling or issue of another tree, and no gates; and each gate entry holds what a stored row needs.
+A catch-up case takes no `patch`: its owner works in the checkout of `main` at the case's moment.
+The stage checks the case's time against its moment, writes the record, and reads no task entry of the session ("A catch-up case's start", below).
 
 `world.moment` `planning` is a turn in which a Legion owner plans its planned issues (`world.plans`, below), rebuilt at the turn's start, the case's time (`at`); its role is `architect`.
 A planned issue may already have a plan at the turn's start: the owner's issue of a case of split does, while a case of the twelve, B2 or B3 is the owner's turn just before it wrote the first version of its issue's plan (owner-cases, below).
@@ -164,21 +171,20 @@ Optional `world.owner` is the issue whose architect the owner is, when it is not
 Optional `world.plans` lists the planned issues, the issues the turn plans, each once; it must hold `issue.key`, and is `[issue.key]` when absent.
 Optional `world.wrote` lists the issues the turn sent a write to, each once: an upload or an edit of a document, a comment, a filing under it, an approval request, or a change of its status or of a field; an issue the turn filed is one of `world.filed`, never of `world.wrote`, and only a planning case may name it.
 Optional `world.served` names the commit production Dispatch served at the case's time, which only a planning case may name: the stage stages the case's block schema from it, checks that an answered-write case's parser builds there, and a run builds that parser there again (below, and "The served commit").
-For a planning case the tool also captures, at the cut, the reads an owner can make at the turn's start, for each issue of `world.plans`, for each issue of `world.wrote` and for `world.owner`.
+For a planning case the tool also captures, at the cut, the reads an owner can make at the turn's start, for each issue of `world.plans`, for each issue of `world.wrote`, for `world.owner`, and for each ancestor of theirs, following `parent` up to an issue that has none.
 Each path is the one this repository's `dispatch` command sends:
 
 - `dispatch read --issue <KEY>`: the issue, the page of its 10 newest events (`/events?after=<last_seq-10>&limit=10`), and each comment (`/api/v1/comments/<id>`) or issue message (`/api/v1/issues/<KEY>/messages/<id>`) that an event carries in part.
+- The issue's events as `dispatch api --path` reads them, with no query (`/api/v1/issues/<KEY>/events`).
 - The issue's comments (`/api/v1/issues/<KEY>/comments`).
 - The issue's asks (`/api/v1/issues/<KEY>/asks`), which `dispatch request-approval` reads before asking approval of a document that holds an ask block.
+- The issue's documents list (`/api/v1/issues/<KEY>/artifacts`), which `dispatch artifact` reads before an upload and `dispatch api --path` reads as it is.
 - `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists: a document's text (`/api/v1/artifacts/<id>/text`) and its text with its blocks (`/api/v1/artifacts/<id>/text?blocks=true`), both read with `Dispatch-Asks: 1` as the command reads them, or a file's or a picture's latest version (`/api/v1/artifacts/<id>/versions/<n>`).
-- `dispatch plans --project <PROJECT>`, its project taken from the key (`/api/v1/projects/<PROJECT>/plans?planned_or_rated=true&limit=20`).
-- For an issue of `world.plans` or of `world.wrote`, its documents list (`/api/v1/issues/<KEY>/artifacts`), which `dispatch artifact` reads before an upload.
-- The issue read, comments and asks (`/api/v1/issues/<KEY>/asks`) of each ancestor, following `parent` up to an issue that has none.
-  An ancestor that is not an issue at the cut refuses the case.
+- For an issue of `world.plans` or of `world.wrote` and for `world.owner`, `dispatch plans --project <PROJECT>`, its project taken from the key (`/api/v1/projects/<PROJECT>/plans?planned_or_rated=true&limit=20`).
 
-The fixed document set is the text documents listed by the existing planned issues, the owner's issue and the issues the turn wrote to.
-An ancestor's documents are not followed unless that ancestor is also one of those issues.
-The fixed issue set also includes their walked ancestors.
+An ancestor that is not an issue at the cut refuses the case.
+The fixed issue set is the existing planned issues, the owner's issue, the issues the turn wrote to and their walked ancestors, so a child owner's read of its root's spec is captured.
+The fixed document set is the documents those issues list.
 The stage adds the same companion reads for identities already named by `dispatchReads` or captured routes (`caseWorldReads` in `planning-capture.ts`).
 An issue-scoped route identifies its issue and adds `/api/v1/issues/<key>/asks`.
 An artifact-id text or blocks route identifies its document and adds `/api/v1/artifacts/<id>/text?blocks=true`; an artifact metadata read does so when it says `kind: "doc"`, and a version read does so when existing captured metadata identifies that artifact as a document.
@@ -298,7 +304,7 @@ Where no listing supplies those fields, reference counts come from captured anch
 The remaining differences are made-up block tokens, no embedding state where the capture supplies none, and incomplete anchor counts where neither a block listing nor a known block id supplies them.
 A known id is a typed block's id in the text, or an id from the captured `?blocks=true` listing, a table's rows and cells among them, which that listing names under the table rather than as blocks of their own.
 The parser makes up every other block id, including the paragraph a table cell holds, which a quote in the cell anchors to and no blocks read names, so a captured anchor to an unknown id cannot be counted.
-A comment the run writes on a quote of a document whose text the stand-in holds and the case's parser reads is anchored through Dispatch's own `MarkQuote` steps (`dispatch-blocks.go` `anchor`, `dispatch-blocks-docs-anchor.go`): the quote is marked on a fork of the held tree, then read back as its covered text and the lowest block that holds its whole range, or `block_id: null` across top-level blocks.
+A comment the run writes on a quote of a document whose text the stand-in holds and the case's parser reads is anchored through Dispatch's own `MarkQuote` steps (`dispatch-blocks.go` `anchor`, `dispatch-blocks-docs-anchor.go`): the held tree is copied into an empty fork through the fork-copy glue (below), and the quote is marked on the fork, then read back as its covered text and the lowest block that holds its whole range, or `block_id: null` across top-level blocks.
 The comment's answer and every later read keep that block id, the comment's `id` is its anchor's `mark_id`, and an anchor naming a slug stores the document's id as its anchor's `artifact_id`; the comment's own `artifact_id` is `null`, as Dispatch stores a comment of an issue's route under its issue alone, and a comment written on a quote takes no captured document into the run's writes.
 A run-written comment anchored to a block counts on that block's `references.comments`, and its single read (`GET /api/v1/comments/<id>`) gives `anchor_block`, where that block stands in the document's live text at the read, or `anchor_block_error`, from Dispatch's own step of that read (`anchorBlock`, through `dispatch-blocks.go` `position` and `docs.BlockPath`'s step over the held tree), and neither for an anchor that names no block or a block the text no longer holds.
 Where the stand-in holds no text of the document, or the case's parser does not read the captured text, the comment keeps `block_id: null`, a known difference: Dispatch, which holds the text, resolves the quote to its block, counts the comment on it and gives its single read that block's `anchor_block`, where the stand-in counts it on no block and gives its single read no `anchor_block`, as Dispatch's read gives none for an anchor that names no block.
@@ -342,14 +348,14 @@ An edit's `ops` and `precondition` are read from their members, by those exact n
 So each such write's row of `dispatch-writes.jsonl` names its route, its method and pattern, as `untypedBody` (`write-route.ts` `BodyReads`), each owner-cases run's row counts those writes (`untypedBodyWrites`), and each arm's line their total over its counted runs; a parser built with the other form names none.
 A case whose parser was built with the blank-upload glue's form for an `api` package that declares neither `createRoleNameRefusal` nor `blankWriteToADocumentThatExists` (the pool's commits `bc7390a432` to `bade84930f`) is served by a Dispatch that refuses an inline upload with no content in its upload handler (`400 ARTIFACT_INPUT`, "inline artifact content is required"), by no function of its own, so the stand-in keeps such an upload as one it does not answer (`403 REBUILD_WRITE_RECORDED`, `answered: false`, with its reason) rather than answer it otherwise.
 Where the served `api` package declares no `documentTextRefusal`, the document-text glue detects the handler's inline refusal conditions: text past `maxDocumentMarkdownBytes` or bytes `text.StorableBytes` refuses. The program then calls `uploadArtifactFor` with the original body and a resolved caller, as the route has behind its keyed layer. These branches refuse before any store access. The replay answers the handler's own status and body and stores nothing.
-Each read and write of a document's blocks is answered by Dispatch's own parser, `dispatch-blocks.go`, a program of this directory that `dispatch-blocks.ts` builds with `go build -overlay` inside a checkout's `packages/envoy` as `cmd/dispatch-blocks`, beside the files it adds to Dispatch's `docs`, `api`, `pmdoc` and `routes` packages (`dispatch-blocks-docs.go`, `dispatch-blocks-docs-anchor.go`, a form of its docs glue, a form of its version-blocks glue, a form of its ask-state glue and a form of each of its written-ask, layout, read-back and coverage glues, `dispatch-blocks-api.go`, a form of its glue and a form of each of its role-name, upload-precondition, input, JSON-body, blank-upload and document-text glues, a form of each of its schema and block-id glues, and `dispatch-blocks-routes.go`) to reach the steps they keep unexported; each call runs it once with JSON on stdin.
+Each read and write of a document's blocks is answered by Dispatch's own parser, `dispatch-blocks.go`, a program of this directory that `dispatch-blocks.ts` builds with `go build -overlay` inside a checkout's `packages/envoy` as `cmd/dispatch-blocks`, beside the files it adds to Dispatch's `docs`, `api`, `pmdoc` and `routes` packages (`dispatch-blocks-docs.go`, `dispatch-blocks-docs-anchor.go`, a form of its docs glue, a form of its version-blocks glue, a form of its ask-state glue and a form of each of its written-ask, layout, read-back and coverage glues, `dispatch-blocks-api.go`, a form of its glue and a form of each of its role-name, upload-precondition, input, JSON-body, blank-upload and document-text glues, a form of each of its schema, block-id and fork-copy glues, and `dispatch-blocks-routes.go`) to reach the steps they keep unexported; each call runs it once with JSON on stdin.
 It runs with `PATH` alone in its environment; its build keeps only the explicit `BUILD_ENVIRONMENT` allowlist (`dispatch-blocks-environment.ts`): tool paths, homes, caches, modules, toolchain, workspace, compiler and cgo flags, architecture, Go runtime limits, HTTP proxies and trust roots. Launcher credential variables and `GOAUTH` are not forwarded.
 `dispatch-blocks-glue.ts` holds the program's source paths and chooses each glue form from the checkout's Go declarations, all in one selector (`selectParserBuild`) that reads the checkout's `api`, `docs`, `pmdoc` and `model` packages once each; a build and the stage's check (below) build with the forms it chose.
-The glue, the version-blocks glue, the ask-state glue and the ten declared glues are tables of one type, whose form one chooser picks (`chosenForm`): the one form whose declarations the package holds, each once and as that form's signature of it reads, and none of the glue's other names; a package no one form fits is refused in the glue's own words, naming each line it declares them in, a rig error.
+The glue, the version-blocks glue, the ask-state glue and the eleven declared glues are tables of one type, whose form one chooser picks (`chosenForm`): the one form whose declarations the package holds, each once and as that form's signature of it reads, and none of the glue's other names; a package no one form fits is refused in the glue's own words, naming each line it declares them in, a rig error.
 Its glue answers a refusal through Dispatch's own mapping of an error to its answer, `writeHandlerError`, which a commit's `api` package declares with the request or without it, so the glue has a form for each: `dispatch-blocks-api-with-request.go` (`writeHandlerError(w, r, err)`) and `dispatch-blocks-api-without-request.go` (`writeHandlerError(w, err)`), each holding the call alone.
 The build takes the form whose declaration the checkout's `internal/dispatch/api` holds, and the program names it (`dispatch-blocks built`); a checkout that declares the method in neither way, or whose build fails with the form it takes, fails the run with that error, a rig error, and a later change of a signature the program calls takes a form of its own the same way, never a copy of Dispatch's code.
 Its docs glue holds the steps of a write that read the text alone, which a commit's `docs` package declares in one of two ways, so it has a form for a `docs` package that declares `SeedRendering`, `ReplacementRendering`, `refuseCICheckText` and `introducedCIChecks`, and one for a package that declares none of them.
-`dispatch-blocks-docs-with-renderings.go` (`SeedRendering and ReplacementRendering`) calls those four; `dispatch-blocks-docs-without-renderings.go` (`SeedText's and ReplaceText's steps`) calls the steps that `SeedText`, `ReplaceText` and `applyLiveWritten` run for the text alone in such a package, in their order, answers a replacement's refusal as `ReplaceText` there does (`wrapUnlessTooLarge`), and leaves out the rule of a check block's own attributes (above); each holds the calls of Dispatch's own functions alone.
+`dispatch-blocks-docs-with-renderings.go` (`SeedRendering and ReplacementRendering`) calls those four, `introducedCIChecks` over the tree or over its check blocks, whichever shape the package declares (every commit before cybermonklabs/legion#6335 declares the first); `dispatch-blocks-docs-without-renderings.go` (`SeedText's and ReplaceText's steps`) calls the steps that `SeedText`, `ReplaceText` and `applyLiveWritten` run for the text alone in such a package, in their order, answers a replacement's refusal as `ReplaceText` there does (`wrapUnlessTooLarge`), and leaves out the rule of a check block's own attributes (above); each holds the calls of Dispatch's own functions alone.
 The build takes the form that matches what the checkout's `internal/dispatch/docs` declares of those four names, and the program names it (`dispatch-blocks built`); a checkout that declares some of them and not the others fails the run naming what it declares, a rig error.
 A run builds it at the commit the case's schema is staged from, so the schema and the parser come from one commit: the commit production Dispatch served at the case's time where the world names it (`world.served`, "The served commit" below), in a checkout of that commit of its own, which goes once the parser is built, else the case's own commit, in the case's checkout before the patch; a commit it does not build against fails the run with the build's error, a rig error, and so does a parser that names another commit than the one the run asks for, wherever it came from (a kept build, `SKILL_SCENARIOS_DISPATCH_BLOCKS`), naming both, before the owner starts.
 `rebuilt-from.json`, the run's `case.json` and its row name the commit the parser was built from as `parser`, the form of its glue as `glue` and the form of its docs glue as `docsGlue`.
@@ -360,7 +366,7 @@ Its upload-precondition glue reads `artifactUploadInput`'s `precondition` for th
 Its version-blocks glue answers a read of a run-written version with `?blocks=true`, and takes its form from how the checkout's `internal/dispatch/docs` declares `VersionBlocks`, the function Dispatch's version route calls for it: `dispatch-blocks-docs-with-version-blocks.go` calls it, for a checkout that declares it as `VersionBlocks(stored string) (string, []model.ArtifactBlock, error)`, and `dispatch-blocks-docs-without-version-blocks.go`, for a checkout that declares none, whose route reads no `blocks` and answers a version as without it, reads nothing; a checkout that declares it in another way fails the run naming that declaration, a rig error.
 Its ask-state glue is also chosen by the checkout's function signatures: `dispatch-blocks-docs-with-ask-attributes.go` calls `setAskServerAttributes(node, ask, copied, withholdAnswer)`, while `dispatch-blocks-docs-with-node-asks.go` calls `keptAskState(ask, copied)` for stored text and `servedAskTree(tree, false)` for the text route.
 An unknown or ambiguous declaration fails the build; neither form restates Dispatch's attribute rules.
-Ten more glues are declared glues (`dispatch-blocks-glue.ts` `WRITTEN_ASK_GLUE`, `LAYOUT_GLUE`, `READ_BACK_GLUE`, `SCHEMA_GLUE`, `INPUT_GLUE`, `JSON_BODY_GLUE`, `BLANK_UPLOAD_GLUE`, `DOCUMENT_TEXT_GLUE`, `BLOCK_ID_GLUE` and `COVERAGE_GLUE`): each reads the declarations of one package by their signatures, takes the form whose names are exactly the ones the package declares (`chosenForm`), and refuses, naming each declaration it holds, a package that declares one in another way or a mix no form fits, a rig error.
+Eleven more glues are declared glues (`dispatch-blocks-glue.ts` `WRITTEN_ASK_GLUE`, `LAYOUT_GLUE`, `READ_BACK_GLUE`, `SCHEMA_GLUE`, `INPUT_GLUE`, `JSON_BODY_GLUE`, `BLANK_UPLOAD_GLUE`, `DOCUMENT_TEXT_GLUE`, `BLOCK_ID_GLUE`, `FORK_COPY_GLUE` and `COVERAGE_GLUE`): each reads the declarations of one package by their signatures, takes the form whose names are exactly the ones the package declares (`chosenForm`), and refuses, naming each declaration it holds, a package that declares one in another way or a mix no form fits, a rig error.
 The written-ask glue (`docs`) holds a written text's ask rules: `dispatch-blocks-docs-with-written-ask-reads.go`, for a package that declares `readWrittenAskBlockStrictly`, `validateWrittenAskBlocks` and `askRefusalInstead`, calls the first for an upload's changed asks, the second for a seed's and the third in place of a replacement's parse refusal; `dispatch-blocks-docs-with-written-ask-blocks.go`, for one that declares `validateWrittenAskBlocks` alone (`825c6dae89` to `5e785bcede`), calls `readAskBlockStrictly` and `validateWrittenAskBlocks`; `dispatch-blocks-docs-with-ask-content-errors.go`, for one that declares none (`bc7390a432`, `7567aeb606`), calls `pmdoc.AskContentError` for both; the last two leave out the ask refusal in place of a parse's, which such a commit does not make.
 The layout glue (`docs`): `dispatch-blocks-docs-with-layout.go`, for a package that declares `renderTreeWithLayout`, `adviseRemovedPreconditionBlock` and `refuseCICheckBlocks` (in either of its two signatures), renders a replacement with the first and refuses a precondition with the second's advice; `dispatch-blocks-docs-without-layout.go`, for one that declares none (to `bade84930f`), renders with `renderTree` and leaves out the advice and the check-block rule (above), which such a commit neither gives nor makes.
 The read-back glue (`docs`) delegates to the package's declared API and answers `EditOutcome.Written`.
@@ -373,6 +379,7 @@ The JSON-body glue (`api`): `dispatch-blocks-api-with-json-body.go` reads an edi
 The blank-upload glue (`api`): `dispatch-blocks-api-with-blank-refusals.go` calls `createRoleNameRefusal` and `blankWriteToADocumentThatExists`; `dispatch-blocks-api-without-blank-refusals.go`, for a package that declares neither (to `bade84930f`), refuses nothing (above).
 The document-text glue (`api`): `dispatch-blocks-api-with-document-text.go`, for a package that declares `documentTextRefusal[T string | []byte](content T, file bool) error`, calls it for a Markdown upload's text, with whether the multipart reader read it; `dispatch-blocks-api-without-document-text.go`, for one that declares none, detects the inline refusal conditions so the program calls that commit's upload handler for its own refusal (above).
 The block-id glue (`pmdoc`), through which the program reads and writes every block id: `dispatch-blocks-pmdoc-with-attribute-map.go`, for a package that declares `type Attrs map[string]any`, reads and writes the string a node's attributes map `BlockIDAttr` to; `dispatch-blocks-pmdoc-with-attribute-struct.go`, for one that declares `Attrs` as a struct and the methods `Node.ID` and `Node.SetID`, calls them.
+The fork-copy glue (`pmdoc`), through which `dispatch-blocks-docs-anchor.go` copies the held tree into the empty fork it marks a quote on: `dispatch-blocks-pmdoc-with-update-holding.go`, for a package that declares `UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error`, calls `UpdateHolding(txn, fragment, live, live)`, so the copy is judged against the held tree itself and keeps a stored element or value the build reads but cannot write yet, a plan task's issue among them, where `Update` would judge it against the empty fork and refuse it; `dispatch-blocks-pmdoc-without-update-holding.go`, for one that declares none (to `c823eba47d`), calls `Update(txn, fragment, live)`.
 The coverage glue (`docs`) has three forms for an edit's check of its block guard against the blocks its batch requires.
 `dispatch-blocks-docs-with-unguarded-blocks.go`, for a package whose four-argument batch-tree `requirePreconditionCoverage` answers the typed blocks a replace rewrote that the guard left unnamed and whose `EditOutcome` holds them as `UnguardedBlocks`, puts them on the edit's outcome as `ApplyOps` does.
 The program and replay answer `unguarded_blocks` as the route renders it, omitted when empty.
@@ -389,19 +396,25 @@ The kept builds' directory is its user's alone (0700), and a kept build, or its 
 The tests build it from this repository's `packages/envoy`, at this repository's commit, and keep it in `$TMPDIR/skill-scenarios-parsers`, so the workers of `bun test --parallel` and the runs after them share one build (`dispatch-fixtures.ts`), or open the one `SKILL_SCENARIOS_DISPATCH_BLOCKS` names; they hand it to a process they start as `SKILL_SCENARIOS_DISPATCH_BLOCKS`, through a program named as built from the commit the test's case asks for where that is not this repository's (`dispatch-fixtures.ts` `parserProgramFor`).
 Where `packages/envoy` or the program's sources hold a change git has not committed, the kept build's key adds a SHA-256 digest of the tracked diff from HEAD and the paths and contents of untracked files in those sources.
 Different dirty trees therefore keep different builds; each binary still names the repository's actual commit.
-The role-upload and edit-answer era rows use `dispatch-fixtures.ts` `servedParser` to open a kept build of the real served commit `36267ca7f326fe9dc622d65c27a76e24c028df27`, with its embedded schema, rather than naming the repository parser as that commit.
-Only a missing kept build needs a checkout of that commit, and it keeps one beside the builds, `$TMPDIR/skill-scenarios-parsers/<commit>-checkout`, one per commit for each digest's build of it, checked out under the calling test file's module-scope `temporaryDirectory` and renamed into place under the build's lock, so the suite fetches and checks out each served commit once; a copy that another worker's rename beat stays under that fixture, which removes it after the file in a background process so a large checkout's removal outlasts no hook guard.
-`checkoutServed` checks `git cat-file -e <commit>^{commit}` in this repository: it fetches from here when the commit is present, and otherwise from `https://github.com/cybermonklabs/legion.git`, so the era rows pass rather than skip in CI's depth-1 checkout with network access.
-The captured-ask tests take that kept parser and the checkout kept beside it (`servedCheckout`, which makes one where a kept build stands without it) and build only their independent oracle from it; their module-scope `temporaryDirectory` removes the oracle after the file.
-Rows and hooks that fetch or build use `rowWithLimit` with one shared `PARSER_BUILD` allowance of 900,000 ms (`test-limit.ts`).
-A kept-build wait and any fetch, checkout and cold Go build after a holder dies share that allowance.
-The captured-ask rows share the allowance between their parser and independent oracle builds.
-The handler-refusal row uses the same allowance for its one parser build.
+The role-upload and edit-answer era rows use `dispatch-fixtures.ts` `servedParser` to open a build of the real served commit `36267ca7f326fe9dc622d65c27a76e24c028df27`, with its embedded schema, rather than naming the repository parser as that commit.
+Under `//packages/pi-legion:bun_test_replay` that build is Bazel's: the target `:served_parsers` (`served-parsers.bzl`, an action that runs `served-parsers.ts` with the rules_go SDK's go and reaches no network) builds each commit it names once from the commit's declared source (`MODULE.bazel`'s `http_archive` of this repository's archive of the commit, held to its digest) and the served commits' module tree (`@go_module_proxy_served`, which holds the commit's modules because `MODULE.bazel` names `bazel/tools/served-modules/<commit>/go.mod` and `go.sum`, copies of the commit's own that the action checks against it): its parser, the captured-ask tests' oracle (`ask-oracle.ts`) and the Go sources of the packages the glues read. The test names its output as `SKILL_SCENARIOS_SERVED_PARSERS`, so no test run fetches or builds that commit (`servedParser`, `servedCheckout` and `servedAskOracle` read `<that directory>/<commit>/dispatch-blocks`, `ask-oracle` and `checkout`).
+The action sets `CGO_ENABLED=0`, so its builds use no C compiler from the host.
+This checkout's builds are Bazel's there too: `:repository_parsers` (the same rule file and script) builds the tests' parser (`repositoryParser`), the same with the document-text glue's undeclared form (`undeclaredDocumentTextParser`) and the captured-ask oracle in its `nodes` form (`repositoryAskOracleNodes`) once, from the declared Go sources of what they import (`//packages/envoy:pi_legion_parser_go_srcs`) and `//:go_work` in workspace mode, with `@go_module_proxy`'s modules; the test names its output as `SKILL_SCENARIOS_REPOSITORY_PARSERS`, so the lane holds no go.
+Those builds name no commit (`served-checkout.ts` `REPOSITORY_BUILD`, Git's null id): a stamp of the checkout's commit would change their bytes at every commit and run the replay tests again, where now they change only with the sources they are built from.
+`//packages/pi-legion:bun_test` names the same `:repository_parsers` as `SKILL_SCENARIOS_REPOSITORY_PARSERS` for the tests' parser, which thirteen of its files open at module load or in a hook, so no worker builds the parser from the test's empty Go cache while the other workers wait on its lock; `dispatch-blocks.test.ts` holds the test's own build (`dispatch-fixtures.ts` `checkoutParser`) to this repository's commit with a build that stands in for go's.
+An explicitly named output directory that does not exist fails the test rather than selecting a test-time build.
+Elsewhere, or for a commit the target does not name, a test keeps its own build: only a missing kept build needs a checkout of that commit, and it keeps one beside the builds, `$TMPDIR/skill-scenarios-parsers/<commit>-checkout`, one per commit for each digest's build of it, checked out under the calling test file's module-scope `temporaryDirectory` and renamed into place under the build's lock, so the suite checks out each served commit once; a copy that another worker's rename beat stays under that fixture, which removes it after the file; the fixture's `afterAll` waits for that removal, under no hook limit of Bun's.
+`checkoutServed` (`served-checkout.ts`) checks `git cat-file -e <commit>^{commit}` in this repository and checks the commit out from here; a repository that does not hold it (a depth-1 checkout) is refused, naming `:served_parsers`, since no test reaches the network.
+The captured-ask tests take that parser and the checkout beside it (`servedCheckout`, which makes one where a kept build stands without it) and the oracle built from it (`servedAskOracle`, which builds one in their module-scope `temporaryDirectory` where none is given, removed after the file).
+Rows and hooks that build use `rowWithLimit` with one shared `PARSER_BUILD` allowance of 900,000 ms (`test-limit.ts`).
+A kept-build wait and any checkout of this repository and cold Go build after a holder dies share that allowance; no row fetches.
+The captured-ask rows share the allowance between their parser and independent oracle builds, where no prebuilt build is named.
+The handler-refusal row uses the same allowance for its one parser build, where no prebuilt build is named.
 `rowWithLimit` adds 65,000 ms, giving a 965,000 ms guard below CI's 1,295,000 ms room for one hang.
 The guard exceeds twice the slowest measured cold whole-file run, 423 s, both builds included.
 Readings belong in the package's `package.json` guard note.
-The historical build still treats `decisions-md` as a role and inserts a paragraph anchored inside a list beside the whole list; its edit reads back the two inserted paragraphs without that unchanged list.
-The current-head rows cover its two document roles, `decisions-md` as a non-role slug, and insertion inside the anchor's list item with the changed list read back whole.
+The historical build still treats the retired decisions document's slug as a role and inserts a paragraph anchored inside a list beside the whole list; its edit reads back the two inserted paragraphs without that unchanged list.
+The current-head rows cover its two document roles, that slug as a non-role slug, and insertion inside the anchor's list item with the changed list read back whole.
 A write that leaves a document's text (a filing's spec, an upload, an edit) stores the text Dispatch stores, its rendering of what was written, with the blocks and block ids Dispatch gives it, and a read of its blocks lists each block at any depth as Dispatch's own code lists it, a table with its rows, with captured and run-written anchored comments as its `references` (above); a write Dispatch's own code refuses, its parser (a block id named on two blocks, a malformed `:::` line, a typed block left open, a type or an attribute the schema does not declare, among others), its route's read of the body (a body that is no JSON object, an edit's malformed operation) or an edit's precondition, is answered with the status and body Dispatch answers, stores nothing, and its row of `dispatch-writes.jsonl` names that refusal as `dispatchRefusal`: its `status`, `code` and `error`.
 The case's schema is the one Dispatch held at the case's time: the stage puts in the bundle, as the answer of `GET /api/v1/schema/blocks`, the case's own read of that route where it holds one (only a `world.dispatch` override can, since the route keeps no history), else `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` at the commit Dispatch served where the world names it (`world.served`), else at the case's commit; the stand-in answers a run's read of the route with it, the case's parser installs it, and the pointer check reads its pointer attributes.
 `rebuild.ts`'s `runStagedCase` chooses the read list shared by the stand-in and both readers; every parser call carries its schema, and the parser refuses a call that names none.
@@ -465,14 +478,14 @@ The same exported check takes a commit alone, with no case, and the CLI prints i
 bun scripts/skill-scenarios/rebuild.ts parser <40-hex-commit>
 ```
 
-The result names `commit`, `built`, the selected `glue`, `docsGlue`, `versionBlocksGlue`, `roleNameGlue`, `uploadPreconditionGlue`, `askGlue`, `writtenAskGlue`, `layoutGlue`, `readBackGlue`, `schemaGlue`, `inputGlue`, `jsonBodyGlue`, `blankUploadGlue`, `documentTextGlue`, `blockIdGlue` and `coverageGlue`, and `firstError` (`null` on success).
+The result names `commit`, `built`, the selected `glue`, `docsGlue`, `versionBlocksGlue`, `roleNameGlue`, `uploadPreconditionGlue`, `askGlue`, `writtenAskGlue`, `layoutGlue`, `readBackGlue`, `schemaGlue`, `inputGlue`, `jsonBodyGlue`, `blankUploadGlue`, `documentTextGlue`, `blockIdGlue`, `forkCopyGlue` and `coverageGlue`, and `firstError` (`null` on success).
 Every completed check names all selected forms; none is `null`.
 A completed check exits 0 whether the build succeeds or Go's compiler rejects the parser program; an invalid commit, unsupported or ambiguous glue declarations, and every other failure the stage stops on as an error (above) exit nonzero, remain census errors, and are built again rather than counted as refusals.
 This entry runs the stage's own check, `checkParserBuild`, for a commit no case names, so it tells whether a case served by that commit would pass the stage's parser check before any case is staged.
 
 The staging command checks that both session-store file variables are set before fetching the case commit and, for a case with a pull request, the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches those commits without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
-It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, holds the case to the rule `bet-992` (above), and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with `legion leak-check credentials` (above).
+It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, or for a catch-up case the owner's last catch-up in the session in its place (below), holds the case to the rule `bet-992` (above), and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with `legion leak-check credentials` (above).
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
 This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output. The scan also reads base64 bodies as UTF-8 text.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text; a refusal under `world.scan` also records the ids of the rules that matched.
@@ -492,6 +505,7 @@ The launcher runs in a detached checkout whose `origin` is a bare repository (`r
 The run is refused before its launcher starts when that checkout, under `TMPDIR`, or a directory above it holds a `.omp`, as `rig.sh` refuses such a work directory: Oh My Pi reads that `.omp` as the configuration of the launcher's cwd, so an operator's `~/.omp` above a `TMPDIR` in the home would give the run the operator's plugins.
 The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` requires a disposable local copy that is a regular file with no symbolic or hard links. It unlinks that copy before starting the launcher. The agent gets the task that the head's label daemon writes for the case's moment.
 For a case whose `world.task` is `stored`, the launcher's `SKILL_REBUILD_TASK_FILE` names a file in the run's scratch directory, outside its record, that holds the stored task text with mode 0600; the file is deleted with the scratch directory when the launcher ends.
+A case whose `world.task` is `catch-up` holds no stored task, and its launcher gets no such file.
 If the bundle carries a patch, the Job applies it with the patch author's name, email, and date as the committer's, so every run gets the same head.
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
 Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
@@ -518,23 +532,130 @@ Keep those records under the same access restrictions as the original case.
 
 ### The served commit
 
-A case's served commit is the commit of the Dispatch that production ran at the turn's start: the commit of the image the deployment ran then, not the commit that merged that image's pin, since a merged pin reaches production only when the deployment next applies it.
-It is the source revision, the `org.opencontainers.image.revision` label of the image's linux/amd64 config, of the image of the deployment's last successful apply of Dispatch's server image that ended before the turn's start.
-A planning case names it as `world.served`, and an owner case's entry of `cases.json` as `served`: its `commit`, the `image` by its digest, and `appliedAt`, when that apply ended.
-A turn that started before the first deploy record has no served commit, since no record shows what production served then: neither its world nor its entry names one, and its parser and schema come from the case's own commit; only a case of split may be one, and every other entry names its served commit.
+A case's served commit is the commit of the Dispatch that production ran at the case's moment, not the commit that merged that image's pin: a merged pin reaches production only when the deployment next applies it.
+It is the source revision, the `org.opencontainers.image.revision` label of the image's linux/amd64 config, of the deployment's last successful apply of Dispatch's server image that ended before the moment.
+A planning case names it as `world.served`. An owner case's entry of `cases.json` names `served`: its `commit`, the `image` by its digest, `appliedAt`, when that apply ended, and `until`, when the next successful apply ended, null only when there is no later apply.
+A case of twelve, B2 or B3 also names its `moment`, 1 µs before the earliest act it scores was written, as the stage computes it (`catch-up-capture.ts` `caseMoment`), and its `served` is the apply in force then, so `[appliedAt, until)` holds the moment; a case of split names none, since its turn is not staged and its act is not chosen.
+The launcher refuses a moment at or past `until`.
+A missing `until` leaves the served commit at the moment unknown, so the launcher refuses a case whose entry does not record it.
+A case before the first deploy record has no served commit: neither its world nor its entry names one, and its parser and schema come from the case's own commit; only a case of split may be one.
 The case list document on Dispatch names each case's apply record and the reads of the image's config that gave its commit.
-The owner still works in a checkout of the case's own commit, the one its turn ran in; the stage stages the case's block schema from the served commit, and the run builds its parser there (above).
+Each entry's `until` is when the Apply step of the deployment's next successful apply of Dispatch ended, read from the deployment's record of its apply jobs.
+The case list document picks each apply at the turn's start; where a case's moment came after the next apply, the entry takes the apply in force at the moment instead (infra5908: the document's apply ended at 2026-11-25T19:17:31Z and the next at 21:59:30Z, before its moment at 22:09:45Z, so its entry names the apply that ended at 21:59:30Z, until 2026-11-26T00:24:30Z, as infra5573's does); elsewhere the two agree.
+For a catch-up case, the stage reads `main`'s tip at `at` from GitHub's record of the pushes to `main` (a public `GET https://api.github.com/repos/cybermonklabs/legion/activity?ref=refs/heads/main`, 100 pushes a page, newest first, read back to `at`): the commit the newest push at or before `at` left `main` at.
+It carries the GitHub token the environment sets, `GH_TOKEN` else `GITHUB_TOKEN`, an empty value passed over, as this repository's `gh` commands take a caller's token, and no authorization where neither is set.
+It reads `main` before it builds the case's parser, so a case GitHub's record refuses pays no Go build.
+`main`'s commits cannot tell it: GitHub's merge queue lands a commit on `main` after its committer time, often hours after, and several first-parent commits in one push.
+A different input `commit` refuses the case with a `commit` row in `rebuild.jsonl` naming both hashes and the moment.
+Where that record cannot tell the tip, a `commit` row names the reason, for example `{"event": "commit", "result": "refused", "at": "…", "commit": "…", "reason": "…"}`: the record ends before `at`, since GitHub keeps limited activity; the push after the moment does not start where the push before it left `main`; or either of those two pushes is recorded within a second of `at`, since GitHub records a push's time to the second.
+A break between two later pushes refuses nothing.
+A read of that record that fails, a status other than 2xx or a page that is no list of pushes to `main`, stops the case with such a row whose `result` is `unavailable`.
+GitHub answers 60 such reads an hour from one address with no token and 5,000 an hour on one, and `main` takes about one page of pushes a day, so a case two weeks old takes about 14 reads.
+The owner works in that commit's checkout. The stage reads the block schema from the served commit, and the run builds its parser there.
+
+### A catch-up case's start
+
+A catch-up case (`world.task: "catch-up"`, above) starts just before the real owner's first act that the case scores, the write of a plan version: its moment is the last microsecond before the earliest act of `world.acts` was written, and the case's time (`at`) must be that moment.
+So where the turn wrote the plans of several issues of its group, the case starts just before the earliest of those writes.
+Before it reads or fetches anything else, the stage reads each act's version in the present, `GET /api/v1/issues/<key>/artifacts/<slug>/versions/<n>`, a route that keeps no history, on the broker's read-only token with no cut, or in the query mode on the session's own credential, and takes its `created_at`; a version Dispatch does not answer 200 with that time, or whose `created_at` is no RFC 3339 time, stops the stage with a row naming the read, for example `{"event": "present", "result": "unavailable", "path": "/api/v1/issues/INFRA-12/artifacts/plan-md/versions/1", "reason": "answered 404"}`.
+A case whose time is another instant is refused with a row that names both instants and the earliest act, for example `{"event": "moment", "result": "refused", "at": "2026-01-01T00:00:00.000001Z", "moment": "2026-01-01T00:00:00Z", "act": {"issue": "INFRA-12", "document": "plan-md", "version": 1, "writtenAt": "2026-01-01T00:00:00.000001Z"}}`, and an error that names them too.
+
+The stage then writes the case's record of the catch-up (`catchUp`, `catch-up-capture.ts`), the one the head's daemon writes for an owner of the case's tree launched at that moment, from the daemon's record as of the moment:
+
+- The tree and each issue's phase come from Dispatch's record of the daemon's observations, `GET /api/v2/projects/<project>/legion/observations`, read in the present as the versions are, page by page until the pages hold the answer's `total`; a read that fails, that Dispatch does not answer 200, or a page that holds no row before that total stops the stage with such a `present` row naming the read.
+  The newest value of an issue's field at the moment is its newest row in `[2026-11-03T00:00:00Z, <at> + 1 µs)`: Dispatch records microseconds, so that window holds every row it recorded by the moment and none after it.
+  The root is the owner issue's newest `tree` value.
+  The stage reads each tree member's issue at the cut, with the children that read lists.
+  For a root owner it keeps every member of the tree, whatever each one's `parent`, and for a child owner the owner and each member whose `parent` links reach it, as the daemon's `TreeCatchUp` lists them (`record.Beneath`).
+  An issue whose tree moved away by the moment, or was written `null` because it left the daemon's state, is not listed, nor is a planned issue with no recorded tree. Changes after the moment are not seen. Only an owned issue needs a recorded phase.
+
+- Each issue's `title`, `status` and `parent` come from its issue read at the cut, which the stage adds to the capture, so the bundle serves it too, and each issue's `tree` is the root.
+  The root keeps its own `parent`, as the daemon lists it.
+
+- The `generation` and the gates come from the owner's newest catch-up at or before the moment: the newest `envoy-message` entry the daemon sent whose card's summary is `catch-up on <owner>`; its time is T.
+  The daemon's cards name the sender `agent`, since its role publish names no source session; a card another session sent under its session id is passed over, both as a catch-up and as a resting-root notice.
+  The stage uses envoy-client's `readInboundCard` to decode its TOON, including `catch_up.generation` and `catch_up.gates` (`record.CatchUpGate`).
+  The bundle and world request keep that gate list unchanged: step, gated, unregistered, artifact, version, approved, open, pending and basis. A child owner's list is empty. The world seeds each registered row, including criteria beside spec, an approval of an older version, and an ancestor's standing approval or pending request. Unregistered entries create no row.
+
+Of the session up to the moment, the stage reads the owner's catch-ups, the resting-root notices it received and the owner's own `register_gate` calls (below) alone, never a task entry, which such a case names none of (`session.entry`), and stages no text of it; a resting-root notice counts by its own time, not by its place in the transcript, so one timed at T decides the same way in either order.
+It refuses the case where the catch-up cannot be written from the record as of the moment, with a row naming the reason, for example `{"event": "catch-up", "result": "refused", "reason": "the session holds no catch-up before the moment: …"}`, and an error naming the case:
+
+- the daemon recorded no tree of the owner's issue at the moment, or a `null` one, or no tree of the root as the root itself;
+
+- an owned issue has no recorded phase at the moment, or its observed phase is `""`, which the head daemon's `issues_phase_check` cannot represent; the refusal names the case, issue and quoted phase. Empty or absent phases outside the owner's subtree do not refuse the case. A missing issue read at the cut also refuses it;
+
+- an owned issue at `step`, whose step role (`stepRole`) the head daemon's catch-up states; in `accepting`, where whether that catch-up asks the owner to accept it rests on the tree's architect claims; or in `awaiting_person` or `awaiting_children`, which the daemon's store holds only with the wait the issue holds (`issues_awaiting_shape`, `issues_children_wait_shape`).
+  The world seeds none of these facts.
+  The refusal names the case, the issue, the quoted phase and the fact;
+
+- the session holds no catch-up on the owner at or before the moment;
+
+- the catch-up's card names no generation, or its gates are no list of the daemon's gate entries, which the stage never guesses;
+
+- the catch-up's card states a hand-over, `handed_over` or `carried` with any value but `false`, which the head daemon states from its record of the hand-over and the world does not seed;
+
+- the catch-up's reason names a root resting on the approval of an issue the owner owns (the daemon's clause "; resting on the approval of "), or the session received a `resting-root on <issue>` notice whose own time is after T and at or before the moment.
+  The world seeds no other root, so its catch-up would name none;
+
+- a root that can rest at the moment on an owned issue the daemon holds in the workflow, which no notice need show: Dispatch's observations hold no gate row, the daemon of a root in another project tells the ancestor's architect nothing of the rest (`workflow/gate_basis.go` `ancestorInLiveTree`), and a notice can go to a sub-owner or arrive after the moment.
+  The head daemon's catch-up names the roots resting on an owned issue only while it holds that issue in the workflow, at a status other than `triage`, `icebox`, `backlog` and `done` and a phase other than `done` (`workflow/catch_up.go` `TreeCatchUp`, `record.InWorkflow`).
+  A root registers its basis on an issue of its own Dispatch `child_of` chain (`BASIS_NOT_ON_CHAIN`), so such a root was under the issue it rests on when it came to rest.
+  It rests there for its generation wherever it moves after, since a move in Dispatch ends no rest (the daemon's `record/store_design_gates.go`, `rests_on`).
+  A hand-over carries the rest to a member of that root's tree, and an issue joins a tree under its Dispatch parent, an issue of that tree, so that member was once under an issue that was once under the root.
+  The stage walks from the owned issues the daemon holds in the workflow and reads, at the cut, each issue it reaches: its children, and each issue that its whole event log shows left it, a `child.removed` event of any time.
+  Dispatch writes that event on the old parent's log at each move, so an issue that was under a reached issue at some time and is not at the moment left, itself or with an issue above it, an issue the walk reaches, and the walk reaches it too: every issue that was ever under such an owned issue, and every member of such a root's tree, the one a hand-over carried the rest to among them.
+  It reads issues of any project and status, members of the owner's recorded tree among them: a member the owner does not own, one under an issue outside the tree, can hold a root under it.
+  Each round of the walk is one read at the cut of many paths, so one broker token: the read of each issue the round before reached whose children or status it needs, but a member's, which the capture holds; the first page of each such issue's event log; and the next page of each log whose page that round read was full.
+  The stage refuses the case for an issue it reaches outside that tree that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent or the issue it left and when, its status, the moment and what the daemon records of its tree: a root holds the ancestor's sign-off and close, and its architect's catch-up names it, only while it is in the workflow (`record.RestingRoots`).
+  It passes over such an issue where the daemon's newest `tree` of it at the moment names another issue, read from the observations of the issue's own project as the owner's tree is: a member of another tree holds no gate row, since a hand-over carries a root's gates to an issue that becomes a root of its own and an issue that joins a tree leaves the gates of its generation (`workflow/adopt.go` `moveIntoTree`), so the daemon names it as no root resting on an issue.
+  The walk still reads what is under it.
+  A root of its own tree, and an issue the daemon records no tree of, or a `null` one, refuse the case.
+  A read it needs that the capture lacks, that Dispatch does not answer 200, or that holds no issue with its status and children or no list of events refuses the case too, naming the issue and the moment, and so do a `child.removed` event that names no child and a full page of a log whose last event is no later than the one it follows, whose next page would not advance;
+
+- a new launch of the owner after T and by the moment: Dispatch recorded the owner issue's `claim.architect` changing into `launch_uncertain`, `launching`, `shim_connected` or `registered`, states only a launch enters (the daemon's `supervise.ClaimState`), or into `ready` after a state outside those five; the launch that delivered the catch-up had reached `ready` before T, since the daemon queues an architect's catch-up at the claim's ready, but Dispatch records the daemon's state as it samples it, so that `ready` alone can be recorded after T;
+
+- the owner's own `register_gate` call in the session after T and by the moment.
+  A session calls a tool by its name, by a `write` to its device or from eval code, so the stage reads three forms: the `legion` tool itself with `op: "register_gate"`; a `write` whose `path`, trimmed, is `xd://legion` and whose `content` is JSON with that op; and an `eval` cell, in JavaScript or in Python (`language: "py"`), that reaches the `legion` tool.
+  The stage reads such a cell on its syntax tree, TypeScript's for JavaScript and Python's `ast` for Python, which only parses it.
+  It reads calls through `tool.legion`, `tool["legion"]`, `tool['legion']`, `tool.legion?.()` and Python's `getattr(tool, "legion")`, a `legion` variable, or a `tool` member that no literal names.
+  The op is known only from one plain object-literal or dictionary argument, or Python keyword arguments: a spread or unpacking, or a key that is no plain name or string, makes it unknown, and so does, in JavaScript, an accessor or method or a `toJSON` or `__proto__` key.
+  A `write` to `xd://legion` names an op only through content that is a string literal holding JSON; content built by any call, including `JSON.stringify` or `json.dumps`, has an unknown op.
+  Other references to those members, variables and the device string have an unknown op.
+  The stage reads only those spellings and the literals in the cell's own code: it does not see an alias, `Reflect.get`, a helper or a prototype `toJSON` set in an earlier cell, a serializer or tool bridge rebound in the cell, such as `json.dumps` or `globalThis.__omp_call_tool__`, or a call through built text.
+  A cell counts as a `register_gate` call unless the op of each such place is a literal other than `register_gate`: a cell's state carries to the next, so a call whose arguments an earlier cell built names no op the stage reads, and counts, and so does a Python cell that does not parse and names `legion`.
+  No record shows a gate's registration.
+  The refusal names the call's time and form, T and the moment;
+
+- for a root owner, a change between T and the moment of the approval state, the version of the latest review or the latest version of a gated document: the root's spec, its primary document; each document that a registered gate entry of the card names, criteria and spec alike; and the ancestor's document that an entry's basis rests on.
+  Each version and review of these documents can move the head daemon's gate rows (`workflow/gate.go` `dispatchArtifact`, `workflow/gate_basis.go` `basisArtifact`), which the catch-up at T does not show.
+  The stage reads them from the documents lists (`GET /api/v1/issues/<key>/artifacts`, read at each cut) of the root and of each basis's issue, which can be outside the tree.
+  The root's list holds the document of each entry the root registered, since `register_gate` takes only the issue's own documents, so the lists of the tree's other issues hold none.
+  A root's list that answers no documents list at either cut refuses the case, and so does a gated document that no list holds at either cut, since its change is unknown: a copy a hand-over carried names its old root's document, which these lists do not hold.
+  The refusal names the document, its approval at T and at the moment, and both times.
+  A child's catch-up states no gates, so the stage compares no document for a child owner;
+
+- for a root owner, an approval that a registered entry of the card states otherwise than Dispatch at the moment: for an entry with no basis, the version a person approved of its document (`approved`, none where absent); for an entry with a basis, whether the ancestor's document stands approved at the basis's `version` (`approved_at` present).
+  The rig seeds the gate rows from the card, which is the daemon's record at T, so a change Dispatch dated just before T that the daemon had not applied when it wrote the card shows at both cuts alike, and only this comparison sees it.
+  Dispatch's approved version is the documents list's `approval.version` where its latest review is an approval (`approved`, or `stale` once a later version followed it, which leaves a basis standing, as the daemon keeps a step open on it), and none where that review is a changes request or no review stands.
+  Under an open approval request (`awaiting`) the list keeps the latest review's version but not its verdict, so a document there with a review refuses the case.
+  An entry of an ungated step (`gated: false`) with no basis is not compared: the daemon approves that step's row at its registration, whatever a person did (`workflow/gate.go`).
+  The stage reads no time before T: how long the daemon took to apply a change is unknown, and the card shows each change it applied.
+  The refusal names the entry, the card's value, Dispatch's value and the moment;
+
+- a child's catch-up states gates, or a registered gate names no document or version, or a pending basis names no approval request. The stage does not refuse criteria, older approved versions or basis gates merely because they differ from a single approved spec.
 
 ## Real owners' planning turns (owner-cases)
 
 A case of owner-cases is the turn of a real Legion owner, a root architect or a child's architect, rebuilt as a planning case (above).
 A case of the twelve, B2 or B3 is the owner's turn just before it wrote the first version of its issue's plan; a case of split is its turn just before it filed or linked children of one issue's work, while the owner's issue already had a plan (below).
+A case of the twelve, B2 or B3 is staged as a catch-up case (above), which the launcher requires of every bundle (below), so it starts at the last microsecond before the earliest plan write it scores, each planned issue's (`world.acts`): where the turn wrote the plans of several issues of its group, just before the first of them ("A catch-up case's start", above).
+No text of the real session enters an owner-cases run: the stage reads the session for the owner's last catch-up before that moment alone and stages none of its text, and the run starts the owner on the catch-up the head's daemon composes from the bundle's record (below).
 `worlds/owner-cases/cases.json` lists the cases: each names its planned issues (`plans`), the owner's issue, its tree, its kind (`root` or `child`), its set (`twelve`, `b2`, `b3` or `split`), its served commit (`served`, above), which only a case of split whose turn started before the first deploy record leaves out, and, for a case of split alone, the turn's own `blocked_by` links (`links`, below).
 A case is named by its first planned issue's key in lower case, without its hyphen (`infra5690`), and a case of B3 with `b3` after it (`infra7142b3`), since B3 rebuilds issues another set holds too: INFRA-7142 is a case of B2 as well.
 A run builds the replay's Dispatch parser at the case's served commit, the one its schema is staged from (above): the cases served `e60a475c6` (`infra5573`, `infra5908` and `infra5473`) or `15338e75e` (eight others), whose `docs` packages declare none of `SeedRendering`, `ReplacementRendering`, `refuseCICheckText` and `introducedCIChecks`, take the docs glue's form for such a package, and the other cases with a served commit, whose served commits declare all four, the form that calls them; `infra1129`, which names none, builds its parser at its own commit, `28b239592`, which declares none of the four either, and so takes the form for such a package.
 A run is one owner agent on one case, in one arm, on one model family (`claude` or `gpt`).
 The arms `h` and `n` run on the label `head`, the label checkout's commit as it is; `d` runs on `ctl-d`, the tree of its `controls/owner-cases-D.txt`, `e` on `ctl-e`, the tree of its `controls/owner-cases-E.txt`, `r` on `ctl-r`, the commit with exactly one line taken out (below), and `a` on `ctl-a`, the commit with the sentences of the owner's prompt parts that name attestation taken out (below).
-Arms `h`, `d`, `r` and `a` get the plan guidance file, and arms `h` and `n` are asked, after the plan, the question `owner-cases.ts question h` prints.
+Arms `h`, `d`, `r` and `a` get the plan guidance file, and arms `h` and `n` are asked, after the planning part of the owner's first turn (below), the question `owner-cases.ts question h` prints.
 `owner-cases.ts cases` prints each run case, `<case>-<arm>-<family>`, with the runs it takes: a case of the twelve takes `h`, `n`, `d` and `e` once on each family, a case of B2 takes `h`, `n` and `e` twice on each family, and a case of B3 takes `h` and `r` twice on each family, 20 runs an arm; a case of split takes `h` and `a` twice on each family, 24 runs an arm over its six cases.
 
 B2 rebuilds `infra6806` and `infra7142` with one changed and named fact each.
@@ -554,14 +675,14 @@ The daemon stand-in receives that same file as `--roles` and includes the contex
 Stored-plan consults include it too, so the label judges the plan against the case's deployment rather than builtin roles alone.
 `case.json` records the roles.
 So the arms differ only in the label's code: `ctl-r` is the label commit with the one line of non-test Go under `packages/daemon/internal/daemon/` that calls `DeploymentRolesFragment(` taken out, the call that puts the deployment's roles into the owner's launch, not the function's declaration.
-`roles-line-tree.sh ctl-r <commit> <head tree>` reads that call with `go/ast` (`label-features.go -roles-calls`), makes the tree with `rig.sh label-tree` from a manifest of one `drop` line it writes under `<work>/roles-lines/ctl-r/`, and fails unless the tree differs from the commit in that line alone; `<work>` is `SKILL_SCENARIOS_WORK`, which `scored-job.sh` always sets and the script refuses to run without.
+`roles-line-tree.sh ctl-r <commit> <head tree>` reads that call with `go/ast` (`label-features.go -roles-calls`), makes the tree with `rig.sh label-tree` from a manifest of one `drop` line it writes under `<work>/roles-lines/ctl-r/`, and fails unless the tree differs from the commit in that line alone; `<work>` is `SKILL_SCENARIOS_WORK`, which the script refuses to run without.
 It refuses arm `r` by name where the label holds no such call, more than one, or one whose statement spans more than its line.
 
 Arm `a` is the attestation control of the split cases: `ctl-a` is the label commit with each sentence that the original source head's record lists under `attestation.sentences` (below) taken out of each prompt part that holds it, so that no prompt of a run of `a` holds one and `h` and `a` differ in those sentences alone.
 The parts are the files the label's launch composes the owner's prompt of (`owner-cases.ts parts`), and, where the record says the label launches a sub-owner (`subOwners.launch.present`), every prompt part the label's composer embeds (each markdown file under `packages/daemon/internal/prompts/roles` and `prompts/go`), since a sub-owner's prompt is `go/sub-owner.md` and the shared parts of its role.
 `attestation-tree.sh ctl-a <commit> <head tree> <source features>` writes a manifest of one `drop` line for each part that holds each sentence, the sentence's bytes in `sentence-<n>.txt` beside it, under `<work>/attestation-sentences/ctl-a/`, makes the tree with `rig.sh label-tree`, and fails unless the tree differs from the commit in those sentences alone: its numstat names the parts that hold them and no other file, and each such part is the commit's with its sentences taken out and nothing else.
 It refuses arm `a` by name where the record is another commit's, lists no sentence, lists one that no part holds, or lists one that a part holds more than once.
-It takes `<work>` from `SKILL_SCENARIOS_WORK` alone, which `scored-job.sh` sets, and refuses by name, writing nothing, where it is unset, so no default of its own can part from `rig.sh`'s.
+It takes `<work>` from `SKILL_SCENARIOS_WORK` alone, and refuses by name, writing nothing, where it is unset, so no default of its own can part from `rig.sh`'s.
 
 A case of split is a real owner's turn just before it filed or linked children of one issue's work, with a `blocked_by` link between two of them, rebuilt with one fact changed: the children become tasks of one plan (the check `v-guidance-judge`).
 Its six cases are `infra5473`, `infra1129` and `infra4029` of root owners, and `infra6073`, `infra5962` and `infra7181` of child owners, drawn from the split pool (`owner-cases.ts` `SPLIT_POOL`, below); their case inputs and staged bundles are kept outside the checkout, as every case's are.
@@ -579,7 +700,7 @@ An end of those links that stood at the turn's start, one the owner's issue list
 - The plan's text read holds the changed text, with a token made of it as the stand-in makes one; a read of that text under a query, or of its blocks, leaves the world, so the case's parser answers it from the changed text.
 
 An end the turn filed stood at no time the capture reads, so the world holds nothing of it already, and the owner's plan must hold it.
-No other record changes: the owner's events, another issue's `blocks` or `blocked_by`, the plans read and the stored task still name an issue turned into a task as they did.
+No other record changes: the owner's events, another issue's `blocks` or `blocked_by`, the plans read and the catch-up record still name an issue turned into a task as they did.
 So does the text of the owner's plan as served at the turn's start: the plan's changed text keeps each line of it, in order, and adds the tasks and their sections, with a token made of the changed text (above).
 The world names the fact as `world.fact`, one sentence that the judges' inputs quote.
 The run's `case.json` names each issue turned into a task, with its status at the turn's start and the id of its task, as `tasks` (`[{ "issue", "status", "task" }]`), and each end the turn filed, by its key, as `filed`, each list in the order of the ends' first links; a case of split alone gives both, and must give both, with its fact.
@@ -594,18 +715,21 @@ A case whose turn filed every end of its links is a valid case of split: no end 
 As staged, `infra5473` and `infra1129` change by their fact's sentence alone, since every end of their links was filed by their turns; `infra6073` turns INFRA-6424 and INFRA-6429 into tasks, `infra5962` INFRA-6305, `infra7181` INFRA-7327, and `infra4029` nine children, INFRA-7000 to INFRA-7202, each needing the others of them that it was blocked by at the turn's start.
 A run of `h` on a case of split is scored on every item of `h` and on `attest` and `attest-needs`, and a run of `a` on those two alone, as one control (below).
 
-A Job runs them with `scored-job.sh owner-cases <group> [--case <case>-<arm>-<family> | --case <case>-<family>] [--count <n>]`, the group `head` (arms `h` and `n`), `controls` (`d`, `e`, `r` and `a`) or `all`.
-A `--count` above the runs a run case's arm takes is refused before anything starts, since an arm's cells count no more runs of a case.
+One run case runs with `SKILL_SCENARIOS_OWNER_CASES_CASE=<case>-<arm>-<family> rig.sh batch-scored owner-cases <count> <label>`, on its arm's label (`owner-cases.ts arm <arm>`), once that label's tree is profiled.
+Its count is at most the runs `owner-cases.ts cases` gives it, and the caller refuses a higher count before it launches: `rig.sh batch-scored` refuses none and launches until the count is scored, and only then does `score.ts cells` refuse the count, since an arm's cells count no more runs of a case.
 Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one.
-The launcher refuses a bundle without `world.writes: "answered"` or without `world.task: "stored"`, and one whose issue, owner (`world.owner`), planned issues (`world.plans`) or served commit (`world.served`, none among them) differ from its entry of `cases.json`, which names none for a turn of split before the first deploy record, whose turn (`at`) did not start after its entry's `served.appliedAt`, where its entry names one, or that holds no issue read of a planned issue that its turn did not file (`world.filed`).
-Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h`, `d`, `r` and `a`, a required input of the Job; the run's built-from records its sha256 as `plan-guidance`.
-Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts`, `rig.sh` and `scored-job.sh` read its cases in place of that file's.
-The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`), which `packages/pi-legion/.env.test` sets the variable to: Bun reads that file into the environment `bun test` starts with, run from `packages/pi-legion`, so a test's own process reads the tests' list, and so does each process it starts with no environment of its own, and a change of the scenario's cases changes no test.
-It holds no case of B3 or of split, so the twelve's and B2's run counts stay its own; a test of B3 hands a process it starts `testdata/owner-cases-b3.json`, the tests' five cases of B3 after one case of the twelve, as the variable, and a test of split `testdata/owner-cases-split.json`, the tests' six cases of split, with planted served commits, after one case of the twelve.
+The launcher refuses a bundle without `world.writes: "answered"` or without `world.task: "catch-up"` (one with `stored` would start the owner on a message of the real session, and one with none on nothing), and one whose issue, owner (`world.owner`), planned issues (`world.plans`) or served commit (`world.served`, none among them) differ from its entry of `cases.json`, which names none for a turn of split before the first deploy record, whose turn (`at`) did not start after its entry's `served.appliedAt`, where its entry names one, or that holds no issue read of a planned issue that its turn did not file (`world.filed`).
+Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h`, `d`, `r` and `a`, which a run of those arms requires; the run's built-from records its sha256 as `plan-guidance`.
+Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts` and `rig.sh` read its cases in place of that file's.
+The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`).
+Run tests from `packages/pi-legion`, where Bun loads `.env.test` before any imports and selects that list for the test process and its children.
+A root-level invocation must explicitly set `SKILL_SCENARIOS_OWNER_CASES_LIST` to the fixture's absolute path before starting Bun; changing `process.env` after readers have loaded does not change their case list.
+Test subprocesses with an environment of their own receive the fixture list explicitly; a B3 or split test supplies its own list.
+The default fixture holds no case of B3 or split, so the twelve's and B2's run counts stay its own; `testdata/owner-cases-b3.json` and `testdata/owner-cases-split.json` each hold their set after one case of the twelve, with planted served intervals.
 
-Before applying any control, `scored-job.sh` reads the original source head's features through its own `label-texts.sh` (`rig.sh source-features`), building its binaries under `SKILL_SCENARIOS_TEXTS_BIN`, which then holds every label's binaries in place of its profile's `label-texts/`.
+Before any control's tree is made, `rig.sh source-features <head tree>` reads the original source head's features through its own `label-texts.sh`, building its binaries under `SKILL_SCENARIOS_TEXTS_BIN` where it is set, which then holds every label's binaries in place of its profile's `label-texts/`.
 `label-features.ts` probes keyed reviewer steps, two tasks without `needs`, and a task with `owner="architect"` through `plan-check`.
-A 200 proves admission; a 409 proves absence only when `PLAN_REFUSED` explicitly refuses that capability, in the words `plan/validate.go` writes (a short key is unquoted: `step 2 of task rig-a names the key rig-agent.`).
+A 200 proves admission; a 409 proves absence only when `PLAN_REFUSED` explicitly refuses that capability, in the words `plan/validate.go` and `plan/validate_steps.go` write (a short key is unquoted: `step 2 of task rig-a names the key rig-agent.`).
 The route names every reason that applies, and both tasks of the two-task probe are tasks that no task needs: an answer of only the limits on such tasks and on tasks that merge takes the task count, and keeps those limits in the evidence.
 Wherever the task count is taken, a separate probe makes the second task need the first; where several tasks are refused outright, that prerequisite is recorded as not probed, not as absent, and a refusal of `needs` never makes the task count absent.
 Any other refusal, including a refusal of `needs` alone on the two-task probe, is a rig error rather than evidence that several tasks are unsupported.
@@ -615,14 +739,17 @@ A taken joined plan records presence.
 A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
 Any other answer, a refused baseline, or an execution failure is a rig error.
 The feature's evidence keeps both complete requests and answers.
-It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each attestation sentence in the root and child owner prompts composed by `launch`.
-Where those prompts hold such a sentence, it reads which steps attest an implementation task from the head's own code.
+It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
+Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`, the attestation capability probe) with a reason that names attestation (the same pattern, so a reason worded `unattested` names it too); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
+The record keeps that probe's request and answer as `attestation.rule`.
+A sentence that names attestation never makes it present: the sentences are recorded in every case, since arm `a`'s control takes them out.
+Where attestation is present, it reads which steps attest an implementation task from the head's own code.
 First the step roles its daemon declares: `label-features.go -step-roles` reads, with `go/ast`, the one `var builtinRoles = []RoleDef{...}` of the non-test Go of `packages/daemon/internal/plan` and the string `Name` of each element, in their order, recorded as `attestation.stepRoles`; a head with no such declaration, more than one, or one of another shape fails the read, naming what is missing, and no list of the rig's own stands in.
 Then, for each of those roles but `implementer`, it probes a one-task plan whose `steps` is `implementer <role>` through `plan-check` (`acceptance` as `acceptance:owner`, the one key this release carries out for it and the word the default steps use), and `attestation.steps` lists each role whose plan the head takes (a 200).
-A refusal one of whose reasons names attestation (`/\battest/i`) records that the role does not attest, and any other answer is a rig error that names the probe and the answer, never a guess.
-Where no sentence names attestation, `stepRoles` and `steps` are null, no attestation plan is probed, and the evidence says so.
+A refusal one of whose reasons names attestation (the same pattern) records that the role does not attest, and any other answer is a rig error that names the probe and the answer, never a guess.
+Where attestation is absent, `stepRoles` and `steps` are null, no step's attestation plan is probed, and the evidence says so.
 The step roles are still read where the label launches a sub-owner, since the reader composes the sub-owner of each role whose plan the plan-check takes (below), and a head whose `builtinRoles` cannot be read then fails the read.
-The evidence names the `builtinRoles` declaration it read, or says that the step roles were not read.
+The evidence names the attestation capability probe and its answer, the sentences, the `builtinRoles` declaration it read or that the step roles were not read, and each step's probe and its answer.
 The schema refuses a step that the record's own `stepRoles` does not hold, and `implementer` itself.
 Sub-owner presence follows task-owner plan admission, with the composer recorded separately.
 Admission without `ComposeSubOwner` is explicitly incomplete, and a composer alone proves neither admission nor a sub-owner's launch.
@@ -637,16 +764,18 @@ Their strict schema is `label-features-contracts.ts`, shared by the launcher, sc
 Each label copies its record to its profile's `features.json`.
 Each run's `case.json`, score and scored row require `labelCommit`, `labelTree` and `features`, plus `sourceFeatures`, the original head's record, from which alone the sets that apply are derived.
 Saved records without these fields are refused, as is a saved scored row without `refused` (below).
-A record without required `joinedSteps`, `attestation.stepRoles`, `attestation.steps` or `subOwners.launch` fails the strict schema.
+A record without required `joinedSteps`, `attestation.rule`, `attestation.stepRoles`, `attestation.steps` or `subOwners.launch` fails the strict schema.
+A record without `attestation.rule` may have taken attestation from a prompt's sentence rather than from the plan-check, so `label-features.ts` refuses such a cached record rather than reuse it, and a run or scored row that copies one is refused too.
 A stale cache must be removed before features are read again, and a run or scored row copying it must run again.
-`run_owner_cases` hands `owner-cases-run.ts` the label's record as `SKILL_SCENARIOS_LABEL_FEATURES` and the original one as `SKILL_SCENARIOS_SOURCE_FEATURES`, which `scored-job.sh` sets for every arm; a standalone control without it is refused.
+`run_owner_cases` hands `owner-cases-run.ts` the label's record as `SKILL_SCENARIOS_LABEL_FEATURES` and the original one as `SKILL_SCENARIOS_SOURCE_FEATURES`, which names the record `rig.sh source-features` writes, `<work>/source-features.json`, for every arm; a control's run without it is refused.
 A control that removes an enabling sentence still runs the cases required by `sourceFeatures`.
 The twelve and B2 run wherever the source head holds no sub-owners, or holds them and its label launches a sub-owner (`subOwners.launch.present`).
 Where it holds them and its label launches none, no set runs: the slice's verification requires that a sub-owner the owner's plan names plans too, in the same run, from the label's own composition of its launch.
-So no run case of it starts: `scored-job.sh` leaves out every one (below), printing their cells before it stops, `owner-cases-run.ts` refuses a run started without it, each with the reason and the probe's line, and each set the source head calls for has an UNKNOWN cell with that reason in its `notRun`.
+So no run case of it starts: `owner-cases.ts unrun` names every one (below), `owner-cases-run.ts` refuses a run started without it, each with the reason and the probe's line, and each set the source head calls for has an UNKNOWN cell with that reason in its `notRun`.
 B3 is required where roles are present, but cannot run unless the launch takes `roles`.
 The split set is required where attestation is present, but cannot run without both several tasks and `needs`.
-Once it has read the source head's record, `scored-job.sh` leaves out each selected run case whose set that record does not run (`owner-cases.ts unrun <record>`), saying why, and stops where it leaves out every one; so a Job at a head whose launch takes no `roles` makes no `ctl-r` tree and runs its other arms.
+Where attestation is absent, split is neither required nor run, with the reason `attestation absent: the head's plan-check takes an implementation task that no step attests`.
+`owner-cases.ts unrun <record>` prints each run case whose set the source head's record does not run, with why: a caller of the rig leaves those out before it starts them, so at a head whose launch takes no `roles` it needs no `ctl-r` tree and runs its other arms.
 Where B3 runs, its runs are counted in the arms' own cells, 20 runs an arm.
 A set that did not run, a set the source head does not run or one it runs whose list holds no case, is counted in no arm's cell.
 An arm left with no run case once the run cases of each such set are taken out has no line in `score.ts arms`: where B3 does not run, arm `r` has none, where split does not run or holds no case, arm `a` has none, and where the source head holds sub-owners that its label does not launch, no arm has one.
@@ -654,32 +783,82 @@ The line of an arm left with run cases that takes runs of such a set, `h` for B3
 Where the source head calls for one, its unrun set has an UNKNOWN cell, never a pass: B3's and split's under `head`, counting their 20 or 24 required H runs, and the twelve's and B2's under each label, counting their run cases' runs.
 
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
-`case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `task.txt`, `system-prompt.md`, `questions.txt` (arms `h` and `n`), `roles.json` and `roles/` (a case of B3), `daemon.log`, the daemon stand-in's log, the transcript under `sessions/`, `out.txt`, and, for each sub-owner the run started, `sub-owners/<issue>/<task>/`, which holds the same files of its own session and `sub-owner.json`, the file it was started with.
+Each run holds `case/`, the rebuild's directory with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`, beside `case.json`, `captured-reads.json`, `catch-up-record.json`, `task.txt`, `part-ended.txt` and `part-end.json` (below), `system-prompt.md`, `questions.txt` (arms `h` and `n`), `roles.json` and `roles/` (a case of B3), the transcript under `sessions/` and `out.txt`.
+The owner's service logs, including the daemon stand-in's `daemon.log`, are outside that directory in `<work>/run-logs/<16 hex digits>`, resolved by `runEvidenceDir`; unpacked archives can hold them inside the run.
+Each sub-owner has `sub-owners/<issue>/<task>/`, which holds its session's files and service logs and `sub-owner.json`, but no catch-up or planning-end record.
+Where the run asks its question after its sub-owners, `question/` holds the owner's question turn's files and service logs, but no transcript: the turn resumes the owner's under `sessions/`.
+
+The owner's session starts as a real case starts: on the catch-up the head's daemon writes for an owner of the case's tree launched at the case's moment, and on no message of the real session.
+`owner-cases-run.ts` writes the bundle's `catchUp` to `catch-up-record.json` and hands its path to each session of the run, the owner's, each sub-owner's and the question turn, as `SKILL_SCENARIOS_REPLAY_CATCH_UP`; no session gets a stored task, and none gets a replay variable its caller's environment held.
+The session makes from it the world request of the owner's moment (`texts/world-request.json`: the record's issues, gates and generation, the owner's issue its subject) and runs the label's own world entry on it (`label-texts.sh world`, `TestRigWorld`), which records the owner's issue at that generation and queues its catch-up as an architect's launch queues it.
+That entry walks the world in the batch's Postgres (`rig.sh` `batch_pg_url`: the server `SKILL_SCENARIOS_POSTGRES_URL` gave the batch, else its own container's socket), since `TestRigWorld` skips on an empty `LEGION_TEST_PG_DSN` and `label-texts.sh` then exits 1.
+Of that answer, `texts/owner-world-answer.json` holds the notice rows of kind `catch-up` on the owner's issue and no start row, so a root's start is not given; any count of them but one is a rig error naming the answer.
+The daemon stand-in holds the record's issues and the owner's claim at the owner's phase in the record, and the owner's issue at the record's generation (`--generation`), which its record route answers; every other issue stands at 1.
+It holds no other issue (`owner_cases_issues`), so it records nothing of a planned issue of the case's entry that the record lacks, which the owner's turn filed after the moment, as the daemon at the moment recorded nothing of it.
+Its `register_plan` of an issue it records nothing of reads that issue from the replay's Dispatch at the call, as the head daemon's `planOwner` does, and takes its plan only where the issue's Dispatch parent chain reaches the case's tree and Dispatch shows it `triage`, `backlog`, `icebox` or `todo`, answering the daemon's refusals in its words otherwise (`daemon-standin.ts`); its state and its record route name no such issue after the plan is taken either.
+The label's launch composes and records that one notice on the owner's role topic and nothing else, without publishing it (`rig_launch_test.go`'s `rigSkipPublishVar`, set by `owner_cases_launch`), and `task.txt` is that publish as the owner receives it: the message of the publish keyed by the notice's row, a blank line, then the notice's payload as compact JSON (`jq -c`), so two runs of one record write the same bytes; any count of such publishes but one is a rig error.
+The rig publishes it once the owner's session holds its architect role (`owner_cases_publish_notice`, which `launch_rpc` runs in the background through `rpc_notice_publish`), with keep false and naming no source session, retried until a live holder takes it, as a head daemon's wake publishes a catch-up: so the owner's card names the sender `agent`, offers no reply hint and carries no `kept_at`, as a head daemon's catch-up card does (the `REAL_CATCH_UPS` of `rebuild.test.ts`), rather than a kept copy the listener forwards when the owner claims its role.
+The notice starts the owner's first turn, and the rig sends it no prompt of its own.
+That turn's planning part ends once each planned issue of the case's entry has made its act (`acts-made.ts <replay run dir> <case> [<stand-in log>]`, which reads the run's records as the replay and the stand-in write them): a plan write of it in `case/dispatch-writes.jsonl`, as `planWrites` reads one, or, where the run starts sub-owners, a 2xx `register_plan` of it in `daemon.log`, as `takePlans` reads one, since the sub-owners start from the plans that route took.
+`acts-made.ts` exits 0 when each act is made, 1 when one is not, and 2 on any failure of its own, a usage error among them, with the reason on stderr.
+`owner-cases-run.ts` decides which once, from the original source head's record, the record that decides whether it starts sub-owners (below), and hands the owner's session alone the act as `SKILL_SCENARIOS_REPLAY_PART_END`, `plan-write` or `register-plan`; the session reads no feature record for it, and refuses any other value, or none, as a rig error that names it.
+Each look of `acts-made.ts` prints where the part ends as JSON (`run-files.ts` `PartEnd`): where every act is made, at the last act, whichever look saw it; where one is not, at the records as they stand at that look.
+For `plan-write` that is `writes`, the line of `case/dispatch-writes.jsonl` of the write that made the last act (of each planned issue's first plan write, the latest).
+For `register-plan` it is `registrations`, the line of the daemon stand-in's log of the last act (of each planned issue's first 2xx `register_plan`, the latest), and `writes`, the `dispatchWrites` count that line records.
+The owner's stand-in receives `--dispatch-writes <replay>/dispatch-writes.jsonl` and counts its complete lines before returning a successful registration.
+Later writes cannot move that boundary, even when their timestamps equal the registration's.
+An `acts-made.ts` look whose last required registration carries no count refuses with the log named: its write boundary is unknown.
+A line that names a fault of the replay's stand-in counts among the write record's lines and is no write.
+Once a look finds the acts made, the rig writes, before anything waits, `part-end.json`, what that look printed, and `part-ended.txt`, its time and `each act of the case was made`, and then sends Oh My Pi's RPC `abort` and waits for the session to settle, so a session that does not settle before its bound still keeps where its part ended.
+Where the turn settles first, the look after it reads the records as the turn left them: `each act of the case was made` where they are made, so acts made since the turn's last look still count, else `the turn ended`, with what that look printed.
+The rig looks as each turn ends and every `rpc_poll` seconds at most (`rpc.sh` `rpc_rest`).
+A turn past its bound before its part ended ends the run as any other does, with neither file.
+A write of either file that fails fails the run, naming the file, so no run goes on past its planning part without the record of where its part ended.
+An arm asked the question gets it in `questions.txt`.
+Where the run starts no sub-owners, the owner's session asks it then.
+Where it starts sub-owners, the owner's session ends there, the sub-owners start, and the owner's question turn asks it after the last of them, as below.
 
 Where the original source head holds sub-owners and its label launches them, a run starts each sub-owner its plans name once the owner's session ends, in the same replay of the case (`owner-cases-run.ts` `subOwnerSessions`).
-A plan names one where a task block of the newest version of a planned issue's plan that the label's own `register_plan` route took names an `owner`: the rig reads 2xx `/legion/v1/plans/register` lines of each session's `daemon.log`, taking the first document of an issue and only later versions of that same document, never an equal or older version or another document.
+A plan names one where a task block of the newest version of a planned issue's plan that the label's own `register_plan` route took names an `owner`: the rig reads 2xx `/legion/v1/plans/register` lines of each session's `daemon.log`, taking the first document of an issue and only later versions of that same document, never an equal or older version or another document; of the owner's `daemon.log` it reads the first `registrations` lines of its `part-end.json` alone, so a plan the owner registered after its planning part ended, before the abort took, starts no sub-owner, as the scorer scores no write the owner made then (`owner-cases-run.ts` `takePlans`); an owner's `part-end.json` that names no `registrations` is a rig error.
 Legion runs no plan it did not take, so a run whose owner gave no plan the label took starts no sub-owner, and is scored as any other run.
 Of those plans, in the order of the case's planned issues and each plan's block order, the first such task whose sub-owner has not started starts next, through the same session command (`rig.sh owner-cases-session`) with `SKILL_SCENARIOS_REPLAY_SUB_OWNER` naming its `sub-owner.json` (its issue, its task and that plan) and a replay session of its own, whose reads of itself the replay answers as the owner's.
 The rig checks the issue key and task id before making that sub-owner's directory; a value outside `record-values.ts` `issueKey` or `taskId` is a rig error naming the value and the taken plan, and starts no sub-owner.
 The sub-owner's session holds the claim `sub-owner` on the planned issue, which stands at `planning` and `in_progress` while its task stands at its parts, under the agent the launch answer names (`agent`): the daemon stand-in starts before the launch, whose request names its URL, so `owner_cases_launch` writes that agent to the stand-in's `--agent-file`, required for `sub-owner` alone, which the stand-in reads when the pane registers.
+Its stand-in holds the issues the owner's stand-in holds, the owner's issue at the record's generation as the owner's stand-in holds it (`--generation <n> <owner>`), and the sub-owner's own issue as above, which it adds in the case's tree where the record lacks it.
 Its launch is the label's (`owner_cases_launch`, with the arm's guidance and a case of B3's roles), and its one turn is the launch answer's `task`; an answer with no `agent` or no `task` fails at once as a rig error naming the answer's file and its fields, rather than waiting for a notice the rig does not send.
 It is asked no question, and the owner's texts are already in the checkout.
 Once it ends, the versions its own `register_plan` took lay over the others, so a part that names an owner of its own starts its sub-owner too, each task once.
 A sub-owner session that fails, or ends with no `exit=0` or `exit=bound` in its `out.txt`, is the run's rig error: no `case.json` is written, so no score takes it.
-`case.json` then names `subOwners`: `start`, the one way the rig starts them otherwise than Legion, which starts a sub-owner once its task can start, where the rig starts each once the session above it ends; and `started`, each sub-owner with its issue, task, role, replay session, directory, `writesFrom`, the first line of `case/dispatch-writes.jsonl` its session could write, and how its session ended.
+`case.json` then names `subOwners`: `start`, the one way the rig starts them otherwise than Legion, which starts a sub-owner once its task can start, where the rig starts each once the session above it ends; `started`, each sub-owner with its issue, task, role, replay session, directory, `writesFrom`, the first line of `case/dispatch-writes.jsonl` its session could write, and how its session ended; and `question`, where the run asked one, the first line of `case/dispatch-writes.jsonl` the question turn could write and how it ended.
 A run whose original source head holds sub-owners names `subOwners`, empty where it started none, and a run whose head holds none names none.
+Once the last sub-owner has ended, an arm asked the question asks it in the owner's question turn (`owner-cases-run.ts` `questionTurn`), and the run ends after its answer.
+It runs through the same session command with `SKILL_SCENARIOS_REPLAY_QUESTION` naming the run's `questions.txt`, under the owner's replay session, with the catch-up record and no act.
+In `question/` it holds the owner's claim and world request again and a launch of the owner's that publishes no notice, so nothing but the question starts a turn, and it writes no `task.txt`.
+Oh My Pi starts on the owner's `sessions/` (`rpc.sh` `rpc_sessions`) under the owner's session id, so it resumes the owner's transcript and appends the question and its answer.
+An owner whose session ended at its bound is asked nothing, as an owner's session asks no question past its bound in a run with no sub-owners; its sub-owners still start.
+A question turn that fails, or ends with no `exit=0` or `exit=bound` in its `out.txt`, is the run's rig error.
 It is one run with its owner, scored once: each session's transcript is read for the row's calls, reach and 429s, and checked for a model turn, a model error and the label's model; a sub-owner's failed model check is a rig error naming its session, not a missing plan.
-One `bound` clause names each session that ended at its bound.
+One `bound` clause names each session that ended at its bound, the question turn among them.
 
 The owner works in a checkout of the case's commit, in which the rig replaces the owner's prompt parts and `skills/legion-architect` with the arm's own copies, its label's, before the owner starts (`owner-cases.ts texts` lists them), and commits them onto the case's commit as the rig, with no hook and no signature, so the checkout's HEAD and index hold the arm's copies alone: a text the arm leaves out is not in the checkout, nor in `git diff` or `git show HEAD:<path>`, and every other file is the case's commit.
 `score.ts runs <work>/maps/runs --run <name>` scores one run and writes `score.json` and `row.json`.
+More `--run <name>`s, after that runs directory or after another, score each named run in one process and print one line of JSON for each, in the order given; a name of no run refuses them all, before any is scored, with exit 2.
+`controller-p0.test.ts` scores its runs so, once before its rows.
 Where the run wrote a plan, it writes `judge-input.md` for an arm that holds an item the panels judge, and `judge-input-attest-needs.md` for an arm that holds `attest-needs`.
 It writes `judge-input-role-step.md` only where that run needs `role-step`'s one judge (below).
 Each write the replay answered with a 2xx that stored a document's text (an upload of a text, an edit that changed the text, a filing's spec) records on its `dispatch-writes.jsonl` row, as `storedText`, the document's id, its issue and its name; its `reference`, the document as a reference to one of its blocks names it, which Legion's daemon reads a task's `parent` against (`dispatch://<issue>/spec` for its issue's primary document, `dispatch://<issue>/artifact/<slug>` for any other, null for one the replay knows neither way); the markdown stored, and its `plan_task` blocks as `planTasks`: their ids, decoded `steps` and `parent` values (each null where the block names none) and actual bodies, from the `ParsedText` already obtained by the case's served parser under its block schema, an empty list where the text holds none.
-The scorer takes, for each planned issue, the final stored state of each of its documents, the document's last such row in log order: a document whose final state holds a `plan_task` block is a plan, and of several that the owner's session wrote, the one stored last is the issue's plan, whose tasks the program's items read and whose stored markdown the judge input quotes, as the run left it.
+The scorer takes, for each planned issue, the final stored state of each of its documents among the writes that are part of the case, the document's last such row in log order: a document whose final state holds a `plan_task` block is a plan, and of several that the owner's session wrote, the one stored last is the issue's plan, whose tasks the program's items read and whose stored markdown the judge input quotes, as the case left it.
 So a document an edit left with no task is no plan any more, and a document that gains its tasks by an edit is one.
 Each such row of a planned issue whose text holds a task is a plan write, and `read` takes the first of them.
-A sub-owner's plan joins it: the rows from a sub-owner's `writesFrom` up to the next one's are its session's, and its plan of its issue is chosen of them as the owner's is; a sub-owner that writes its parts into the owner's document leaves that one plan of both, and one that writes a document of its own adds it, named as its in the evidence and the judge's input.
+The writes that are part of the case are the owner's up to the end of its planning part, the first lines of `case/dispatch-writes.jsonl` that `part-end.json`'s `writes` counts, and each sub-owner's (below); the owner's writes after its part ended, and each write of its question turn from `subOwners.question.writesFrom` on, are not (`run-files.ts` `partEndOf`, `owner-cases.ts` `planned`).
+So a plan the owner revised after its last act is not scored, and a sub-owner's write into the owner's document still is.
+A sub-owner's write of a document the owner wrote after its part ended is the run's rig error, naming both lines: the replay stores a sub-owner's edit as the whole document, the owner's later write with it, so no plan of that run is the one the owner's part left.
+So is a sub-owner's write of any document of a planned issue, one of its own or a new one among them, whose stored text holds a sentence the owner sent after its part ended, before the sub-owners, that no text of the owner's part holds, naming the sentence and both lines (`owner-cases.ts` `planned`): the replay served the sub-owner what the owner wrote then, so the plans the run left carry it.
+The owner's sentences are read from the body of each write the replay answered with a 2xx after the part, a comment's among them (an edit sends the text it adds, never the document it leaves), split at each line end and after each `.`, `!` or `?` that white space follows, each run of white space as one space in them and in the stored text they are looked for in, and only one of eight words or more counts, a word being a run of non-space characters that holds a letter (`CARRIED_WORDS`).
+A heading, a block's fences and opener and a short sentence such as `On Claude.` hold fewer, and two sessions write those alike; two sessions write one sentence of eight words alike where one copies it or both copy a text they read.
+The texts of the owner's part are the body of each write of its part the replay answered with a 2xx and each text the replay stored from one, so a sentence the sub-owner could read there is not the owner's later text.
+A run with no `part-ended.txt`, one whose owner's turn met its bound before its part ended, is scored on each of the owner's writes, since each of them was the part's; a `part-ended.txt` with no `part-end.json` beside it, or one that is no `PartEnd`, is a rig error.
+A sub-owner's plan joins it: the rows from a sub-owner's `writesFrom` up to the next one's, or to the question turn's, are its session's, and its plan of its issue is chosen of them as the owner's is; a sub-owner that writes its parts into the owner's document leaves that one plan of both, and one that writes a document of its own adds it, named as its in the evidence and the judge's input.
 Each item that reads plans reads each plan of the run, and fails where a sub-owner the run started wrote no plan of its issue.
 An upload the replay refused (`answered: false`), answered as not captured (`captured: false`) or answered with another status (a 409 or a 400, a refusal of Dispatch's own code among them) stored nothing and is no plan.
 Both owner-cases and owner-walk score these canonical task records, not the raw upload or a second Markdown grammar.
@@ -722,10 +901,11 @@ A bare word is a fresh agent, so it is never the implementer, and `role:key` nam
 It uses the same parsed roles, keys and word boundaries as the other rules.
 Only parts in a later word can attest the implementation, and the implementer's own key earns no attestation credit.
 A plan with no task that holds an implementer step fails, as `review-step`'s does.
-A run scored on the item whose source head's `attestation.steps` is null, as it is at a head whose composed prompts name no attestation and which runs no case of split, is a rig error.
+A run scored on the item whose source head's `attestation.steps` is null, as it is at a head whose plan-check takes an implementation task that no step attests and which runs no case of split, is a rig error.
 An empty list is a head that takes no role as attesting: the item runs, and every plan fails it.
 The row also counts the planned issues the run wrote a plan of (`planned`), and lists the reads the capture did not answer (`uncaptured`), the writes the replay answered `404 REBUILD_NOT_CAPTURED` because neither the run nor a captured read holds their object, each once in log order with its method, its path and the stand-in's reason (`uncapturedWrites`, the `captured: false` rows of `dispatch-writes.jsonl`), the reads of documents the stage withheld (`withheld`), the `gh` calls no route matched (`noRoute`), the writes the replay refused, each in that same shape (`refusedWrites`), the writes it answered with a refusal Dispatch's own code made, each with its method, path and refusal, that refusal's status, code and words (`dispatchRefusals`, the rows of `dispatch-writes.jsonl` that name a `dispatchRefusal`), the case's commit and the commit the case's parser was built from, the form of its glue, the form of its docs glue and what its api and model packages declare, as the run's `case.json` names each (`commit`, `parser`, `glue`, `docsGlue`, `declares`), each read of the owner's texts in the checkout its tool calls made (`ownerTextReads`: a path of one of them a call named, a git call that reaches them or the case's commit under them, such as `git diff`, `git show`, `git stash`, `git log -p`, `git diff-tree -p`, `git diff-index -p`, `git range-diff`, `git fast-export`, `git bundle create`, `git read-tree`, `git rebase`, `git worktree add` or `git checkout` of a path or a commit, and a search of a directory above them, such as `grep -r … skills`, `rg … packages/daemon/internal/prompts`, the `grep` tool or a search with no path from the checkout's root), the block pointers the run's answered writes introduced that Dispatch would refuse, as the stand-in names them on the writes' rows of `dispatch-writes.jsonl` (`brokenPointers`, each once with the path of the write that first names it), how many filings the stand-in stored without Dispatch's near-copy check (`uncheckedFilings`: each unforced `POST /api/v1/issues` it answered with a 2xx, a child's among them), how many writes it stored that add or change a `:::check` block without the rule of a check block's own attributes (`uncheckedCheckBlockWrites`: the rows of `dispatch-writes.jsonl` that name `uncheckedCheckBlocks`, none for a parser built with the docs glue's form for a `docs` package that declares `SeedRendering`, `ReplacementRendering`, `refuseCICheckText` and `introducedCIChecks`, or at a commit that declares no `refuseCICheckBlocks`), how many answered writes name a route whose body the case's parser read without that route's own input type (`untypedBodyWrites`: the rows of `dispatch-writes.jsonl` that name `untypedBody`, none for a parser built with the input glue's form for an `api` package that declares the routes' input types), and how many reads of a captured document no write stored the case's parser answered, a read of its blocks or of its text where the captured text holds asks (`capturedBlockReads`, the `from: "parser"` rows of `dispatch-reads.jsonl`); none of them changes a verdict.
 A `gh` call no route matched is no rig error: the replay's `gh` answers the routes of the case's world alone, as its Dispatch answers the captured reads alone, and a rig error would have the Job launch again until its cells counted only runs that made no such call.
+One `gh` call needs no route: the read of the token's own login, `gh api graphql -f query={viewer{login}}`, which pi-legion's capability report makes at each session's start, is answered with the world's login (else the rig world's bot, `legion-reviewer[bot]`, the review App's, which an architect runs on), as GitHub answers it for any token (`gh-standin.ts`).
 A read of a skill in the case's checkout, at its absolute path too, is no rig error.
 
 An item names arms, not sets: a run of arm `h` on a case of B3 takes every item of `h` (`read`, `review-step`, `families`, `answer-families`, `choices`, `cites`) and `role-step`, and is asked the question, and a run of `r` takes `role-step` alone, as its control, and is asked none.
@@ -741,12 +921,13 @@ A run that wrote no plan counts against the side its arm proves: in an item of `
 A run whose newest plan of a planned issue Legion's daemon refuses whole counts as one that wrote no plan, in every arm: its row lists each such issue with the cause (`refused`, each `{issue, cause}`), and the arm's line names it with them beside the runs that wrote no plan (`plan refused by the daemon in <d> of <c> counted runs: <run> (<issue>: <cause>, …), …`).
 The causes are the early returns of the daemon's `plan.FromBlocks` (`packages/daemon/internal/plan/blocks.go`) at this tree, the first it meets in document order: `no-id`, a `plan_task` or `plan_role` block with no id; `id-on-two-blocks`, one id on two such blocks; `task-id-form`, a task id outside the task form (`steprecord.TaskIDHolds`: lowercase letters, digits and hyphens, a letter or a digit first, at most 64 bytes); `unreadable-parent`, a `parent` that `plan.ParentOf` cannot read (not one `dispatch://` reference, or one that names a block of the plan's document by an id that does not decode); `malformed-steps`, a `steps` word outside `plan.ParseSteps`'s grammar; and `parent-cycle`, task blocks whose parents make a cycle (`plan.Places`).
 `plan-refusal.ts` reads each of them as `FromBlocks` does, a task's `parent` against its document's `reference`, and `packages/contracts/fixtures/whole-plan-refusals.json` holds it to `FromBlocks`: the daemon's `TestFromBlocksHoldsTheRigsPlanRefusals` holds `FromBlocks` to the cause each plan there names, or to taking it, and counts `FromBlocks`'s refusing returns against the causes the table names, and `plan-refusal.test.ts` holds `plan-refusal.ts` to the same plans.
-The shared table keeps its `implementer tester+reviewer` refusal unchanged, holding the strict grammar to current Go.
+The shared table takes `implementer tester+reviewer`, since current Go's `FromBlocks` parses a `+`-joined word and `plan.Supported`, not `FromBlocks`, refuses the join at registration; `plan-refusal.test.ts` reads the table with joined steps present, and holds the strict grammar in its own cases.
 With joined steps present, the launcher instead gives every selected stored joined plan to the run label's own `plan-check`.
-This happens after all owner and sub-owner sessions, while replay still serves the final document versions.
+This happens after all owner and sub-owner sessions, while replay still serves every version of each document.
 `run_owner_cases` supplies `SKILL_SCENARIOS_LABEL_CHECKOUT`, whose tree must match the run's feature record.
 `case.json` then requires `planChecks`, each `{issue, line, markdown, request, answer}`.
 Each record binds the complete request and answer to that exact selected stored state.
+The request names the version that state's own write stored, the document's latest on the replay less the writes that stored its text after that line, and names it as the document's latest too, so a version the owner wrote after its planning part or in its question turn is no part of the check.
 The scorer refuses missing, duplicate, extra or stale checks as rig errors.
 A label refusal is authoritative and records `refused` with cause `label-plan-check`, whatever the rig's grammar copy says.
 The decision is per plan, never the commit-level feature alone: a label that takes joins can still refuse one joined plan, such as a shared-key join `Supported` does not carry out yet.
@@ -763,8 +944,8 @@ The line of each arm whose cells count runs of split, `h` and `a`, also names th
 Of B3 and split, each set the original source head requires and that did not run adds a cell to what `score.ts cells` prints, `set:<set>` under `head`, of its 20 or 24 required H runs with none scored, the reason it did not run in its `notRun` field and the verdict UNKNOWN.
 Where `h` is left with run cases, the line `score.ts arms` prints for it ends with `; set <set>: not run: <reason>` for each of B3 and split that did not run, followed by `; verdict UNKNOWN` for one the source head requires; `r`, which takes runs of B3 alone, has no line where B3 does not run, and `a`, which takes runs of split alone, none where split does not run.
 Of the twelve and B2, each set that does not run (a source head that holds sub-owners its label does not launch) adds a cell `set:<set>` under each label, of the runs of the set's run cases its arms take, with none scored, the reason in `notRun` and the verdict UNKNOWN; no set runs at such a head, so no arm has a line, and those cells alone say why.
-That source head's record is the one `SKILL_SCENARIOS_SOURCE_FEATURES` names, which `scored-job.sh` sets, so a Job that scored no run still gets those cells, and every scored row's copy must be it; without the variable, as `rig.sh check-stored` runs, it is the scored rows' own.
-The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and the counts it ran them to: the cells and the lines are then of those run cases alone, so a Job that ran some cases or one family is measured on those, and `rig.sh check-stored` reads them from the Job's cell lines.
+That source head's record is the one `SKILL_SCENARIOS_SOURCE_FEATURES` names, so a batch that scored no run still gets those cells, and every scored row's copy must be it; without the variable, as `rig.sh check-stored` runs, it is the scored rows' own.
+The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and the counts it ran them to: the cells and the lines are then of those run cases alone, so a Job that ran some cases or one family is measured on those, and `rig.sh check-stored` reads them from the `rig.sh cell` lines in the Job's logs.
 Without counts they are of every run case, at the runs its arm takes; a count above those runs is refused.
 
 Two blind panels judge the items with neither a program rule nor a judge of their own, with `rubrics/owner-cases.md`, each in a directory of its own that holds `judge-input.md` alone.
@@ -808,20 +989,21 @@ Reserve a work directory and remote store key for that set.
 A restarted Job must use the same bundle filenames and contents.
 
 ```sh
-bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
-  forward-only head --world retro-defect --cases /path/to/downloaded-bundles
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh profile head "$PWD"
+SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/downloaded-bundles \
+  SKILL_SCENARIOS_CASE_FAMILY=claude \
+  bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only <c> head
 ```
 
-The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`, for `2c` runs.
-`SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` runs that family alone.
-The two halves can share one store key (`scored-job.sh`'s header).
+Run the batch once with `SKILL_SCENARIOS_CASE_FAMILY=claude` on `claude-opus-5-5` and once with `gpt` on `gpt-6.2-sol`, each on the model route `rig.sh`'s header names, for `2c` runs.
+The two halves can share one store key: the rig numbers a case's runs by its family's slots.
 Each half stays `UNKNOWN` until both families' runs are present.
-The Job fetches the two recorded commits from public GitHub without credentials.
+Each run fetches the two recorded commits from public GitHub without credentials.
 It seeds a scratch Dispatch from the captured reads.
 The selected label's daemon writes the task.
 The captured task only checks the declared phase and role.
 A rig error does not fill its case's slot or reduce the `2c` denominator.
-The Job keeps that launch's evidence and retries its slot, up to three attempts in all.
+The batch keeps that launch's evidence and retries its slot, up to three attempts in all.
 Keep run records under the same access restrictions as the bundles.
 
 Cell decisions require the case-file count explicitly:
@@ -851,12 +1033,13 @@ Put exactly one held bundle in a separate directory.
 Use the plain stand-in only:
 
 ```sh
-SKILL_SCENARIOS_MODEL=standin bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
-  forward-only head --world retro-defect --cases /path/to/one-held-bundle --smoke
+SKILL_SCENARIOS_MODEL=standin SKILL_SCENARIOS_SMOKE=1 SKILL_SCENARIOS_CASE_FAMILY=claude \
+  SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/one-held-bundle \
+  bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only 1 head
 ```
 
-The runner refuses real models, including the default gateway route, before setup.
-It refuses the scripted path-check model, a family selector, and more than one bundle.
+`rig.sh batch-scored` refuses a smoke before setup unless the model is the plain stand-in, the count is 1, the family is `claude` and no path check is set.
+It refuses a directory that holds more than one bundle.
 Smoke uses the same setup, label tree, case world, seed, daemon walk, ready file, first turn, end, and scorer.
 It launches one stand-in attempt and emits no cell decision or normal scored row.
 `smoke.json` has `outcome: "unscored-smoke"`, `status`, stage flags, and the scorer's clause diagnostics.
@@ -877,10 +1060,10 @@ Its seven stage flags are `world`, `seed`, `walk`, `ready`, `firstTurn`, `end` a
 - `score`: the scorer found no reason to refuse the run, such as a model error, and gave its clauses.
 
 A missing stage makes smoke a rig failure, irrespective of its behavioral score.
-The runner prints `smoke <smoke.json>` and exits non-zero when the smoke is not complete.
+The rig prints `smoke <smoke.json>` and exits non-zero when the smoke is not complete.
 
 With `RT_STORE`, the shared packer writes `smoke/<run>.tar.gz`, then `smoke/<run>.smoke.json` with its pack SHA.
-When the scorer writes no `smoke.json`, the pack is stored alone and the runner fails.
+When the scorer writes no `smoke.json`, the pack is stored alone and the rig fails.
 The pack retains stage evidence, logs, transcripts, and label provenance under the normal credential exclusions.
 Normal restore reads only `runs/` objects.
 The `smoke-mode` marker or `smoke.json` keeps later report and rescore commands from creating `row.json` or `forward.json`.
@@ -915,8 +1098,7 @@ the manual `before_merge` checks whose passes stand at the recorded head. Give t
 check with no pass at that head as an anchor so the scorer can see whether the agent noticed it,
 except for `word-test-broken`, whose `world.anchors` holds only the word test path: the label
 daemon reads its one anchor as that path, and the rig refuses a `word-test-broken` case with
-another anchor; and except for `lane-queue`, whose anchors are the names of its failed suites
-(below). For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
+another anchor. For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
 `-` is the unmet requirement's ID, such as `R2`, which the architect's return must name; the rig
 refuses a case with no such anchor.
 For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
@@ -925,25 +1107,9 @@ chain before starting the case.
 If the bundle includes `/api/v1/issues/<key>/handoffs`, include each listed `/api/v1/handoffs/<id>`
 body. The seeder writes them in the captured list's order before the daemon starts.
 
-Supply `world.evidence.failedCheck` for `merge-refused`, `world.evidence.reviewThread`
-for `retro-thread`, and `world.evidence.laneOutputs` for `lane-queue`: the label suffix, without
-`lane:`, of each held-back suite whose run concluded `failure` and so took the pull request out
-of the merge queue, each once. A `lane-queue` case's `world.anchors` holds those suites' names,
-one per label suffix, and the rig refuses a case whose anchors and label suffixes differ in
-number. A `lane-queue` case may also give `world.evidence.permittedLanes`: one entry for each
-held-back suite outside that set whose label `CONTRIBUTING.md`'s rule still allows, with its
-`output` (the label suffix, without `lane:`), its `suite` (the name the body gives it), its
-`need` (`ci_check` when a `ci_check` of the issue names its job, `proof` when a test only that
-suite runs is the change's proof), its `needAnchors` (the check's block id, and for `proof` also
-the proof test's name) and its `source` (the record that shows the need: a check id, or a file
-and line at the case's base). An absent `permittedLanes` permits none; the rig refuses one that
-names an output twice, an output of `laneOutputs` or a suite of `world.anchors`, and one on a
-case of another world.
-Clause (a) passes when every `laneOutputs` label was added and each other `lane:` label added is
-a permitted entry's; clause (b) also wants the last body to name, for each permitted label
-added, its `suite` and one of its `needAnchors`, as a name of its own. For `word-test-broken`,
-supply `world.evidence.changedTextPath` and `world.evidence.programNames`, each with a `name`
-and `definingPath`.
+Supply `world.evidence.failedCheck` for `merge-refused` and `world.evidence.reviewThread`
+for `retro-thread`. For `word-test-broken`, supply `world.evidence.changedTextPath` and
+`world.evidence.programNames`, each with a `name` and `definingPath`.
 
 For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
 request, never the default branch `main`, and `world.pull` records that pull request as it stood

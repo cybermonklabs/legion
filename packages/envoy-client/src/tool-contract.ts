@@ -61,9 +61,9 @@ export const STORED_DELIVERY = storedDelivery(
   STORED_TOPIC_KINDS
 );
 
-// The listener's publish route refuses these topics by name (`publishHandler`, R7 of
-// dispatch://INFRA-3589): the agent topics, Dispatch's and GitHub's lanes, which no NATS grant can
-// refuse an HTTP caller of a listener whose own user holds one, every Legion wake subject, and the
+// The listener's publish route refuses these topics by name (`publishHandler`): the agent topics,
+// Dispatch's and GitHub's lanes, which no NATS grant can refuse an HTTP caller of a listener whose
+// own user holds one, every Legion wake subject, and the
 // listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
@@ -98,15 +98,20 @@ const TOPIC_GUIDE =
   "acme/site.io is github.acme.site_io), and a topic spelled with the dot receives nothing. " +
   "Default PR subscription: " +
   "github.<owner>.<repo>.pr.<n>.> (it receives the quiet PR family): pr.<n> (lifecycle: " +
-  "opened/synchronize/closed; closed carries merged, merge_commit_sha, merged_by, head_sha), " +
+  "opened/synchronize/closed/dequeued; closed carries merged, merge_commit_sha, merged_by, head_sha; " +
+  "dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled " +
+  "and auto_merge_disabled carry GitHub's reason too), " +
   "pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: " +
   "passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as " +
-  "{name, id, conclusion} with conclusion GitHub's own word for that run where one is recorded (for example " +
-  "success, skipped, neutral or timed_out; a skipped check ran nothing on that commit), and statuses, each commit status as " +
+  "{name, id, conclusion, app_id} with conclusion GitHub's own word for that run where one is recorded (for example " +
+  "success, skipped, neutral or timed_out; a skipped check ran nothing on that commit) and app_id the id of the " +
+  "GitHub App that posted it where one is recorded, and statuses, each commit status as " +
   "{context, state, created_at} with state success, failure or error and created_at the time GitHub created it, " +
   "left out when none is recorded; for each context keep the entry with the later created_at, and keep a context " +
   'that a settlement leaves out as it was; re-fires with superseded_settlement: "true" ' +
-  "when new runs appear, or a commit status is new or changes state, for the same commit). Other GitHub: issue.<n>, issue.<n>.comment, " +
+  "when new runs appear, or a commit status is new or changes state, for the same commit), pr.<n>.merge_state (the head conflicts with its base: " +
+  "one copy on your own inbox for each conflicting head, payload kind merge_state with repo, number, url, head_sha, base_ref, mergeable " +
+  "and confirmed_at). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
   "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
@@ -578,17 +583,24 @@ export function publishResultDetails(
 
 /**
  * The sessions an `envoy_sessions` call's `machine` argument names, which both hosts filter for
- * themselves: the listener's `/v1/sessions` takes no machine. A session answers for two machines:
- * `host`, where its process runs, and `machine_id`, the listener it registered through. A filter
- * naming either one is that machine's filter, so a hub's id (`envoy-hub`, `gke`) lists the
- * sessions registered through it. No filter — the argument absent or empty — lists them all.
+ * themselves: the listener's `/v1/sessions` takes no machine. A session answers for three
+ * machines: `host`, where its process runs, `machine_id`, the listener it registered through, and
+ * `machine_label`, the machine its launch named for people to find it under, where it named one.
+ * A filter naming any one of them is that machine's filter, so a hub's id (`envoy-hub`, `gke`)
+ * lists the sessions registered through it, and one owner's pod label lists that owner's pods. No
+ * filter — the argument absent or empty — lists them all.
  */
 export function sessionsOnMachine(
   sessions: readonly SessionInfo[],
   machine: string | undefined
 ): readonly SessionInfo[] {
   if (machine === undefined || machine === "") return sessions;
-  return sessions.filter((session) => session.host === machine || session.machine_id === machine);
+  return sessions.filter(
+    (session) =>
+      session.host === machine ||
+      session.machine_id === machine ||
+      session.machine_label === machine
+  );
 }
 
 // The specs are frozen module constants, so each operation's schema is built once and shared;

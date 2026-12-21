@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -34,6 +35,7 @@ func (startup *startupState) prepareServices() {
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+		// Boot pass with retries.
 		go signIn.Run(ctx)
 	}
 
@@ -42,8 +44,9 @@ func (startup *startupState) prepareServices() {
 		slog.Error("dispatch: load signing key", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass (unleased).
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
 		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
@@ -137,21 +140,26 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which the three GitHub clients of the process that call with an installation token
-	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
-	// importer and the delivery intakes and reconcile share, the CI reconcile's, and the merge-group
-	// cancel App's (mergeGroupCancelClient), whose installation the reading lists no line of. The
-	// webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
-	// installation, so it counts on nothing.
+	// kind, which every githubapp client of the process counts on, the rate reading reports
+	// (runRateReading) and the GitHub series on /metrics record (api.RegisterGitHubCalls, below):
+	// the API's, which the architecture importer and the delivery intakes and reconcile share, the
+	// CI reconcile's, the merge-group cancel App's (mergeGroupCancelClient), whose installation the
+	// reading lists no line of, and the webhook redelivery sweep's, whose calls the App's JWT signs
+	// and the counter counts under the App, since GitHub charges them to no installation. The
+	// account link's OAuth client (githuboauth) counts on it not at all: GitHub charges none of its
+	// calls to an installation, since its /user read spends the person's own limit and its token
+	// requests and revocation the App's OAuth client's. The access line counts them
+	// (accesslog.GitHubTransport).
 	gitHubCalls := githubrate.NewCounter()
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
+	// Per-process worker.
 	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) pauses on them, so the two share this one Latency.
+	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -187,7 +195,7 @@ func (startup *startupState) configureRuntime() {
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
-	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// Set only when configured: a nil *oidc.VerifierSet in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
@@ -218,12 +226,21 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
+	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
+	// first GitHub client is built and the first loop that calls GitHub starts: a call the
+	// counter sees before its recorder is set is in no series.
+	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
+	// serving is closed once this process serves (serve, once the registry of live server processes
+	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
+	// before, since a process that does not serve times no answers read, so it is made here, before
+	// prepareServer starts it.
+	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
 }
@@ -354,10 +371,18 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyToken = boot.EnvoyToken
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
+	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
+	// which the App's own client id then is, and app.json's where only that file names the App.
+	built.GitHubLink = boot.GitHubLink
+	if built.GitHubLink.ClientID == "" && built.App != nil {
+		built.GitHubLink.ClientID = built.App.ClientID
+	}
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
@@ -366,6 +391,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
+	built.GoingFrozenSearch = boot.GoingFrozenSearch
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
@@ -373,5 +399,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }

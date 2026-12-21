@@ -80,6 +80,7 @@ func TestTheEarlierCloneReadNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *tes
 //
 // Not parallel: it moves the hook the boot calls (beforeMake).
 func TestABootNamesTheFirstEntriesItRenamesAsideAndCountsTheRest(t *testing.T) {
+	// Not parallel: it sets beforeMake, a hook of the whole test binary.
 	modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	stateDir := filepath.Join(t.TempDir(), "state")
 	if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {

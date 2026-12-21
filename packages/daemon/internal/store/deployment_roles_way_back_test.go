@@ -22,8 +22,6 @@ import (
 
 // deploymentRolesWayBackSource is the operator's outbox cleanup procedure.
 // Read its SQL directly so the behavioral test executes the operator's statements, not a copy.
-//
-//ci:reads docs/rollbacks/20261130141605_deployment_roles.md deploymentRolesWayBack reads its fenced SQL for TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads
 const deploymentRolesWayBackSource = "../../../../docs/rollbacks/20261130141605_deployment_roles.md"
 
 func deploymentRolesWayBack(t *testing.T) string {

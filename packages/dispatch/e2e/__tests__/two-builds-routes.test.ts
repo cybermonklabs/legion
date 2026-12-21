@@ -6,9 +6,8 @@ import { type WalkRoutePath, walkRoutes } from "../two-builds-routes";
 // The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process only
 // for the chunks the routes it visits load, so a page of the router with no row in `walkRoutes`
 // is a page whose chunk a rolling release can fail to serve unseen. These rows hold `walkRoutes`
-// to the router's own route list, `ROUTES` of web/src/route-data.ts, which app.tsx maps over:
-// one row for each path of each page entry, with the entry's component as its page, and no row
-// for the redirect, which draws no page of its own. They import the list and read no source file.
+// to the router's own route list, `ROUTES` of web/src/route-data.ts: one row for every path,
+// including redirects with their destination page. They import the list and read no source file.
 
 /** Every entry of ROUTES read through the shape each satisfies, so `redirectTo`, which one entry
  *  has, reads as optional and the count is a number rather than the tuple's length. */
@@ -28,15 +27,22 @@ test("H1: ROUTES and walkRoutes each hold rows", () => {
   ).toBeGreaterThan(0);
 });
 
-test("H2: walkRoutes is one row for each path of each page entry of ROUTES, and none for a redirect", () => {
-  const pageRows = entries
-    .filter((entry) => entry.redirectTo === undefined)
-    .flatMap((entry) => entry.paths.map((path) => walked({ page: entry.component, path })));
+test("H2: walkRoutes is one row for each path of ROUTES, with a redirect's destination page", () => {
+  const pageRows = entries.flatMap((entry) => {
+    const destination =
+      entry.redirectTo === undefined
+        ? entry
+        : entries.find((page) => page.paths.includes(entry.redirectTo?.split("?")[0] ?? ""));
+    expect(destination, `no page for ${entry.id}`).toBeDefined();
+    return entry.paths.map((path) => walked({ page: destination?.component ?? "", path }));
+  });
   expect(walk.map(walked).sort()).toEqual(pageRows.sort());
-  const redirectPaths = new Set(
-    entries.filter((entry) => entry.redirectTo !== undefined).flatMap((entry) => entry.paths)
-  );
-  expect(walk.filter((route) => redirectPaths.has(route.path)).map(walked)).toEqual([]);
+  expect(
+    entries
+      .filter((entry) => entry.redirectTo !== undefined)
+      .flatMap((entry) => entry.paths)
+      .sort()
+  ).toEqual(["/answers", "/replies"]);
 });
 
 test("H3: every lazy entry's component is the page of a row of walkRoutes", () => {

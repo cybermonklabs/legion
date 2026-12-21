@@ -320,18 +320,14 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 // names the item's node, and a read that joins it to that node through refs.VisibleEnd answers it
 // to its author alone.
 //
-// Last, the latency the worker is held to: 210 writes one after another, cycling through the
-// five kinds and through an insert, a change of text and a deletion of each item, each timed
-// from its commit to the moment a read of the table every 10 ms shows it. The 95th percentile,
-// nearest rank, is at most 2 s.
-//
 // Negative controls: a kind's trigger dropped (comments_search_items_queue) fails that kind's
 // rows, with no queue row and a row that never comes; a trigger function that also inserts into
-// search_items fails its kind's first write on the lock; a node the row does not name (a document
-// row naming its uuid) fails the visibility row; and a worker that drained every 5 s
-// (searchItemsWorkerInterval) fails the latency, its p95 near 5 s. Each seen failing so.
+// search_items fails its kind's first write on the lock; and a node the row does not name (a
+// document row naming its uuid) fails the visibility row.
+//
+// The latency the worker is held to is TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency's.
 func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
-	// Not parallel: the latency below is the two seconds at p95 the worker is held to, and a parallel test's load would be in it.
+	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	startSearchItemsWorker(t, database)
@@ -427,7 +423,21 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 			failed[row.key.kind] = true
 		}
 	}
+}
 
+// The latency the search items worker is held to: with the real worker loop running, 210 writes
+// one after another, cycling through the five kinds and through an insert, a change of text and a
+// deletion of each item, each timed from its commit to the moment a read of the table every 10 ms
+// shows it (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
+//
+// Negative control: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
+// its p95 near 5 s.
+func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) {
+	// Not parallel: the latency is the two seconds at p95 the worker is held to, and a parallel
+	// test's load would be in it.
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	startSearchItemsWorker(t, database)
 	followWritesWithinTheLatency(t, database)
 }
 
@@ -742,6 +752,35 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	if !done {
 		t.Error("the fill that took the lease did not record itself done, so every process would keep trying for the lease")
 	}
+}
+
+// holdSearchItemsFillLease takes searchItemsFillLease from a second process of database and holds
+// it until release is called (or the test ends), answering a channel that receives whether that
+// process held it once it lets go.
+func holdSearchItemsFillLease(t *testing.T, database *store.Store, caller string) (<-chan bool, func()) {
+	t.Helper()
+	ctx := context.Background()
+	other := storetest.SecondProcess(t, database)
+	callers, err := other.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := callers.For(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, release := make(chan struct{}), make(chan struct{})
+	releaseHolder := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, releaseHolder)
+	held := make(chan bool, 1)
+	go func() {
+		held <- duty.Exclusive(ctx, nil, holder, searchItemsFillLease, time.Time{}, 0, func(context.Context) {
+			close(taken)
+			<-release
+		})
+	}()
+	testwait.Receive(t, "other holder takes search items lease", taken)
+	return held, releaseHolder
 }
 
 // The fill's loop stops on the one row that says the fill is over (store.SearchItemsFillDone),

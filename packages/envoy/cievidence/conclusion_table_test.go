@@ -41,15 +41,15 @@ var passedOver = map[string]string{
 		"workflow it skipped under the caller's name alone, where a neutral job, of the same class, ran under its own",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go seeding.checkRun if chain *jobs[i].Conclusion": "the seed generator leaves a job it made skipped as it is when it cancels a run",
 	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion":                 "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list if chain status":                     "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list switch status":                       "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/githubtest/webhook.go Webhook.list if chain status":                                           "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/githubtest/webhook.go Webhook.list switch status":                                             "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
 	"internal/dispatch/mergebot/mergebotgithub/reads.go failedExactly expression cievidence.Conclusion(*conclusion)": "the exact word failure, not its class: " +
 		"the merge bot takes a failed-target file as the explanation of a job only where GitHub concluded the job and its groups step failure; " +
 		"another conclusion of the fail class, a word GitHub does not document or a groups step that timed out, is ambiguous evidence, " +
 		"which keeps the cause unknown",
 	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string": "the statuses of a workflow run that has not completed, no conclusion",
-	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
-		"failure or success, which orders its posts; it reads no conclusion GitHub gave",
+	"internal/dispatch/mergewindow/evaluator.go Evaluator.post expression c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
+		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
 		"it reads no conclusion GitHub gave",
 }
@@ -73,6 +73,7 @@ var classUsers = []string{
 	"internal/dispatch/mergewindow/ready.go checkApproval",
 	"internal/dispatch/delivery/model.go passed",
 	"internal/dispatch/delivery/window_checks.go windowCheckResults",
+	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
 }
 
 // conclusionConstant names a constant of a conclusion: cievidence's, or one a package converts

@@ -30,9 +30,10 @@ import (
 type supportEntryKind string
 
 const (
-	entryTestSupport supportEntryKind = "test support"
-	entryNamedMain   supportEntryKind = "named main"
-	entryKeptImport  supportEntryKind = "kept import"
+	entryTestSupport  supportEntryKind = "test support"
+	entryNamedMain    supportEntryKind = "named main"
+	entryKeptImport   supportEntryKind = "kept import"
+	entryNoProgramYet supportEntryKind = "no program yet"
 )
 
 // supportListEntry is one committed classification or exception, paired with a one-sentence reason.
@@ -40,6 +41,7 @@ type supportListEntry struct {
 	kind   supportEntryKind
 	entry  string
 	target string // non-empty only for entryKeptImport
+	until  string // only for entryNoProgramYet: the change whose program will link the package
 	reason string
 }
 
@@ -53,7 +55,8 @@ func (e supportListEntry) label() string {
 
 // envoySupportList holds the committed exceptions and classifications for the Envoy module:
 // packages that are test support despite their names, test/CI/seed mains allowed to link test
-// support, and temporary kept imports. Every entry carries a one-sentence reason.
+// support, temporary kept imports, and server packages whose program has not landed yet, each
+// accepted by rule 3 only until a program links it. Every entry carries a one-sentence reason.
 var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
@@ -87,6 +90,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/fencecases",
+		reason: "The fence table's row schema and decoder that the tests of every fence reader share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -96,9 +104,69 @@ var envoySupportList = []supportListEntry{
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
 	},
 	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the list of its analyzers, which links the analyzers that read the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/copylockorder",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/decisionblock",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/eventinsert",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/fixtureimports",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/indexwriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers, the test-support census graphstoretest.WriteFunctions.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/internal/program",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite and projectionwrites: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/keyedwrite",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose census test reads keyedwrite.WritingSQLFunctions: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/projectionwrites",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose tests import it: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/storewriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers and their register, the test-support censuses graphstoretest.WriteFunctions and StoreWriteCallSites.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/v2rawquery",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
 		kind:   entryNamedMain,
 		entry:  "cmd/dispatch-seed",
 		reason: "Seeds a measurement database.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "cmd/dispatch-freeze-test",
+		reason: "Drives real-server HNSW freeze scenarios, seed measurements and wrong-build controls.",
 	},
 	{
 		kind:   entryNamedMain,
@@ -132,6 +200,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "cmd/code-rules",
+		reason: "The code-rule analyzers' vettool, which CI runs with go vet -vettool; it links the test-support packages whose censuses its analyzers read.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/testnats/cmd/fixturebuckets",
 		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
 	},
@@ -139,6 +212,18 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "internal/testnats/cmd/refillrig",
 		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
+	},
+	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/mergebot/runner",
+		until:  "cybermonklabs/legion#11063 (cmd/merge-bot-runner) links it",
+		reason: "The merge bot runner's check inventory and its comparison of a group run with ci-ok, whose program comes in its own change.",
+	},
+	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/rerank",
+		until:  "INFRA-5540's integrate-selected change (the reranker step in runSearch) links it",
+		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
 	},
 	{
 		kind:   entryKeptImport,
@@ -155,7 +240,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/answerswindow",
 	"internal/dispatch/testlimits",
 	"internal/dispatch/horizontest",
-	"internal/dispatch/githubapp/githubapptest",
+	"internal/githubtest",
 	"internal/dispatch/legion/legiontest",
 	"internal/dispatch/api/apitest",
 	"internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -163,6 +248,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/delivery/deliveryseed",
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
+	"internal/dispatch/text/fencecases",
 }
 
 // testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.
@@ -237,7 +323,8 @@ type testSupportAnalysis struct {
 	nestedModPrefixes []string
 	listedTestSupport map[string]bool
 	namedMains        map[string]bool
-	keptByFileTarget  map[string]bool // "file\x00target" -> true
+	noProgramYet      map[string]string // relPath -> the until of its entryNoProgramYet entry
+	keptByFileTarget  map[string]bool   // "file\x00target" -> true
 	keptPkgsByTarget  map[string]map[string]bool
 	importersByRelPkg map[string]bool // target relPath -> imported by any file outside its own dir
 	moduleFileByRel   map[string]parsedGoFile
@@ -577,6 +664,7 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		modulePackages:    make(map[string]*modulePkgInfo),
 		listedTestSupport: make(map[string]bool),
 		namedMains:        make(map[string]bool),
+		noProgramYet:      make(map[string]string),
 		keptByFileTarget:  make(map[string]bool),
 		keptPkgsByTarget:  make(map[string]map[string]bool),
 		importersByRelPkg: make(map[string]bool),
@@ -597,6 +685,8 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 				a.keptPkgsByTarget[e.target] = make(map[string]bool)
 			}
 			a.keptPkgsByTarget[e.target][pkgDir] = true
+		case entryNoProgramYet:
+			a.noProgramYet[e.entry] = e.until
 		}
 	}
 
@@ -945,15 +1035,29 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 }
 
 // rule3ServerPackages checks rule 3: non-test server packages must be in at least one main's
-// build unless classified as test support.
+// build unless classified as test support, or listed as having no program yet (rule 5 asks for
+// that entry's removal once a program links the package).
 func (a *testSupportAnalysis) rule3ServerPackages() []string {
 	var breaks []string
 	for _, rel := range a.unbuiltServerPackages() {
-		if !a.isTestSupport(rel) {
+		if _, noProgramYet := a.noProgramYet[rel]; !noProgramYet && !a.isTestSupport(rel) {
 			breaks = append(breaks, rel)
 		}
 	}
 	return breaks
+}
+
+// programsLinking returns the sorted mains whose build holds rel.
+func (a *testSupportAnalysis) programsLinking(rel string) []string {
+	imp := a.cfg.modulePath + "/" + rel
+	var programs []string
+	for mainRel, mainPkg := range a.mains {
+		if slices.Contains(mainPkg.Deps, imp) {
+			programs = append(programs, mainRel)
+		}
+	}
+	slices.Sort(programs)
+	return programs
 }
 
 // rule4UnimportedTestSupport checks rule 4: every test-support package under the server tree must
@@ -976,7 +1080,8 @@ func (a *testSupportAnalysis) rule4UnimportedTestSupport() []string {
 }
 
 // rule5List checks rule 5: every entry in the committed support list must be valid, non-redundant,
-// and have a reason.
+// and have a reason; an entryNoProgramYet entry also names its until, and breaks as soon as a
+// program links its package, so the change that adds the program removes the entry.
 func (a *testSupportAnalysis) rule5List() []string {
 	var breaks []string
 	for _, e := range a.cfg.list {
@@ -1024,6 +1129,25 @@ func (a *testSupportAnalysis) rule5List() []string {
 			}
 			if !a.isTestSupport(e.target) {
 				breaks = append(breaks, fmt.Sprintf("%s (%s): target %s is not test support", e.label(), e.kind, e.target))
+			}
+		case entryNoProgramYet:
+			if strings.TrimSpace(e.until) == "" {
+				breaks = append(breaks, fmt.Sprintf("%s (%s): empty until", e.entry, e.kind))
+			}
+			if _, ok := a.modulePackages[e.entry]; !ok {
+				breaks = append(breaks, fmt.Sprintf("%s (%s): package does not exist", e.entry, e.kind))
+				continue
+			}
+			if programs := a.programsLinking(e.entry); len(programs) > 0 {
+				verb := "links"
+				if len(programs) > 1 {
+					verb = "link"
+				}
+				breaks = append(breaks, fmt.Sprintf("remove the entryNoProgramYet entry for %s: %s now %s it", e.entry, strings.Join(programs, ", "), verb))
+				continue
+			}
+			if !slices.Contains(a.unbuiltServerPackages(), e.entry) || a.isTestSupport(e.entry) {
+				breaks = append(breaks, fmt.Sprintf("%s (%s): rule 3 asks no program of it", e.entry, e.kind))
 			}
 		default:
 			breaks = append(breaks, fmt.Sprintf("%s: unknown entry kind %q", e.label(), e.kind))
@@ -1132,10 +1256,14 @@ func TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram(t *testing.T) {
 	t.Logf("non-test packages under %s in no main's build (%d):", cfg.serverTreePrefix, len(unbuiltServerPkgs))
 	for _, rel := range unbuiltServerPkgs {
 		class := a.supportClass(rel)
-		if class == classNone {
-			t.Logf("  %s — none (break)", rel)
-		} else {
+		until, noProgramYet := a.noProgramYet[rel]
+		switch {
+		case class != classNone:
 			t.Logf("  %s — test support by %s", rel, class)
+		case noProgramYet:
+			t.Logf("  %s — no program yet, until %s", rel, until)
+		default:
+			t.Logf("  %s — none (break)", rel)
 		}
 	}
 
@@ -1866,6 +1994,68 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		}, nil)
 		assertExactBreaks(t, "rule4 (without testdata import)", withoutImport.rule4UnimportedTestSupport(), []string{
 			"internal/dispatch/standintest",
+		})
+	})
+
+	noProgramYet := []supportListEntry{
+		{kind: entryNoProgramYet, entry: "internal/dispatch/runner", until: "cmd/runner links it", reason: "Its program comes in a later change."},
+	}
+
+	// Row 48: A no-program-yet entry accepts its own unlinked server package in rule 3, and only
+	// that one: another unlinked package without an entry still breaks rule 3.
+	t.Run("row48_no_program_yet_accepts_only_its_unlinked_package", func(t *testing.T) {
+		a := analyzeFixture(t, map[string]string{
+			"fixture/internal/dispatch/runner/runner.go": "package runner\n",
+			"fixture/internal/dispatch/orphan/orphan.go": "package orphan\n",
+		}, noProgramYet)
+		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), []string{"internal/dispatch/orphan"})
+		assertExactBreaks(t, "rule4", a.rule4UnimportedTestSupport(), nil)
+		assertExactBreaks(t, "rule5", a.rule5List(), nil)
+	})
+
+	// Row 49: The entry expires: once a program links its package, rule 5 asks for its removal.
+	t.Run("row49_no_program_yet_entry_breaks_once_a_program_links_it", func(t *testing.T) {
+		a := analyzeFixture(t, map[string]string{
+			"fixture/internal/dispatch/runner/runner.go": "package runner\n",
+			"fixture/cmd/runner/main.go":                 "package main\n\nimport _ \"example.com/fixture/internal/dispatch/runner\"\n\nfunc main() {}\n",
+		}, noProgramYet)
+		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), nil)
+		assertExactBreaks(t, "rule5", a.rule5List(), []string{
+			"remove the entryNoProgramYet entry for internal/dispatch/runner: cmd/runner now links it",
+		})
+	})
+
+	// Row 50: The entry on a package that programs already link breaks at once, naming each.
+	t.Run("row50_no_program_yet_entry_on_a_linked_package", func(t *testing.T) {
+		a := analyzeFixture(t, map[string]string{
+			"fixture/internal/dispatch/lib/lib.go": "package lib\n",
+			"fixture/cmd/a/main.go":                "package main\n\nimport _ \"example.com/fixture/internal/dispatch/lib\"\n\nfunc main() {}\n",
+			"fixture/cmd/b/main.go":                "package main\n\nimport _ \"example.com/fixture/internal/dispatch/lib\"\n\nfunc main() {}\n",
+		}, []supportListEntry{
+			{kind: entryNoProgramYet, entry: "internal/dispatch/lib", until: "cmd/a links it", reason: "Linked already."},
+		})
+		assertExactBreaks(t, "rule5", a.rule5List(), []string{
+			"remove the entryNoProgramYet entry for internal/dispatch/lib: cmd/a, cmd/b now link it",
+		})
+	})
+
+	// Row 51: An entry rule 3 has no use for, or one that names no until, breaks rule 5.
+	t.Run("row51_no_program_yet_entry_rule_3_has_no_use_for", func(t *testing.T) {
+		a := analyzeFixture(t, map[string]string{
+			"fixture/internal/dispatch/runner/runner.go": "package runner\n",
+			"fixture/internal/dispatch/rigtest/rig.go":   "package rigtest\n",
+			"fixture/lib/lib.go":                         "package lib\n",
+		}, []supportListEntry{
+			{kind: entryNoProgramYet, entry: "internal/dispatch/ghost", until: "cmd/ghost links it", reason: "Does not exist."},
+			{kind: entryNoProgramYet, entry: "internal/dispatch/rigtest", until: "cmd/rig links it", reason: "Test support by name."},
+			{kind: entryNoProgramYet, entry: "internal/dispatch/runner", until: "", reason: "No until."},
+			{kind: entryNoProgramYet, entry: "lib", until: "cmd/lib links it", reason: "Outside the server tree."},
+		})
+		assertExactBreaks(t, "rule5", a.rule5List(), []string{
+			"internal/dispatch/ghost (no program yet): package does not exist",
+			"internal/dispatch/rigtest (no program yet): rule 3 asks no program of it",
+			"internal/dispatch/runner (no program yet): empty until",
+			"lib (no program yet): rule 3 asks no program of it",
 		})
 	})
 }

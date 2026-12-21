@@ -1,20 +1,27 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's test script
-# (`bun run test`: src/tests and tests). tests/biome-coverage.test.ts asks git which files of src/
-# it tracks (git ls-files), so the copy is a repository whose index holds what the checkout's does,
-# and runs the root's Biome over them with biome.json; tests/check-copies.test.ts copies biome.json
-# and .gitignore into the trees it checks; tests/patched-dependencies.test.ts reads the root
-# manifest and bun.lock (//:bun_install_inputs, which every target with the install holds);
-# tests/entries.test.ts draws the dashboard's display-tree fixture.
+# Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
+# tests/biome-coverage.test.ts asks git which files of src/ it tracks (git ls-files), so the copy is
+# a repository whose index holds what the checkout's does, and runs the root's Biome over them with
+# biome.json; tests/check-copies.test.ts copies biome.json, the sleep plugin that it names and
+# .gitignore into the trees it checks;
+# tests/patched-dependencies.test.ts and tests/clipboard-paste.test.ts read the root manifest,
+# bun.lock and the patches; tests/entries.test.ts draws the dashboard's
+# display-tree fixture. One process runs all 101 files: about 160 s on 24 cores here, and more than
+# Bazel's 300 s default on a test-arm64 leg, so it takes the long budget, 900 s.
+# resources:memory: its processes held 1,032 MB at once (run 50601219288's test-arm64 (6), its
+# leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
+    timeout = "long",
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
         "//:biome_config",
+        "//:bun.lock",
+        "//:package.json",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
@@ -22,12 +29,15 @@ bun_test(
         # The Go side's tables its tests hold the editor to, read by relative path.
         "//packages/envoy/going:reads_proof_editor",
         "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+        "//packages/envoy/cmd/dispatch:reads_proof_editor",
+        "//patches:tree",
     ],
     git_index = True,
+    tags = ["resources:memory:1200"],
 )
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc over tsconfig.json, which takes src/, tests/ and scripts/).
+# Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
+# tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
@@ -38,10 +48,9 @@ bun_script_test(
     ],
 )
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the copies' check (`bun run check:copies`):
-# each file of src/ copied from another project against its snapshot and its record under
-# copies/ (docs/copied-files.md), both sides formatted by the root's Biome with biome.json and
-# the .gitignore its vcs block names.
+# Job test-arm64: the copies' check (`bun run check:copies`): each file of src/ copied from another
+# project against its snapshot and its record under copies/ (docs/copied-files.md), both sides
+# formatted by the root's Biome with biome.json and the .gitignore its vcs block names.
 bun_script_test(
     name = "check_copies",
     data = glob(["**"]) + ["//:biome_config"],
@@ -50,9 +59,9 @@ bun_script_test(
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map
 # names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
-# re-exports, the manifest, its tsconfig.json, and @legion/contracts, which they import. The
-# upstream modules the tarball beside the manifest installs are the install's
-# (//:bun_install_inputs holds the tarball).
+# re-exports, and tests/pending-raw.ts, which that fixture imports, the manifest, its
+# tsconfig.json, and @legion/contracts, which they import. The upstream modules the tarball beside
+# the manifest installs are the install's (//:bun_install_inputs holds the tarball).
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -61,6 +70,7 @@ filegroup(
     ) + [
         "package.json",
         "tests/pending-fixture.ts",
+        "tests/pending-raw.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
     ],
@@ -82,6 +92,23 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The helpers of tests/ that pmdoc's fixture generator runs (gen/gen.ts and gen/capture-main-live.ts
+# in packages/envoy/internal/dispatch/pmdoc): tests/live-paste.ts, the live editor's own parse and
+# its plain-text paste, step by step, and the helpers it builds that editor and pastes with,
+# tests/block-schema-fixture.ts among them, which tests/marks-editor.ts imports
+# (//packages/envoy/internal/dispatch/pmdoc/gen:check and :typecheck).
+filegroup(
+    name = "reads_pmdoc_gen",
+    srcs = [
+        "tests/block-schema-fixture.ts",
+        "tests/dom-window.ts",
+        "tests/live-paste.ts",
+        "tests/marks-editor.ts",
+        "tests/paste.ts",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)
+
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/typed-block-parity.ts imports the
 # strict reader from src/ and the server's block schema and the reading digest from
 # tests/block-schema-fixture.ts), for //scripts/e2e/lib:typecheck.
@@ -94,13 +121,21 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
+)
+
+# The license the Dispatch web app's build copies into its dist/THIRD_PARTY_NOTICES.txt, since the
+# app bundles the editor (scripts/third-party-notices.ts reads each bundled package's license).
+exports_files(
+    ["LICENSE"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The file: tarball the manifest installs, which //:bun_install_inputs holds.
@@ -118,8 +153,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

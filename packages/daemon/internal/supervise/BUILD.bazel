@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
+# The two pins of the supervision table (supervise_table_pins_test).
 # keep
 TABLE_PINS = [
     "TestNoTwoEventTypesShareAKind",
@@ -31,6 +31,7 @@ go_library(
         "relaunch.go",
         "repoint.go",
         "reviewhead.go",
+        "role_entries.go",
         "secrets.go",
         "sessionhold.go",
         "sessionrun.go",
@@ -54,6 +55,7 @@ go_library(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
@@ -71,6 +73,7 @@ go_test(
     srcs = [
         "abandonedsession_test.go",
         "adopt_branch_test.go",
+        "adoption_copy_test.go",
         "adoption_refusal_test.go",
         "adoption_retry_test.go",
         "agedsession_test.go",
@@ -79,10 +82,13 @@ go_test(
         "boundwrite_test.go",
         "budgets_test.go",
         "busyturn_test.go",
+        "claim_pod_replacement_hold_test.go",
         "claimwrite_cut_test.go",
+        "claudebridge_consumer_test.go",
         "compact_test.go",
         "completion_interleaving_test.go",
         "controller_hold_test.go",
+        "credit_paths_test.go",
         "cyberpolicy_test.go",
         "deadprocess_test.go",
         "death_cause_test.go",
@@ -135,7 +141,6 @@ go_test(
         "pause_holds_test.go",
         "pause_outside_test.go",
         "pause_test.go",
-        "plain_cause_order_test.go",
         "plain_cause_test.go",
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",
@@ -161,6 +166,7 @@ go_test(
         "refresh_turn_credit_test.go",
         "refusedend_test.go",
         "refusedpod_test.go",
+        "registered_test.go",
         "registration_test.go",
         "relaunch_record_table_test.go",
         "relaunch_test.go",
@@ -177,6 +183,7 @@ go_test(
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
         "review_head_test.go",
+        "role_entries_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",
@@ -199,12 +206,15 @@ go_test(
         "sessionloss_test.go",
         "sessionmissing_test.go",
         "sessionrun_test.go",
+        "shim_record_news_test.go",
         "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
         "start_at_branch_test.go",
+        "start_failure_test.go",
+        "start_refused_turn_end_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
         "suspendturn_test.go",
@@ -235,6 +245,7 @@ go_test(
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":supervise"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -245,18 +256,23 @@ go_test(
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
@@ -276,7 +292,8 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
-    # Its own tags, not supervise_test's: the arm64 text-checks job runs it, so no x86_64.
+    deadline = 900,
+    # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [
         "no-sandbox",
         "requires-network",

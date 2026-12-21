@@ -16,8 +16,9 @@ Each `web/src/` path in this section is under `packages/dispatch`.
   `useFollowLatest`'s scroll listener (`web/src/features/conversation/use-follow-latest.ts`) sets the follow state at every scroll of the page, even when the state does not change, so `web/src/features/conversation/use-follow-latest.test.tsx` dispatches each of its scroll events inside `act`.
 
 - A row whose tree can still hold a real timer when its body ends, such as the 150 ms debounce of a composer's draft pills (`useSettled`), ends its body by unmounting inside `act`:
-  `cleanup()` in a `finally` around the body, as `web/src/features/delivery/DeliveryPage.test.tsx` and `web/src/features/inbox/ThreadBody.test.tsx` wrap their rows.
-  Bun gives the event loop a turn between a row's body and its `afterEach`, so a timer due then fires with the act environment on and no act scope open, and an `afterEach` that unmounts comes after that turn.
+  `cleanup()` in a `finally` around the body, which the `test` of `web/src/__tests__/unmounting-test.ts` (and its `test.each`) does for every row of a file that imports it in place of `bun:test`'s.
+  A row's last wait ends on a 0 ms timer of Testing Library's, and the rest of the body runs in that timer's microtasks; a timer due by then runs in the same pass of the event loop, after the body and before its `afterEach`, with the act environment on and no act scope open, so an `afterEach` that unmounts comes too late.
+  A timer that comes due only while the last statement runs, or in a body that never yields, waits for a later pass, after `afterEach` (on Bun 1.4.4).
   Only a loaded run ends the body before the timer:
   `ThreadBody.test.tsx`'s row "an Agent card whose thread moves on under a refused reply says what its box can do" failed 1 run in 20 that way.
   A row that reads what the timer does lets it run out inside `act` instead (`settleRefPickerSearch` in `web/src/features/refs/ref-picker-fixture.ts`).

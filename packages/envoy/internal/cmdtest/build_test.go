@@ -31,6 +31,236 @@ const (
 	goFailOnceEnv = "CMDTEST_GO_FAIL_ONCE"
 )
 
+func TestPrebuiltCommandSelection(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
+	root := t.TempDir()
+	t.Setenv("TEST_SRCDIR", root)
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"envoy-listener","binaries":[{"flags":[],"path":"_main/default"},{"flags":["-ldflags","-X main.flag=1"],"path":"_main/variant"}]}`)
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+
+	for _, row := range []struct {
+		command Command
+		want    string
+	}{
+		{Command{Name: "envoy-listener"}, filepath.Join(root, "_main/default")},
+		{Command{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=1"}}, filepath.Join(root, "_main/variant")},
+		// Dir and Target say where the host go finds the package; the manifest names the binary.
+		{Command{Name: "envoy-listener", Dir: "other"}, filepath.Join(root, "_main/default")},
+		{Command{Name: "envoy-listener", Target: "./other"}, filepath.Join(root, "_main/default")},
+	} {
+		got, configured, err := prebuiltCommand(row.command)
+		if err != nil || !configured || got != row.want {
+			t.Errorf("prebuiltCommand(%+v) = %q, %t, %v; want %q", row.command, got, configured, err, row.want)
+		}
+	}
+	for _, command := range []Command{
+		{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=2"}},
+		{Name: "another-command"},
+		{Name: "envoy-listener", Env: []string{"X=1"}},
+	} {
+		if _, configured, err := prebuiltCommand(command); !configured || err == nil {
+			t.Errorf("prebuiltCommand(%+v): configured %t, error %v; want refusal", command, configured, err)
+		}
+	}
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "changed.json")
+	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
+		t.Errorf("prebuiltCommand with an overlay: configured %t, error %v; want refusal", configured, err)
+	}
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"envoy-listener","binaries":[{"flags":[],"path":"../outside"}]}`)
+	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
+		t.Errorf("prebuiltCommand with an outside path: configured %t, error %v; want refusal", configured, err)
+	}
+}
+
+func TestPrebuiltCommandManifestNamesTheCommand(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
+	root := t.TempDir()
+	t.Setenv("TEST_SRCDIR", root)
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"another-command","binaries":[{"flags":[],"path":"_main/other"}]}`)
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+
+	got, configured, err := prebuiltCommand(Command{Name: "another-command"})
+	if want := filepath.Join(root, "_main/other"); err != nil || !configured || got != want {
+		t.Fatalf("prebuiltCommand(another-command) = %q, %t, %v; want %q", got, configured, err, want)
+	}
+	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
+		t.Errorf("prebuiltCommand for an undeclared command: configured %t, error %v; want refusal", configured, err)
+	}
+	for _, raw := range []string{`{`, `{"binaries":[{"flags":[],"path":"_main/other"}]}`} {
+		t.Setenv("ENVOY_TEST_BINARIES", raw)
+		if _, configured, err := prebuiltCommand(Command{}); !configured || err == nil {
+			t.Errorf("prebuiltCommand with manifest %q: configured %t, error %v; want refusal", raw, configured, err)
+		}
+	}
+}
+
+// TestPrebuiltCommandManifestOfSeveralCommands: ENVOY_TEST_BINARIES may be an array of entries,
+// one per command, and each command's binaries are found by its name. A command the array does
+// not name is refused, as is an array that names a command twice or has an entry with no command.
+func TestPrebuiltCommandManifestOfSeveralCommands(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
+	root := t.TempDir()
+	t.Setenv("TEST_SRCDIR", root)
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+	t.Setenv("ENVOY_TEST_BINARIES", ` [{"command":"first","binaries":[{"flags":[],"path":"_main/first"},{"flags":["-tags","x"],"path":"_main/first_x"}]},
+		{"command":"second","binaries":[{"flags":[],"path":"_main/second"}]}]`)
+
+	for _, row := range []struct {
+		command Command
+		want    string
+	}{
+		{Command{Name: "first"}, filepath.Join(root, "_main/first")},
+		{Command{Name: "first", Flags: []string{"-tags", "x"}}, filepath.Join(root, "_main/first_x")},
+		{Command{Name: "second"}, filepath.Join(root, "_main/second")},
+	} {
+		got, configured, err := prebuiltCommand(row.command)
+		if err != nil || !configured || got != row.want {
+			t.Errorf("prebuiltCommand(%+v) = %q, %t, %v; want %q", row.command, got, configured, err, row.want)
+		}
+	}
+	for _, row := range []struct {
+		command Command
+		want    string
+	}{
+		{Command{Name: "third"}, `no declared binaries for command "third"`},
+		{Command{Name: "second", Flags: []string{"-tags", "x"}}, "no declared binary for second"},
+	} {
+		if _, configured, err := prebuiltCommand(row.command); !configured || err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("prebuiltCommand(%+v): configured %t, error %v; want a refusal saying %q", row.command, configured, err, row.want)
+		}
+	}
+	for _, row := range []struct{ raw, want string }{
+		{`[]`, `no declared binaries for command "first"`},
+		{`[{"command":"first","binaries":[]},{"command":"first","binaries":[]}]`, `names command "first" more than once`},
+		{`[{"command":"first","binaries":[]},{"binaries":[]}]`, "an entry that names no command"},
+		{`[{"command":"first","binaries":[]},null]`, "an entry that names no command"},
+		{`[{"command":"first"`, "parse ENVOY_TEST_BINARIES"},
+	} {
+		t.Setenv("ENVOY_TEST_BINARIES", row.raw)
+		if _, configured, err := prebuiltCommand(Command{Name: "first"}); !configured || err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("manifest %q: configured %t, error %v; want a refusal saying %q", row.raw, configured, err, row.want)
+		}
+	}
+}
+
+func TestPrebuiltCommandKeepsFlagBoundaries(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
+	t.Setenv("TEST_SRCDIR", t.TempDir())
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"example","binaries":[{"flags":[],"path":"_main/default"},{"flags":["-ldflags","-X main.flag=1"],"path":"_main/variant"}]}`)
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+
+	for _, flags := range [][]string{nil, {}, {"-ldflags", "-X main.flag=1"}} {
+		if _, configured, err := prebuiltCommand(Command{Name: "example", Flags: flags}); !configured || err != nil {
+			t.Errorf("declared flags %q: configured %t, error %v; want a declared binary", flags, configured, err)
+		}
+	}
+	for _, flags := range [][]string{{""}, {"-ldflags\n-X main.flag=1"}} {
+		if _, configured, err := prebuiltCommand(Command{Name: "example", Flags: flags}); !configured || err == nil {
+			t.Errorf("undeclared flags %q: configured %t, error %v; want refusal", flags, configured, err)
+		}
+	}
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"example","binaries":[{"flags":[],"path":"_main/first"},{"flags":[],"path":"_main/second"}]}`)
+	if _, configured, err := prebuiltCommand(Command{Name: "example"}); !configured || err == nil {
+		t.Errorf("duplicate declared flags: configured %t, error %v; want refusal", configured, err)
+	}
+	for _, raw := range []string{
+		`{"command":"example","binaries":[{"path":"_main/first"}]}`,
+		`{"command":"example","binaries":[{"flags":null,"path":"_main/first"}]}`,
+	} {
+		t.Setenv("ENVOY_TEST_BINARIES", raw)
+		if _, configured, err := prebuiltCommand(Command{Name: "example"}); !configured || err == nil {
+			t.Errorf("manifest %q with no flag list: configured %t, error %v; want refusal", raw, configured, err)
+		}
+	}
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"example","binaries":[{"flags":[null],"path":"_main/first"}]}`)
+	if _, configured, err := prebuiltCommand(Command{Name: "example", Flags: []string{""}}); !configured || err == nil {
+		t.Errorf("null flag element: configured %t, error %v; want refusal", configured, err)
+	}
+}
+
+func TestPrebuiltCommandDoesNotLogEnvironmentValues(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"example","binaries":[]}`)
+	const value = "private-test-environment-value"
+	_, configured, err := prebuiltCommand(Command{Name: "example", Env: []string{"TOKEN=" + value}})
+	if !configured || err == nil {
+		t.Fatalf("configured %t, error %v; want refusal", configured, err)
+	}
+	if strings.Contains(err.Error(), value) {
+		t.Fatal("the refusal exposes an environment value")
+	}
+}
+
+const prebuiltRefusalChildEnv = "CMDTEST_PREBUILT_REFUSAL_CHILD"
+
+func TestPrebuiltRefusalChild(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(prebuiltRefusalChildEnv) == "" {
+		t.Skip("subprocess of the prebuilt refusal control")
+	}
+	c := Command{Name: "example", Flags: []string{"-unsupported"}}
+	StartBuild(c)()
+	BuildCommand(t, c)
+	t.Fatal("the undeclared build unexpectedly succeeded")
+}
+
+func TestPrebuiltRefusalsDoNotRunHostGo(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	goPath := filepath.Join(dir, "go")
+	if err := testexec.WriteFile(goPath, []byte("#!/bin/sh\nprintf 'called\\n' > \"$CMDTEST_PREBUILT_MARKER\"\nexit 97\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, manifest, errorText string
+		configured, wantGo        bool
+	}{
+		{name: "unconfigured control", wantGo: true},
+		{name: "empty manifest", configured: true, errorText: "parse ENVOY_TEST_BINARIES"},
+		{name: "unknown flags", configured: true, manifest: `{"command":"example","binaries":[{"flags":[],"path":"_main/example"}]}`, errorText: "no declared binary"},
+		{name: "array without the command", configured: true, manifest: `[{"command":"other","binaries":[{"flags":["-unsupported"],"path":"_main/other"}]}]`, errorText: `no declared binaries for command "example"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "go-called")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestPrebuiltRefusalChild$", "-test.v", "-test.count=1")
+			for _, entry := range os.Environ() {
+				key, _, _ := strings.Cut(entry, "=")
+				switch key {
+				case "PATH", "ENVOY_TEST_BINARIES", "ENVOY_TEST_GO_OVERLAY", "TEST_SRCDIR", "TEST_WORKSPACE", "TEST_TARGET", buildChildEnv, prebuiltRefusalChildEnv, "CMDTEST_PREBUILT_MARKER":
+					continue
+				}
+				cmd.Env = append(cmd.Env, entry)
+			}
+			cmd.Env = append(cmd.Env,
+				"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				buildChildEnv+"=main",
+				prebuiltRefusalChildEnv+"=1",
+				"CMDTEST_PREBUILT_MARKER="+marker,
+			)
+			if row.configured {
+				cmd.Env = append(cmd.Env, "ENVOY_TEST_BINARIES="+row.manifest)
+			}
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("child error %v; want test failure:\n%s", err, out)
+			}
+			got, readErr := os.ReadFile(marker)
+			if row.wantGo {
+				if readErr != nil || string(got) != "called\n" {
+					t.Fatalf("host-go control: marker %q, error %v; want called:\n%s", got, readErr, out)
+				}
+			} else if !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("configured refusal ran host go or could not read marker: %q, %v\n%s", got, readErr, out)
+			}
+			if row.errorText != "" && !strings.Contains(string(out), row.errorText) {
+				t.Fatalf("child did not report %q:\n%s", row.errorText, out)
+			}
+		})
+	}
+}
+
 // TestBuildChild is the test the build rows' processes run: two subtests, each a test of its own,
 // each asking BuildCommand for hello, running it, and appending the path it was handed to
 // buildPathsEnv's file. It is skipped where buildChildEnv is unset.

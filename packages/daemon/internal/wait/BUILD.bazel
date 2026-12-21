@@ -10,6 +10,7 @@ go_library(
 go_test(
     name = "wait_test",
     srcs = ["wait_test.go"],
+    deadline = 900,  # keep
     embed = [":wait"],
     tags = ["x86_64"],
 )

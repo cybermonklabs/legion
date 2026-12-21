@@ -15,6 +15,7 @@ import (
 // reaches the machine after the fresh session registered. The read never waits on a decision, so
 // a transaction that writes a step record may make it while the machine is deciding.
 func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	if got := h.m.LastAnswer(); got != (Answer{}) {
@@ -80,6 +81,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 // in across its connections (stream.Listener's register), so no answer of the earlier launch comes
 // after one of the resumed process.
 func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	before, generation := h.claim().Session, h.generation()
@@ -106,6 +108,7 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 // (Machine.startFresh), so that launch starts a session of its own: an answer of the lost
 // session's launch is no answer of the fresh one, and the fresh agent's own answers are.
 func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	lost := h.generation()

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -37,8 +38,7 @@ type claudeArgvRun struct {
 
 func newClaudeArgvRecorder(t *testing.T, root string) claudeArgvRecorder {
 	t.Helper()
-	dir := t.TempDir()
-	searchableClaudeFixture(t, dir)
+	dir := searchableClaudeFixture(t)
 	capture := filepath.Join(dir, "capture")
 	if err := os.Mkdir(capture, 0o777); err != nil {
 		t.Fatal(err)
@@ -105,25 +105,13 @@ func (r claudeArgvRecorder) run(t *testing.T, argv []string, credential *syscall
 	return run
 }
 
-// testing's temporary parents are private by default. Open search permission on
-// this test's own parents, never on TMPDIR itself or a directory above it.
-func searchableClaudeFixture(t *testing.T, dir string) {
+func searchableClaudeFixture(t *testing.T) string {
 	t.Helper()
-	tmp := filepath.Clean(os.TempDir())
-	for dir != tmp {
-		rel, err := filepath.Rel(tmp, dir)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			t.Fatalf("fixture %s is not under temporary directory %s", dir, tmp)
-		}
-		info, err := os.Stat(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(dir, info.Mode().Perm()|0o111); err != nil {
-			t.Fatal(err)
-		}
-		dir = filepath.Dir(dir)
+	dir := testtmp.Dir(t, "")
+	if err := os.Chmod(dir, 0o711); err != nil {
+		t.Fatal(err)
 	}
+	return dir
 }
 
 type claudePluginLayoutRow struct {
@@ -207,12 +195,13 @@ func TestClaudePluginLayoutInventory(t *testing.T) {
 
 func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim.Role, resume bool) {
 	t.Helper()
-	dir := t.TempDir()
-	searchableClaudeFixture(t, dir)
+	dir := searchableClaudeFixture(t)
 	root := filepath.Join(dir, "plugin root 'quoted' $value [glob]")
 	// Keep the complete current image fixture owned by capabilitiestest. These
 	// rows remove or damage only the parts needed to model the selected image.
-	if err := os.Rename(capabilitiestest.ClaudeRoot(t, "1"), root); err != nil {
+	// Copied, not renamed: testtmp.Dir can fall back to /tmp, another filesystem
+	// than t.TempDir's.
+	if err := os.CopyFS(root, os.DirFS(capabilitiestest.ClaudeRoot(t, "1"))); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(root, 0o755); err != nil {
@@ -344,7 +333,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	}
 	want := []string{
 		recorder.path, "claude-bridge", "--",
-		"/legion/scratch/state/" + string(role) + "/legion-claude-code/g3/node_modules/@anthropic-ai/claude-code-linux-x64/claude",
+		"/legion/scratch/state/" + string(role) + "/legion-claude-code/g3/claude",
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--replay-user-messages", "--thinking-display", "summarized",
 		"--permission-mode", "bypassPermissions",

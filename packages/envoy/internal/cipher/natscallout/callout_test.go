@@ -27,13 +27,13 @@ import (
 
 // startService runs the auth service against the server at url with keys' seeds, deps and decide,
 // stopped when the test ends, and returns once its subscription has reached the server.
-func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc) *Service {
+func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys), deps, decide)
 }
 
 // startServiceWith is startService with settings of the test's own.
-func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideFunc) *Service {
+func startServiceWith(t *testing.T, settings Settings, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	service, err := start(t.Context(), settings, deps, decide)
 	require.NoError(t, err)
@@ -55,7 +55,7 @@ func (s Settings) withReplica(options ...replicaOption) Settings {
 	return s
 }
 
-func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc, options ...replicaOption) *Service {
+func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc, options ...replicaOption) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys).withReplica(options...), deps, decide)
 }
@@ -117,6 +117,13 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 // server sends this connection, and hands every asynchronous error the server sends it to errs.
 func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
 	t.Helper()
+	return connectSessionWithin(t, url, s, errs, 10*time.Second)
+}
+
+// connectSessionWithin is connectSession with the client's connect deadline at timeout: nats.go sets
+// that one deadline over the whole handshake, the callout's answer included.
+func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- error, timeout time.Duration) (*nats.Conn, error) {
+	t.Helper()
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
 		return []byte(proof), err
@@ -124,7 +131,7 @@ func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*n
 	options := []nats.Option{
 		nats.UserJWT(func() (string, error) { return "-", nil }, sign),
 		nats.Token(s.token),
-		nats.Timeout(10 * time.Second),
+		nats.Timeout(timeout),
 		nats.NoReconnect(),
 	}
 	if errs != nil {
@@ -373,25 +380,33 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	require.Equal(t, 2, strings.Count(lines, "unsealed=1"), "the late request in the clear was not in the closing line:\n%s", lines)
 }
 
-// A session's own grant refuses it the authorization subject, and the guard that makes that so is
-// the service's, in admit: the control is a stand-in holding the service's keys that answers with
-// a grant naming $SYS.>, past it, and the same subscribe is served and receives the next client's
-// request.
+// A session's own grant refuses it the authorization subject, and so does the server: from
+// nats-server 2.15.3 it denies every client the callout admits into the callout account both the
+// publish and the subscribe of $SYS.REQ.USER.AUTH and $SYS._INBOX.> (denyAuthCalloutSubjects,
+// v2.15.4 server/auth_callout.go:630-638; 2.15.1 denied only the publish), so a stand-in that
+// answers with a grant naming $SYS.>, past the service's guard, is refused the same subscribe. The
+// guard still matters for every other system subject, which the server takes from no grant: the
+// control is that stand-in's grant serving a subscribe to such a subject, and the guard's own
+// refusal is TestAGrantNamingASystemSubjectIsRefused (decide_test.go).
 func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 	t.Parallel()
+	const otherSystemSubject = "$SYS.ENVOY.PROBE"
 	for _, row := range []struct {
-		name   string
-		served bool
+		name    string
+		standIn bool
+		subject string
+		served  bool
 	}{
-		{"the service's decision", false},
-		{"control: a stand-in granting $SYS.>, past the guard", true},
+		{"the service's decision", false, authSubject, false},
+		{"the server's own deny, past the guard: a stand-in granting $SYS.>", true, authSubject, false},
+		{"control: a stand-in granting $SYS.>, on a system subject the server does not deny", true, otherSystemSubject, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
 			url := testnats.StartWithCallout(t, keys)
 			a, b := newSession(t, "ses_a", 15*time.Minute), newSession(t, "ses_b", 15*time.Minute)
-			if row.served {
-				standIn := standInGranting(t, url, keys, []string{"_INBOX.>"}, []string{bus.DeliverSubject(a.id), "$SYS.>"})
+			if row.standIn {
+				standIn := standInGranting(t, url, keys, []string{"_INBOX.>", otherSystemSubject}, []string{bus.DeliverSubject(a.id), "$SYS.>"})
 				defer standIn.Close()
 			} else {
 				startService(t, url, keys, Deps{Introspect: introspector(a, b)}, Decide)
@@ -400,17 +415,17 @@ func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 			errs := make(chan error, 16)
 			nc, err := connectSession(t, url, a, errs)
 			require.NoError(t, err)
-			requests, err := nc.SubscribeSync(authSubject)
+			received, err := nc.SubscribeSync(row.subject)
 			require.NoError(t, err)
 			require.NoError(t, nc.Flush())
 			if !row.served {
-				awaitViolation(t, errs, authSubject)
+				awaitViolation(t, errs, row.subject)
 				return
 			}
-			_, err = connectSession(t, url, b, nil)
-			require.NoError(t, err)
-			_, err = requests.NextMsg(5 * time.Second)
-			require.NoError(t, err, "the control's grant did not serve the subscribe to %s", authSubject)
+			require.NoError(t, nc.Publish(row.subject, []byte("a probe")))
+			msg, err := received.NextMsg(5 * time.Second)
+			require.NoError(t, err, "the control's grant did not serve the subscribe to %s", row.subject)
+			require.Equal(t, "a probe", string(msg.Data))
 		})
 	}
 }

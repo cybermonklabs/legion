@@ -1,7 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -14,18 +13,18 @@ import {
   isRefusal,
   type ParsedText,
 } from "./dispatch-blocks";
-import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
 import { ASK_GLUE, askGlue } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
   dispatchIssue,
+  repositoryAskOracleNodes,
   repositoryParser,
   send,
+  servedAskOracle,
   servedCheckout,
   servedParser,
 } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { withGoOverlay } from "./go-overlay";
 import { ReplayWrites } from "./replay-writes";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
@@ -40,9 +39,7 @@ beforeAll(
 );
 
 const fresh = temporaryDirectories("skill-scenarios-captured-asks");
-const servedDirectory = temporaryDirectory("skill-scenarios-captured-asks-served", {
-  removeInBackground: true,
-});
+const servedDirectory = temporaryDirectory("skill-scenarios-captured-asks-served");
 const commit = "36267ca7f326fe9dc622d65c27a76e24c028df27";
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "ses-owner" };
@@ -68,95 +65,15 @@ const answered: CapturedAsk = {
 let served: { build: DispatchBlocks; module: string; oracle: string } | undefined;
 
 /** The served commit's parser, kept and shared with the other files that read it (servedParser),
- *  and an independent direct call of its ask writer, built from the checkout of the commit kept
- *  beside that parser (servedCheckout): one fetch, checkout and parser build serve the suite. */
+ *  and an independent direct call of its ask writer (servedAskOracle), both from the checkout of
+ *  the commit kept beside that parser (servedCheckout), or the builds served-parsers.ts made of it
+ *  ahead of the run: one fetch, checkout and parser build serve the suite. */
 function servedBuild() {
   if (served !== undefined) return served;
   const build = servedParser(commit, servedDirectory);
   const module = path.join(servedCheckout(commit, servedDirectory), "packages/envoy");
-  served = { build, module, oracle: buildAskOracle(module, servedDirectory, false) };
+  served = { build, module, oracle: servedAskOracle(commit, servedDirectory) };
   return served;
-}
-
-/** The oracle calls the checkout directly, without the parser program or its ask-state glue. */
-function buildAskOracle(module: string, directory: string, nodeOnly: boolean): string {
-  const oracle = path.join(directory, "ask-oracle");
-  const docs = path.join(directory, "oracle-docs.go");
-  const main = path.join(directory, "oracle-main.go");
-  writeFileSync(
-    docs,
-    `package docs
-import (
-  "github.com/sjawhar/envoy/internal/dispatch/model"
-  "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-)
-func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[string]any, error) {
-  tree, err := pmdoc.ParseRendering(markdown)
-  if err != nil { return nil, err }
-  pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-    if node.Type == "ask" && ${nodeOnly ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
-      ${nodeOnly ? "keptAskState(ask, copied)(node)" : "setAskServerAttributes(node, ask, copied, false)"}
-    }
-    return true
-  })
-  markdown, blocks, err := documentBlocks(tree)
-  if err != nil { return nil, err }
-  result := map[string]any{"markdown": markdown, "blocks": blocks}
-  ${
-    nodeOnly
-      ? `served, _ := servedAskTree(tree, false)
-  markdown, blocks, err = documentBlocks(served)
-  if err != nil { return nil, err }
-  result["read"] = map[string]any{"markdown": markdown, "blocks": blocks}`
-      : ""
-  }
-  return result, nil
-}
-`
-  );
-  writeFileSync(
-    main,
-    `package main
-import (
-  "encoding/json"
-  "os"
-  "github.com/sjawhar/envoy/internal/dispatch/docs"
-  "github.com/sjawhar/envoy/internal/dispatch/model"
-)
-func main() {
-  var req struct { Markdown, ID, Copied string; Ask model.Ask }
-  if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil { panic(err) }
-  answer, err := docs.SkillScenariosAskOracle(req.Markdown, req.ID, req.Copied, req.Ask)
-  if err != nil { panic(err) }
-  json.NewEncoder(os.Stdout).Encode(answer)
-}
-`
-  );
-  const built = withGoOverlay(
-    {
-      [path.join(module, "internal/dispatch/docs/skill_scenarios_ask_oracle.go")]: docs,
-      [path.join(module, "cmd/ask-oracle/main.go")]: main,
-    },
-    (overlay) =>
-      spawnWithin(
-        { ...PARSER_BUILD, part: "build served ask oracle" },
-        [
-          "go",
-          "build",
-          "-overlay",
-          overlay,
-          "-trimpath",
-          "-buildvcs=false",
-          "-o",
-          oracle,
-          "./cmd/ask-oracle",
-        ],
-        { cwd: module, env: environmentOf(BUILD_ENVIRONMENT) }
-      ),
-    directory
-  );
-  expect([built.exitCode, built.stderr.toString()]).toEqual([0, ""]);
-  return oracle;
 }
 
 type OracleRendering = {
@@ -491,7 +408,7 @@ test(
   ...rowWithLimit(async () => {
     const build = repository;
     const { writes } = fixture(build);
-    const oracle = buildAskOracle(ENVOY_MODULE, fresh(), true);
+    const oracle = repositoryAskOracleNodes(fresh());
     const initial = oracleText(markdown, answered, oracle);
     if (initial.read === undefined) throw new Error("node oracle omitted the served rendering");
     expect(read(writes, "/api/v1/artifacts/art-21/text").markdown).toBe(initial.read.markdown);

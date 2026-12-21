@@ -1,8 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/fixtures/github/recorded/** sharedCorpus, sharedReadCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and the refusal tests generate corpora from the recorded GitHub payloads; TestADerivedPayloadThatFailsItsSchemaIsRefused and TestTheManifestNamesEachDerivedPayload derive from them
-//ci:reads packages/envoy/scripts/fixtures/slack/** sharedCorpus, sharedReadCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and TestTheGeneratorRefusesATokenShapedString generate the corpus's Slack deliveries from Slack's published bodies
-
 import (
 	"bufio"
 	"bytes"

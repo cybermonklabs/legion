@@ -12,12 +12,14 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -36,12 +38,10 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
-	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
-	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
-	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
-	// after after in byte order, and whether more follow: the operator's keyset page.
-	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
+	// ShownClaimsPage is a keyset page of the same claims.
+	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
 	// none: the operator's request for one token.
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
@@ -127,8 +127,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	// The decision is the machine's and runs to its end, or to the daemon's stop: a caller that hangs
 	// up mid-request does not get to leave a registration half-recorded.
 	ctx, decided := s.decision(r, launch.Claim)
-	defer decided()
-	err = m.Handle(ctx, supervise.RequestRegister{
+	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
 		Claim:          launch.Claim,
 		Generation:     launch.Generation,
 		Session:        req.SessionID,
@@ -136,6 +135,10 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		CapabilityHash: capabilityHash(secret),
 		PluginContract: req.PluginContract,
 	})
+	if !ended {
+		return
+	}
+	defer decided()
 	if err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
@@ -153,6 +156,76 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+// registration posts ev, a registration, to m. Where the decision ends first, it answers what the
+// decision answered and ended is true: the caller writes that answer, and decided, the route's mark
+// of the decision (decision), is still the caller's to call. Where the decision settles its answer
+// before it ends — a stale registration's refusal, settled before its relaunch stops the process
+// the agent runs in (supervise's staleRegistration, Machine.HandleAnswering) — this writes that
+// answer itself and tells the decision it is out, ended is false, and the route has nothing more to
+// write: the decision runs on beside the route, on a store mark of its own, and this calls decided
+// once it ends and logs that end (logRegistrationEnded), so the claim stays a route's decision
+// (RouteDecisions) for as long as it runs.
+func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,
+	ev supervise.RequestRegister) (ended bool, err error) {
+	answered, written, done := m.HandleAnswering(pg.Worker(ctx, pg.ClassAPI), ev)
+	var answer error
+	select {
+	case err := <-done:
+		return true, err
+	case answer = <-answered:
+	}
+	// The decision stops the agent's process once told the answer is out, so the answer leaves whole
+	// first: written with its length stated and flushed, rather than as a chunked body whose last
+	// chunk goes out only when the route returns, after that stop has begun.
+	held := &heldAnswer{header: w.Header()}
+	s.claimFailure(held, r, "register", ev.Claim, answer)
+	w.Header().Set("Content-Length", strconv.Itoa(held.body.Len()))
+	w.WriteHeader(held.status)
+	_, _ = w.Write(held.body.Bytes())
+	_ = http.NewResponseController(w).Flush()
+	written()
+	go func() {
+		end := <-done
+		decided()
+		s.logRegistrationEnded(ev.Claim, answer, end)
+	}()
+	return false, nil
+}
+
+// heldAnswer is a writer that keeps the one answer written to it, its status and body, so that
+// registration can state the answer's length before any of it goes out. Its header is the route's
+// own, so what the answer's writer sets there is set on the route's answer.
+type heldAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (h *heldAnswer) Header() http.Header { return h.header }
+
+func (h *heldAnswer) WriteHeader(status int) {
+	if h.status == 0 {
+		h.status = status
+	}
+}
+
+func (h *heldAnswer) Write(b []byte) (int, error) {
+	h.WriteHeader(http.StatusOK)
+	return h.body.Write(b)
+}
+
+// logRegistrationEnded writes the end of a registration's decision whose route answered before it
+// ended (registration): the route answered what the decision settled early, and this line is where
+// the rest of that decision is read. An end that answers the same, or nothing, is logged at Info,
+// and any other as a failure (logFailure).
+func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
+	if end == nil || errors.Is(end, answered) {
+		s.log.Info("api: a registration answered before its decision ended; the decision has ended", "claim", token, "answered", answered)
+		return
+	}
+	s.logFailure("api: a registration answered before its decision ended ended in an error", "claim", token, "answered", answered, "error", end)
 }
 
 // refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
@@ -347,8 +420,9 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 // derives the claim's run of refused turns from the reports it holds, which fails no claim. A turn
 // that ran no prompt of the daemon's is judged from its report, as a prompt's turn is from its
 // result (supervise's turnOutcome): a refusal whose status cannot clear fails the claim at once,
-// and so does one the producer classed as OpenAI's cyber-policy refusal (`code`), whatever its
-// status. The answer is {refusedRun, failed}: the run now and whether this report failed the claim.
+// unless the producer classed it as OpenAI's cyber-policy refusal (`code`), which fails nothing,
+// whatever its status (supervise's classifyProviderError). The answer is {refusedRun, failed}: the
+// run now and whether this report failed the claim.
 //
 // The caller is the claim's, proved one of two ways. An Oh My Pi session's pi-legion holds the
 // registration's secret and names the claim with it, as the ready and the exit do. The Claude
@@ -403,7 +477,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+			s.refuseRetiredReport(w, r)
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -420,7 +494,7 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	if caller, named := req.Caller(); named {
 		switch caller := caller.(type) {
 		case claim.BootCaller:
-			return s.turnOutcomeByBootToken(w, r, caller, req.Generation)
+			return s.claimByBootToken(w, r, caller, req.Generation, bootTurnOutcome)
 		case claim.AgentCaller:
 			return s.turnOutcomeBySecret(w, r, caller)
 		}
@@ -431,28 +505,49 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	return "", nil, false
 }
 
-// turnOutcomeByBootToken is the claim of the launch a boot token was minted for, held to the same
+// claimByBootToken is the claim of the launch a boot token was minted for, held to the same
 // two rules the shim's hello on that token is held to (stream's Listener.hello): a token of a
 // launch the claim has moved past is refused, and so is a report for any generation but that
 // launch's. A pane left running from a replaced launch — one the daemon could not stop, one whose
 // container outlived its stop — would otherwise add its provider's refusals to the run the daemon
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome).
-func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64) (claim.Token, *supervise.Machine, bool) {
+// turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
+// answered 409 CLAIM_RETIRED, whether the daemon still holds the claim's machine (supervise refuses
+// the report) or not (the stored claim is read). A token of an earlier launch is refused
+// InvalidBootToken; a report for another generation is refused StaleGeneration while the machine
+// is held and InvalidBootToken once it is not. The visibility route uses the same check so a
+// stale pane cannot read through the newer launch; its retired claim's 409 says the read was
+// refused rather than that a report was not recorded (bootOperation.retiredRefusal).
+func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
+	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
-		s.log.Error("api: resolve a turn outcome's boot token", "error", err)
-		s.refuse(w, r, http.StatusInternalServerError, "turn outcome failed: the daemon could not resolve the boot token")
+		s.log.Error("api: resolve a "+name+"'s boot token", "error", err)
+		s.refuse(w, r, http.StatusInternalServerError, name+" failed: the daemon could not resolve the boot token")
 		return "", nil, false
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
-	if !known || launch.Stale || !supervised {
+	if !known || launch.Stale {
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		return "", nil, false
+	}
+	if !supervised {
+		if generation == launch.Generation {
+			c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name)
+			if !read {
+				return "", nil, false
+			}
+			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
+				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+				return "", nil, false
+			}
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return "", nil, false
 	}
 	if generation != launch.Generation {
-		s.log.Warn("api: refused a turn outcome reported for another generation", "claim", launch.Claim,
+		s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
 			"launch", launch.Generation, "reported", generation)
 		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 		return "", nil, false
@@ -504,24 +599,31 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // released, so nothing lost here costs anything but a release.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, s.claimSecretCheck) {
+		return
+	}
+	if !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "a required field is missing")
 		return
 	}
 	if req.Activity.At.IsZero() {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "activity.at is required")
 		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
 		return
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, req.ClaimToken)
+		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	if s.claimActivity == nil {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return
 	}
@@ -533,35 +635,11 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !known {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-const claimRetired = "CLAIM_RETIRED"
-
-// refuseReportClaim names a retired claim after a report's authentication fails. A live
-// machine's state takes precedence over the row; a machine absent from memory is read from the
-// store. Neither report records anything on this path.
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
-	var retired bool
-	if machine, found := s.supervisor.Machine(token); found {
-		retired = machine.Claim().State == supervise.StateRetired
-	} else {
-		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
-			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
-			return
-		}
-		retired = found && c.State == supervise.StateRetired
-	}
-	if retired {
-		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
-		return
-	}
-	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
@@ -724,7 +802,8 @@ func recordedAt(at time.Time) string {
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
 // supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret.
+// what to answer: activity and turn outcome name a retired claim even without its secret, and
+// owed answers a retired claim's recorded session that it owes nothing.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

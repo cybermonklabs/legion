@@ -26,20 +26,22 @@ var (
 	relatedKeywordLegs = searchKeywordLegs(relatedCoordinationRank)
 	// relatedKeywordQuery is the check's stage 1: search's keyword query (searchQueryBody) over the
 	// chosen lexemes, with relatedKeywordLegs and relatedFusedSQL. Parameters: searchQueryBody's
-	// $1-$8, then $9 the lexemes, $10 their idf, $11 the acting credential (refs.VisibilityArg)
-	// and $12 the caller's viewer (q.viewer, access.VisibilityArgument).
+	// $1-$8, then $9 the lexemes, $10 their idf, $11 the acting credential (refs.VisibilityArg),
+	// $12 the caller's viewer (q.viewer, access.VisibilityArgument), and searchOriginLateral's two
+	// at $13 and $14.
 	relatedKeywordQuery = relatedQOpener(relatedKeywordSeen) + relatedTermWeights(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	// relatedKeywordExcludingQuery is relatedKeywordQuery with the exclusion filter over one more
 	// parameter, $11 the owners the check leaves out (relatedExcludedOwners), which moves the
-	// acting credential to $12 and the viewer to $13.
+	// acting credential to $12, the viewer to $13 and searchOriginLateral's two to $14 and $15.
 	relatedKeywordExcludingQuery = relatedQOpener(relatedKeywordExcludingSeen) + relatedTermWeights(9) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), relatedKeywordExcludingSeen)
 	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
 	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
 	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf, $14
-	// the acting credential and $15 the caller's viewer. It is composed three times, as search's
-	// own is: scoped on the candidate row's own `e.project_key = $2`, scoped on the owner each
-	// meaning arm joins, and unscoped, with no project predicate in any arm (meaningProjectScope).
+	// the acting credential, $15 the caller's viewer, and searchOriginLateral's two at $16 and
+	// $17. It is composed three times, as search's own is: scoped on the candidate row's own
+	// `e.project_key = $2`, scoped on the owner each meaning arm joins, and unscoped, with no
+	// project predicate in any arm (meaningProjectScope).
 	relatedMeaningQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
 	relatedMeaningScopedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
@@ -47,8 +49,8 @@ var (
 	relatedMeaningJoinedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined)
 	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
-	// which moves the acting credential to $15 and the viewer to $16, and its two scoped
-	// counterparts.
+	// which moves the acting credential to $15, the viewer to $16 and searchOriginLateral's two to
+	// $17 and $18, and its two scoped counterparts.
 	relatedMeaningExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject)
 	relatedMeaningScopedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +

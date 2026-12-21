@@ -103,7 +103,7 @@ func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	chain := append(Handlers(record.NewStore(), acmeProject, admission.engine, admission), failingHandler{})
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
 		t.Fatalf("the fact applied, want it to fail and roll back after the pass")
 	}
 }
@@ -182,7 +182,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		})
 	}
 
-	t.Run("taking a slot back requires a new decision before the next grant", func(t *testing.T) {
+	t.Run("a slot taken back goes to the decision's next issue on the same pass, which reads again", func(t *testing.T) {
 		pool := migratedPool(t)
 		var logged bytes.Buffer
 		admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -191,15 +191,18 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		})
 		acmeQueuedRoot(t, pool, "ACME-4", "b")
 		tickThrough(t, pool, admission, "the release pass")
-		want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: "ACME-3", Reason: record.TakenPastReview}}}}
+		want := []passRecord{{Slots: 1, Cap: 1,
+			Given: []record.SlotGiven{{Issue: "ACME-4", Kind: record.LineQueuedRoot.String()}},
+			Taken: []record.SlotTaken{{Issue: "ACME-3", Reason: record.TakenPastReview}}}}
 		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
-			t.Fatalf("record lines before a new decision = %+v, want %+v", got, want)
+			t.Fatalf("record lines of the release pass = %+v, want %+v", got, want)
 		}
 		drainRank(t, pool, admission)
-		want = append(want, passRecord{Slots: 1, Cap: 1,
-			Given: []record.SlotGiven{{Issue: "ACME-4", Kind: record.LineQueuedRoot.String()}}})
+		if accepted, _ := admission.RankDecision(); accepted == 0 {
+			t.Fatal("no fresh read was asked after the pass changed the holders")
+		}
 		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
-			t.Fatalf("record lines after a new decision = %+v, want %+v", got, want)
+			t.Fatalf("record lines after the fresh read = %+v, want %+v: the read moves no slot", got, want)
 		}
 	})
 
@@ -227,7 +230,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			for i := range candidates {
-				if err := records.PutIssue(context.Background(), tx, record.Issue{Key: key(i), Repo: "acme/widgets", DefaultBranch: "main",
+				if err := seedPut(context.Background(), tx, records, record.Issue{Key: key(i), Repo: "acme/widgets", DefaultBranch: "main",
 					GitHubRepo: "acme/widgets", Project: acmeProject, Title: key(i), Tree: key(i), Phase: phase.Admitted, Generation: 1,
 					Status: "todo", Rank: fmt.Sprintf("%04d", i), HandedOver: true}); err != nil {
 					t.Fatalf("put the waiting root %s: %v", key(i), err)
