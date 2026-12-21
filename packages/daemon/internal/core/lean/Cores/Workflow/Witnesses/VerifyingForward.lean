@@ -427,4 +427,65 @@ theorem moved_implementer_refutes_unconditional_return_cases :
     returnsLacking s movedR ≠ (UnreadRules.lackingCase s movedR || UnreadRules.unreadCase s movedR) := by
   decide +kernel
 
+/-! ## Forward reads and moved passes without a verifier
+
+These one-task states have no verifier, so the counterexamples are independent of the verifying
+hold. The related Go read control is `TestAnUnansweredForwardReadIsAskedOncePerSettle`.
+-/
+
+private def soloReadableState : State :=
+  { (default : State) with attests := true, runningAgentsKnown := true, lastEffect := 7,
+    tasks := [readableR], runs := [runR] }
+
+private def soloReadable : Stepping := { s := soloReadableState, effects := [], «at» := 100 }
+
+/-- The old no-return and own-head-read premises hold for the only task, but a forward read is due. -/
+theorem solo_readable_old_guards :
+    aTaskVerifies soloReadable.s.tasks = false ∧
+    (latestRunAt soloReadable.s.runs readableR.id readableR.«at»).2 = true ∧
+    readStands soloReadable.s readableR = true ∧ joinedCurrent soloReadable.s.tasks readableR = true ∧
+    implementationInputs soloReadable.s.tasks readableR = [] ∧
+    forwardWaits soloReadable.s readableR = ("h1", true) ∧
+    (∀ t ∈ soloReadable.s.tasks,
+      returnsLacking soloReadable.s t = false ∧ rejoinsUnread soloReadable.s t = false ∧
+      UnreadRules.unreadCase soloReadable.s t = false ∧ GateUnreadRules.gateRejoins soloReadable.s t = false ∧
+      passMoved soloReadable.s t = false ∧ ownHeadCovered t = true ∧ t.readComparedKnown = true ∧
+      t.readCompared = (joinInputs soloReadable.s.tasks t).1 ∧
+      joinedCurrent soloReadable.s.tasks t = true ∧ implementationInputs soloReadable.s.tasks t = []) := by
+  decide +kernel
+
+/-- The last pass emits the read; both old comparison passes leave the effects empty. -/
+theorem solo_readable_forward_effect :
+    (returnLacking soloReadable).s.tasks = [readableR] ∧ (returnLacking soloReadable).s.lastEffect = 8 ∧
+    (returnLacking soloReadable).effects = [forwardEffect 8 "r"] ∧
+    (UnreadRules.lackingPass soloReadable).s.tasks = [readableR] ∧
+    (UnreadRules.lackingPass soloReadable).s.lastEffect = 7 ∧ (UnreadRules.lackingPass soloReadable).effects = [] ∧
+    (GateUnreadRules.passedRejoinPass soloReadable).s.tasks = [readableR] ∧
+    (GateUnreadRules.passedRejoinPass soloReadable).s.lastEffect = 7 ∧
+    (GateUnreadRules.passedRejoinPass soloReadable).effects = [] := by
+  decide +kernel
+
+/-- The old no-op conclusion and both old frame equalities fail on that one-task state. -/
+theorem solo_readable_refutes_old_noop_frames :
+    returnLacking soloReadable ≠ soloReadable ∧
+    returnLacking soloReadable ≠ UnreadRules.lackingPass soloReadable ∧
+    returnLacking soloReadable ≠ GateUnreadRules.passedRejoinPass soloReadable := by
+  have d0 : (returnLacking soloReadable).effects ≠ soloReadable.effects := by decide +kernel
+  have d1 : (returnLacking soloReadable).effects ≠ (UnreadRules.lackingPass soloReadable).effects := by decide +kernel
+  have d2 : (returnLacking soloReadable).effects ≠ (GateUnreadRules.passedRejoinPass soloReadable).effects := by
+    decide +kernel
+  exact ⟨fun h => d0 (congrArg Stepping.effects h), fun h => d1 (congrArg Stepping.effects h),
+    fun h => d2 (congrArg Stepping.effects h)⟩
+
+/-- A negative answer moves an implementing pass even with a current join and a standing read;
+this refutes the old `SettlePasses.returnsLacking_read` without its moved-pass premise. -/
+theorem solo_moved_refutes_old_returnsLacking_read :
+    let s := { soloReadableState with tasks := [movedR] }
+    aTaskVerifies s.tasks = false ∧ (latestRunAt s.runs movedR.id movedR.«at»).2 = true ∧
+    readStands s movedR = true ∧ joinedCurrent s.tasks movedR = true ∧
+    implementationInputs s.tasks movedR = [] ∧ unreadable s movedR = false ∧
+    readLacksInput s movedR = false ∧ passMoved s movedR = true ∧
+    returnsLacking s movedR = true ∧ rejoinsUnread s movedR = false := by
+  decide +kernel
+
 end Workflow.Witnesses.VerifyingForward
