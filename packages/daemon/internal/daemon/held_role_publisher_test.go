@@ -290,7 +290,7 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 	takeSessions(t, sup, taken...)
 	for _, c := range claims {
 		c.Project, c.Generation, c.SessionFile = "legion", 1, "/sessions/"+c.Session+".jsonl"
-		if _, _, err := sup.Create(ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 			t.Fatalf("create %s: %v", c.Token, err)
 		}
 	}

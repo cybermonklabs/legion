@@ -3,7 +3,6 @@ package daemon
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -210,7 +209,7 @@ func TestAHeldRefreshTellsItsOwnerByAnAlertWhereDispatchRefusesTheMessageForGood
 	if len(alerts) != 1 {
 		t.Fatalf("the alert topic took %d alerts, want one", len(alerts))
 	}
-	if want := "legion/LEGION/outbox/" + strconv.FormatInt(r.alertIDs[unheardIssue][0], 10); alerts[0]["key"] != want {
+	if want := "legion/LEGION/" + r.alertKey(r.alertIDs[unheardIssue][0]); alerts[0]["key"] != want {
 		t.Errorf("the alert's key is %q, want %q", alerts[0]["key"], want)
 	}
 	words, _, _ := strings.Cut(alerts[0]["instructions"], "\nnotice: ")
@@ -277,9 +276,10 @@ func TestAHeldRefreshTellsItsOwnerByAnAlertLineWhereNoAlertTopicIsSet(t *testing
 		t.Fatalf("refresh-held-alert rows %v were queued, want one", alerts)
 	}
 	lines := r.alertLines()
+	key := r.alertKey(alerts[0])
 	if len(lines) != 1 || lines[0]["issue"] != unheardIssue || lines[0]["role"] != string(claim.RoleImplementer) ||
-		lines[0]["key"] != "outbox/"+strconv.FormatInt(alerts[0], 10) {
-		t.Fatalf("the alert lines are %v, want one naming %s, the implementer and outbox/%d", lines, unheardIssue, alerts[0])
+		lines[0]["key"] != key {
+		t.Fatalf("the alert lines are %v, want one naming %s, the implementer and %s", lines, unheardIssue, key)
 	}
 	text, _ := lines[0]["text"].(string)
 	words, _, _ := strings.Cut(text, "\nnotice: ")

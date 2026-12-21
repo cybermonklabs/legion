@@ -533,20 +533,30 @@ func (r *podUpdateRig) worker() context.Context {
 // sees the sweep's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)
+	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
 	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 
+// pinnedMachine pins role's machine as the daemon reaches it: the supervised one, or, for a claim a
+// stop retired and the supervisor evicted, one built from its stored row (supervisor.MachineOf). The
+// caller releases the pin.
+func (r *podUpdateRig) pinnedMachine(role claim.Role) (*supervise.Machine, func()) {
+	r.t.Helper()
+	m, release, found, err := r.sup.MachineOf(r.ctx, r.tokens[role])
+	if err != nil || !found {
+		r.t.Fatalf("%s has no machine (found %t): %v", role, found, err)
+	}
+	return m, release
+}
+
 // claimOf is the claim as its machine holds it, which is what the next tick reads from the store.
 func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
 	r.t.Helper()
-	m, ok := r.sup.Machine(r.tokens[role])
-	if !ok {
-		r.t.Fatalf("%s is not supervised", role)
-	}
+	m, release := r.pinnedMachine(role)
+	defer release()
 	return m.Claim()
 }
 
@@ -748,10 +758,8 @@ func (r *podUpdateRig) signal(role claim.Role, head string) {
 // handle drives one event into a claim's machine and waits for it, as the daemon's own sources do.
 func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	r.t.Helper()
-	m, ok := r.sup.Machine(r.tokens[role])
-	if !ok {
-		r.t.Fatalf("%s is not supervised", role)
-	}
+	m, release := r.pinnedMachine(role)
+	defer release()
 	if err := m.Handle(r.ctx, ev); err != nil {
 		r.t.Fatalf("%s handled %T: %v", role, ev, err)
 	}

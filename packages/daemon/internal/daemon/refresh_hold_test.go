@@ -679,6 +679,9 @@ func TestAHeldRefreshTellsItsOwnerTheOperatorByAnAlertOfARoleOnAnotherProjectsIs
 
 			// The workflow's queue stamps the row due on the wall clock (enqueueOutboxDecided), so the
 			// outbox that runs it reads that clock, not the rig's.
+			// The alert's key names its row's created_at, read while the row is still queued.
+			key := "legion/LEGION/outbox/" + strconv.FormatInt(alert.id, 10) + "/" +
+				strconv.FormatInt(rowCreatedAt(t, r.pool, alert.id).UnixMicro(), 10)
 			var logged bytes.Buffer
 			topic := &pubsubStandin{}
 			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records,
@@ -690,10 +693,10 @@ func TestAHeldRefreshTellsItsOwnerTheOperatorByAnAlertOfARoleOnAnotherProjectsIs
 			if len(taken) != 1 {
 				t.Fatalf("the alert topic took %v, want the alert once", taken)
 			}
-			for key, value := range map[string]string{"key": "legion/LEGION/outbox/" + strconv.FormatInt(alert.id, 10),
+			for name, value := range map[string]string{"key": key,
 				"summary": "refresh-held-alert on LEGION, role " + string(tc.role) + ": " + tellerStartText + ", issue OTHER-5"} {
-				if taken[0][key] != value {
-					t.Errorf("the alert's %s is %q, want %q", key, taken[0][key], value)
+				if taken[0][name] != value {
+					t.Errorf("the alert's %s is %q, want %q", name, taken[0][name], value)
 				}
 			}
 

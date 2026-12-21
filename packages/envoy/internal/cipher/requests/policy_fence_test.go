@@ -1425,6 +1425,106 @@ func TestOperationsBehindOneRevisionTakeOneCatchUpLoad(t *testing.T) {
 	}
 }
 
+// TestAnOperationBehindARevisionThisProcessPublishesListsNothingUnlessItIsAged: the other replica
+// rereads a secret the store has just added, which commits a revision of the head that holds no
+// full validation, as a reread's commit does not; the replica still publishes the revision before
+// it. Each row's operation on the replica captures that older set and then waits at its fenced
+// transaction's head read, behind a transaction of the test's that holds the head for update.
+// While it waits, the replica rereads the same secret, as a peer's fan-out makes it do, and adopts
+// the head's revision without a load. The head is then let go.
+//
+// create: Create's automatic grant needs only the head's revision (fence's aged false). Its fence
+// finds the revision ahead of the set it captured, and the request runs again under the set the
+// replica now publishes: it is granted under the head's revision, and the replica lists nothing.
+//
+// release: a release needs the head's full validation too (aged), which this head does not hold,
+// so the same wait still takes its one catch-up load: the replica lists the store once and the
+// release answers the value.
+func TestAnOperationBehindARevisionThisProcessPublishesListsNothingUnlessItIsAged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		lists int64
+	}{{"create", 0}, {"release", 1}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, _ := newFixture(t)
+			s := newBehindScene(t, m, "")
+			// The release row releases a grant made before the head moves; the create row asks
+			// with no live grant, so its Create decides rather than hands one back.
+			var grantID, compact string
+			if row.name == "release" {
+				_, grantID = grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+			} else {
+				compact = signRequest(t, m, key, "read it", "AUTO_TOKEN")
+			}
+			unrelated(s.local, "ANOTHER_KEY")
+			if _, err := s.ahead.RefreshOne(t.Context(), "ANOTHER_KEY"); err != nil {
+				t.Fatalf("the other replica's reread of ANOTHER_KEY: %v", err)
+			}
+			head := headOf(t, m)
+			if published := m.Policy.Get().Head.Revision; published == head.Revision || head.ValidatedRevision == head.Revision {
+				t.Fatalf("the replica publishes revision %d and the head is revision %d, validated at %d; want the replica behind a head that holds no full validation",
+					published, head.Revision, head.ValidatedRevision)
+			}
+			connect := func() *pgx.Conn {
+				t.Helper()
+				conn, err := pgx.ConnectConfig(t.Context(), m.Store.Pool.Config().ConnConfig)
+				if err != nil {
+					t.Fatalf("connect: %v", err)
+				}
+				t.Cleanup(func() { conn.Close(context.Background()) })
+				return conn
+			}
+			watch := connect()
+			holder, err := connect().Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the head's holder: %v", err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+				t.Fatalf("hold the policy head: %v", err)
+			}
+			lists := s.view.ListCount.Load()
+			var created <-chan callAnswer[Request]
+			var released <-chan callAnswer[Release]
+			if row.name == "create" {
+				created = onItsOwn(func() (Request, error) { return m.Create(t.Context(), enr, compact, "") })
+			} else {
+				released = onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
+			}
+			storetest.AwaitLockWaiters(t, watch, holder, 1)
+			if _, err := m.Policy.RefreshOne(t.Context(), "ANOTHER_KEY"); err != nil {
+				t.Fatalf("the replica's reread of ANOTHER_KEY: %v", err)
+			}
+			if got := m.Policy.Get().Head.Revision; got != head.Revision {
+				t.Fatalf("the replica publishes revision %d after its reread; want the head's %d", got, head.Revision)
+			}
+			if got := s.view.ListCount.Load() - lists; got != 0 {
+				t.Fatalf("the replica's reread listed the store %d times; want it to adopt the head's revision with no load", got)
+			}
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the head go: %v", err)
+			}
+			if row.name == "create" {
+				got := testwait.Receive(t, "Create(AUTO_TOKEN)", created)
+				if got.err != nil || got.value.State != "granted" || got.value.GrantID == nil {
+					t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant at once", got.value, got.err)
+				}
+				requireRevision(t, m, got.value.ID, head.Revision)
+			} else {
+				got := testwait.Receive(t, "Values(AUTO_TOKEN)", released)
+				if got.err != nil || got.value.Values["AUTO_TOKEN"] != "auto-v1" {
+					t.Fatalf("Values = %+v, %v; want AUTO_TOKEN released", got.value, got.err)
+				}
+			}
+			if got := s.view.ListCount.Load() - lists; got != row.lists {
+				t.Fatalf("the replica listed the store %d times for the %s; want %d", got, row.name, row.lists)
+			}
+		})
+	}
+}
+
 // TestAFenceBehindACommitReadsTheHeadItLeft: every fenced transaction reads the head as READ
 // COMMITTED reads it, whatever the pool's default, so a fence that waits behind another pod's
 // commit reads the head that commit left. Each row's machine runs on a pool whose transactions
