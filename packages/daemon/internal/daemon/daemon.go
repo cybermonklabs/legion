@@ -263,6 +263,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	logConsumerNames(log, cfg.ConsumerNames)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow

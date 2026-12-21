@@ -182,7 +182,7 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 	// once read returns, so the room stands at the head again for the next read.
 	behindAnUnloadableHead := func(what string, read func()) {
 		t.Helper()
-		if markdown, _, served, err := service.storedText(ctx, asked); err != nil || !served || !holdsAskOpener(markdown) {
+		if markdown, _, served, err := service.storedText(ctx, asked); err != nil || !served || !pmdoc.HoldsWaitingOpener(markdown) {
 			t.Fatalf("%s: the stored text reads %q, served %t (%v), want the version's text, which holds an ask block's opener", what, markdown, served, err)
 		}
 		head := storedHead(t, database, asked)
@@ -242,10 +242,10 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 	}
 }
 
-// The test the text routes make of a stored text for an ask block (holdsAskOpener) finds one in the
-// rendering of every tree that holds one, wherever the renderer writes it: at the top, in a list
-// item, in a blockquote, and in a typed block, whose own fence the renderer writes one colon
-// longer. It finds none in a plan document's, whose `:::plan_task{` opener holds `ask{`.
+// The test the text routes make of a stored text for an ask block (pmdoc.HoldsWaitingOpener) finds
+// one in the rendering of every tree that holds one, wherever the renderer writes it: at the top,
+// in a list item, in a blockquote, and in a typed block, whose own fence the renderer writes one
+// colon longer. It finds none in a plan document's, whose `:::plan_task{` opener holds `ask{`.
 func TestAskedTextFindsAnAskOpenerWhereverTheRendererWritesOne(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -275,8 +275,8 @@ func TestAskedTextFindsAnAskOpenerWhereverTheRendererWritesOne(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render %q: %v", test.markdown, err)
 			}
-			if found := holdsAskOpener(rendered); found != test.holdsAsk {
-				t.Errorf("holdsAskOpener of the rendering %q = %t, want %t, as its tree holds an ask block or not", rendered, found, test.holdsAsk)
+			if found := pmdoc.HoldsWaitingOpener(rendered); found != test.holdsAsk {
+				t.Errorf("HoldsWaitingOpener of the rendering %q = %t, want %t, as its tree holds an ask block or not", rendered, found, test.holdsAsk)
 			}
 		})
 	}
