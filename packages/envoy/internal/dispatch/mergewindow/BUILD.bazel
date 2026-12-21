@@ -52,6 +52,7 @@ go_test(
         "bot_boot_judgement_test.go",
         "budget_repair_test.go",
         "carry_test.go",
+        "check_writes_test.go",
         "codeowners_test.go",
         "cold_passes_test.go",
         "conflict_test.go",

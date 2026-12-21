@@ -288,6 +288,89 @@ func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 	}
 }
 
+func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createAdviceProject(t, handler, "RECORDS")
+	actor := adviceSessionActor("session-records")
+	record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567"
+	newPost := func(t *testing.T) func(string) *int {
+		t.Helper()
+		issue := createAdviceIssue(t, handler, "RECORDS", "Count comments", nil)
+		path := "/api/v1/issues/" + issue.Key + "/comments"
+		return func(body string) *int {
+			t.Helper()
+			response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": body, "actor": actor})
+			if response.Code != http.StatusCreated {
+				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+			}
+			var answer struct {
+				Advice map[string]json.RawMessage `json:"advice"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer.Advice == nil {
+				t.Fatal("response omitted all advice")
+			}
+			raw, found := answer.Advice["session_writes_since_human"]
+			if !found {
+				return nil
+			}
+			if string(raw) == "null" {
+				t.Fatal("cadence count is null, want an integer or an absent field")
+			}
+			var count int
+			if err := json.Unmarshal(raw, &count); err != nil {
+				t.Fatalf("decode cadence count: %v", err)
+			}
+			return &count
+		}
+	}
+
+	t.Run("record itself has no count", func(t *testing.T) {
+		post := newPost(t)
+		if got := post(record + "\nDetails."); got != nil {
+			t.Fatalf("record: count = %d, want absent", *got)
+		}
+	})
+	t.Run("eleven records then an ordinary comment", func(t *testing.T) {
+		post := newPost(t)
+		for range 11 {
+			post(record)
+		}
+		if got := post("A seed run completed."); got == nil {
+			t.Fatal("ordinary comment after records: count absent, want 1")
+		} else if *got != 1 {
+			t.Fatalf("ordinary comment after records: count = %d, want 1", *got)
+		}
+	})
+	t.Run("ordinary comments still count", func(t *testing.T) {
+		post := newPost(t)
+		for want := 1; want <= 12; want++ {
+			if got := post("Another ordinary comment."); got == nil {
+				t.Fatalf("ordinary comment: count absent, want %d", want)
+			} else if *got != want {
+				t.Fatalf("ordinary comment: count = %d, want %d", *got, want)
+			}
+		}
+		if got := post(record); got != nil {
+			t.Fatalf("record after ordinary comments: count = %d, want absent", *got)
+		}
+		if got := post("Discussion\n" + record); got == nil {
+			t.Fatal("record mentioned on a later line: count absent, want 13")
+		} else if *got != 13 {
+			t.Fatalf("record mentioned on a later line: count = %d, want 13", *got)
+		}
+		shortRecord := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 01234567"
+		if got := post(shortRecord); got == nil {
+			t.Fatal("incomplete record: count absent, want 14")
+		} else if *got != 14 {
+			t.Fatalf("incomplete record: count = %d, want 14", *got)
+		}
+	})
+}
+
 func TestWriteAdviceCountsSessionWritesSinceLastHumanEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})

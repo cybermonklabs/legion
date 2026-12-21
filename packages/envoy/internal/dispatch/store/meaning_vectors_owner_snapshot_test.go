@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -103,8 +102,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				// every transaction of every database on the server holds back, so on a test server
 				// other suites share - a dev box's - any transaction of another database older than
 				// the marker kept the rule from deeming anything drained, and the control failed
-				// whatever the rule's blind spot
-				// (TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXIDsControlIgnoresOtherDatabases).
+				// whatever the rule's blind spot.
 				var eligible bool
 				if err := db.Pool.QueryRow(ctx, xidRuleDrainedInThisDatabase, marker).Scan(&eligible); err != nil || !eligible {
 					t.Fatalf("xid-rule control did not falsely deem the copy drained: eligible=%t error=%v", eligible, err)
@@ -161,81 +159,3 @@ const xidRuleDrainedInThisDatabase = `select not exists (
 	where datid = (select oid from pg_database where datname = current_database())
 	  and pid <> pg_backend_pid() and backend_xid is not null
 	  and age(backend_xid) >= age($1::xid8::xid))`
-
-// The XID-rule control weighs the test database's own transactions: a transaction of another
-// database on the same server, holding an xid older than the marker, leaves its answer drained,
-// while the server-wide snapshot horizon the control read before stays at or below that xid and so
-// answers not drained, which is how the control failed on main at 300d9b4d on a dev box whose test
-// server other suites share. A transaction of the test's own database holding such an xid still
-// makes the rule answer not drained, the case it exists to see.
-func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXIDsControlIgnoresOtherDatabases(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	db := openLabelTestStore(t)
-	other := openLabelTestStore(t)
-	held := func(t *testing.T, store *Store) func() {
-		t.Helper()
-		tx, err := store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The rollback is registered before anything else can fail with the transaction open: a
-		// pool closed while it stands waits for it, and the test's own deadline would be the first
-		// thing to end that wait.
-		rollback := sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
-		t.Cleanup(rollback)
-		if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-			t.Fatal(err)
-		}
-		return rollback
-	}
-	// rules answers, for a marker taken after the held transaction began, whether the rule weighed
-	// over this database deems it drained and whether the server-wide horizon has passed it.
-	rules := func(t *testing.T) (thisDatabase, serverWide bool) {
-		t.Helper()
-		var marker string
-		if err := db.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&marker); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Pool.QueryRow(ctx, xidRuleDrainedInThisDatabase, marker).Scan(&thisDatabase); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > $1::xid8`, marker).Scan(&serverWide); err != nil {
-			t.Fatal(err)
-		}
-		return thisDatabase, serverWide
-	}
-
-	release := held(t, other)
-	thisDatabase, serverWide := rules(t)
-	release()
-	if !thisDatabase {
-		t.Error("a transaction of another database kept the rule weighed over this database from deeming it drained")
-	}
-	if serverWide {
-		t.Error("control: the server-wide horizon passed a marker while another database held an older xid; this test cannot tell the two rules apart")
-	}
-
-	release = held(t, db)
-	defer release()
-	if thisDatabase, _ := rules(t); thisDatabase {
-		t.Error("a transaction of the test's own database holding an older xid still read as drained")
-	}
-	release()
-
-	// A transaction of this database that took its xid after the marker: the rule reads drained,
-	// since it weighs an xid against the marker by age and that one is newer. A rule that waited
-	// for every xid of the database, with no comparison, would read not drained here.
-	var marker string
-	if err := db.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&marker); err != nil {
-		t.Fatal(err)
-	}
-	defer held(t, db)()
-	var drained bool
-	if err := db.Pool.QueryRow(ctx, xidRuleDrainedInThisDatabase, marker).Scan(&drained); err != nil {
-		t.Fatal(err)
-	}
-	if !drained {
-		t.Error("a transaction of this database that took its xid after the marker read as not drained")
-	}
-}

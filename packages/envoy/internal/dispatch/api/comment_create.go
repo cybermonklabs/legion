@@ -1004,15 +1004,21 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
 	}
-	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
-	// route queue their writes on the ledger, in the order made, and Commit sends them as one
-	// batch. Write advice is read here, before the first write is queued, so its queries hold no
-	// transaction id, and counts the comment.created this comment appends (writeAdvice).
+	// Advice is read before the queued event exists, so ordinary comments count the event the
+	// write will append. A record line is for a program, not a person, and has no cadence advice.
 	var advice *writeAdvice
 	if owner.IssueKey != nil && status != nil {
+		appending := "comment.created"
+		record := isCadenceRecord(input.Body)
+		if record {
+			appending = ""
+		}
 		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
+			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, appending, false,
 		)
+		if record && advice != nil {
+			advice.SessionWritesSinceHuman = nil
+		}
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
