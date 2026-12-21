@@ -49,6 +49,7 @@ import {
   drainResponseBodies,
   judgeMove,
   LAYOUTS,
+  MARK_PRESSED_SINCE_SCRIPT,
   type MoveRecord,
   READ_TARGET_SCRIPT,
   type ReadTarget,
@@ -225,7 +226,7 @@ function instrument({
 
   // The RUM SDK sets `window.DD_RUM` once it loads; its `addAction` is the call every mark of the
   // page makes (`rumMark`, `lib/rum.ts`). The press's own mark is the first for an open that
-  // started at or after the press.
+  // started at or after the press (`markPressedSince`).
   let api: DatadogRum | undefined;
   Object.defineProperty(window, "DD_RUM", {
     configurable: true,
@@ -234,13 +235,11 @@ function instrument({
       const addAction = value.addAction.bind(value);
       value.addAction = (name, context) => {
         const fields = (context ?? {}) as Record<string, unknown>;
-        const pressToMark = fields.press_to_mark_ms;
         if (
           name === "dispatch.inbox.open" &&
           state.mark === null &&
           state.press !== null &&
-          typeof pressToMark === "number" &&
-          performance.now() - pressToMark >= state.press - 2
+          window.__markPressedSince(performance.now(), fields, state.press)
         ) {
           state.mark = { at: performance.now(), context: JSON.parse(JSON.stringify(fields)) };
           state.atMark = thread(true);
@@ -477,6 +476,7 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript({ content: READ_TARGET_SCRIPT });
+  await context.addInitScript({ content: MARK_PRESSED_SINCE_SCRIPT });
   await context.addInitScript(instrument, {
     control,
     composer: seed.composer,

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 
 import {
-  aimedMark,
   type Checkpoint,
   checkpointDifferences,
   endOf,
@@ -100,24 +99,6 @@ test("a mark whose duration_ms is 3 ms over the end rule's still differs from it
 
 test("a mark whose end and press agree with the end rule passes the end check", () => {
   expect(() => expectElementEnd(openOf(366), "the open")).not.toThrow();
-});
-
-// The open before, left after its frame estimate, ends there when the press stops its watch: its
-// mark comes after the press, under the pressed row, with its own press before the aim.
-test("the aimed open's mark is its own, never the mark of the open before that lands after the press under the pressed row", () => {
-  const row = "reply:thread-1";
-  const from = { at: 588.5, inputs: 0, marks: 1, tagWrites: 0 };
-  const mark = (at: number, pressToMark: number, item = row) => ({
-    at,
-    context: { press_to_mark_ms: pressToMark },
-    decision: null,
-    item,
-  });
-  const before = mark(602.6, 97);
-  const other = mark(640, 51.1, "reply:thread-2");
-  const own = mark(655, 66.1);
-  expect(aimedMark([mark(500, 20), before, other, own], from, row)).toBe(own);
-  expect(aimedMark([mark(500, 20), before, other], from, row)).toBeUndefined();
 });
 
 // A header is in no holder kind of the application, so an element counted at the mark that no

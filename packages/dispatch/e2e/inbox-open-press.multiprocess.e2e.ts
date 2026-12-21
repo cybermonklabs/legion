@@ -97,6 +97,7 @@ import {
   type LayoutMoveRecord,
   type LayoutMoveRecorder,
   MARK_END_SCRIPT,
+  MARK_PRESSED_SINCE_SCRIPT,
   type MarkEndEntry,
   type Mode,
   PANE_HEAD,
@@ -552,6 +553,7 @@ async function openSession(
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript({ content: RESULT_SHOWN_SCRIPT });
   await context.addInitScript({ content: MARK_END_SCRIPT });
+  await context.addInitScript({ content: MARK_PRESSED_SINCE_SCRIPT });
   await context.addInitScript({ content: LAYOUT_MOVE_SCRIPT });
   if (probeSide !== null) {
     await context.addInitScript({ content: insertionProbeScript(probeSide) });
@@ -808,7 +810,8 @@ async function press(
     for (const key of input.keys) await page.keyboard.press(key);
   }
   // The press's own mark: the first the page made for an open that started at or after the
-  // press's last input (a step the keys passed over may have marked an open of its own).
+  // press's last input (`markPressedSince`; a step the keys passed over may have marked an open of
+  // its own).
   const found = await page
     .waitForFunction(
       ({ inputsFrom, marksFrom }) => {
@@ -816,14 +819,9 @@ async function press(
         const inputs = state.inputs.slice(inputsFrom).filter((entry) => entry.type !== "click");
         const last = inputs.at(-1);
         if (last === undefined) return null;
-        const index = state.marks.findIndex((mark, at) => {
-          const pressToMark = mark.context.press_to_mark_ms;
-          return (
-            at >= marksFrom &&
-            typeof pressToMark === "number" &&
-            mark.at - pressToMark >= last.t - 2
-          );
-        });
+        const index = state.marks.findIndex(
+          (mark, at) => at >= marksFrom && window.__markPressedSince(mark.at, mark.context, last.t)
+        );
         return index === -1 ? null : { index, inputAt: last.t };
       },
       { inputsFrom: session.from.inputs, marksFrom: session.from.marks },
