@@ -369,6 +369,11 @@ type identifierEffectSnapshot struct {
 	// which the table guard admits the partition of a window's own new project
 	// (identifierProjectWindowPartition); nil where the database has no table meaning_vectors.
 	Partitions map[string]identifierProjectPartition `json:"-"`
+	// PartitionBounds is, by name, each partition of a partitioned table of schema public, with the
+	// table at the root of its tree and its bound (readIdentifierPartitionBounds): the schema the
+	// guards compare by name, while every row of a partition reads under its root's name
+	// (identifierGuardedTable); nil where the snapshot read no catalog.
+	PartitionBounds map[string]identifierPartitionSchema `json:"-"`
 	// RenderStamps is, by the snapshot key of an artifact_versions row (identifierSnapshotRowKey),
 	// the text of the xmin of the head doc_updates row the row's doc_update_row names, read beside
 	// the row (docs.RenderStampValues), so doc_update_row is held to its own side's head row.

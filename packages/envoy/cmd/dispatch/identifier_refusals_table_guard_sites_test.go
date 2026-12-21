@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -106,6 +107,10 @@ func (w *identifierGuardWindow) fingerprint(t testing.TB) identifierEffectSnapsh
 	if err != nil {
 		t.Fatalf("table guard: %v", err)
 	}
+	partitionBounds, err := readIdentifierPartitionBounds(context.Background(), w.pool)
+	if err != nil {
+		t.Fatalf("table guard: %v", err)
+	}
 	docRows, err := readIdentifierDocRows(context.Background(), w.pool)
 	if err != nil {
 		t.Fatalf("table guard: %v", err)
@@ -114,7 +119,7 @@ func (w *identifierGuardWindow) fingerprint(t testing.TB) identifierEffectSnapsh
 	if err != nil {
 		t.Fatalf("table guard: %v", err)
 	}
-	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, DocRows: docRows, Partitions: partitions, At: at}
+	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, PartitionBounds: partitionBounds, DocRows: docRows, Partitions: partitions, At: at}
 }
 
 // identifierDeclaredTables is the set the core snapshots for a built request: the default tables
@@ -619,32 +624,30 @@ const r4WindowSettleBound = r4PreparedWait
 // state it settles in (r4SettleRules), save the effects the stack holds on purpose as the window
 // ends (r4HoldEffects), whose held state is what is compared. It answers the window's delta: each
 // table that holds a row the window inserted, updated or deleted, and no other, so a table one
-// side's schema lacks is no difference unless a row of it changed, less each table whose rows its
-// side alone answers for and whose judgment passed (identifierJudgeR4Window); a judgment that fails
-// fails the case. A row that does not settle within r4WindowSettleBound fails the case, named by
-// its table, a digest of its key and its worker; so does a new row still to settle once the bound
-// has passed, so a stream of new rows each settled by its first reading cannot hold the window
-// open. Every row a window's comparison or single-build oracle (identifierOwnWriteProblems) reads
-// passes through here. Where the window reads a stack's fronts, the delta also carries what they
-// logged (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit). The window
-// releases the hold it took right after its closing snapshot, and logs its span (logWindowSpan). A
-// document compaction that wrote in the window (identifierCompactionLandings) fails the case, named,
-// and so does a pass of a sweep no window may start inside (identifierWindowSweeps) that started in
-// it from its readying (identifierSweepsStartedIn): the held lease keeps the compaction sweep's out
+// side's schema lacks is no difference unless a row of it changed, a partitioned table's rows under
+// its root's name (captureSchemaRows), less each table whose rows its side alone answers for and
+// whose judgment passed (identifierJudgeR4Window), a judgment that fails failing the case; and each
+// partition the window created, dropped or moved, by its name (identifierPartitionChangesTable),
+// which holds no row of its own. A row that does not settle within r4WindowSettleBound fails the
+// case, named by its table, a digest of its key and its worker; so does a new row still to settle
+// once the bound has passed, so a stream of new rows each settled by its first reading cannot hold
+// the window open. Every row a window's comparison or single-build oracle
+// (identifierOwnWriteProblems) reads passes through here. Where the window reads a stack's fronts,
+// the delta also carries what they logged (endFronts) and the stack's build
+// (identifierRequestEffectDelta.BuildCommit). The window releases the hold it took right after its
+// closing snapshot, and logs its span (logWindowSpan). A document compaction that wrote in the
+// window (identifierCompactionLandings) fails the case, named, and so does a pass of a sweep no
+// window may start inside (identifierWindowSweeps) that started in it from its readying
+// (identifierSweepsStartedIn): the held lease keeps the compaction sweep's out
 // (identifierIdleDuties), and the day's interval the maintenance sweep's (identifierQuietBackground).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
 	for {
 		after := w.snapshot(t)
-		delta, err := identifierRequestEffectsDelta(w.before, after)
+		delta, err := r4WindowDelta(w.before, after)
 		if err != nil {
 			t.Fatalf("%s R4 window delta: %v", w.label, err)
-		}
-		for table, rows := range delta.Tables {
-			if len(rows) == 0 {
-				delete(delta.Tables, table)
-			}
 		}
 		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
 		if len(waits) == 0 {
@@ -704,6 +707,23 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			return strings.Join(unsettled, ", "), len(unsettled) == 0
 		})
 	}
+}
+
+// r4WindowDelta is the delta of a window's two snapshots (captureSchemaRows): each table a row of
+// which the window inserted, updated or deleted, and no other, and each partition the window
+// created, dropped or moved (identifierPartitionChangeTables).
+func r4WindowDelta(before, after identifierEffectSnapshot) (*identifierRequestEffectDelta, error) {
+	delta, err := identifierRequestEffectsDelta(before, after)
+	if err != nil {
+		return nil, err
+	}
+	for table, rows := range delta.Tables {
+		if len(rows) == 0 {
+			delete(delta.Tables, table)
+		}
+	}
+	maps.Copy(delta.Tables, identifierPartitionChangeTables(identifierPartitionChanges(before, after)))
+	return delta, nil
 }
 
 // r4WindowSourceTimes is, by source (identifierRequestEffectDelta.SourceTimes), the time each
@@ -1554,7 +1574,7 @@ func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, sp
 		t.Fatalf("%s: %v", label, err)
 	}
 	closed := time.Now()
-	delta, err := identifierRequestEffectsDelta(rows, afterRows)
+	delta, err := r4WindowDelta(rows, afterRows)
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
@@ -2247,13 +2267,17 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 }
 
 // captureSchemaRows is a row snapshot of every table of pool's schema public in two statements: the
-// catalog's list of the tables with their primary keys, and one statement that reads every row of
-// them with its xmin beside it (identifierSnapshotTable.XMin), each artifact_versions row also with
-// its render stamp witness, as captureEffectTables reads it (identifierEffectSnapshot.RenderStamps).
-// A partitioned table's rows are its partitions', each a table of its own. A third statement then
-// reads the rows a document compaction writes with their xmin (readIdentifierDocRows), by which a
-// window names one (identifierCompactionLandings), and a fourth each decision keep's document and
-// block (identifierReadDecisionBlocks).
+// catalog's list of the tables with their primary keys (identifierGuardedTable), and one statement
+// that reads every row of them with its xmin beside it (identifierSnapshotTable.XMin), each
+// artifact_versions row also with its render stamp witness, as captureEffectTables reads it
+// (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are read through it, every
+// partition's under the root's name and key. A third statement then reads the rows a document
+// compaction writes with their xmin (readIdentifierDocRows), by which a window names one
+// (identifierCompactionLandings), a fourth each decision keep's document and block
+// (identifierReadDecisionBlocks), and then the partitions with their roots and bounds
+// (readIdentifierPartitionBounds) and each project's meaning vector partition
+// (readProjectPartitions), by which a window names each partition it created, dropped or moved
+// (identifierPartitionChanges).
 func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffectSnapshot, error) {
 	snap := identifierEffectSnapshot{
 		Tables: map[string]string{},
@@ -2276,7 +2300,7 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 				SELECT 1 FROM pg_attribute a
 				WHERE a.attrelid = c.oid AND a.attname = 'head_version' AND a.attnum > 0 AND NOT a.attisdropped)
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname`)
+		WHERE n.nspname = 'public' AND `+identifierGuardedTable+` ORDER BY c.relname`)
 	if err != nil {
 		return identifierEffectSnapshot{}, fmt.Errorf("list the tables of schema public: %w", err)
 	}
@@ -2356,6 +2380,12 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		return identifierEffectSnapshot{}, err
 	}
 	if snap.DecisionBlocks, err = identifierReadDecisionBlocks(ctx, pool, snap); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	if snap.PartitionBounds, err = readIdentifierPartitionBounds(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	if snap.Partitions, err = readProjectPartitions(ctx, pool); err != nil {
 		return identifierEffectSnapshot{}, err
 	}
 	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
@@ -3115,8 +3145,10 @@ func identifierMultipartValues(req identifierBuiltRequest, name string) []string
 // identifierJudgeOwnRows applies the table rule and the own-row rule to the rows of delta: a table
 // outside may changes no row, and each changed row is the request's own
 // (identifierRequestOwnRows); a row that is not holds no identifier of the request or its answer
-// and is named by no own row: an extra row, or a row on another resource. It calls each, where
-// given, with every changed row of a table in may. What the request's own credential wrote,
+// and is named by no own row: an extra row, or a row on another resource. A partitioned table's rows
+// are its root's, as may names it (captureSchemaRows), and a partition the window created, dropped
+// or moved (identifierPartitionChangesTable) fails by its name whatever may holds. It calls each,
+// where given, with every changed row of a table in may. What the request's own credential wrote,
 // whatever its answer (identifierOwnRequestTables: the proof it spent, its sign-in's refresh, and
 // a token row whose only change is its last use), is held to that credential at the window's end
 // (identifierJudgeR4Window) and not judged again here; any other change of a token row is judged
@@ -3136,6 +3168,18 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 				continue
 			}
 		case identifierOwnRequestTables[table]:
+			continue
+		case strings.HasPrefix(table, identifierPartitionChangesTable):
+			schema := func(image any) any {
+				if columns, ok := image.(map[string]any); ok {
+					return columns["schema"]
+				}
+				return "absent"
+			}
+			for _, row := range changed {
+				problems = append(problems, fmt.Sprintf("partition %s: %v in the window, %v before and %v after, a change of the schema no request may make (status %d)",
+					row.Key, row.Columns["operation"], schema(row.Columns["before"]), schema(row.Columns["after"]), ans.status))
+			}
 			continue
 		}
 		if !allowed[table] {
@@ -6494,6 +6538,158 @@ func TestIdentifierR4WindowHoldsEveryRowAndReadsItsFrontsAlone(t *testing.T) {
 	if len(delta.Calls["listener"]) != 1 {
 		t.Fatalf("the window's fronts hold %d listener calls, want the one send", len(delta.Calls["listener"]))
 	}
+}
+
+// TestIdentifierR4WindowNamesAPartitionedTableByItsRoot holds an R4 window's delta
+// (captureSchemaRows, r4WindowDelta) to the guards' partition rule on databases that carry every
+// migration, each with this version's display tree partition made as a B or H boot makes it
+// (store.EnsureTextTreePartition), and on one whose text_trees is W's ordinary table (migration
+// 20261105121325_text_trees.up.sql:44-51 at W 6cece6d2). A display tree a window stores, through
+// the root or into the partition itself, is a row of text_trees: an own row's text owns it where
+// the request may change text_trees (identifierOwnTextTree), and it fails naming text_trees where
+// the request may not; and W's tree on its ordinary table pairs with B's on its partition as rows
+// of text_trees under WB-19. A row of an ordinary table named like a partition stays under that
+// table's name. A partition one side creates in its window and the other does not is a difference
+// of the two sides' deltas named by the partition, as one both create with other bounds is by its
+// schema, one both create alike is none, and a window judged on its own fails naming it.
+func TestIdentifierR4WindowNamesAPartitionedTableByItsRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	version := pmdoc.DisplayTreeVersion
+	connect := func(t *testing.T, databaseURL string) *pgxpool.Pool {
+		t.Helper()
+		pool, err := pgxpool.New(ctx, databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	partitioned := func(t *testing.T) *pgxpool.Pool {
+		t.Helper()
+		database := storetest.Open(t)
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+			t.Fatalf("make the display tree partition of version %d: %v", version, err)
+		}
+		return connect(t, database.Pool.Config().ConnString())
+	}
+	window := func(t *testing.T, pool *pgxpool.Pool, writes ...string) *identifierRequestEffectDelta {
+		t.Helper()
+		before, err := captureSchemaRows(ctx, pool)
+		if err != nil {
+			t.Fatalf("before snapshot: %v", err)
+		}
+		for _, write := range writes {
+			if _, err := pool.Exec(ctx, write); err != nil {
+				t.Fatalf("%s: %v", write, err)
+			}
+		}
+		after, err := captureSchemaRows(ctx, pool)
+		if err != nil {
+			t.Fatalf("after snapshot: %v", err)
+		}
+		delta, err := r4WindowDelta(before, after)
+		if err != nil {
+			t.Fatalf("the window's delta: %v", err)
+		}
+		return delta
+	}
+	bytea := func(b []byte) string { return `\x` + hex.EncodeToString(b) }
+	storeTree := func(table, text string, version int) string {
+		sum := pmdoc.TextSum(text)
+		return fmt.Sprintf(`INSERT INTO %s (sum, mode, version, tree) VALUES ('%s', %d, %d, '%s')`,
+			table, bytea(sum[:]), pmdoc.DisplayBody, version, bytea(pmdoc.DisplayTreeToStore(text, pmdoc.DisplayBody)))
+	}
+	b, h := partitioned(t), partitioned(t)
+	leaf := fmt.Sprintf("text_trees_v%d", version)
+	const comment = "0195d1a0-3242-7000-8000-0000000000b1"
+	ans := httpAnswer{status: http.StatusOK, header: http.Header{}}
+
+	t.Run("a-display-tree-is-a-text-trees-row-owned-where-text-trees-may-change", func(t *testing.T) {
+		for i, table := range []string{"text_trees", leaf} {
+			text := fmt.Sprintf("A reply that *matters*, stored through %s.\n", table)
+			delta := window(t, b, storeTree(table, text, version))
+			if tables := slices.Sorted(maps.Keys(delta.Tables)); !slices.Equal(tables, []string{"text_trees"}) || len(delta.Tables["text_trees"]) != 1 {
+				t.Fatalf("a tree stored through %s: the delta holds %v, want one text_trees row", table, tables)
+			}
+			delta.Tables["comments"] = []r4TableRow{{Key: "id=" + comment, Columns: map[string]any{"operation": "changed",
+				"before": map[string]any{"id": comment, "body": fmt.Sprint("before ", i)}, "after": map[string]any{"id": comment, "body": text}}}}
+			owns := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/comments/" + comment, ExtraTables: []string{"comments", "text_trees"}}
+			if problems := identifierOwnRowProblems(owns, ans, delta, identifierMayChange(owns, ans, false)); len(problems) != 0 {
+				t.Errorf("a tree stored through %s, of the text the request wrote, must be its own text_trees row: %v", table, problems)
+			}
+			lacks := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/comments/" + comment, ExtraTables: []string{"comments"}}
+			if problems := identifierOwnRowProblems(lacks, ans, delta, identifierMayChange(lacks, ans, false)); len(problems) != 1 ||
+				!strings.HasPrefix(problems[0], "table text_trees: 1 rows changed outside the tables this request may change") {
+				t.Errorf("a tree stored through %s where text_trees may not change must fail naming text_trees alone: %v", table, problems)
+			}
+		}
+	})
+
+	t.Run("w-and-b-trees-pair-as-text-trees-rows", func(t *testing.T) {
+		w := connect(t, storetest.Empty(t))
+		if _, err := w.Exec(ctx, `create table text_trees (
+			sum bytea not null,
+			mode smallint not null,
+			version integer not null,
+			tree bytea not null,
+			created_at timestamptz not null default now(),
+			primary key (sum, mode, version))`); err != nil {
+			t.Fatalf("make W's text_trees: %v", err)
+		}
+		const text = "A tree W and B both store.\n"
+		wDelta, bDelta := window(t, w, storeTree("text_trees", text, 8)), window(t, b, storeTree("text_trees", text, version))
+		for side, delta := range map[string]*identifierRequestEffectDelta{"W": wDelta, "B": bDelta} {
+			if tables := slices.Sorted(maps.Keys(delta.Tables)); !slices.Equal(tables, []string{"text_trees"}) {
+				t.Fatalf("%s's window holds %v, want text_trees alone", side, tables)
+			}
+		}
+		c := identifierWToBCase{Mode: compareWToB, W: wtobFxNeutral(wtobFxDelta(wDelta.Window, wDelta.Tables, nil, nil), nil),
+			B: wtobFxNeutral(wtobFxDelta(bDelta.Window, bDelta.Tables, nil, nil), nil)}
+		wtobFxExpect(t, "W's display tree on its ordinary table against B's on its partition", true, wtobFxEffects(compareWToB, c, wtobWB19Answer))
+	})
+
+	t.Run("a-table-named-like-a-partition-keeps-its-own-name", func(t *testing.T) {
+		const plain = "text_trees_v99"
+		if _, err := b.Exec(ctx, `CREATE TABLE `+plain+` (LIKE text_trees INCLUDING ALL)`); err != nil {
+			t.Fatal(err)
+		}
+		delta := window(t, b, storeTree(plain, "A tree beside the partitions.\n", 99))
+		if tables := slices.Sorted(maps.Keys(delta.Tables)); !slices.Equal(tables, []string{plain}) {
+			t.Fatalf("a row of %s: the delta holds %v, want %s alone", plain, tables, plain)
+		}
+	})
+
+	t.Run("a-partition-one-side-changes-is-a-difference-by-its-name", func(t *testing.T) {
+		create := func(name string, from, to int) string {
+			return fmt.Sprintf(`CREATE TABLE %s PARTITION OF text_trees FOR VALUES FROM (%d) TO (%d)`, name, from, to)
+		}
+		compare := func(left, right *identifierRequestEffectDelta) []string {
+			var res identifierComparisonResult
+			compareR4Tables(r4Observation{Tables: left.Tables}, r4Observation{Tables: right.Tables},
+				r4ComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}},
+				nil, nil, &res)
+			return res.Differences
+		}
+		named := func(differences []string, want string) bool {
+			return len(differences) > 0 && !slices.ContainsFunc(differences, func(difference string) bool { return !strings.Contains(difference, want) })
+		}
+		created := window(t, b, create("text_trees_v91", 91, 92))
+		if differences := compare(created, window(t, h)); !named(differences, "table:partition:text_trees_v91 presence mismatch") {
+			t.Errorf("a partition B created and H did not must differ by its name alone: %q", differences)
+		}
+		if differences := compare(window(t, b, create("text_trees_v92", 92, 93)), window(t, h, create("text_trees_v92", 92, 93))); len(differences) != 0 {
+			t.Errorf("a partition both sides created alike must compare equal: %q", differences)
+		}
+		if differences := compare(window(t, b, create("text_trees_v93", 93, 94)), window(t, h, create("text_trees_v93", 93, 95))); !named(differences, "table:partition:text_trees_v93[text_trees_v93]") {
+			t.Errorf("a partition both sides created with other bounds must differ by its name and schema: %q", differences)
+		}
+		owns := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/comments/" + comment, ExtraTables: []string{"comments", "text_trees"}}
+		want := "partition text_trees_v91: added in the window, absent before and of text_trees FOR VALUES FROM (91) TO (92) after, a change of the schema no request may make (status 200)"
+		if problems := identifierOwnRowProblems(owns, ans, created, identifierMayChange(owns, ans, false)); !slices.Equal(problems, []string{want}) {
+			t.Errorf("a window judged on its own that created a partition must fail naming it: %q, want %q", problems, want)
+		}
+	})
 }
 
 // TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow holds the settle that readies an R4
