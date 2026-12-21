@@ -15,6 +15,19 @@ import (
 
 var ErrTaskComparisonIncomplete = errors.New("GitHub did not return a complete task ref comparison")
 
+func TaskMergedHeads(issue record.Issue, pulls []githubrest.PullRequest) []string {
+	var heads []string
+	if head := issue.NextChangeStart.Head; head != "" {
+		heads = append(heads, head)
+	}
+	for _, pull := range pulls {
+		if pull.State == "closed" && pull.IsMerged() && pull.Base.Ref == issue.DefaultBranch && pull.Head.SHA != "" {
+			heads = append(heads, pull.Head.SHA)
+		}
+	}
+	return heads
+}
+
 // Merge messages are not provenance: a manual repair can use the same message and parents.
 func UnkeptTaskCommits(ctx context.Context, github githubrest.Client, joins map[string]record.TaskRefMerge, joinRef, start, tip string, needs []string) ([]string, error) {
 	if tip == start {

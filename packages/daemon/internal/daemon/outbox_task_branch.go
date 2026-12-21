@@ -497,19 +497,12 @@ func (r *outbox) prepareRetiredTaskRef(ctx context.Context, github githubrest.Cl
 		return nil, false, err
 	}
 	var retired, open []int
-	var mergedHeads []string
-	if head := issue.NextChangeStart.Head; head != "" {
-		mergedHeads = append(mergedHeads, head)
-	}
 	for _, pr := range previous {
 		switch pr.State {
 		case "open":
 			open = append(open, pr.Number)
 		case "closed":
 			retired = append(retired, pr.Number)
-			if pr.IsMerged() && pr.Base.Ref == issue.DefaultBranch && pr.Head.SHA != "" {
-				mergedHeads = append(mergedHeads, pr.Head.SHA)
-			}
 		default:
 			return nil, false, fmt.Errorf("read the pull requests on %s: pull request #%d has unknown state %q", branch, pr.Number, pr.State)
 		}
@@ -545,7 +538,7 @@ func (r *outbox) prepareRetiredTaskRef(ctx context.Context, github githubrest.Cl
 	}); err != nil {
 		return nil, false, err
 	}
-	result, err := r.moveTaskRefToStart(ctx, github, repo, *issue, allocation, branch, head, source, mergedHeads)
+	result, err := r.moveTaskRefToStart(ctx, github, repo, *issue, allocation, branch, head, source, ghbranch.TaskMergedHeads(*issue, previous))
 	return retired, result.Outcome != ghbranch.Left, err
 }
 
@@ -565,7 +558,10 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 				return false, err
 			}
 			unkept, comparisonErr = ghbranch.UnkeptTaskCommits(ctx, github, merges, joinRef, head, tip, source.needHeads)
-			return comparisonErr == nil && len(unkept) == 0, nil
+			if errors.Is(comparisonErr, ghbranch.ErrTaskComparisonIncomplete) {
+				return false, nil
+			}
+			return len(unkept) == 0 && comparisonErr == nil, comparisonErr
 		}}
 	graphql := githubrest.Client{Token: github.Token, API: githubrest.GraphQLEndpoint(r.githubAPI)}
 	result, err := ghbranch.StartAt(ctx, github, graphql, repo, branch, start, r.privateNameRules)

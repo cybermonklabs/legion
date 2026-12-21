@@ -141,6 +141,7 @@ func (s *server) readReaddedTask(ctx context.Context, github githubrest.Client, 
 		}
 		refs[ref] = p
 	}
+	mergedHeads := ghbranch.TaskMergedHeads(read.issue, pulls)
 	var needHeads []string
 	var start string
 	for _, ref := range task.refs {
@@ -156,8 +157,15 @@ func (s *server) readReaddedTask(ctx context.Context, github githubrest.Client, 
 		}
 		p := refs[ref]
 		p.Start = start
-		p.Unkept, err = ghbranch.UnkeptTaskCommits(ctx, github, read.joins, task.refs[0]+claim.JoinBranchSuffix, start, p.Head, needHeads)
-		p.Unread = err != nil
+		kept := false
+		var proofErr error
+		if ref == task.refs[0] && len(mergedHeads) != 0 {
+			kept, proofErr = ghbranch.TaskStartKeeps(ctx, github, repo, start, p.Head, mergedHeads)
+		}
+		if proofErr == nil && !kept {
+			p.Unkept, proofErr = ghbranch.UnkeptTaskCommits(ctx, github, read.joins, task.refs[0]+claim.JoinBranchSuffix, start, p.Head, needHeads)
+		}
+		p.Unread = proofErr != nil
 		refs[ref] = p
 	}
 }

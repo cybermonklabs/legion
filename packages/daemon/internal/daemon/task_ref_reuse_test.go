@@ -238,6 +238,117 @@ func TestNextChangeReusesATaskHeldByTheRecordedIntegrateHead(t *testing.T) {
 	}
 }
 
+// A transient comparison failure must not settle the start or tell the architect that
+// the old tip is unkept. After GitHub recovers, a retry moves a tip main contains and
+// leaves a divergent tip in place with a notice.
+func TestNextChangeRetriesATransientTaskRefComparisonFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("ancestry comparison", func(t *testing.T) {
+		t.Parallel()
+		testNextChangeRetriesTaskRefComparison(t, false)
+	})
+	t.Run("commit-list comparison", func(t *testing.T) {
+		t.Parallel()
+		testNextChangeRetriesTaskRefComparison(t, true)
+	})
+}
+
+func testNextChangeRetriesTaskRefComparison(t *testing.T, commitList bool) {
+	t.Helper()
+	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
+	branch := rig.branch(t, "b")
+	git := fixturegit.Isolated(t, t.TempDir())
+	old := rig.github.Commit(t, branch, map[string]string{"b.txt": "b\n"}, "b at generation 1")
+	if !commitList {
+		git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/main", old)
+	}
+	main := rig.github.Commit(t, "main", map[string]string{"main.txt": "main\n"}, "main moved forward")
+	var failing atomic.Bool
+	failing.Store(true)
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/compare/") && failing.Load() && (!commitList || r.URL.RawQuery == "") {
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/acme/widgets":
+			_, _ = fmt.Fprint(w, `{"node_id":"test-repo","full_name":"acme/widgets","default_branch":"main"}`)
+		case "POST /graphql":
+			var req struct {
+				Variables struct {
+					Name   string `json:"name"`
+					Before string `json:"beforeOid"`
+					After  string `json:"afterOid"`
+				} `json:"variables"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode ref update: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return true
+			}
+			v := req.Variables
+			if v.Name != "refs/heads/"+branch || v.Before != old || v.After != main {
+				t.Errorf("unexpected conditional update: %+v", v)
+				w.WriteHeader(http.StatusBadRequest)
+				return true
+			}
+			if _, err := git.Try(rig.github.Dir(), "git", "update-ref", v.Name, v.After, v.Before); err != nil {
+				t.Errorf("update %s from %s to %s: %v", v.Name, v.Before, v.After, err)
+				_, _ = fmt.Fprint(w, `{"errors":[{"message":"the ref moved"}]}`)
+			} else {
+				_, _ = fmt.Fprint(w, `{"data":{"updateRefs":{"clientMutationId":null}}}`)
+			}
+		default:
+			return false
+		}
+		return true
+	})
+	next := taskBranchIssue
+	next.Generation, next.NextChange = 2, 2
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+			return err
+		}
+		if err := rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, false); err != nil {
+			return err
+		}
+		return startReusedTask(t, ctx, tx, rig, next, "b")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if task := rig.taskAt(t, next.Generation, "b"); task.Branch != branch || task.BranchAllocation == 0 {
+		t.Fatalf("next change's task b = %+v, want a new allocation of %s", task, branch)
+	}
+	row, err := rig.queueAt(next.Generation, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.execute(row); !githubAnswered(err, http.StatusBadGateway) {
+		t.Fatalf("start during the comparison outage = %v, want GitHub's 502 to retry the row", err)
+	}
+	if got := rig.github.Head(t, branch); got != old {
+		t.Fatalf("during the outage %s moved to %s, want %s", branch, got, old)
+	}
+	if notices := rig.refKeptNotices(t); len(notices) != 0 {
+		t.Fatalf("comparison outage sent notices: %q", notices)
+	}
+	failing.Store(false)
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("retry the start after GitHub recovers: %v", err)
+	}
+	if commitList {
+		if got := rig.github.Head(t, branch); got != old {
+			t.Fatalf("the complete comparison did not keep %s at its divergent tip %s: got %s", branch, old, got)
+		}
+		rig.requireRefKeptNotice(t, branch, old)
+		return
+	}
+	if got := rig.github.Head(t, branch); got != main {
+		t.Fatalf("after GitHub recovers %s stands at %s, want main's head %s", branch, got, main)
+	}
+}
+
 // An open pull request must not follow the name of its ref into the next change.
 // The proposed start contains the old tip, so without the open pull request it could move.
 // Losing GitHub's close response must not let a retry reset the ref after the pull request closes.

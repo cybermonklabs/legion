@@ -195,19 +195,10 @@ func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo
 			result.Outcome = Stands
 			return result, nil
 		}
-		if !(start.BeforeKept && tip == start.Before) && !slices.Contains(start.MergedHeads, tip) {
-			kept, err := Holds(ctx, github, repo, head, tip)
-			if err != nil && start.CanDiscard == nil {
+		if !(start.BeforeKept && tip == start.Before) {
+			kept, err := TaskStartKeeps(ctx, github, repo, head, tip, start.MergedHeads)
+			if err != nil {
 				return result, err
-			}
-			for _, mergedHead := range start.MergedHeads {
-				if kept {
-					break
-				}
-				kept, err = Holds(ctx, github, repo, mergedHead, tip)
-				if err != nil && start.CanDiscard == nil {
-					return result, err
-				}
 			}
 			if !kept && start.CanDiscard != nil {
 				kept, err = start.CanDiscard(ctx, tip)
@@ -233,6 +224,20 @@ func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo
 			tip = now
 		}
 	}
+}
+
+func TaskStartKeeps(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, start, tip string, mergedHeads []string) (bool, error) {
+	if tip == start || slices.Contains(mergedHeads, tip) {
+		return true, nil
+	}
+	kept, err := Holds(ctx, github, repo, start, tip)
+	for _, merged := range mergedHeads {
+		if kept || err != nil {
+			break
+		}
+		kept, err = Holds(ctx, github, repo, merged, tip)
+	}
+	return kept, err
 }
 
 func startRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, head string) (tip string, created bool, err error) {
