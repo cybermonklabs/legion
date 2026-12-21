@@ -91,8 +91,7 @@ async function pressMarkAll(page: Page, within: Locator | Page = page): Promise<
   await markAllItem(page).click();
 }
 
-// @pr: A write the server settles: one Mark all read over 620 threads, with every row kept and the counts down.
-test("one click marks six hundred and twenty threads read, leaves every row in the list, and the counts stay down @pr", async ({
+test("one click marks six hundred and twenty threads read, leaves every row in the list, and the counts stay down", async ({
   browser,
 }) => {
   const seeded = await seedMany();

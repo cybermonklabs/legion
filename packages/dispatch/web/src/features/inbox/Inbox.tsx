@@ -73,6 +73,7 @@ import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { declineRefusal } from "../ask-body/DeclineControl";
+import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issuePriority } from "../issue/issue-priority";
@@ -133,6 +134,7 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
+import { answerChangeUnderWay, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
@@ -225,6 +227,7 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
   ROW_SNOOZE_SELECTOR,
@@ -242,6 +245,7 @@ import {
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
 import { isSnoozed } from "./snooze";
+import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -255,6 +259,14 @@ import { canListThreadRows } from "./write-scope";
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
  *  filter fields, the assignee control beside them, or Done's **Answered by**. */
 type InboxFilterPanel = InboxFilterField | "assignee" | "answered-by";
+
+/** The line a row the reader was reading says once it leaves the view they are in, in that view's
+ *  words: a dismissed thread leaves Done when it goes back into the Inbox, a reply of someone
+ *  else's on it, not when it leaves the Inbox. */
+const ROW_LEFT_WORDS: Record<InboxShow, string> = {
+  done: DONE_WORDS.left,
+  inbox: "This item left your Inbox.",
+};
 
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
 const MARK_ALL_GLYPH = textGlyph("✓");
@@ -643,6 +655,8 @@ function AskShortRow({
   const answers = useInboxWrites(AskAnswerWritesContext);
   const answer = answers.of(ask.id);
   const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
+  const declineHeld = useHeldDecline(ask.id);
+  const declineOut = useDeclineOut(ask.id);
   const clarifications = useInboxWrites(AskClarificationWritesContext);
   const clarification = clarifications.of(ask.id);
   // Dispatch's refusal of a head's or a card's own Retry of a kept write of this ask, which the
@@ -752,8 +766,8 @@ function AskShortRow({
             }
           />
           <RowWriteNote
-            out={decline.isPending ? "Declining…" : undefined}
-            refusal={decline.error === null ? undefined : declineRefusal(decline.error)}
+            out={decline.isPending || declineOut !== undefined ? "Declining…" : undefined}
+            refusal={declineHeld === undefined ? undefined : declineRefusal(declineHeld.refusal)}
           />
           <RowWriteNote
             held={clarificationRefused}
@@ -2099,9 +2113,23 @@ function InboxBody({
     const name = snoozedHere.current.get(id);
     return name !== undefined && !name.back && !snoozeNameRefused(id, name);
   };
+  // A change of a recorded answer starting or ending draws the page again, so the column takes
+  // or lets go of the row it keeps for it (`changeUnderWay`). A change is made on the ask's own
+  // row in the Inbox, on its thread row there, and on Done's answered row.
+  useAnswerChanges();
+  const changeUnderWay = (row: InboxListRow): boolean =>
+    row.kind === "answered"
+      ? answerChangeUnderWay(row.answered.id)
+      : row.kind === "ask"
+        ? answerChangeUnderWay(row.ask.id)
+        : row.thread.kind === "ask" && answerChangeUnderWay(row.thread.thread_id);
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
+    // An ask's thread row in the Inbox, and in Done the ask's own row: its id moves when its
+    // dismissed thread goes back into the Inbox or into Done (`rowId`), so the row leaves Done
+    // while the ask stays in it.
+    changeUnderWay,
     columns,
     drawUndrawnRow,
     filter,
@@ -2127,6 +2155,28 @@ function InboxBody({
     pane,
     presented,
     region: regionRef,
+    // Read focus before the row is dropped, while the column still holds it. Change answer has
+    // its own non-sticky hold so cancelling it releases the row, even when its box had focus.
+    // A draft keeps the row only while no press of the reader's is armed in the column: a Send's
+    // press stays armed while its write is out (`useHeldThroughAnswer`, `holdHandOff`), the send
+    // holds the words then, and a removal by another write in that window is no act of the
+    // reader's (`focusEmptyList`). A send Dispatch refused hands its words back with that press
+    // still armed, so its refusal keeps the row whatever press is armed: the box's own held send
+    // says so for a thread (`threadSendRefused`), and the Inbox's record of the refusal for an
+    // ask's Reply or Answer, whose words are the card's drafts (`askSendRefused`).
+    replyUnderWay: (row) =>
+      (row.kind === "thread" || row.kind === "answered") &&
+      ((!changeUnderWay(row) &&
+        focusInPane() &&
+        document.activeElement !== null &&
+        takesText(document.activeElement)) ||
+        (row.kind === "thread" && threadSendRefused(queryClient, row.thread)) ||
+        ((ownSend.askSendRefused(rowId(row)) ||
+          paneRef.current === null ||
+          !pressMadeIn(paneRef.current)) &&
+          (row.kind === "thread"
+            ? threadReplyWritten(queryClient, row.thread)
+            : askReplyWritten(row.answered.id)))),
     rowsReady: !threadRowsPending,
     snoozeRefused,
     snoozing,
@@ -3743,6 +3793,10 @@ function InboxBody({
   // leaving, as it is told of the rows an ask write keeps.
   const replying = new Set<string>();
   let handHeld: PlacedRow | undefined;
+  // The drawer's cards the reader's hand holds after their row left this view, by no write of
+  // theirs: the page says they left, and they draw no control that needs the row listed, as for
+  // a row the reading column keeps (`subjectLeft`).
+  const cardsLeft = new Set<string>();
   for (const placed of presented.current) {
     const id = rowId(placed.row);
     const listed = byId.get(id);
@@ -3779,6 +3833,9 @@ function InboxBody({
       keptBands.add(kept.group);
     }
     if (inHand) handHeld = kept;
+    if (mode === "cards" && inHand && !written && listed === undefined && !inInbox(id)) {
+      cardsLeft.add(id);
+    }
   }
   heldUnder.current =
     handHeld === undefined ? undefined : { id: rowId(handHeld.row), words: typed };
@@ -4425,13 +4482,13 @@ function InboxBody({
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back
   // where they were, and the page says so here, because the control that sent it was on a row
   // this write had already taken off the page - a dismiss of this view a reload ended without
-  // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that the row
-  // they were reading left their Inbox. A sibling of the header rather than part of it, so the
-  // reading view below 1280 px, which hides the header with the list, still shows both where the
-  // reader is: a Dismiss pressed in the view's head is refused there. The selection bar stands
-  // over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze from
-  // the view as well.
-  const notices = (
+  // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that a row
+  // they were reading left the view they are in. A sibling of the header rather than part of it,
+  // so the reading view below 1280 px, which hides the header with the list, still shows both
+  // where the reader is: a Dismiss pressed in the view's head is refused there. The selection bar
+  // stands over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze
+  // from the view as well.
+  const notices = (rowsLeft: boolean) => (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
@@ -4465,7 +4522,7 @@ function InboxBody({
         data-inbox-row-left=""
         role="status"
       >
-        {rowLeft ? "This item left your Inbox." : null}
+        {rowLeft || rowsLeft ? ROW_LEFT_WORDS[show] : null}
       </p>
     </>
   );
@@ -4489,6 +4546,31 @@ function InboxBody({
     credentialElementTiming?: string
   ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
+    // A row the column or the reading view keeps for the reader's writing after it left their
+    // view - a thread whose reply is under way, a question whose answer they have typed, open
+    // or closed - is no row of the view's any more: the page says it left, and the row draws no
+    // control that needs it listed; so for a card of the drawer the hand holds after its row left
+    // (`cardsLeft`). A question their own answer or decline is taking out, still out
+    // (`ownSend.held`), leaves by their own act. A row a Reply of theirs is still out on is kept
+    // by that Send alone, and a Reply takes no row, so a row gone from the view meanwhile left by
+    // another write: the page says that too (`ownSend.replyOut`).
+    const subjectLeft =
+      subject !== undefined &&
+      !inInbox(rowId(subject)) &&
+      ((paneSelection.keptForWriting() && !(subject.kind === "ask" && ownSend.held(subject))) ||
+        ownSend.replyOut(rowId(subject)));
+    const left: ReadonlySet<string> = subjectLeft
+      ? new Set([...cardsLeft, rowId(subject)])
+      : cardsLeft;
+    // An answered row whose dismissed thread moved out of or into Done changes its id (`rowId`)
+    // while its ask stays listed under the other one: the row draws no control for the id it
+    // left, but the ask has not left the view, so the page says nothing left.
+    const askStillListed =
+      subject?.kind === "answered" &&
+      threads.rows.some(
+        (row) => row.kind === "answered" && row.answered.id === subject.answered.id
+      );
+    const someLeft = cardsLeft.size > 0 || (subjectLeft && !askStillListed);
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
@@ -4514,101 +4596,103 @@ function InboxBody({
           show,
         }}
       >
-        {/* Every Snooze this list draws - a row's, and the column head's - is held while the
+        <RowsLeftContext value={left}>
+          {/* Every Snooze this list draws - a row's, and the column head's - is held while the
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
-        <DoneViewContext value={doneView}>
-          <BulkSnoozingContext value={bulkSnoozing}>
-            {selectionStatus}
-            <div
-              className={
-                mode === "columns" || readingView
-                  ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
-                  : phonePage
-                    ? undefined
-                    : "space-y-4"
-              }
-              ref={regionRef}
-            >
-              {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
+          <DoneViewContext value={doneView}>
+            <BulkSnoozingContext value={bulkSnoozing}>
+              {selectionStatus}
+              <div
+                className={
+                  mode === "columns" || readingView
+                    ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
+                    : phonePage
+                      ? undefined
+                      : "space-y-4"
+                }
+                ref={regionRef}
+              >
+                {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-              <div className="contents">{selectionBar}</div>
-              <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
-              {/* Leave the phone header mounted: its navigation button tells the shell
+                <div className="contents">{selectionBar}</div>
+                <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
+                {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
-              {notices}
-              {mode === "columns" ? (
-                // The two columns are a grid of two fractions, so the share the reader dragged the
-                // divider to is exactly the share the pane takes, at any width; the divider is the
-                // column between them and takes its own.
-                //
-                // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
-                // column, so a long document in the pane would make the row - and with it both
-                // columns' boxes - taller than the page, and neither column would scroll in
-                // itself. The page would scroll instead, which is how the pane came to show a
-                // document's top however far down it the reader's section sat.
-                <div
-                  className="grid min-h-0 flex-1"
-                  ref={columnsRef}
-                  style={{
-                    gridTemplateColumns:
-                      subject === undefined
-                        ? "minmax(0, 1fr)"
-                        : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
-                    gridTemplateRows: "minmax(0, 1fr)",
-                  }}
-                >
-                  {listColumn}
-                  {subject === undefined ? null : (
-                    <>
-                      <PaneDivider
-                        columns={columnsRef}
-                        onWidthChange={setPaneWidth}
-                        width={paneWidth}
-                      />
-                      {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                      <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
-                        {readingPane}
-                      </div>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <div hidden={readingView}>{listColumn}</div>
-                  {readingView ? (
-                    phonePage ? (
-                      <PhoneReadingView
-                        itemControlsHost={phoneItemControlsHost}
-                        more={phoneMore}
-                        onBack={paneSelection.close}
-                        row={subject}
-                        selectionShown={bulkBarShown}
-                        steps={{
-                          next:
-                            paneSelection.neighbour(1) === undefined
-                              ? undefined
-                              : (event) => move(1, event),
-                          previous:
-                            paneSelection.neighbour(-1) === undefined
-                              ? undefined
-                              : (event) => move(-1, event),
-                        }}
-                        viewRef={holdPane}
-                      >
-                        {readingPane}
-                      </PhoneReadingView>
-                    ) : (
-                      <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
-                        {readingPane}
-                      </ReadingView>
-                    )
-                  ) : null}
-                </>
-              )}
-            </div>
-          </BulkSnoozingContext>
-        </DoneViewContext>
+                {notices(someLeft)}
+                {mode === "columns" ? (
+                  // The two columns are a grid of two fractions, so the share the reader dragged the
+                  // divider to is exactly the share the pane takes, at any width; the divider is the
+                  // column between them and takes its own.
+                  //
+                  // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
+                  // column, so a long document in the pane would make the row - and with it both
+                  // columns' boxes - taller than the page, and neither column would scroll in
+                  // itself. The page would scroll instead, which is how the pane came to show a
+                  // document's top however far down it the reader's section sat.
+                  <div
+                    className="grid min-h-0 flex-1"
+                    ref={columnsRef}
+                    style={{
+                      gridTemplateColumns:
+                        subject === undefined
+                          ? "minmax(0, 1fr)"
+                          : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
+                      gridTemplateRows: "minmax(0, 1fr)",
+                    }}
+                  >
+                    {listColumn}
+                    {subject === undefined ? null : (
+                      <>
+                        <PaneDivider
+                          columns={columnsRef}
+                          onWidthChange={setPaneWidth}
+                          width={paneWidth}
+                        />
+                        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
+                        <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                          {readingPane}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div hidden={readingView}>{listColumn}</div>
+                    {readingView ? (
+                      phonePage ? (
+                        <PhoneReadingView
+                          itemControlsHost={phoneItemControlsHost}
+                          more={phoneMore}
+                          onBack={paneSelection.close}
+                          row={subject}
+                          selectionShown={bulkBarShown}
+                          steps={{
+                            next:
+                              paneSelection.neighbour(1) === undefined
+                                ? undefined
+                                : (event) => move(1, event),
+                            previous:
+                              paneSelection.neighbour(-1) === undefined
+                                ? undefined
+                                : (event) => move(-1, event),
+                          }}
+                          viewRef={holdPane}
+                        >
+                          {readingPane}
+                        </PhoneReadingView>
+                      ) : (
+                        <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
+                          {readingPane}
+                        </ReadingView>
+                      )
+                    ) : null}
+                  </>
+                )}
+              </div>
+            </BulkSnoozingContext>
+          </DoneViewContext>
+        </RowsLeftContext>
       </RowDismissContext>
     );
     return <InboxOwnSendContext value={ownSend.contextFor(subject)}>{content}</InboxOwnSendContext>;
