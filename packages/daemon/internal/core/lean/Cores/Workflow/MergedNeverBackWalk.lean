@@ -1605,7 +1605,7 @@ theorem MergedNeverBack.release_tasks (x : Stepping) :
       have himp : implements (x.s.tasks.getD i default) = false := hb.2.2.2.2.2.1
       cases hs : (stepAt (x.s.tasks.getD i default) (firstAttesting (x.s.tasks.getD i default))).2
       · exact Or.inl (hj.2 hs)
-      · exact Or.inr ⟨hreleased, hwait, himp, hs, hj.1 hs⟩
+      · exact Or.inr ⟨hreleased, hwait, himp, rfl, hj.1 hs⟩
     · exact Or.inl (ht.2 hrel)
   · rw [h.1 (Or.inr hl)]
     exact ⟨rfl, fun _ _ => Or.inl rfl⟩
@@ -1705,7 +1705,7 @@ theorem KeepsMerged.releaseBlockingAttesters {a x : Stepping} (h : KeepsMerged a
     by_cases hi : i < a.s.tasks.length
     · by_cases heq : y.s.tasks.getD i default = x.s.tasks.getD i default
       · have href : r.getD i default = a.s.tasks.getD i default := by
-          rw [hget i hi, if_neg (fun hc => hc.2 heq)]
+          rw [hget i hi, ite_eq_right (fun hc => hc.2 heq)]
         change TaskOK { a.s with tasks := r } i (y.s.tasks.getD i default)
         unfold TaskOK
         rw [href, heq]
@@ -1713,7 +1713,7 @@ theorem KeepsMerged.releaseBlockingAttesters {a x : Stepping} (h : KeepsMerged a
       · obtain ⟨_, _, _, _, he⟩ := hchanged i hi heq
         cases hm : onMain (x.s.tasks.getD i default)
         · have href : r.getD i default = a.s.tasks.getD i default := by
-            rw [hget i hi, if_neg (by
+            rw [hget i hi, ite_eq_right (by
               intro hc
               have he : onMain (x.s.tasks.getD i default) = true := hc.1
               rw [hm] at he
@@ -1725,7 +1725,7 @@ theorem KeepsMerged.releaseBlockingAttesters {a x : Stepping} (h : KeepsMerged a
           rw [href, he]
           exact hp
         · have href : r.getD i default = SettleAttest.Rejoined (a.s.tasks.getD i default) := by
-            rw [hget i hi, if_pos ⟨hm, heq⟩]
+            rw [hget i hi, ite_eq_left ⟨hm, heq⟩]
           have hp := MergedNeverBack.taskOK_rejoined (h.task i) hm hi
           change TaskOK { a.s with tasks := r } i (y.s.tasks.getD i default)
           unfold TaskOK at hp ⊢
