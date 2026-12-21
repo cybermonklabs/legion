@@ -207,7 +207,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if ended, err := r.keptRoleMessageEnded(ctx, row, wake, m); err != nil || ended != nil {
 		return ended, err
 	}
-	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
+	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause, record.OutboxKey(row.ID)); err != nil {
 		return nil, err
 	} else if !turn.IsZero() {
 		return nil, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",

@@ -741,7 +741,6 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // which is given back after it (sweepKeptRoleLanes).
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, waiting []keptLaneWait) {
 	now := cfg.now()
-	wakes := false
 	for _, wait := range waiting {
 		if ctx.Err() != nil {
 			return
@@ -749,7 +748,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		// On the machine's clock: the read stays inside the span the server's clock measures
 		// (roleKeepDrainWindow's doc says why).
 		readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
-		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg.client, wait.lane, wait.from, now, cfg.keptScanBound())
+		deliveryID, err := keptLaneWakeDelivery(readCtx, cfg.client, wait.lane, wait.from, now, cfg.keptScanBound())
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
@@ -759,36 +758,34 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			}
 			continue
 		}
-		wakes = wakes || laneWakes
-	}
-	if wakes {
-		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
+		if deliveryID != "" {
+			publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, deliveryID, now)
+			return
+		}
 	}
 }
 
-// keptLaneWakesItsRole reports whether the lane holds, from the copy stored at from on and
-// within scanMax copies, the configuration's scan bound (keptScanBound), a copy the listener kept
-// (any kind but bus.KeptCopyOutbox) whose age at now is at most its keep window less
-// roleKeepWakeMargin, clamped at zero. Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery)
-// and a copy kept for a time Dispatch chose (bus.KeptCopyDispatchKept) both qualify, since the
-// route's keep raised the role's wake for both. The read goes forward because the stream reads
-// no message before a sequence, and ends at the first copy that wakes the role.
+// keptLaneWakeDelivery returns the event ID of the first eligible kept copy at or after from,
+// scanning at most scanMax entries. An eligible copy is not a bus.KeptCopyOutbox, and its age
+// at now is at most its keep window less roleKeepWakeMargin, clamped at zero.
+// Both a Dispatch delivery of a post and a copy kept for a time Dispatch chose qualify:
+// the route's keep raised a role wake for both. The scan ends at the first qualifying copy.
 // An outbox copy wakes nothing, as the outbox's own keep raises no report, and a copy whose
 // role no read can tell (readRoleFrame) wakes nothing either, as the walk ends it, nor does a
 // withdrawal mark (isWithdrawnFrame), which the walk ends and forwards to no one. A copy is read
 // field by field, as the walk reads it
 // (roleFrame.envelope), so a copy the walk forwards wakes the role, an expects_reply word this
 // build does not know among it.
-func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane, from uint64, now time.Time, scanMax int) (bool, error) {
+func keptLaneWakeDelivery(ctx context.Context, client *bus.Client, lane keptLane, from uint64, now time.Time, scanMax int) (string, error) {
 	subject := lane.subject()
 	next := from
 	for range scanMax {
 		stored, err := client.NextStoredMessage(ctx, subject, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
-			return false, nil
+			return "", nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
+			return "", fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
 		}
 		next = stored.Sequence + 1
 		if now.Sub(stored.Time) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
@@ -799,8 +796,8 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
 			continue
 		}
 		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
-			return true, nil
+			return item.EventID, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }

@@ -5468,6 +5468,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// this one write with the process they name, so a claim that records that process always
 			// records them with it. The start's work is done with once its process runs: no later
 			// launch of the claim is that start's (Claim.Start).
+			keptDeliveryID := m.claim.Start.KeptDeliveryID
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			// The profile this try was built on is the claim's from here, the profile of its last
@@ -5475,7 +5476,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.claim.LaunchProfile = m.startedProfile()
 			m.leftPodRoundAt(loc)
 			m.armBoot()
-			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
+			log := m.log
+			if keptDeliveryID != "" {
+				log = log.With("keptDeliveryId", keptDeliveryID)
+			}
+			log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
 			profile := m.launchProfiles.Load()

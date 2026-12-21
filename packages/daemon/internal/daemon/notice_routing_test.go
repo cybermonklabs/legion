@@ -852,7 +852,7 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			By: supervise.SuspendedByOperator, Asked: true}); err != nil {
 			t.Fatalf("the operator's suspension after the attempt's read: %v", err)
 		}
-		waits, turn, err := runner.deliveryWake(ctx, token, wake, "a notice of LEGION-2", 0)
+		waits, turn, err := runner.deliveryWake(ctx, token, wake, "a notice of LEGION-2", 0, "")
 		held := machine.View()
 		if err != nil || waits || !turn.IsZero() || held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByOperator {
 			t.Fatalf("the attempt after the operator took the claim over: waits %t, turn %s, %v, the claim %s by %q; want no wait, no turn, no error and the claim still suspended by the operator",
@@ -883,6 +883,8 @@ func TestA28NoticeKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) 
 			pool, records := isolatedOutboxPool(t), record.NewStore()
 			noticeTree(t, pool, records, false)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			var launchesLog testlog.Buffer
+			sup.deps.Log = slog.New(slog.NewJSONHandler(&launchesLog, nil))
 			seenByNotice := tc.source
 			if tc.bypassHold {
 				seenByNotice = supervise.SuspendedByExit
@@ -941,6 +943,11 @@ func TestA28NoticeKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) 
 			if tc.bypassHold && lateA28HoldPreserved(machine.Claim(), tc.source, launches) {
 				t.Fatal("the hold-bypass control did not break the no-start assertion")
 			}
+			_, key := payload.Published(id)
+			launchRows := loggedMessages(t, launchesLog.String(), "supervise: launched")
+			if err := lateA28CheckLaunchDelivery(launchRows, token, key); (err == nil) == tc.bypassKeep {
+				t.Fatalf("kept notice %d: start correlation during %s = %v", id, tc.name, err)
+			}
 			if tc.bypassKeep || tc.bypassHold {
 				return
 			}
@@ -950,7 +957,6 @@ func TestA28NoticeKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) 
 				t.Fatal(err)
 			}
 			_, sent := publisher.snapshot()
-			_, key := payload.Published(id)
 			if len(sent) != 1 || sent[0].key != key || sent[0].topic != architectTopic(t, "LEGION-1") ||
 				len(rt.CallsOf("Spawn"))+len(rt.CallsOf("Resume")) != 1 {
 				t.Fatalf("kept notice %d did not reach the woken architect once: %+v", id, sent)

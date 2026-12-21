@@ -411,7 +411,7 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 	if err != nil {
 		return false, time.Time{}, err
 	}
-	return r.deliveryWake(ctx, token, wake, detail, mark)
+	return r.deliveryWake(ctx, token, wake, detail, mark, "")
 }
 
 // claimWake is the one read of a claim a delivery row's attempt makes, and what it decides about a
@@ -481,7 +481,7 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 }
 
 // deliveryWake is wakeForDelivery on the claim's one read of this attempt (claimWakeOf).
-func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claimWake, detail string, mark int64) (waits bool, turn time.Time, err error) {
+func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claimWake, detail string, mark int64, keptDeliveryID string) (waits bool, turn time.Time, err error) {
 	if wake.parked {
 		return true, wake.turn, nil
 	}
@@ -489,7 +489,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		return false, time.Time{}, nil
 	}
 	if wake.view.ExitSuspended() {
-		return r.exitWake(ctx, token, wake, detail)
+		return r.exitWake(ctx, token, wake, detail, keptDeliveryID)
 	}
 	machine, issue, held := wake.machine, wake.issue, wake.view
 	// The take's line is a hook of its commit. The resume below is not: it is order-sensitive and
@@ -578,7 +578,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 // The pause is read before the start. While a project's pause stands (Deps.Paused), nothing is
 // resumed and the delivery holds as a notice to a suspended root architect holds: the pause's
 // resume is what starts roles again.
-func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake, detail string) (waits bool, turn time.Time, err error) {
+func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake, detail, keptDeliveryID string) (waits bool, turn time.Time, err error) {
 	if _, held := supervise.PauseHolding(r.supervisor.deps.Paused, false); held {
 		return false, time.Time{}, nil
 	}
@@ -595,7 +595,8 @@ func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake
 		return false, time.Time{}, r.startQueuedWait(detail, wake.issue.Key, wake.view.Role)
 	}
 	reason := "a wake for " + detail + ", of a role its own exit stopped"
-	if err := wake.machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {
+	if err := wake.machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason,
+		Start: supervise.StartWork{KeptDeliveryID: keptDeliveryID}}); err != nil {
 		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
 	}
 	if wake.machine.View().State == supervise.StateSuspended {

@@ -269,7 +269,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
-			reportRoleWake(d, d.delivery.logger, item.Role, false)
+			reportRoleWake(d, d.delivery.logger, item.Role, "")
 			charge.woke()
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)
 			return
@@ -310,7 +310,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // Retry-After: 1.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep, optedOut bool) {
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep, optedOut)
-	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
+	reportRoleWake(d, d.delivery.logger, item.Role, kept.item.EventID)
 	if err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))

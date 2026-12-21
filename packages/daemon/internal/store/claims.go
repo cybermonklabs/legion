@@ -106,6 +106,13 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
 	c.start_obligation, d.shim_record`
 
+// The start_obligation JSON also holds provenance while a launch is pending.
+// Embedding keeps existing obligation fields readable by the previous daemon.
+type claimStartMetadata struct {
+	supervise.StartObligation
+	KeptDeliveryID string `json:"keptDeliveryId,omitempty"`
+}
+
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
@@ -674,13 +681,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			return fmt.Errorf("put claim %s: encode its re-admissions: %w", c.Token, err)
 		}
 	}
+	startMetadata := claimStartMetadata{StartObligation: c.Start.Obligation, KeptDeliveryID: c.Start.KeptDeliveryID}
 	startObligation := []byte("{}")
-	if c.Start.Obligation != (supervise.StartObligation{}) {
-		if !c.Start.Obligation.Valid() {
-			return fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
-		}
-		if startObligation, err = json.Marshal(c.Start.Obligation); err != nil {
-			return fmt.Errorf("put claim %s: encode its start obligation: %w", c.Token, err)
+	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
+		return fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
+	}
+	if startMetadata != (claimStartMetadata{}) {
+		if startObligation, err = json.Marshal(startMetadata); err != nil {
+			return fmt.Errorf("put claim %s: encode its start metadata: %w", c.Token, err)
 		}
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
@@ -1906,9 +1914,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
 	c.ActivityBackgroundSince = orZero(backgroundSince)
 	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask}
-	if err := json.Unmarshal(startObligation, &c.Start.Obligation); err != nil {
-		return supervise.Claim{}, fmt.Errorf("read claim %s start obligation: %w", token, err)
+	var startMetadata claimStartMetadata
+	if err := json.Unmarshal(startObligation, &startMetadata); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s start metadata: %w", token, err)
 	}
+	c.Start.Obligation, c.Start.KeptDeliveryID = startMetadata.StartObligation, startMetadata.KeptDeliveryID
 	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: incomplete start obligation", token)
 	}

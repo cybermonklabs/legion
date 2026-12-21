@@ -3224,7 +3224,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// A launch of the architect the wake pacing holds is waited for until it runs, the claim read
 	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait), and the wait is
 	// a notice held for its architect still (errNoticeWaits).
-	if waits, turn, err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); err != nil {
+	wake, err := r.claimWakeOf(ctx, architect)
+	if err != nil {
+		return err
+	}
+	if waits, turn, err := r.deliveryWake(ctx, architect, wake, "a notice of "+row.Issue, row.HeldByPause, key); err != nil {
 		return err
 	} else if !turn.IsZero() {
 		return fmt.Errorf("%w: %w", errNoticeWaits, r.parkedWait(turn, fmt.Sprintf("notice row %d waits for %s's launch, which the wake pacing holds until %s",
@@ -4895,7 +4899,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// The work this start brings its claim back for: the phase and run it was queued for, and
 		// the agent of its step (supervise.StartWork).
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask,
+			KeptDeliveryID: payload.KeptDeliveryID}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -5107,6 +5112,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// relaunches (runtime/sandbox's relaunch), and a retro's start resumes the retro's
 			// agent the close, the linger or an idle release suspended, or the root's architect the
 			// tree's close did.
+			if current.ExitSuspended() && !payload.ExitWake && task != nil && work.KeptDeliveryID == "" {
+				work.KeptDeliveryID = task.ID
+			}
 			reason := fmt.Sprintf("start row %d of %s (phase %q)", row.ID, issue.Key, payload.Phase)
 			switch {
 			case payload.CheckLook > 0:

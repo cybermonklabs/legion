@@ -3163,6 +3163,8 @@ type ListenerWake struct {
 	At      time.Time
 	// Kept says the listener stored the role message before it reported this wake.
 	Kept bool
+	// KeptDeliveryID is the stored message's event ID, distinct from Report.
+	KeptDeliveryID string
 	// Report is the listener's own id for this report, which makes a redelivered report the same
 	// wake rather than a second one.
 	Report string

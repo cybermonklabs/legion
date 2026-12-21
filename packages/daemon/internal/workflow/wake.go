@@ -499,7 +499,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	case named.Released():
 		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)
 	case named.ExitSuspended():
-		return intake.Result{}, e.listenerWakeExited(ctx, tx, named, kind, detail, fact.Kind)
+		return intake.Result{}, e.listenerWakeExited(ctx, tx, named, kind, detail, fact.Kind, fact.KeptDeliveryID)
 	case fact.Kind == intake.ListenerWakeRole:
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
@@ -553,7 +553,7 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 // The daemon's own suspension of the issue or the tree does not replace an exit's (supervise's
 // suspendedAgain keeps a source of the same rank), so this read of the tree is what keeps the
 // daemon's suspension in force.
-func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited supervise.Claim, kind, detail, reportKind string) error {
+func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited supervise.Claim, kind, detail, reportKind, keptDeliveryID string) error {
 	issue, err := e.store.Issue(ctx, tx, exited.Issue)
 	if err != nil || issue == nil {
 		return err
@@ -589,6 +589,7 @@ func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited super
 		return fmt.Errorf("the woken claim %s of %s: %w", exited.Token, issue.Key, err)
 	}
 	start.ExitWake = true
+	start.KeptDeliveryID = keptDeliveryID
 	return e.enqueue(ctx, tx, issue.Key, start)
 }
 

@@ -907,16 +907,16 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	rig.release(b, role, instance)
 	t.Logf("the takeover records ahead of the kept lane: %+v", rig.records(role, a))
 	lane := keptLane{role: role}
-	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || wakes {
-		t.Fatalf("the wake scan of role %s's kept lane, which holds no copy: %v, %v; want no wake", role, wakes, err)
+	if delivery, err := keptLaneWakeDelivery(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || delivery != "" {
+		t.Fatalf("the wake scan of role %s's kept lane, which holds no copy: %q, %v; want no wake", role, delivery, err)
 	}
 	kept := rig.publish(role, "kept behind a takeover record")
 	if kept.status != http.StatusAccepted || !kept.Kept {
 		t.Fatalf("publish to the unclaimed role %s: status %d %s; want 202 kept", role, kept.status, kept.raw)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, kept.EventID)
-	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || !wakes {
-		t.Fatalf("the wake scan of role %s's kept lane, which holds the kept copy: %v, %v; want a wake", role, wakes, err)
+	if delivery, err := keptLaneWakeDelivery(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || delivery != kept.EventID {
+		t.Fatalf("the wake scan of role %s's kept lane: %q, %v; want kept event %q", role, delivery, err, kept.EventID)
 	}
 	cursor, err := rig.harness.client.ReadKeptRoleCursor(rig.ctx, role)
 	if err != nil {

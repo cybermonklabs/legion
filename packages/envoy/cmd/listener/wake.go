@@ -172,12 +172,13 @@ func publishAckWaitOptions() []bus.ConnectOption {
 // clock in epoch milliseconds, matching contracts.Envelope's KeptAt, because the stream's store
 // time is the NATS server's clock and the daemon measures a wake against its own.
 type wakeReport struct {
-	Kind    string `json:"kind"`
-	Role    string `json:"role,omitempty"`
-	Session string `json:"session,omitempty"`
-	Topic   string `json:"topic,omitempty"`
-	At      int64  `json:"at"`
-	Kept    bool   `json:"kept,omitempty"`
+	Kind           string `json:"kind"`
+	Role           string `json:"role,omitempty"`
+	Session        string `json:"session,omitempty"`
+	Topic          string `json:"topic,omitempty"`
+	At             int64  `json:"at"`
+	Kept           bool   `json:"kept,omitempty"`
+	KeptDeliveryID string `json:"keptDeliveryId,omitempty"`
 }
 
 // roleWakeInterval is the interval the sweep's repeated wake report of a role is named by
@@ -591,12 +592,12 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // sends anything, because the deployed stream does not capture a subject of it, as a read of its
 // subjects made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck),
 // is such a report.
-func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
+func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role, keptDeliveryID string, now time.Time) {
 	if client == nil {
 		return
 	}
 	key := sweptRoleWakeID(role, now)
-	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
+	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true, KeptDeliveryID: keptDeliveryID}
 	project := roleWakeProject(role)
 	project.count(withoutProject, wakeKindRole)
 	if err := storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
@@ -699,12 +700,12 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 // says the listener stored the message's copy before it reported, which is what lets the daemon
 // start a role that has no claim (wakeReport.Kept); a report of a send that kept nothing still
 // wakes a released claim.
-func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept bool) {
+func reportRoleWake(d *listenerDeps, logger *logging.Logger, role, keptDeliveryID string) {
 	if d == nil || role == "" {
 		return
 	}
 	project := roleWakeProject(role)
-	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: keptDeliveryID != "", KeptDeliveryID: keptDeliveryID}, freshWakeID(),
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
 }
 

@@ -55,11 +55,11 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	} else if kept.sequence != ack.Sequence {
 		t.Errorf("the keep holds the copy at sequence %d, want %d", kept.sequence, ack.Sequence)
 	}
-	wakes, err := keptLaneWakesItsRole(ctx, harness.client, keptLane{role: role}, ack.Sequence, time.Now(), roleKeepScanMax)
+	wakeID, err := keptLaneWakeDelivery(ctx, harness.client, keptLane{role: role}, ack.Sequence, time.Now(), roleKeepScanMax)
 	if err != nil {
 		t.Fatalf("scan role %s's kept lane: %v", role, err)
 	}
-	if !wakes {
-		t.Errorf("the wake scan does not count the copy, want it to wake role %s: the walk keeps it for the next holder", role)
+	if wakeID != kept.item.EventID || wakeID == "" {
+		t.Errorf("wake scan returned %q, want the kept copy's event ID %q", wakeID, kept.item.EventID)
 	}
 }

@@ -552,7 +552,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 	} else {
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, "")
 	}
 	// The wake is what this message costs its sender, whether it is kept or answered 404 below,
 	// but for a keep that the bus refused before it sent anything or that no JetStream answered.
@@ -563,7 +563,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	if keeps {
 		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention, optedOut)
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, kept.item.EventID)
 		if err == nil {
 			s.kept(result, kept)
 			return
