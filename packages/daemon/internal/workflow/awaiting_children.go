@@ -74,7 +74,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	if from == phase.AwaitingChildren {
 		return nil
 	}
-	if (!childwait.StartPhase(string(hold.Start)) && !terminalChildStart(hold.Start)) || hold.Task == "" || hold.Cause == "" || len(hold.Open) == 0 {
+	if (!childwait.StartPhase(string(hold.Start)) && !record.TerminalChildStart(hold.Start)) || hold.Task == "" || hold.Cause == "" || len(hold.Open) == 0 {
 		return fmt.Errorf("a new child wait of %s needs a held start, task, cause and open children; got %q with a task of %d bytes, cause %q and %d open children",
 			issue.Key, hold.Start, len(hold.Task), hold.Cause, len(hold.Open))
 	}
@@ -94,9 +94,6 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	}
 	wait.Children = addOpenChildren(slices.Clip(wait.Children), hold.Open)
 	s.issue.SetChildrenWait(&wait)
-	if terminalChildStart(hold.Start) {
-		s.issue.ChildrenWaitedAt = issue.ChildrenWaitedAt
-	}
 	at, heldAt, stored, err := e.tasksStanding(ctx, tx, s)
 	if err != nil {
 		return err
@@ -400,7 +397,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 		" It holds no admission slot while it waits. Legion refuses request_backward_move and sign_off (%[2]s). The owner can use stop_task to discard the saved default start."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)
-	if terminalChildStart(hold.Start) {
+	if record.TerminalChildStart(hold.Start) {
 		reason = fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. The default task waits for this included work: %s. It starts there once the work finishes. ",
 			parent, returns.Held.named(), hold.Cause, openChildNames(hold.Open)) + childrenLeave
 	}
@@ -598,10 +595,6 @@ func (e *Engine) returnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 			issue.Key, why, c.back.workPhase(), c.back.workPhase())})
 }
 
-func terminalChildStart(p phase.Phase) bool {
-	return p == phase.Retro || p == phase.Merging
-}
-
 // ReconcileChildrenWait releases a legacy owner-plan wait at the saved step.
 // A default task keeps its wait until its children finish.
 func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (bool, error) {
@@ -609,7 +602,7 @@ func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return false, err
 	}
-	if terminalChildStart(c.held.Start) {
+	if record.TerminalChildStart(c.held.Start) {
 		pr, err := e.scopePullRequestRow(ctx, tx, c.back)
 		if err != nil {
 			return false, err

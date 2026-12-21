@@ -205,9 +205,9 @@ func TestOpeningAChildDoesNotInterruptTheParent(t *testing.T) {
 		}
 		signOff := intake.SignOff{Issue: spParent, By: by, Generation: generation, Entry: entry}
 		refused := pwApply(t, pool, admission, "api", "sign-off-child-open", signOff)
-		pwRefused(t, refused, "SIGNOFF_CHILD_OPEN", "the sign-off with an open child")
-		if !strings.Contains(refused.Refusal.Message, spChild+" (todo)") {
-			t.Fatalf("the sign-off refusal = %q, want the child and its status", refused.Refusal.Message)
+		pwRefused(t, refused, "SIGNOFF_CHILD_IN_WORKFLOW", "the sign-off with a child in the workflow")
+		if !strings.Contains(refused.Refusal.Message, spChild) {
+			t.Fatalf("the sign-off refusal = %q, want the child", refused.Refusal.Message)
 		}
 		if got, after := issue(t, pool, spParent), openStepOf(t, pool, spParent); got.Phase != phase.Accepting ||
 			got.ChildrenWait != nil || after != entry {

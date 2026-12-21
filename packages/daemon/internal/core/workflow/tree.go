@@ -97,7 +97,9 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	if !at {
 		return retroHold{}, false
 	}
-	if code, names, holds := acceptanceHoldOf(s); holds {
+	// An old held/children row keeps its release condition until it is migrated.
+	merged := t.State != TaskHeldForChildren && ownPullMerged(s.PullRequest)
+	if code, names, holds := acceptanceHoldOf(s, merged); holds {
 		return retroHold{code: code, names: names, before: before}, true
 	}
 	return retroHold{}, false
@@ -108,8 +110,8 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 // (Beneath), a root that rests on its approval (Resting), an open Dispatch child (OpenChildren). It
 // is the one reader of the holds: the retro's hold, the settle's sign-off pass and the sign-off
 // event read them through it.
-func acceptanceHoldOf(s State) (code, names string, holds bool) {
-	childInputs := childwait.Needed(s.ExplicitPlan, ownPullMerged(s.PullRequest))
+func acceptanceHoldOf(s State, ownMerged bool) (code, names string, holds bool) {
+	childInputs := childwait.Needed(s.ExplicitPlan, ownMerged)
 	switch {
 	case childInputs && len(s.Beneath) > 0:
 		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true

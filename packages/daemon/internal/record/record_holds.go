@@ -285,12 +285,15 @@ type ChildrenWait struct {
 	Readmission *Readmission
 }
 
+func TerminalChildStart(start phase.Phase) bool {
+	return start == phase.Retro || start == phase.Merging
+}
+
 // SetChildrenWait writes or clears the saved start and its task identity together.
-// Its first write marks ChildrenWaitedAt, which outlives release and fences late step reports.
-// The terminal wait writer preserves that fence because a deferred retro or merge supersedes no
-// earlier step. Updating or clearing a wait leaves ChildrenWaitedAt unchanged.
+// A nonterminal wait marks ChildrenWaitedAt, which outlives release and fences late reports.
+// A deferred retro or merge supersedes no earlier step and leaves that fence unchanged.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
-	if held := i.ChildrenWait; wait != nil && held == nil {
+	if wait != nil && i.ChildrenWait == nil && !TerminalChildStart(wait.Start) {
 		since := wait.Since
 		i.ChildrenWaitedAt = &since
 	}

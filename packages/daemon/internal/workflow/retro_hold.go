@@ -152,11 +152,7 @@ func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.
 	if err != nil {
 		return heldParentWait{}, err
 	}
-	pr, err := e.store.MergePullRequestRow(ctx, tx, parent.Key)
-	if err != nil {
-		return heldParentWait{}, err
-	}
-	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(stored), pr)
+	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(stored), nil)
 	if err != nil || held.code != "" {
 		return heldParentWait{parent: parent, from: from, held: held}, err
 	}
@@ -248,11 +244,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
 	}
 	s := scopes[at]
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return false, err
-	}
-	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(s.plan), pr)
+	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(s.plan), nil)
 	if err != nil {
 		return false, err
 	}
@@ -323,7 +315,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	from := phase.Held
 	var pull taskPull
 	var readmission *record.Readmission
-	if wait := parent.ChildrenWait; wait != nil && wait.Owner == s.taskID && terminalChildStart(wait.Start) {
+	if wait := parent.ChildrenWait; wait != nil && wait.Owner == s.taskID && record.TerminalChildStart(wait.Start) {
 		from = phase.AwaitingChildren
 		readmission = wait.Readmission
 		pull, err = e.savedPull(ctx, tx, s, wait.TaskPull)
