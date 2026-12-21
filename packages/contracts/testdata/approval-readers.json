@@ -865,7 +865,6 @@
     "pi-envoy/src",
     "pi-legion/extensions",
     "pi-legion/src",
-    "pi-shared/src",
     "claude-envoy/src"
   ],
   "other_approvals": {

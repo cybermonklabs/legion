@@ -130,6 +130,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/redeliver:all_files",
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
+        "//packages/envoy/internal/dispatch/rerank:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
         "//packages/envoy/internal/dispatch/reviewer:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",

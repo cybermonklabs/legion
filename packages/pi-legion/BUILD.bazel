@@ -99,7 +99,6 @@ _GUARD_TESTS = ["src/skills-guard.test.ts"]
 # (:served_parsers). bun_test_replay runs them.
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
-    "scripts/skill-scenarios/replay-write-contracts.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
 

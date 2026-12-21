@@ -100,6 +100,7 @@
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",
+      "!packages/daemon/internal/modelfake/testdata/captured/**",
       "!scripts/contracts/testdata/**",
       "!packages/envoy/internal/githubtest/testdata/access-tokens-216.json",
       "!packages/envoy/internal/githubtest/testdata/app-closed-event.json",

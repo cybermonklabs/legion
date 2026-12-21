@@ -132,8 +132,10 @@ COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 # The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
-# `@import "@legion/design/theme.css"`).
-COPY packages/design packages/design
+# `@import "@legion/design/theme.css"`), the one file of packages/design the build reads; the
+# manifest that resolves the name is copied above. The rest of the package, its checks and its
+# consumer page, is no input of this image.
+COPY packages/design/src/theme.css packages/design/src/theme.css
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The stage ends with its working directory at /repo/packages/dispatch, which reaches nothing:
