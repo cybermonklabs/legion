@@ -153,14 +153,14 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 // completes it with a rating of the plan, the daemon takes that completion (retroOf holds it to
 // 200), and the issue goes on to its merge and reaches done. The daemon promises no order between
 // the prompts of the retro and the merge, so the walk waits for e's retro by its task and phase
-// (stepWhere) and holds the merger's prompt for the rest of the walk. Before the retro's
-// completion, the owner's session asks what its claim owes (`POST /legion/v1/claims/owed`) and is
-// told it owes work, with no architect above it named.
+// (stepWhere) and takes the merge after it. Before the retro's completion, the owner's session
+// asks what its claim owes (`POST /legion/v1/claims/owed`) and is told it owes work, with no
+// architect above it named.
 //
-// Control: route the retro to the implementer. In retroAgent (internal/workflow/retro.go)
+// Its control, the rule before this release: in retroAgent (internal/workflow/retro.go)
 // `ownersRetro(w)` read as `false`, under which the retro's start reaches the implementer's own
-// claim, A's implementer (`implementer`), which never worked e, and the assertion of who did the
-// retro fails. The owed answer's control: claimOwed answering every
+// claim, A's implementer (`implementer`), which never worked e, and the assertion of the retro's
+// agent fails. The owed answer's control: claimOwed answering every
 // claim that is no phase worker nothing (`!isPhaseWorker(c.Role) && !architect` read as
 // `!isPhaseWorker(c.Role)`), under which the owner is told it owes nothing.
 func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
