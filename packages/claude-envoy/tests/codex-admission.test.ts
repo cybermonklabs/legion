@@ -1334,6 +1334,78 @@ test("the shipped prompt hook stops a marked prompt whose Send's row the rollout
   }
 })
 
+/** The claims and the record of the hook's native run the session's store holds. A table the
+ *  store lacks holds none. */
+function storeRows(options: CodexAdmission): { claims: unknown[]; capability: unknown[] } {
+  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  try {
+    const tables = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
+      .all()
+      .map(({ name }) => name)
+    return {
+      claims: tables.includes("claims") ? db.query("SELECT message_id, pid FROM claims").all() : [],
+      capability: tables.includes("capability") ? db.query("SELECT pid FROM capability").all() : [],
+    }
+  } finally {
+    db.close()
+  }
+}
+
+// The hook commits under the `synchronous` setting its connection opens with, so a commit of a
+// SQLite whose default is below FULL may not outlive a crash of the machine. The preload opens
+// each of the hook's connections at NORMAL, as such a SQLite would.
+test("the shipped prompt hook stops a marked prompt and writes nothing where its connection opens below synchronous FULL", async () => {
+  const options = setup()
+  const plugin = admissionPlugin(options)
+  const preload = join(options.stateDirectory, "normal.ts")
+  writeFileSync(
+    preload,
+    `import { Database } from "bun:sqlite"
+const opened = new WeakSet()
+for (const method of ["exec", "query"]) {
+  const original = Database.prototype[method]
+  Database.prototype[method] = function (...args) {
+    if (!opened.has(this)) {
+      opened.add(this)
+      Database.prototype.exec.call(this, "PRAGMA synchronous = NORMAL")
+    }
+    return original.apply(this, args)
+  }
+}
+`,
+  )
+  const hook = startHook(options, "codex-admission-hook.ts", markedPrompt(options), {
+    preload,
+    env: { PLUGIN_ROOT: plugin },
+  })
+  try {
+    expect(await exitStatus(hook.status, "the shipped prompt hook to finish")).toBe("0")
+    expect({
+      stdout: readFileSync(hook.output, "utf8"),
+      stderr: readFileSync(hook.errors, "utf8"),
+    }).toEqual({
+      stdout: STOPPED,
+      stderr: expect.stringContaining("the claim store does not sync in full"),
+    })
+    expect(storeRows(options)).toEqual({ claims: [], capability: [] })
+  } finally {
+    await hook.end()
+  }
+})
+
+// The prompt hook reads the `synchronous` setting its connection opens with and never sets it
+// (`admitPrompt`), so under a Bun whose SQLite opens a connection below FULL it stops every marked
+// prompt.
+test("the pinned Bun's SQLite opens a claim store's connection with synchronous FULL", () => {
+  const db = new Database(join(scratch(), "claims.sqlite"), { create: true, strict: true })
+  try {
+    expect(db.query("PRAGMA synchronous").get()).toEqual({ synchronous: 2 })
+  } finally {
+    db.close()
+  }
+})
+
 /** Runs the shipped prompt hook with a claim of `m` by `started` of the test's process written
  *  while the hook reads the rollout, a pipe whose read tells the row where the hook stands: after
  *  its read of the store's claim and before its transaction. */
