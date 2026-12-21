@@ -435,6 +435,31 @@ func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 	)
 }
 
+// Each field the table names a field main wires in pins main's functions that store it
+// (Census.MainHashes): the server's pass is silent where they hash as pinned (served.Options.Now,
+// which wire stores) and where main stores the field nowhere and the pin is empty
+// (served.Options.Later), and reports an entry whose functions hash otherwise, naming them and
+// their hash (served.Options.Then, pinned before wire changed).
+func TestMainsStoresOfAFieldItWiresInArePinned(t *testing.T) {
+	t.Parallel()
+	wired := forwarded
+	wired.DepsFields = map[string]string{
+		"served.Options.Later": "main leaves it nil",
+		"served.Options.Now":   "main sets a literal that answers now",
+		"served.Options.Then":  "main sets a literal that answers then",
+	}
+	wired.MainHashes = map[string]string{"served.Options.Later": "", "served.Options.Now": "2febdfe7b0a4ae83", "served.Options.Then": "0000000000000000"}
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(wired), linttest.Unmatched, serverTree),
+		"cmd/dispatch: cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: internal/dispatch/served.erringContext implements context.Context with an Err of its own",
+		"cmd/dispatch: cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.titler to internal/dispatch/indexer.Titler",
+		"cmd/dispatch: cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it writes internal/dispatch/indexer.OnTitle",
+		`cmd/dispatch: cmd/dispatch/main.go:3: capabilitycensus: unread: served.Options.Then: Census.MainHashes pins main's functions that store it at "0000000000000000", and they hash to "2febdfe7b0a4ae83" (wire)`,
+		"cmd/dispatch: internal/dispatch/served/served.go:18: capabilitycensus: rule: served.installTransport: it changes net/http.DefaultTransport",
+		"cmd/dispatch: internal/dispatch/served/served.go:27: capabilitycensus: rule: served.resetServed: it assigns internal/dispatch/served.ErrServed",
+		"cmd/dispatch: internal/dispatch/served/served.go:50: capabilitycensus: rule: served.install: it calls indexer.Queue.Add, which writes internal/dispatch/indexer.Queue.steps",
+	)
+}
+
 // Once each judge reaches every planted rule a judge may reach (testdata/full), the census reports
 // only what persists and each wrong at-call: a rule that takes a writer, a function of package api
 // that makes no refusal, an entry of another package whose walk reaches no rule, an unexported
@@ -658,10 +683,22 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // literal that the summary keeps none of, a literal that calls itself through the variable it is
 // assigned to, and a method of an interface whose one type of the module runs nothing a rule reads
 // and whose other values are requests, also where a context's value carries it in a struct
-// (TimedFrom). A field is followed to what a local or another field it copies holds: a cancel
-// function a local holds, and a test seam the table names, whose copy is a test seam too, as is a
-// field only a setter no function of the program calls sets (Client.other). A test seam the table
-// names whose setter a function of the program calls (Gate.open, which Wire sets) is reported.
+// (TimedFrom), and a generic function of another package instantiated in place (cmp.Or[string]). A
+// field is followed to what a local or another field it copies holds: a cancel function a local
+// holds, and a test seam the table names, whose copy is a test seam too, as is a field only a
+// setter no function of the program calls sets (Client.other). A field a parameter stored is
+// followed to what every call of its function passes there, through a parameter passed on too:
+// named functions (Hook) are followed, and a type assertion's value (Probe) reports. A literal's
+// parameter is read at the call through a parameter that runs it, by the walk and by the reading
+// of the error the route answers (Loaded's literal and through), an element of a variadic
+// parameter at each argument a call gives it, a spread slice's elements among
+// them (RunAll, RunSpread, RunPassed; one such argument the census cannot follow reports,
+// CheckEach), and a copy of a slice field (slices.Clone) as the field's elements (Bells). A field
+// only main stores that Census.DepsFields names calls nothing (Ticker.Tick). A variable holds the
+// literal sync.OnceValue is given (OnceBounded), and a method of an unexported name is listed by
+// its own package's types though an assertion of any makes the value (Shaped). A test seam the
+// table names whose setter a function of the program calls (Gate.open, which Wire sets) is
+// reported.
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	frame := corpusTable{statusAnswerers: frameStatusAnswerers, resultOnlyFuncs: frameResultOnlyFuncs, resultOnly: frameResultOnly,
@@ -669,11 +706,15 @@ func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 			"plantinert.options.hook": "only the test file of internal/dispatch/plantinert sets it",
 			"plantinert.Client.other": "only SetOtherForTest sets it, which no function of the program calls",
 			"plantinert.Gate.open":    "the census reports it: Wire, no test, calls its setter",
-		}}
+		},
+		depsFields: map[string]string{"plantinert.Ticker.Tick": "main sets a literal that answers a tick, and no error"},
+	}
 	pins := held(t, Census{}, "inert").Held
 	plant := "internal/dispatch/plantinert/inert.go"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(frame.census(pins)), linttest.Unmatched, apiTree),
-		reported(plant, 147, checkUnread, "plantinert.Gate.Pass", "it calls g.open, a func value that is no function literal"),
+		reported(plant, 230, checkUnread, "plantinert.Probe.Run", "it calls p.check, which plantinert.NewProbe stores from its parameter 0, and a call "+
+			"of plantinert.NewProbe passes there a value the census cannot follow"),
+		reported(plant, 288, checkUnread, "plantinert.CheckEach", "it calls its parameter 1, which api.checkInertForms passes a value the census cannot follow"),
 		reported(plant, 3, checkUnread, "plantinert.Gate.open", "Census.Seams names it a test seam, and plantinert.Gate.SetOpenForTest, which a function of "+
 			"the program calls, sets it"),
 	)

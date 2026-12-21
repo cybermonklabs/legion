@@ -134,12 +134,20 @@ type Census struct {
 	// reason: a call through one calls nothing on every walk, and a call through any other such
 	// variable or field the walks cannot follow (unread.go).
 	Seams map[string]string
-	// DepsFields are the func-typed fields of package api's Deps that only the copy from DepsInput
-	// stores, whose functions main wires in, by the census's name ("api.Deps.ResolveWriteDestinations"),
-	// each with what the write does with the field's error and results, checked against main's
-	// implementation: a call through one calls nothing on the walks of the rules (unread.go), and a
-	// field of that shape the table does not name reports.
+	// DepsFields are the func-typed fields whose functions main wires in, by the census's name: a
+	// field of package api's Deps that only the copy from DepsInput stores
+	// ("api.Deps.ResolveWriteDestinations"), and an exported field of another package of api's
+	// closure that no non-test file of the closure stores ("ciphertoken.Options.Address"), each with
+	// what the write does with the field's error and results, checked against main's implementation:
+	// a call through one calls nothing on the walks of the rules (unread.go), and a field of that
+	// shape the table does not name reports.
 	DepsFields map[string]string
+	// MainHashes pins, for each entry of DepsFields, main's functions that store the field
+	// (cmd/dispatch; for a Deps field, DepsInput's field of its name), by the hash of their text
+	// (mainStoresHash), "" where no function of main stores it: the pass of cmd/dispatch reports an
+	// entry whose functions hash otherwise, so a change to what main wires in is read again against
+	// the entry's reason.
+	MainHashes map[string]string
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
 	// its write writes, or no table for a statement that writes none.
@@ -303,19 +311,52 @@ var Stops = Census{
 	Calls:           depsCalls,
 	Resolution:      resolutionWrites,
 	Seams:           testSeams,
+	DepsFields:      depsFields,
+	MainHashes:      mainHashes,
+}
+
+// depsFields are the func-typed fields whose functions main wires in (Census.DepsFields), each
+// with what the write does with its error and its results, as main's implementation reads.
+var depsFields = map[string]string{
+	"api.Deps.LiveSocketAge": "main leaves it nil (cmd/dispatch), so a socket draws its age from randomLiveSocketAge; only tests set a " +
+		"fixed age; it answers a duration and no error, and refuses nothing",
+	"api.Deps.ResolveWriteDestinations": "main wires outbox.SelectWriteDestinations (cmd/dispatch/startup_application.go), one read of " +
+		"destinations that publishes nothing; writeRecipients sets answer.Known = false on its error and refuses nothing (write_recipients.go)",
+	"ciphertoken.Options.Address": "main sets it to auth.ForwardedAddress (cmd/dispatch/startup_auth.go, brokerTokenVerifier), which reads " +
+		"the request's address, returns no error and refuses nothing",
+	"outbox.Deps.Listen": "main sets it to database.Pool.Listener (cmd/dispatch/startup_outbox.go), which dials a connection; the " +
+		"listener answers its error as a failed dial and refuses nothing",
+	"pglisten.Hub.Dial": "main sets it to a literal that dials database.Pool.Dedicated (cmd/dispatch/startup_wakes.go); the listener " +
+		"answers its error as a failed dial and refuses nothing",
+}
+
+// mainHashes pins main's functions that store each field of depsFields (Census.MainHashes):
+// startupState.buildAppContext (ResolveWriteDestinations), brokerTokenVerifier (Address),
+// startupState.startOutbox (Listen) and startupState.configureWakes (Dial).
+var mainHashes = map[string]string{
+	"api.Deps.LiveSocketAge":            "",
+	"api.Deps.ResolveWriteDestinations": "95230fd8e068638b",
+	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
+	"outbox.Deps.Listen":                "e9ff925d5168a2d0",
+	"pglisten.Hub.Dial":                 "937f8eba33db62f0",
 }
 
 // testSeams are the server closure's test seams (Census.Seams): each func-typed variable or field
 // that only test code sets, its package's test files or a setter only tests call, directly or
 // through the field a constructor copies it from. The census checks each entry at every head: one
-// that a non-test file stores, or that a function its program calls sets, is reported.
+// that a non-test file of the closure stores, or that a function its program calls sets, is
+// reported.
 var testSeams = map[string]string{
+	"api.deliveryHub.backoff":                      "only test files of internal/dispatch/api set it",
 	"api.deliveryHub.observe":                      "only test files of internal/dispatch/api set it",
 	"api.eventStreamRelay.afterRead":               "only test files of internal/dispatch/api set it",
 	"api.eventStreamRelay.aroundPage":              "only test files of internal/dispatch/api set it",
 	"api.eventStreamRelay.aroundRead":              "only test files of internal/dispatch/api set it",
+	"api.eventStreamRelay.dial":                    "only test files of internal/dispatch/api set it",
 	"api.serverCommentsState.beforeCommentCommit":  "only test files of internal/dispatch/api set it",
 	"api.serverCommentsState.mentionLookupBound":   "only test files of internal/dispatch/api set it",
+	"api.serverDeliveryState.beforeTreeStore":      "only test files of internal/dispatch/api set it",
+	"api.serverLiveState.liveWriterBeforePick":     "only test files of internal/dispatch/api set it",
 	"api.serverSearchState.adviceQueryHook":        "only test files of internal/dispatch/api set it",
 	"api.serverSearchState.beforeCrossProjectRead": "only test files of internal/dispatch/api set it",
 	"api.serverSearchState.beforeDuplicateRead":    "only test files of internal/dispatch/api set it",
@@ -344,6 +385,9 @@ var testSeams = map[string]string{
 	"bus.connectOpts.reconnectWaitTick":            "only test files of internal/bus set it",
 	"bus.connectOpts.signalledRecordRead":          "only test files of internal/bus set it",
 	"bus.connectOpts.watchRead":                    "only test files of internal/bus set it",
+	"cipherclient.SignInAuthority.now":             "only test files of internal/cipherclient set it",
+	"ciphertoken.Options.Now":                      "only tests set it; main leaves it nil, which New reads as time.Now",
+	"ciphertoken.Options.WaitArm":                  "only tests set it; main leaves it nil",
 	"docs.PgVersioned.beforeFold":                  "only test files of internal/dispatch/docs set it",
 	"docs.PgVersioned.storedHistoryHeld":           "only test files of internal/dispatch/docs set it",
 	"docs.Service.admissionRendered":               "only test files of internal/dispatch/docs set it",
@@ -393,6 +437,8 @@ var testSeams = map[string]string{
 	"events.Horizon.afterObservationBoundary":      "only test files of internal/dispatch/events set it",
 	"events.Horizon.afterObservationParked":        "only test files of internal/dispatch/events set it",
 	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
+	"pglisten.Hub.disconnected":                    "only OnDisconnected sets it, and only tests call that",
+	"pmdoc.blockIDGenerator.mint":                  "only SetBlockIDGenerator sets it, and only tests call that",
 	"pmdoc.readBackObserver":                       "only test files of internal/dispatch/pmdoc set it",
 }
 

@@ -50,3 +50,9 @@ func install(ctx context.Context) error {
 	q.Add(func(context.Context) error { return ErrServed })
 	return t.Title(ctx, "")
 }
+
+// Options are what main wires into package served: Now and Then main sets in wire, and Later it
+// leaves nil.
+type Options struct {
+	Now, Then, Later func() string
+}

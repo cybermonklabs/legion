@@ -1,6 +1,13 @@
 package capabilitycensus
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"go/ast"
+	"go/printer"
+	"go/token"
+	"go/types"
 	"maps"
 	"slices"
 	"strings"
@@ -27,8 +34,9 @@ const serverPath = report.ModulePath + "/cmd/dispatch"
 // interface that pass follows, writes a variable or a field it follows, or calls a function whose
 // parameter is written there or that declares a literal written there (servedFollows). Each
 // package the server links, followed through the imports of the summaries, must load (a summary of
-// it in the program).
-func servedPass(pass *analysis.Pass) error {
+// it in the program). Each entry of Census.DepsFields pins the functions of main that store its
+// field (mainStores).
+func servedPass(pass *analysis.Pass, table Census) error {
 	prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
 	byPath := map[string]*program.Package{}
 	sentinels := map[string]bool{}
@@ -87,6 +95,7 @@ func servedPass(pass *analysis.Pass) error {
 		}
 	}
 	servedFollows(pass, prog, served, api)
+	mainStores(pass, table)
 	if apiContext {
 		return nil
 	}
@@ -102,6 +111,104 @@ func servedPass(pass *analysis.Pass) error {
 		}
 	}
 	return nil
+}
+
+// mainStores reports, in the pass of the server's main package, each entry of Census.DepsFields
+// whose field main's functions store otherwise than Census.MainHashes pins: the functions of main
+// whose bodies store the field, in an assignment or a keyed literal (for a field of package api's
+// Deps, DepsInput's field of its name, which main fills), hashed together (mainStoresHash).
+func mainStores(pass *analysis.Pass, table Census) {
+	keyer := program.NewKeyer()
+	stores := map[string]map[*ast.FuncDecl]bool{}
+	store := func(field types.Object, decl *ast.FuncDecl) {
+		variable, ok := field.(*types.Var)
+		if !ok || !variable.IsField() || variable.Pkg() == nil {
+			return
+		}
+		key := keyer.Key(variable.Origin())
+		name := variable.Pkg().Name() + "." + strings.TrimPrefix(key, variable.Pkg().Path()+".")
+		if rest, ok := strings.CutPrefix(name, "api.DepsInput."); ok && variable.Pkg().Path() == apiPath {
+			name = "api." + depsType + "." + rest
+		}
+		if _, named := table.DepsFields[name]; !named {
+			return
+		}
+		if stores[name] == nil {
+			stores[name] = map[*ast.FuncDecl]bool{}
+		}
+		stores[name][decl] = true
+	}
+	for _, file := range pass.Files {
+		for _, each := range file.Decls {
+			decl, ok := each.(*ast.FuncDecl)
+			if !ok || decl.Body == nil {
+				continue
+			}
+			ast.Inspect(decl.Body, func(visited ast.Node) bool {
+				switch x := visited.(type) {
+				case *ast.AssignStmt:
+					for _, target := range x.Lhs {
+						if selector, ok := ast.Unparen(target).(*ast.SelectorExpr); ok {
+							if selection, ok := pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.FieldVal {
+								store(selection.Obj(), decl)
+							}
+						}
+					}
+				case *ast.KeyValueExpr:
+					if key, ok := x.Key.(*ast.Ident); ok {
+						store(pass.TypesInfo.Uses[key], decl)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
+		got := mainStoresHash(pass.Fset, slices.Collect(maps.Keys(stores[name])))
+		if pinned, ok := table.MainHashes[name]; ok && pinned == got {
+			continue
+		}
+		report.Absence(pass, 0, "%s: %s: Census.MainHashes pins main's functions that store it at %q, and they hash to %q (%s): read them again against "+
+			"the entry's reason in Census.DepsFields, then pin %q", checkUnread, name, table.MainHashes[name], got, mainStoresNames(stores[name]), got)
+	}
+}
+
+// mainStoresHash is the hash of decls, functions of main, by their names and their text in sorted
+// order: its first 16 hex digits of SHA-256, "" for none.
+func mainStoresHash(fset *token.FileSet, decls []*ast.FuncDecl) string {
+	if len(decls) == 0 {
+		return ""
+	}
+	slices.SortFunc(decls, func(x, y *ast.FuncDecl) int { return strings.Compare(funcDeclName(x), funcDeclName(y)) })
+	var text bytes.Buffer
+	for _, decl := range decls {
+		text.WriteString(funcDeclName(decl) + "\n")
+		_ = printer.Fprint(&text, fset, decl)
+		text.WriteString("\n")
+	}
+	sum := sha256.Sum256(text.Bytes())
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// mainStoresNames names the functions of decls, sorted, "none" for none.
+func mainStoresNames(decls map[*ast.FuncDecl]bool) string {
+	var names []string
+	for decl := range decls {
+		names = append(names, funcDeclName(decl))
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
+// funcDeclName is decl's name, "Recv.Name" for a method.
+func funcDeclName(decl *ast.FuncDecl) string {
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return decl.Name.Name
+	}
+	return types.ExprString(decl.Recv.List[0].Type) + "." + decl.Name.Name
 }
 
 // servedFollows reports, in the pass of the server's main package, each package the server links

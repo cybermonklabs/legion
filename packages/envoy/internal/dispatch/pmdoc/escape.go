@@ -906,8 +906,9 @@ func plainAlt(alt string) bool {
 }
 
 // altReadsBackFn is the test seam imageAlt reads an alt back through: a test swaps it for a
-// counting wrapper to hold the writer to how many times it reads one back.
-var altReadsBackFn = altReadsBack
+// counting wrapper to hold the writer to how many times it reads one back. It holds a literal
+// rather than altReadsBack itself, so a judge's walk of the capability census can name what it runs.
+var altReadsBackFn = func(written, alt string, context inlineContext) int { return altReadsBack(written, alt, context) }
 
 // altReadsBack is how far an image label written as written reads back as the alt text alt: 0
 // where Parse does not read it so, 1 where Parse does, and 2 where storedMarkdown does as well.

@@ -28,7 +28,10 @@ func TestAnInterfaceCallReachesAnImplementationDownstream(t *testing.T) {
 }
 
 // A function stored in another package's variable, and a literal stored in its struct field,
-// are reached by the calls through them wherever a summary holds both the call and the store.
+// are reached by the calls through them wherever a summary holds both the call and the store. A
+// variable that holds what sync.OnceValue makes of a literal holds the literal, which it runs. A
+// call of another package's function that stores its parameter in a field (Registry.Add) is kept,
+// though neither runs anything a rule reads, since the census follows the parameter at the call.
 func TestAStoredFunctionIsReached(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer,
