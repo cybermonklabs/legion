@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -228,10 +229,12 @@ func jsonText(t *testing.T, v any) string {
 // request observer's lines and the fake's own record, which must agree (attempts), and prints one
 // cancel_case_calls line a case. It holds the most attempts one event of each mode sent, and the
 // most of each kind, to the constants above: the table's maxima, which are no bound on an event
-// the table holds no case of (TestCancelCallBudgetBoundaries).
+// the table holds no case of (TestCancelCallBudgetBoundaries). With no test database it skips, as
+// each case's storetest.Open would.
 func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	t.Parallel()
 	cases := readSharedCases(t)
+	storetest.SkipWithoutDatabase(t)
 	counted := make([]eventCalls, len(cases))
 	t.Run("case", func(t *testing.T) {
 		for i, tc := range cases {

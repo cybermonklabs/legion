@@ -129,7 +129,10 @@ type workflowRuntime struct {
 	// own ordering, and internal/daemon runs under the race detector in CI
 	// (//packages/daemon/internal/daemon:daemon_test and its group parts set race = "on", in the
 	// test-x86_64 legs of .github/workflows/ci.yaml).
-	conn      atomic.Pointer[nats.Conn]
+	conn atomic.Pointer[nats.Conn]
+	// dialed, when a test sets it, hears the name of each NATS connection the daemon's one dial
+	// (dial) opens, so a test can tell that a connection went through it; nil in production.
+	dialed    func(name string)
 	consumers *intake.Consumers
 	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
 	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means
@@ -576,7 +579,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
-		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, repos.servedLiveRepositories, repos.liveReadDone(), log)
+		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}
 	// The process runs one workflow, which owns the REST client's transport and the manager it
 	// made. A boot that fails before returning the workflow gives the transport back and closes

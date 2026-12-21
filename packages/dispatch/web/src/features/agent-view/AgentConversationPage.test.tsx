@@ -49,6 +49,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -804,7 +805,7 @@ describe("Stop", () => {
       send,
       begin,
       spyOn(rum, "rumTracking").mockReturnValue(true),
-      spyOn(rum, "rumMark").mockImplementation(() => {}),
+      spyOnTimingMarks(),
       spyOn(rum, "setRumUser").mockReturnValue("changed"),
       spyOn(rum, "startRumView").mockImplementation(() => {})
     );
