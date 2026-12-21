@@ -21,6 +21,7 @@ import (
 	"math"
 	"math/big"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -4371,19 +4372,47 @@ func unquoteJSONWrapped(s string) (string, bool) {
 }
 
 // identifierTargetHoldsLoneCR reports whether a request target holds a lone CR where Dispatch reads
-// one: raw once percent-decoded.
+// one: raw once percent-decoded, or in a query value that is JSON holding one, as an actor query
+// parameter is.
 func identifierTargetHoldsLoneCR(target string) bool {
-	if decoded, ok := percentDecodeAll(target); ok {
-		target = decoded
+	decoded := target
+	if d, ok := percentDecodeAll(target); ok {
+		decoded = d
 	}
-	return r4StringHoldsLoneCR(target)
+	if r4StringHoldsLoneCR(decoded) {
+		return true
+	}
+	if parsed, err := url.Parse(target); err == nil {
+		for _, values := range parsed.Query() {
+			if slices.ContainsFunc(values, identifierJSONHoldsLoneCR) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // identifierBodyHoldsLoneCR reports whether a request body of contentType holds a lone CR where
-// Dispatch reads one: raw anywhere in it, or in a string or member name of a JSON body.
+// Dispatch reads one: raw anywhere in it, in a string or member name of a JSON body, or in one of a
+// multipart body's parts that is no file and is JSON holding one, as an actor form field is.
 func identifierBodyHoldsLoneCR(contentType, body string) bool {
 	if r4StringHoldsLoneCR(body) {
 		return true
+	}
+	if _, params, err := mime.ParseMediaType(contentType); err == nil && params["boundary"] != "" {
+		reader := multipart.NewReader(strings.NewReader(body), params["boundary"])
+		for {
+			part, err := reader.NextPart()
+			if err != nil {
+				return false
+			}
+			if part.FileName() != "" {
+				continue
+			}
+			if value, err := io.ReadAll(part); err == nil && identifierJSONHoldsLoneCR(string(value)) {
+				return true
+			}
+		}
 	}
 	return (contentType == "" || strings.Contains(contentType, "json")) && identifierJSONHoldsLoneCR(body)
 }
@@ -4544,7 +4573,9 @@ func TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR(t *testing.T) {
 	}
 	form := func(parts ...string) string { return strings.Join(parts, "") + "--LCB--\r\n" }
 	actor := func(id string) string { return `{"kind":"session","id":"` + id + `"}` }
-	query := func(id string) string { return "/api/v1/issues/K-1/artifacts?" + url.Values{"actor": {actor(id)}}.Encode() }
+	query := func(id string) string {
+		return "/api/v1/issues/K-1/artifacts?" + url.Values{"actor": {actor(id)}}.Encode()
+	}
 	const upload = "/api/v1/issues/K-1/artifacts"
 	for _, c := range []struct {
 		name, target, contentType, body string

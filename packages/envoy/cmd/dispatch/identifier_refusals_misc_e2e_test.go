@@ -5295,6 +5295,7 @@ func famMiscRefusalChecks(label string, wantStatus int, wantCode string, words [
 			if places := identifierLoneCRPlaces(ans.body, ans.header, logLines, req.StructuredExceptions, identifierSentBackslashRValues(req)); len(places) != 0 {
 				leaked = append(leaked, "a lone CR the request sent reaches the answer or lines at "+strings.Join(places, ", "))
 			}
+			identifierNoteLoneCRLayerScan(req)
 		}
 		checks = append(checks, famMiscNewCheck("no-leak", leaked))
 	}
