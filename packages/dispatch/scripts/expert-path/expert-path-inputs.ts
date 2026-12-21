@@ -1,4 +1,5 @@
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import {
   AGENT_LIVE_PATH,
   CREDENTIALS_PATH,
@@ -398,11 +399,16 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         if (expected.length !== actual.length) return;
         for (let i = 0; i < expected.length; ++i) {
           const segment = expected[i];
-          if (segment === "{id}") {
-            if (!text(actual[i], uuidPattern)) return;
-          } else if (segment === "{key}") {
+          if (segment === "{key}") {
             issue = text(actual[i]?.toUpperCase(), issuePattern);
             if (issue === undefined) return;
+          } else if (segment === "{block_id}") {
+            // The dashboard escapes a block id whole, so `/` and `@` in one stay in its segment.
+            if (decodeBlockId(actual[i] ?? "") === undefined) return;
+          } else if (segment === "{session_id}") {
+            if (!requestSession(actual[i])) return;
+          } else if (segment?.startsWith("{")) {
+            if (!text(actual[i], uuidPattern)) return;
           } else if (segment !== actual[i]) return;
         }
       }
