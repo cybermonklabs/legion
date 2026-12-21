@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The vote point, testnats.VoteRequest, held as hooks_test.go describes. A new consumer's
+// The vote point, testnats.VoteRequest, held as hooks_test.go holds the others. A new consumer's
 // group on an R3 cluster elects its first leader once a copy other than the candidate's grants its
 // vote, and that leader answers the consumer's create. The group's name comes from the consumer's
 // assignment (testnats.MetaApply), held on every member before any copy of the group exists, so the
@@ -73,7 +73,8 @@ func TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt(t *testing.T)
 	if len(copies) != len(votes) {
 		t.Fatalf("the vote holds parked the copies of %s on %v, want %d copies", group, copies, len(votes))
 	}
-	// The answer gets a window it must not win: no fact orders it against a read here.
+	// As the assignment's row does (TestForcedOrderHoldsAConsumerAssignmentBeforeItsServersApplyIt),
+	// the answer gets a window it must not win: no fact orders it against a read here.
 	select {
 	case err := <-done:
 		answeredWhileHeld(t, "the create of N", err)
@@ -86,9 +87,6 @@ func TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt(t *testing.T)
 }
 
 // votedWindow is how long TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt watches for
-// an answer to the create whose group's votes are held. The create is answered at the step a create
-// whose consumer assignment was held is, once its group has a leader. Timed on a build Job of six
-// CPUs, five runs each, that create is answered 57 to 59 ms after the holds are released, and, with
-// a hook that parks nothing, 57 to 62 ms after the third hold is reached, so 5 s is about 80 times
-// the longest; a CI runner is slower than that Job.
-const votedWindow = 5 * time.Second
+// an answer to the create whose group's votes are held: the assignment's row's window
+// (assignedWindow), as the create is answered at the same step, once its group has a leader.
+const votedWindow = assignedWindow
