@@ -2438,23 +2438,6 @@ func TestCachePreservesAUnicodeWhitespaceDefaultBranch(t *testing.T) {
 	}
 }
 
-func TestCacheRepacksAfterTheDefaultBranchHistoryIsRewritten(t *testing.T) {
-	remote := newRemote(t)
-	old := advance(t, remote, "old")
-	run := newTestRunner(t, remote)
-	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
-	c := start(t, opts)
-	if health := c.ready(t); health.Head != old {
-		t.Fatalf("the cache serves %s, want %s before rewriting the default branch", health.Head, old)
-	}
-	rewritten := forcePushMain(t, remote)
-
-	c.waitFor(t, "at the rewritten default branch", func(_ int, health Health) bool { return health.Head == rewritten })
-	narrowedBytes(t, c.log.all(), c.dir())
-	assertTarObjectsAreOnMain(t, c)
-}
-
 // A force-push of the default branch makes the next refresh narrow again, and its repack holds the
 // write lock /tar waits on. While it runs the cache answers unready, so a pod waits for it instead
 // of stalling on /tar, and once it ends the cache serves the rewritten branch alone. The refresh
