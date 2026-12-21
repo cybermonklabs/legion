@@ -299,11 +299,11 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 // a deployment, here through a fixture's connection (bustest.Connect), on which the listener's own
 // store creates it. The pass binds that bucket through cistore.OpenWriter and creates none, so a
 // process whose NATS has no bucket writes nothing at all.
-func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
+func makeCIStateBucket(t *testing.T, natsURL string, options ...cistore.Option) *cistore.Store {
 	t.Helper()
 	conn := bustest.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
-	return listenertest.OpenCIStore(t, conn, cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	return listenertest.OpenCIStore(t, conn, append([]cistore.Option{cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}, options...)...)
 }
 
 // startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves

@@ -24,6 +24,7 @@ go packages/envoy/internal/webhook ^TestTheConfigReadsTheVerificationApps$ packa
 go packages/envoy/cmd/dispatch ^TestEverySettingReachesItsReader$/^ENVOY_VERIFICATION_APP_ID$ packages/envoy/cmd/dispatch/settings_github_test.go
 go packages/envoy/internal/contracts ^TestParseVerificationAppIDs$ packages/envoy/internal/contracts/verification_apps_test.go
 go packages/envoy/cmd/dispatch ^TestTheCIReconcilerGetsTheVerificationApps$ packages/envoy/cmd/dispatch/ci_reconcile_test.go
+go packages/envoy/cmd/dispatch ^TestTheWindowReconcilerGetsTheVerificationApps$ packages/envoy/cmd/dispatch/window_off_test.go packages/envoy/cmd/dispatch/ci_reconcile_test.go
 go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
 go packages/envoy/infra/gcp ^TestDispatchRefusesMalformedVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
 go packages/envoy/infra/gcp ^TestDispatchRefusesAnNKeySeedInAPlainInput$/^a_seed_in_a_verification_App_ID$ packages/envoy/infra/gcp/dispatch_test.go
