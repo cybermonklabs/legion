@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { setImmediate as nextTask } from "node:timers/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { runningPage } from "../__tests__/running-page";
@@ -306,6 +307,56 @@ test("a hidden Inbox tab downloads an attachment without waiting for timers", as
     else Object.defineProperty(window, "setTimeout", timer);
     if (visible === undefined) Reflect.deleteProperty(document, "visibilityState");
     else Object.defineProperty(document, "visibilityState", visible);
+  }
+});
+
+test("an attachment download resumes when its tab hides during a yield", async () => {
+  const bytes = new Uint8Array(2 * 1024 * 1024 + 1).fill(43);
+  const api = createApiClient(
+    scriptedFetch([() => new Response(bytes, { headers: { "Content-Disposition": "attachment" } })])
+      .fetch
+  );
+  const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  const timer = Object.getOwnPropertyDescriptor(window, "setTimeout");
+  const setTimer = window.setTimeout;
+  const posted = Promise.withResolvers<void>();
+  let hidden = false;
+  let release: (() => void) | undefined;
+  let completed = false;
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => (hidden ? "hidden" : "visible"),
+  });
+  const schedule: Window["setTimeout"] = (handler, delay, ...args) => {
+    if (delay !== 0 || typeof handler !== "function") return setTimer(handler, delay, ...args);
+    release = () => handler(...args);
+    posted.resolve();
+    return -1;
+  };
+  Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
+  const download = api.getArtifactVersion("artifact-1", 1).then((answer) => {
+    completed = true;
+    return answer;
+  });
+  try {
+    await Promise.race([posted.promise, download]);
+    expect(release).toBeDefined();
+    expect(completed).toBe(false);
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    // Advance another task without releasing the timer the hidden browser would throttle.
+    await nextTask();
+    expect(completed).toBe(true);
+    const answer = await download;
+    if (!("blob" in answer)) throw new Error("expected an attachment");
+    expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
+  } finally {
+    if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
+    else Object.defineProperty(window, "setTimeout", timer);
+    if (visibility === undefined) Reflect.deleteProperty(document, "visibilityState");
+    else Object.defineProperty(document, "visibilityState", visibility);
+    release?.();
+    await download;
   }
 });
 

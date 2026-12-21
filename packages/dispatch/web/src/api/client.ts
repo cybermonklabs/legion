@@ -1204,6 +1204,22 @@ export function xhrUpload(
 /** Buffered fetch reads can otherwise drain entirely in one microtask checkpoint. */
 const BODY_BYTES_PER_TASK = 512 * 1024;
 
+function yieldBodyTask(page: Document | undefined): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = window.setTimeout(resume, 0);
+  function resume() {
+    window.clearTimeout(timer);
+    page?.removeEventListener("visibilitychange", onVisibility);
+    resolve();
+  }
+  function onVisibility() {
+    // The timer was posted while visible, but the browser can throttle it once hidden.
+    if (page?.visibilityState === "hidden") resume();
+  }
+  page?.addEventListener("visibilitychange", onVisibility);
+  return promise;
+}
+
 /** Watches body progress for `exchange`, and counts the body's decoded bytes for the read
  *  observation: `ended` is told them once the body has arrived, failed or been cancelled. With
  *  `quiet`, each pending pull owns the clock and releases it when it settles or is cancelled
@@ -1232,13 +1248,13 @@ function watchBody(
       async pull(toReader) {
         try {
           signal?.throwIfAborted();
-          const canPaint = globalThis.document?.visibilityState !== "hidden";
-          if (canPaint && bytesThisTask >= BODY_BYTES_PER_TASK) {
-            const { promise, resolve } = Promise.withResolvers<void>();
-            window.setTimeout(resolve, 0);
-            await promise;
-            if (cancelled) return;
-            signal?.throwIfAborted();
+          const page = globalThis.document;
+          if (bytesThisTask >= BODY_BYTES_PER_TASK) {
+            if (page?.visibilityState !== "hidden") {
+              await yieldBodyTask(page);
+              if (cancelled) return;
+              signal?.throwIfAborted();
+            }
             bytesThisTask = 0;
           }
           let value = remaining;
@@ -1256,6 +1272,7 @@ function watchBody(
             if (quiet === undefined) arrived?.();
           }
           // Hidden tabs cannot paint input, and their zero-delay timers can wait minutes.
+          const canPaint = page?.visibilityState !== "hidden";
           const room = canPaint ? BODY_BYTES_PER_TASK - bytesThisTask : Number.POSITIVE_INFINITY;
           if (value.byteLength > room) {
             remaining = value.subarray(room);
