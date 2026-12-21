@@ -307,7 +307,7 @@ func TestACappedReadOfAReaderFewRowsPassReadsDeeperSlices(t *testing.T) {
 		t.Fatalf("begin the read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings+"; "+searchDeadlineSetting(time.Minute)); err != nil {
 		t.Fatalf("apply the read's plan settings: %v", err)
 	}
 	engine, err := readSearchEngine(ctx, tx, parameters.text)

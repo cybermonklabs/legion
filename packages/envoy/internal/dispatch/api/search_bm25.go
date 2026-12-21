@@ -1356,15 +1356,14 @@ func searchBM25OwnCountSQL(projects searchProjectScope, kinds searchKinds, p sea
 // count of the read's own candidates, which reads by key, at the default too. The settings and the
 // count go in one batch, one round trip.
 //
-// The count runs under what the read left of the search's bound (endBM25Read), and countBM25 then
-// sets what the count left of it, until deadline, for the page statement, so the read, the count and
-// the page statement together run within the one bound. That setting waits on the count's own time,
-// so it cannot go in the batch, and costs one round trip more. The count reads the snapshot the read
-// and the page statement read (beginSearchScan).
+// The count runs to the end of the search's bound, as every long statement of the transaction does:
+// the batch opens with searchStatementLeft, so no round trip falls between that setting and the
+// count, and the page statement after it sets its own (queryWithin). The count reads the snapshot
+// the read and the page statement read (beginSearchScan).
 //
 // While the count's GIN index is missing the page statement counts inside itself and binds no count:
 // countBM25 runs nothing and answers read as it came.
-func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, deadline time.Time, everyMatch bool) (searchBM25Read, error) {
+func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, everyMatch bool) (searchBM25Read, error) {
 	statement := parameters.bm25Count()
 	if statement == "" {
 		return read, nil
@@ -1378,6 +1377,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 		arguments = append(arguments, read.kinds, read.ids)
 	}
 	batch := &pgx.Batch{}
+	store.QueueExec(batch, "bound the capped count to what is left of its transaction's bound", searchStatementLeft)
 	for _, setting := range scan {
 		store.QueueExec(batch, "set the capped count's settings", setting)
 	}
@@ -1389,9 +1389,6 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return searchBM25Read{}, err
-	}
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
 		return searchBM25Read{}, err
 	}
 	read.matched = &matched
@@ -1686,16 +1683,15 @@ func searchBM25CappedReadArguments(parameters searchParameters, engine searchEng
 // in, so both read one snapshot's search_items, on the path searchBM25PathFor chooses once it has
 // the query's reading (searchBM25ReadSQL). It answers the read's path beside its candidates
 // (searchBM25Read.path), also where the read fails after it chose the path, so a search's record
-// names the path of a read that failed. tx bounds the read to its bound, or to the keyword half's
-// bound where its opener's bound is longer (searchReadScan). Once the read has answered, readBM25
-// bounds the rest of tx to what is left until deadline, the end of the bound counted from the
-// transaction's first statement (searchRead), so the read and the statement after it together run
-// within the one bound a search has, as a single statement did, and end inside the transaction's
-// own bound (searchTransactionMargin). A read that used all of it leaves the statement 1 ms
-// (store.StatementTimeout), which Postgres ends as it ends any statement past its bound
-// (searchStatementEnded). The caller applies searchBM25ReadPlanSettings when it opens the
-// transaction.
-func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
+// names the path of a read that failed. The read runs to the end of the transaction's bound, or
+// of the keyword half's where its opener's bound is longer (searchReadScan, searchReadLeft), so
+// the read and the statements after it together run within the one bound a search has, as a single
+// statement did, and end inside the transaction's own bound (searchTransactionMargin); each of
+// those statements sets what is left of it before it runs (queryWithin). A read that used all of
+// it leaves the statement 1 ms (searchStatementLeft), which Postgres ends as it ends any statement
+// past its bound (searchStatementEnded). The caller applies searchBM25ReadPlanSettings when it
+// opens the transaction.
+func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, _ time.Time) (searchBM25Read, error) {
 	engine, err := searchEngineOf(ctx, tx, parameters)
 	if err != nil {
 		return searchBM25Read{}, err
@@ -1704,7 +1700,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadl
 	if err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
-	return read, endBM25Read(ctx, tx, deadline)
+	return read, endBM25Read(ctx, tx)
 }
 
 // readCappedBM25 is readBM25 in the capped form, whatever the query writes, deepened where its
@@ -1722,7 +1718,7 @@ func readCappedBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters,
 	if err != nil {
 		return searchBM25Read{}, err
 	}
-	return read, endBM25Read(ctx, tx, deadline)
+	return read, endBM25Read(ctx, tx)
 }
 
 // searchEngineOf is the reading of parameters' query that it carries, or where it carries none, as
@@ -1735,11 +1731,12 @@ func searchEngineOf(ctx context.Context, tx pgx.Tx, parameters searchParameters)
 	return readSearchEngine(ctx, tx, parameters.text)
 }
 
-// endBM25Read undoes the read's plan settings and bounds the rest of tx to what is left until
-// deadline, in one message, even where no built index answers any list and the read ran no query
-// (TestEmptyBM25ReadRestoresPlanSettings).
-func endBM25Read(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
-	_, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(time.Until(deadline)))
+// endBM25Read undoes the read's plan settings, even where no built index answers any list and the
+// read ran no query (TestEmptyBM25ReadRestoresPlanSettings), and in the same message bounds what
+// runs next to what is left of the transaction's bound (searchStatementLeft): the description of
+// a count its connection has not described (countBM25, queryWithin).
+func endBM25Read(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+searchStatementLeft)
 	return err
 }
 
@@ -1757,12 +1754,11 @@ func runExactBM25Read(ctx context.Context, tx pgx.Tx, parameters searchParameter
 	if statement == "" {
 		return searchBM25Read{engine: engine, path: path.String()}, nil
 	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
-	if err != nil {
-		return searchBM25Read{path: path.String()}, err
-	}
-	read, err := scanBM25Read(rows, engine)
-	if err != nil {
+	var read searchBM25Read
+	if err := queryWithin(ctx, tx, searchReadLeft, func(rows pgx.Rows) (err error) {
+		read, err = scanBM25Read(rows, engine)
+		return err
+	}, statement, searchBM25ReadArguments(parameters, engine, names)...); err != nil {
 		return searchBM25Read{path: path.String()}, err
 	}
 	read.path = path.String()
@@ -1804,12 +1800,12 @@ func runCappedBM25Read(ctx context.Context, tx pgx.Tx, parameters searchParamete
 	if statement == "" {
 		return searchBM25Read{engine: engine}, nil
 	}
-	rows, err := tx.Query(ctx, statement,
-		searchBM25CappedReadArguments(parameters, engine, statements.bm25CappedNames, statements.bm25CappedSliced, slice)...)
-	if err != nil {
-		return searchBM25Read{}, err
-	}
-	return scanBM25Read(rows, engine)
+	var read searchBM25Read
+	err := queryWithin(ctx, tx, searchReadLeft, func(rows pgx.Rows) (err error) {
+		read, err = scanBM25Read(rows, engine)
+		return err
+	}, statement, searchBM25CappedReadArguments(parameters, engine, statements.bm25CappedNames, statements.bm25CappedSliced, slice)...)
+	return read, err
 }
 
 // deepenBM25Read reads the capped read again, each time over twice the slice of each kind's index,

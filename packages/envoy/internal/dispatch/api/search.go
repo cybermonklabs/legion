@@ -1218,7 +1218,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     cancelling them by hand took that deployment from 221 active backends to 2 and released the
 //     15 GiB. It holds the search's statements together where a search runs two in one
 //     transaction - a search of the present runs the bm25 read and then the statement that ranks
-//     its page, and the second runs under what the first left of the bound (readBM25) - and each
+//     its page, and the second runs under what the first left of the bound (searchStatementLeft) - and each
 //     statement alone otherwise, and the transaction's own bound lies past it
 //     (searchTransactionMargin). Either way the backend goes with the statement rather than an hour
 //     after its caller left. A statement the bound ends is SQLSTATE 57014 (searchStatementEnded).
@@ -1522,16 +1522,20 @@ func searchFailed(ctx context.Context, err error) error {
 // bound on its statements (searchScanSettings), and how far the context its statements run on
 // ends past that (beginSearchScan). Postgres ends a statement at its own bound first, which
 // answers SQLSTATE 57014 on a connection that stays whole, so the search answers 503
-// SEARCH_TIMEOUT (searchFailed); the transaction's bound, which ends the session (SQLSTATE
-// 25P04), ends one whose client stopped between its statements, or whose settings and rows took
-// the margin; and the context ends a transaction whose server stopped answering. At production's
-// 4.5 s statement bound the transaction ends within 4.75 s, under the 5 s within which the server
-// ends each of its transactions.
+// SEARCH_TIMEOUT (searchFailed) or runs its fallback; each long statement's bound ends at the end
+// of the transaction's, however late the statement started (searchStatementLeft), so the margin
+// holds only the error's way back to the client and the rollback. The transaction's bound, which
+// ends the session (SQLSTATE 25P04), ends one whose client stopped between its statements, and the
+// context ends a transaction whose server stopped answering. At production's 4.5 s statement
+// bound the transaction ends within 4.75 s, under the 5 s within which the server ends each of its
+// transactions.
 const searchTransactionMargin = 250 * time.Millisecond
 
 // searchRead is the work of a search transaction (beginSearchScan): its statements on tx, run on
-// ctx, each of them ending by deadline, the end of the bound on them counted from the
-// transaction's first statement, which readBM25 bounds the statement after the bm25 read by.
+// ctx, each of them ending by deadline, the end of the bound counted from the transaction's begin
+// on this process's clock, which a wait in the transaction reads (queryEmbedding.collect) and by
+// which a read that deepens leaves the statement after it its share (deepenBM25Read,
+// readAsOfWindows). A long statement reads the same end on Postgres's clock (searchStatementLeft).
 type searchRead func(ctx context.Context, tx pgx.Tx, deadline time.Time) error
 
 // beginMeaningScan runs read in a related-item check's bounded meaning transaction:
@@ -1609,14 +1613,76 @@ const (
 )
 
 // searchScanSettings puts the bounds before the other transaction settings: the statements'
-// bound, then the transaction's, searchTransactionMargin past it. transaction_timeout is set to 0
-// first: PostgreSQL leaves running the timer a session default armed at the begin when a positive
-// value replaces it, and arms one anew only from 0.
+// bound, then the transaction's, searchTransactionMargin past it, and the record of the end of
+// the statements' bound (searchDeadlineSetting). transaction_timeout is set to 0 first: PostgreSQL
+// leaves running the timer a session default armed at the begin when a positive value replaces it,
+// and arms one anew only from 0.
 func searchScanSettings(scan []string, bound time.Duration) []string {
-	settings := make([]string, 0, len(scan)+3)
+	settings := make([]string, 0, len(scan)+4)
 	settings = append(settings, store.StatementTimeoutSetting(bound), `set local transaction_timeout = 0`,
-		`set local transaction_timeout = `+strconv.FormatInt(store.StatementTimeout(bound+searchTransactionMargin).Milliseconds(), 10))
+		`set local transaction_timeout = `+strconv.FormatInt(store.StatementTimeout(bound+searchTransactionMargin).Milliseconds(), 10),
+		searchDeadlineSetting(bound))
 	return append(settings, scan...)
+}
+
+// searchDeadlineSetting is the setting that records in a search transaction the end of its
+// statements' bound, bound past the transaction's begin on Postgres's clock (transaction_timestamp),
+// in milliseconds since the epoch, local to the transaction, for the statement before each long
+// statement to read (searchStatementLeft).
+func searchDeadlineSetting(bound time.Duration) string {
+	return `select set_config('` + searchDeadlineParameter + `', (extract(epoch from transaction_timestamp()) * 1000 + ` +
+		strconv.FormatInt(bound.Milliseconds(), 10) + `)::text, true)`
+}
+
+const searchDeadlineParameter = "dispatch.search_deadline"
+
+// searchStatementLeft sets statement_timeout to what is left until the end of the transaction's
+// bound (searchDeadlineSetting), at least 1 ms, as Postgres's clock reads it as it runs.
+// Postgres starts a statement's own timer as the statement starts, so a statement whose timeout
+// was set a round trip and a description earlier ends that much past the transaction's bound,
+// and a transaction_timeout searchTransactionMargin past the bound ends the session first. Run
+// right before the statement, in its pipeline (queryWithin), it leaves no round trip and no
+// description between, and the statement ends at the end of the bound however late it began.
+// searchReadLeft is the same for a bm25 read, held as well to the bound in force as it starts, the
+// keyword half's where the scan set it (searchReadScan); a statement_timeout of 0, none, holds it
+// to nothing more.
+const (
+	searchStatementLeft = `select set_config('statement_timeout', greatest(1, ` + searchMillisecondsLeft + `)::bigint::text, true)`
+	searchReadLeft      = `select set_config('statement_timeout', greatest(1, least(` + searchMillisecondsLeft +
+		`, nullif(extract(epoch from current_setting('statement_timeout')::interval) * 1000, 0)))::bigint::text, true)`
+	searchMillisecondsLeft = `ceil(current_setting('` + searchDeadlineParameter + `')::numeric - extract(epoch from clock_timestamp()) * 1000)`
+)
+
+// queryWithin runs statement on tx, a search transaction (beginSearchScan), right after left
+// (searchStatementLeft or searchReadLeft), in one pipeline (store.Pipeline), and hands its rows to
+// read. Before that pipeline pgx describes a statement its connection has not described, and the
+// store a statement at a cut (store.Pipeline): the description parses the statement, which waits
+// on any lock a table of it is held in that a read conflicts with. So left runs once on its own
+// first, and the description ends within a round trip of the end of the bound: within the
+// transaction_timeout, which began at least a round trip after the transaction did. A statement
+// sent over the simple protocol (searchBM25ReadArguments) cannot follow left in a pipeline, which
+// pgx sends in its connection's mode; it has no description, and Postgres parses it inside its
+// own timer, so it follows left alone, that one round trip after it.
+func queryWithin(ctx context.Context, tx pgx.Tx, left string, read func(pgx.Rows) error, statement string, arguments ...any) error {
+	if _, err := tx.Exec(ctx, left); err != nil {
+		return err
+	}
+	if len(arguments) > 0 && arguments[0] == pgx.QueryExecModeSimpleProtocol {
+		rows, err := tx.Query(ctx, statement, arguments...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if err := read(rows); err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	}
+	batch := &pgx.Batch{}
+	store.QueueExec(batch, "bound the statement to what is left of its transaction's bound", left)
+	batch.Queue(statement, arguments...).Query(read)
+	return store.Pipeline(ctx, tx, batch)
 }
 
 // beginSearchScan runs read in a read-only transaction with scan applied to it after the bounds
@@ -1636,9 +1702,10 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // of them failed; Postgres's own message still does, since it quotes the parameter it refused.
 //
 // At a cut the store refuses a list of statements, since the simple protocol would run every
-// statement after the first unbound (asof.Bind), so each setting goes in an Exec of its own: a
-// search at a cut runs under the bound its caller passes (searchBounds), and the same connection
-// check as a search of the present, and pays one round trip for each setting.
+// statement after the first unbound (asof.Bind), so the settings go as one batch in one pipeline
+// (store.Pipeline): a search at a cut runs under the bound its caller passes (searchBounds), and
+// the same connection check as a search of the present, and pays one round trip for them, two on
+// a connection that has not prepared them.
 //
 // A search of the present runs its bm25 read (readBM25 or readCappedBM25), the count after it
 // (countBM25), and the statement that ranks the page from their answers in this transaction, so the
@@ -1666,10 +1733,12 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		ctx, cancel := context.WithDeadline(ctx, started.Add(bound+2*searchTransactionMargin))
 		defer cancel()
 		if atCut {
+			batch := &pgx.Batch{}
 			for _, setting := range settings {
-				if _, err := tx.Exec(ctx, setting); err != nil {
-					return err
-				}
+				store.QueueExec(batch, "set the search transaction's settings", setting)
+			}
+			if err := store.Pipeline(ctx, tx, batch); err != nil {
+				return err
 			}
 		} else if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
 			return err
@@ -3589,8 +3658,9 @@ type searchKeywordRead struct {
 }
 
 // runKeywordPass runs one read transaction of a search by keywords (runKeywordSearch) under bound
-// (beginKeywordRead): read, and statement after it over read's answer, whose page it answers. The
-// error carries the bound of the statement Postgres ended (searchEndedAt).
+// (beginKeywordRead): read, and statement after it over read's answer, whose page it answers, each
+// to the end of the transaction's bound (queryWithin). The error carries the bound of the
+// statement Postgres ended (searchEndedAt).
 func (s *server) runKeywordPass(ctx context.Context, parameters searchParameters, statement string, bound time.Duration,
 	read searchKeywordRead) (displaymodel.SearchResponse, error) {
 	var response displaymodel.SearchResponse
@@ -3605,7 +3675,7 @@ func (s *server) runKeywordPass(ctx context.Context, parameters searchParameters
 			}
 			// The keyword statement counts every match only after an exact read that is not
 			// complete, and the read's own candidates after any other (searchBM25KeywordTotals).
-			if answer, err = countBM25(ctx, tx, parameters, answer, deadline, answer.exact && !answer.complete); err != nil {
+			if answer, err = countBM25(ctx, tx, parameters, answer, answer.exact && !answer.complete); err != nil {
 				return searchEndedAt(err, bound)
 			}
 			// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
@@ -3613,13 +3683,10 @@ func (s *server) runKeywordPass(ctx context.Context, parameters searchParameters
 			// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 			arguments = searchBM25StatementArguments(arguments, answer)
 		}
-		rows, err := tx.Query(ctx, statement, arguments...)
-		if err != nil {
-			return searchEndedAt(err, bound)
-		}
-		defer rows.Close()
-		response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
-		return searchEndedAt(err, bound)
+		return searchEndedAt(queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) (err error) {
+			response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+			return err
+		}, statement, arguments...), bound)
 	})
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3671,9 +3738,9 @@ func (p searchParameters) keywordStatement() string {
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt), in a
 // transaction a failover that cuts it runs again (beginSearchScan). The wait for the vector is
 // in that transaction, so it is held to the bound less what the page statement needs
-// (searchEmbedWaitReserve, queryEmbedding.collect), and the page statement runs under what the
-// wait left. It returns a statement cancellation to its caller, which can serve marked keyword
-// results for a statement timeout and otherwise leaves the error unchanged.
+// (searchEmbedWaitReserve, queryEmbedding.collect), and the page statement runs to the end of the
+// bound (queryWithin). It returns a statement cancellation to its caller, which can serve marked
+// keyword results for a statement timeout and otherwise leaves the error unchanged.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -3728,7 +3795,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			if err != nil {
 				return searchEndedAt(err, min(bound, s.keywordBound()))
 			}
-			if read, err = countBM25(ctx, tx, parameters, read, deadline, true); err != nil {
+			if read, err = countBM25(ctx, tx, parameters, read, true); err != nil {
 				return searchEndedAt(err, bound)
 			}
 		}
@@ -3736,7 +3803,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// read's snapshot, so the wait is held to the search's bound less what the page statement needs
 		// (collect, searchEmbedWaitReserve).
 		var arguments []any
-		vector, waited, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+		vector, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
 		if err != nil {
 			slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 			statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
@@ -3746,27 +3813,16 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 			arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 		}
-		if waited {
-			// countBM25 bounded the page statement to what the bound left when the count ended; the
-			// wait since spent part of it, so the page statement takes only what is left, and the read,
-			// the wait and the page statement together stay within the one bound.
-			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
-				return searchEndedAt(err, bound)
-			}
-		}
 		if parameters.versions == nil {
 			// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
 			// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
 			// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 			arguments = searchBM25StatementArguments(arguments, read)
 		}
-		rows, err := tx.Query(ctx, statement, arguments...)
-		if err != nil {
-			return searchEndedAt(err, bound)
-		}
-		defer rows.Close()
-		response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
-		return searchEndedAt(err, bound)
+		return searchEndedAt(queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) (err error) {
+			response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+			return err
+		}, statement, arguments...), bound)
 	})
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -4238,9 +4294,9 @@ func readyEmbedding(vector []float32) *queryEmbedding {
 }
 
 // collect answers the query's vector, or why it has none, once the embedding has answered or
-// deadline has passed, whichever comes first, and whether it waited for it. For an embedding made
-// beside the read, it records the wait as an embed_wait step, takes the wait out of the open
-// statement step (outsideStatement), so the statement step is the statement's own time, writes the
+// deadline has passed, whichever comes first. For an embedding made beside the read, it records
+// the wait as an embed_wait step, takes the wait out of the open statement step
+// (outsideStatement), so the statement step is the statement's own time, writes the
 // embedding's own step (record), and records it as one the search waited for: its time as embed_us
 // and its failure's reason as the search's fallback reason (noteEmbedding). Its wait is the
 // embedding's own bound (searchEmbedTimeout), the end of the search's context, which ends the
@@ -4248,16 +4304,15 @@ func readyEmbedding(vector []float32) *queryEmbedding {
 // transaction, so deadline keeps that wait within the search's bound, with room left for the page
 // statement (searchEmbedWaitReserve). An embedding deadline ends answers embed_timeout, as one its
 // own bound ends does, and its embed_wait step ends timed_out.
-func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
+func (e *queryEmbedding) collect(deadline time.Time) ([]float32, error) {
 	if e.recorded {
-		return e.vector, false, e.err
+		return e.vector, e.err
 	}
 	wait := e.trace.start(searchStepEmbedWait)
 	outcome := searchOutcomeOK
 	select {
 	case <-e.done:
 	default:
-		waited = true
 		timer := time.NewTimer(time.Until(deadline))
 		select {
 		case <-e.done:
@@ -4278,7 +4333,7 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	e.trace.outsideStatement(wait.end(outcome))
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
-	return e.vector, waited, e.err
+	return e.vector, e.err
 }
 
 // unavailable is whether the search collected the embedding and it had failed, so the statement

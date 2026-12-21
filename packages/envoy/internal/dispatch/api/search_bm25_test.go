@@ -781,7 +781,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		if !slices.Contains(read.ids, key) {
 			t.Fatalf("the read answered %v; want the issue %s", read.ids, key)
 		}
-		if read, err = countBM25(ctx, tx, parameters, read, time.Now().Add(time.Minute), true); err != nil {
+		if read, err = countBM25(ctx, tx, parameters, read, true); err != nil {
 			t.Fatalf("run the capped count: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
@@ -891,7 +891,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
-	if read, err = countBM25(ctx, tx, parameters, read, time.Now().Add(SearchStatementBound), true); err != nil {
+	if read, err = countBM25(ctx, tx, parameters, read, true); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
 	return searchBM25StatementArguments(arguments, read)
@@ -1082,10 +1082,10 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	return explaintest.OnePlan(t, raw)
 }
 
-// readBM25ForTest prepares a bare test transaction as the search transaction is prepared, and
-// reads within bound of now.
+// readBM25ForTest prepares a bare test transaction as the search transaction is prepared, its
+// bound's end recorded (searchDeadlineSetting), and reads within bound of now.
 func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings+"; "+searchDeadlineSetting(bound)); err != nil {
 		return searchBM25Read{}, err
 	}
 	return readBM25(ctx, tx, parameters, time.Now().Add(bound))
