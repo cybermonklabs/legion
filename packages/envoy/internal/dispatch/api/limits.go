@@ -14,6 +14,9 @@ func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	if s.plantedMux != nil {
+		s.plantedMux.ServeHTTP(w, r)
+	}
 	WriteJSON(w, http.StatusOK, model.DispatchLimits{
 		BlockUnits:     contracts.DispatchBlockUnits,
 		ItemBlocks:     contracts.DispatchItemBlocks,

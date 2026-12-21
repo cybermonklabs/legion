@@ -758,6 +758,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 // independent work does not converge on this declaration.
 type server struct {
 	deps Deps
+	// plantedRead and plantedMux are the route pass's controls (c) and (d): each holds a read of
+	// issues that no static call from a route reaches.
+	plantedRead func(*http.Request)
+	plantedMux  *http.ServeMux
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
 	searchItemsFilled atomic.Bool

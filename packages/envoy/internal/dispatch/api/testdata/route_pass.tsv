@@ -129,7 +129,7 @@ pattern	reads	checked	leak
 /api/v2/agents/{session_id}/answers	P	no	
 /api/v2/agents/{session_id}/artifacts	S	no	
 /api/v2/agents/{session_id}/messages	P	no	
-/api/v1/agents/{session_id}/stream/history	S	yes	the named session's earlier conversation frames are relayed from the live session over NATS (source.History, api/agent_stream_history.go:48) and written to the caller unread, with no check of the caller against the session's project; the route is sightUntilPrivate, whose declaration (api/sight.go) says no statement holds its rows to the caller's viewer yet
+/api/v1/agents/{session_id}/stream/history	S	yes	
 /api/v2/agents/{session_id}/stream/history	S	yes	the named session's earlier conversation frames are relayed from the live session over NATS (source.History, api/agent_stream_history.go:48) and written to the caller unread, with no check of the caller against the session's project; the route is sightUntilPrivate, whose declaration (api/sight.go) says no statement holds its rows to the caller's viewer yet
 /api/v2/artifacts/{id}	P	yes	
 /api/v2/artifacts/{id}/asks	P	yes	each ask's referenced_by_count counts citing items of every project: refs.QueueBacklinkCounts takes the author alone (refs/backlink_counts.go:71)

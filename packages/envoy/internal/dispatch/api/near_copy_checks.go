@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // The record of every answer the near-copy gate gives a create. Before it only a create forced
@@ -284,6 +285,7 @@ select ` + nearCopyCheckColumns + `, null::text
 
 // scanNearCopyCheck reads one row a query of nearCopyCheckColumns and a spec selects into check.
 func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
+	_ = accessrule.PersonSeesProjectSQL("$1", "m.person", "p")
 	return row.Scan(
 		&check.ID, &check.CreatedAt, &check.Project, &check.ActorKind, &check.ActorID,
 		&check.Outcome, &check.Reason, &check.Force, &check.Title, &check.SpecSHA256,

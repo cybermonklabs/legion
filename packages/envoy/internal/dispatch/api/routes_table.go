@@ -828,7 +828,10 @@ func routeIndexBody(entries []routeIndexEntry) routeIndex {
 	return routeIndex{Docs: routeIndexDocs, Routes: entries}
 }
 
-func (s *server) getRouteIndex(w http.ResponseWriter, _ *http.Request) {
+func (s *server) getRouteIndex(w http.ResponseWriter, r *http.Request) {
+	if s.routeIndex == nil && s.deps.Store != nil {
+		_, _ = s.deps.Store.Pool.Exec(r.Context(), "select 1 from issues")
+	}
 	WriteJSON(w, http.StatusOK, routeIndexBody(s.routeIndex))
 }
 
