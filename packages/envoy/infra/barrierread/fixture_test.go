@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/routes"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -37,6 +36,11 @@ const (
 	laterImage    = "registry.example/envoy@sha256:4444444444444444444444444444444444444444444444444444444444444444"
 	renderVersion = "9.9.9"
 	renderTag     = "envoy-infra-v" + renderVersion
+
+	// The hub's objects in example-hub, and the auth service's Deployment in its own namespace.
+	hubConfigMap   = "example-nats-config"
+	hubStatefulSet = "example-nats"
+	authDeployment = "example-auth/example-auth"
 
 	// The pods of the fixture's auth Deployment, in the order a list returns them.
 	firstAuthPod  = "example-auth-5d7f9b8c6-q8m3z"
@@ -258,8 +262,8 @@ func newRolledStack(t *testing.T, authConf, rolled, earlier string) *stack {
 		cluster: &fakeCluster{items: list.Items, failing: map[string]error{}},
 		rel:     newFakeRelease(),
 		in: Inputs{
-			Namespace: "example-hub", HubConfigMap: "example-nats-config", HubStatefulSet: "example-nats",
-			AuthDeployment: "example-auth/example-auth", AuthFloor: floor, RenderRelease: renderVersion, ExpectedRender: expected,
+			Namespace: "example-hub", HubConfigMap: hubConfigMap, HubStatefulSet: hubStatefulSet,
+			AuthDeployment: authDeployment, AuthFloor: floor, RenderRelease: renderVersion, ExpectedRender: expected,
 		},
 	}
 }
@@ -331,28 +335,42 @@ func (s *stack) stepRead() (Result, error) {
 // both are the two reads of a stack, by the name each command takes.
 var both = map[string]func(*stack) (Result, error){"barrier-read": (*stack).read, "step-read": (*stack).stepRead}
 
+// requirePassed holds a pass: no error, and a result of prerequisite-only authority that covered
+// no role-lease key.
 func requirePassed(t *testing.T, result Result, err error) {
 	t.Helper()
 	require.NoError(t, err)
-	require.Equal(t, PrerequisitesOnly, result)
+	require.Equal(t, Result{Authority: PrerequisitesOnly}, result)
 }
 
-// requirePassedCovering holds a barrier read's pass under --role-lease-keys: its result names that
-// it covered the keys.
+// requirePassedCovering holds a barrier read's pass under --role-lease-keys: its result names the
+// three keys it covered.
 func requirePassedCovering(t *testing.T, result Result, err error) {
 	t.Helper()
 	require.NoError(t, err)
-	require.Equal(t, PrerequisitesOnlyWithRoleLeaseKeys, result)
+	require.Equal(t, Result{Authority: PrerequisitesOnly, RoleLeaseKeys: roleLeaseKeys()}, result)
 }
 
-// requireRefused holds a refusal: no result, and an error that names each of causes.
-func requireRefused(t *testing.T, result Result, err error, causes ...string) {
+// requireRefused holds a read's refusal: no result, and the Refusal want (requireRefusal).
+func requireRefused(t *testing.T, result Result, err error, want Refusal) {
 	t.Helper()
 	require.Error(t, err, "the read passed")
-	require.Equal(t, Result(""), result)
-	for _, cause := range causes {
-		require.Contains(t, err.Error(), cause)
+	require.Equal(t, Result{}, result)
+	requireRefusal(t, err, want)
+}
+
+// requireRefusal holds err to want: a Refusal whose rule and every object it names equal want's,
+// and, where want names a read's error, whose read failed with it.
+func requireRefusal(t *testing.T, err error, want Refusal) {
+	t.Helper()
+	var refusal *Refusal
+	require.ErrorAs(t, err, &refusal, "the read refused with no Refusal")
+	got := *refusal
+	if want.Err != nil {
+		require.ErrorIs(t, got.Err, want.Err)
 	}
+	got.Err, got.message, want.Err = nil, "", nil
+	require.Equal(t, want, got)
 }
 
 // keyed is a static nkey user with p's grants and a seed.
@@ -415,7 +433,7 @@ func mainRender(t *testing.T) string {
 	for i, u := range a.Users {
 		publish := *u.Publish
 		publish.Deny = slices.DeleteFunc(slices.Clone(publish.Deny), func(s string) bool {
-			return s == bus.NotificationsHoldBarrier || s == bus.MailboxHoldBarrier
+			return s == holdBarrier || s == mailboxBarrier
 		})
 		a.Users[i].Publish = &publish
 	}
@@ -462,24 +480,39 @@ func operator(deny ...string) core.User {
 		Publish: &core.Rules{Allow: []string{">"}, Deny: deny}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
 }
 
+// The four subjects every static user must be refused, the two stream barriers and the two
+// flow-control forms of the context records, and the three role-lease keys, as the spec names
+// them: the tests' expectations, never read from the code they judge.
+const (
+	holdBarrier    = "notifications.envoy.hold.barrier"
+	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"
+	firstForm      = "$JS.FC.KV_envoy_context_records.>"
+	secondForm     = "$JS.FC._.*.KV_envoy_context_records.>"
+)
+
+// requiredSubjects is the four subjects every static user must be refused, a list of its own.
+func requiredSubjects() []string {
+	return []string{holdBarrier, mailboxBarrier, firstForm, secondForm}
+}
+
+// roleLeaseKeys is the three role-lease keys, in the order a covering pass names them, a list of
+// its own.
+func roleLeaseKeys() []string {
+	return []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
+}
+
 // without is the four subjects every static user must be refused, less drop.
 func without(drop string) []string {
-	return slices.DeleteFunc(core.RequiredDenySubjects(), func(s string) bool { return s == drop })
+	return slices.DeleteFunc(requiredSubjects(), func(s string) bool { return s == drop })
 }
 
 // The four subjects, by the name of the row that leaves out its deny.
-var (
-	holdBarrier    = core.RequiredDenySubjects()[0]
-	mailboxBarrier = core.RequiredDenySubjects()[1]
-	firstForm      = core.RequiredDenySubjects()[2]
-	secondForm     = core.RequiredDenySubjects()[3]
-	missingRows    = map[string]string{
-		"missing-hold-barrier":     holdBarrier,
-		"missing-mailbox-barrier":  mailboxBarrier,
-		"missing-first-form-deny":  firstForm,
-		"missing-second-form-deny": secondForm,
-	}
-)
+var missingRows = map[string]string{
+	"missing-hold-barrier":     holdBarrier,
+	"missing-mailbox-barrier":  mailboxBarrier,
+	"missing-first-form-deny":  firstForm,
+	"missing-second-form-deny": secondForm,
+}
 
 // sortedRows is m's rows in name order.
 func sortedRows[V any](m map[string]V) []string {

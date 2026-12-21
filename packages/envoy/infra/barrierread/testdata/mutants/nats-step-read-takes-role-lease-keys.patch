@@ -3,7 +3,7 @@
 # must fail: TestTheStepReadCommandRunsTheRead
 --- a/packages/envoy/infra/barrierread/command.go
 +++ b/packages/envoy/infra/barrierread/command.go
-@@ -71,9 +71,7 @@
+@@ -67,9 +67,7 @@
  	fs.StringVar(&target.Context, "context", "", "the kubeconfig context")
  	fs.StringVar(&target.Kubectl, "kubectl", "kubectl", "the kubectl to run")
  	required := []string{"namespace", "statefulset", "configmap", "auth-deployment", "auth-floor"}

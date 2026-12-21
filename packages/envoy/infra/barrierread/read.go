@@ -13,8 +13,8 @@
 //
 // A pass proves rendered rules and their roll only, never the permissions a running server
 // enforces: a pod of a reused revision can rest on reloads, which nats-server can refuse. Each read
-// writes no Kubernetes object, and returns PrerequisitesOnly, or no result and the refusal naming
-// its cause.
+// writes no Kubernetes object, and returns PrerequisitesOnly, or no result and a Refusal naming
+// its rule and what it refuses.
 package barrierread
 
 import (
@@ -32,19 +32,32 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Result is what a read that passes returns: that the prerequisites passed, and nothing more, and
-// whether its static users were held to the role-lease keys.
-type Result string
+// Authority is what a read's pass proves.
+type Authority string
 
-// Effective flow-control protection needs the post-apply proof the held command owns, whichever
-// a pass returns. PrerequisitesOnly is the step read's pass, and the barrier read's without
-// RoleLeaseKeys, which covered no role-lease key; PrerequisitesOnlyWithRoleLeaseKeys is the barrier
-// read's pass with RoleLeaseKeys, whose static users also refuse each key of
-// natsgrant.RoleLeaseKeys.
-const (
-	PrerequisitesOnly                  Result = "prerequisites_only"
-	PrerequisitesOnlyWithRoleLeaseKeys Result = "prerequisites_only_with_role_lease_keys"
-)
+// PrerequisitesOnly is the one authority a pass carries: the prerequisites passed, which proves no
+// effective flow-control protection; that needs the post-apply proof the held command owns.
+const PrerequisitesOnly Authority = "prerequisites_only"
+
+// Result is what a read that passes returns: its authority, and the role-lease keys every static
+// user was held to refuse, which only the barrier read with RoleLeaseKeys holds them to.
+type Result struct {
+	Authority     Authority
+	RoleLeaseKeys []string
+}
+
+// passed is the first line of a pass as the command prints it.
+const passed = "Prerequisites passed. Effective flow-control protection is not verified. Post-apply proof is required before dependent operations or hold release."
+
+// String is the pass as the command prints it: passed, then a line naming the role-lease keys every
+// static user refuses, when the read held them to any.
+func (r Result) String() string {
+	text := passed + "\n"
+	if len(r.RoleLeaseKeys) > 0 {
+		text += "Every static user refuses the role-lease keys " + strings.Join(r.RoleLeaseKeys, ", ") + ".\n"
+	}
+	return text
+}
 
 // Inputs are what a read reads: the hub's namespace, its ConfigMap holding auth.conf and its
 // StatefulSet; the auth service's Deployment as <namespace>/<name>, since it runs in a namespace
@@ -161,88 +174,90 @@ type Release interface {
 func Read(ctx context.Context, src Source, rel Release, in Inputs) (Result, error) {
 	sts, err := readHub(ctx, src, in)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
-	authConf, err := src.AuthConf(ctx, in.Namespace, in.HubConfigMap)
+	authConf, err := readAuthConf(ctx, src, in)
 	if err != nil {
-		return "", fmt.Errorf("cannot read the hub's auth.conf: %w", err)
+		return Result{}, err
 	}
 	users, err := core.ConfUsers(authConf)
 	if err != nil {
-		return "", fmt.Errorf("the hub's auth.conf: %w", err)
+		return Result{}, invalidAuthConf(in, err)
 	}
-	if err := condition1("the hub's auth.conf", users); err != nil {
-		return "", err
+	if err := condition1("the hub's auth.conf", in.HubConfigMap, users); err != nil {
+		return Result{}, err
 	}
+	var keys []string
 	if in.RoleLeaseKeys {
-		if err := roleLeaseCondition("the hub's auth.conf", users); err != nil {
-			return "", err
+		keys = natsgrant.RoleLeaseKeys()
+		if err := roleLeaseCondition("the hub's auth.conf", in.HubConfigMap, keys, users); err != nil {
+			return Result{}, err
 		}
 	}
 	callout, err := hasCallout(authConf)
 	if err != nil {
-		return "", fmt.Errorf("the hub's auth.conf: %w", err)
+		return Result{}, invalidAuthConf(in, err)
 	}
 	var rolloutEnded time.Time
 	if callout {
 		auth, err := readAuth(ctx, src, in.AuthDeployment)
 		if err != nil {
-			return "", err
+			return Result{}, err
 		}
 		if rolloutEnded, err = checkFloor(ctx, rel, in.AuthFloor, auth); err != nil {
-			return "", err
+			return Result{}, err
 		}
 	}
 	if err := condition3(ctx, src, in, sts, authConf, callout, rolloutEnded); err != nil {
-		return "", err
+		return Result{}, err
 	}
-	if in.RoleLeaseKeys {
-		return PrerequisitesOnlyWithRoleLeaseKeys, nil
-	}
-	return PrerequisitesOnly, nil
+	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil
 }
 
 // StepRead is the step's read of the stack in names.
 func StepRead(ctx context.Context, src Source, rel Release, in Inputs) (Result, error) {
 	if _, err := readHub(ctx, src, in); err != nil {
-		return "", err
+		return Result{}, err
 	}
-	authConf, err := src.AuthConf(ctx, in.Namespace, in.HubConfigMap)
+	authConf, err := readAuthConf(ctx, src, in)
 	if err != nil {
-		return "", fmt.Errorf("cannot read the hub's auth.conf: %w", err)
+		return Result{}, err
 	}
 	callout, err := hasCallout(authConf)
 	if err != nil {
-		return "", fmt.Errorf("the hub's auth.conf: %w", err)
+		return Result{}, invalidAuthConf(in, err)
 	}
 	if !callout {
-		return "", errors.New("the hub runs no callout: a layout step places every client the callout admits, so it needs one")
+		return Result{}, &Refusal{Rule: RuleNoCallout, Object: in.HubConfigMap,
+			message: "the hub runs no callout: a layout step places every client the callout admits, so it needs one"}
 	}
 	if err := checkExpectedRender(in.ExpectedRender); err != nil {
-		return "", err
+		return Result{}, err
 	}
 	if err := checkRenderVersion(in.RenderRelease); err != nil {
-		return "", err
+		return Result{}, err
 	}
 	auth, err := readAuth(ctx, src, in.AuthDeployment)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 	if _, err := checkFloor(ctx, rel, in.AuthFloor, auth); err != nil {
-		return "", err
+		return Result{}, err
 	}
 	tag := renderTagPrefix + in.RenderRelease
 	commit, err := rel.TagCommit(ctx, tag)
 	if err != nil {
-		return "", fmt.Errorf("--render-release %s: the release tag %s cannot be read: %w", in.RenderRelease, tag, err)
+		return Result{}, &Refusal{Rule: RuleUnreadable, Object: tag, Err: err,
+			message: fmt.Sprintf("--render-release %s: the release tag %s cannot be read: %v", in.RenderRelease, tag, err)}
 	}
 	if !fullCommit.MatchString(commit) {
-		return "", fmt.Errorf("--render-release %s: the release tag %s names %q, which is no full commit", in.RenderRelease, tag, commit)
+		return Result{}, &Refusal{Rule: RuleRenderTagNotFullCommit, Object: tag, Commits: []string{commit},
+			message: fmt.Sprintf("--render-release %s: the release tag %s names %q, which is no full commit", in.RenderRelease, tag, commit)}
 	}
-	if err := atOrAfterFloor(ctx, rel, in.AuthFloor, commit, "the render release "+tag+" at "+commit); err != nil {
-		return "", err
+	if err := atOrAfterFloor(ctx, rel, in.AuthFloor, commit, RuleRenderReleaseBeforeFloor, tag, "the render release "+tag+" at "+commit); err != nil {
+		return Result{}, err
 	}
-	return PrerequisitesOnly, nil
+	return Result{Authority: PrerequisitesOnly}, nil
 }
 
 // readHub is the hub's StatefulSet. A stack with none has no clustered hub: a VM hub runs no layout
@@ -250,48 +265,64 @@ func StepRead(ctx context.Context, src Source, rel Release, in Inputs) (Result, 
 func readHub(ctx context.Context, src Source, in Inputs) (StatefulSet, error) {
 	sts, err := src.StatefulSet(ctx, in.Namespace, in.HubStatefulSet)
 	if errors.Is(err, ErrNotFound) {
-		return StatefulSet{}, fmt.Errorf("no clustered hub: the namespace %q holds no StatefulSet %q; a VM hub (gcp:NatsHub) runs no layout step and no barrier capture, so neither read runs there",
-			in.Namespace, in.HubStatefulSet)
+		return StatefulSet{}, &Refusal{Rule: RuleNoClusteredHub, Object: in.HubStatefulSet,
+			message: fmt.Sprintf("no clustered hub: the namespace %q holds no StatefulSet %q; a VM hub (gcp:NatsHub) runs no layout step and no barrier capture, so neither read runs there",
+				in.Namespace, in.HubStatefulSet)}
 	}
 	if err != nil {
-		return StatefulSet{}, fmt.Errorf("cannot read the hub's StatefulSet: %w", err)
+		return StatefulSet{}, &Refusal{Rule: RuleUnreadable, Object: in.HubStatefulSet, Err: err,
+			message: fmt.Sprintf("cannot read the hub's StatefulSet: %v", err)}
 	}
 	return sts, nil
 }
 
-// condition1 refuses each user of what that admits one of the four subjects every static user must
-// be refused (core.AdmittedRequiredDenySubjects), naming the user and each subject it admits.
-func condition1(what string, users []core.ConfUser) error {
+// readAuthConf is the auth.conf the hub's ConfigMap holds.
+func readAuthConf(ctx context.Context, src Source, in Inputs) ([]byte, error) {
+	authConf, err := src.AuthConf(ctx, in.Namespace, in.HubConfigMap)
+	if err != nil {
+		return nil, &Refusal{Rule: RuleUnreadable, Object: in.HubConfigMap, Err: err,
+			message: fmt.Sprintf("cannot read the hub's auth.conf: %v", err)}
+	}
+	return authConf, nil
+}
+
+// invalidAuthConf refuses the hub's auth.conf, which err says cannot be read as an auth.conf.
+func invalidAuthConf(in Inputs, err error) error {
+	return &Refusal{Rule: RuleAuthConfInvalid, Object: in.HubConfigMap, Err: err,
+		message: fmt.Sprintf("the hub's auth.conf: %v", err)}
+}
+
+// condition1 refuses each user of what, the auth.conf in object, that admits one of the four
+// subjects every static user must be refused (core.AdmittedRequiredDenySubjects), naming the user
+// and each subject it admits.
+func condition1(what, object string, users []core.ConfUser) error {
 	if admitting := admittingUsers(users, core.AdmittedRequiredDenySubjects); len(admitting) > 0 {
-		return fmt.Errorf("%s: a static user can publish a subject every static user must be refused: %s; each must deny it, or allow nothing that overlaps it",
-			what, strings.Join(admitting, "; "))
+		return &Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: object, Users: admitting,
+			message: fmt.Sprintf("%s: a static user can publish a subject every static user must be refused: %s; each must deny it, or allow nothing that overlaps it",
+				what, describeUsers(admitting))}
 	}
 	return nil
 }
 
-// roleLeaseCondition refuses each user of what that admits a role-lease key
-// (natsgrant.RoleLeaseKeys), by condition 1's rule, naming the user and each key it admits.
-func roleLeaseCondition(what string, users []core.ConfUser) error {
-	keys := natsgrant.RoleLeaseKeys()
+// roleLeaseCondition refuses each user of what, the auth.conf in object, that admits one of keys,
+// the role-lease keys, by condition 1's rule, naming the user and each key it admits.
+func roleLeaseCondition(what, object string, keys []string, users []core.ConfUser) error {
 	admitted := func(publish *core.Rules) []string { return core.AdmittedSubjects(publish, keys) }
 	if admitting := admittingUsers(users, admitted); len(admitting) > 0 {
-		return fmt.Errorf("%s: a static user can publish a role-lease key only the held operator writes: %s; each must deny it, or allow nothing that overlaps it",
-			what, strings.Join(admitting, "; "))
+		return &Refusal{Rule: RuleUserAdmitsRoleLeaseKey, Object: object, Users: admitting,
+			message: fmt.Sprintf("%s: a static user can publish a role-lease key only the held operator writes: %s; each must deny it, or allow nothing that overlaps it",
+				what, describeUsers(admitting))}
 	}
 	return nil
 }
 
-// admittingUsers names each of users whose publish rules admit a subject, by admitted, with the
+// admittingUsers is each of users whose publish rules admit a subject, by admitted, with the
 // subjects it admits.
-func admittingUsers(users []core.ConfUser, admitted func(*core.Rules) []string) []string {
-	var admitting []string
+func admittingUsers(users []core.ConfUser, admitted func(*core.Rules) []string) []AdmittingUser {
+	var admitting []AdmittingUser
 	for _, u := range users {
 		if subjects := admitted(u.Publish); len(subjects) > 0 {
-			name := fmt.Sprintf("user %q", u.Name)
-			if u.Account != "" {
-				name += fmt.Sprintf(" of account %q", u.Account)
-			}
-			admitting = append(admitting, name+" admits "+strings.Join(subjects, ", "))
+			admitting = append(admitting, AdmittingUser{Name: u.Name, Account: u.Account, Subjects: subjects})
 		}
 	}
 	return admitting
@@ -317,8 +348,9 @@ func confKey(fields map[string]any, key string) any {
 	return nil
 }
 
-// restartRemedy is what a refusal of the pod condition names: the restart that rolls every hub pod
-// onto the render the ConfigMap holds, after the auth service's rollout. The read never runs it.
+// restartRemedy is RemedyRestartHubPods as a refusal's message names it: the restart that rolls
+// every hub pod onto the render the ConfigMap holds, after the auth service's rollout. The read
+// never runs it.
 func restartRemedy(statefulSet string) string {
 	return fmt.Sprintf("a rollout restart of the hub's pods (kubectl rollout restart statefulset/%s), once the auth service's rollout has ended, satisfies it", statefulSet)
 }
@@ -330,20 +362,23 @@ func restartRemedy(statefulSet string) string {
 // render with that digest applied.
 func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
 	if sts.ObservedGeneration != sts.Generation {
-		return fmt.Errorf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
-			in.HubStatefulSet, sts.Generation, sts.ObservedGeneration)
+		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
+			message: fmt.Sprintf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
+				in.HubStatefulSet, sts.Generation, sts.ObservedGeneration)}
 	}
 	want, err := core.DenyRenderDigestOf(authConf)
 	if err != nil {
-		return fmt.Errorf("the hub's auth.conf: %w", err)
+		return invalidAuthConf(in, err)
 	}
 	revision, err := src.ControllerRevision(ctx, in.Namespace, sts.UpdateRevision)
 	if err != nil {
-		return fmt.Errorf("cannot read the update revision %q of the StatefulSet %s: %w", sts.UpdateRevision, in.HubStatefulSet, err)
+		return &Refusal{Rule: RuleUnreadable, Object: sts.UpdateRevision, Err: err,
+			message: fmt.Sprintf("cannot read the update revision %q of the StatefulSet %s: %v", sts.UpdateRevision, in.HubStatefulSet, err)}
 	}
 	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
-		return fmt.Errorf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
-			sts.UpdateRevision, core.DenyRenderAnnotation, got, want, restartRemedy(in.HubStatefulSet))
+		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision, Remedy: RemedyRestartHubPods,
+			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
+				sts.UpdateRevision, core.DenyRenderAnnotation, got, want, restartRemedy(in.HubStatefulSet))}
 	}
 	var missing []string
 	for i := range sts.Replicas {
@@ -354,21 +389,26 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, aut
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("cannot read the hub pod %s: %w", name, err)
+			return &Refusal{Rule: RuleUnreadable, Pods: []string{name}, Err: err,
+				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
 		}
 		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
-			return fmt.Errorf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))
+			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
+				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
 		}
 		if callout && !pod.StartTime.After(rolloutEnded) {
-			return fmt.Errorf("the hub pod %s started at %s, not after the auth service's rollout ended at %s, so a callout connection may hold a grant an older auth service gave; %s",
-				name, formatTime(pod.StartTime), formatTime(rolloutEnded), restartRemedy(in.HubStatefulSet))
+			return &Refusal{Rule: RuleHubPodStartedBeforeAuthRollout, Pods: []string{name}, Remedy: RemedyRestartHubPods,
+				message: fmt.Sprintf("the hub pod %s started at %s, not after the auth service's rollout ended at %s, so a callout connection may hold a grant an older auth service gave; %s",
+					name, formatTime(pod.StartTime), formatTime(rolloutEnded), restartRemedy(in.HubStatefulSet))}
 		}
 	}
 	switch {
 	case len(missing) == sts.Replicas:
-		return fmt.Errorf("the hub has no readable pod: its StatefulSet %s declares %d, and the namespace holds none of them", in.HubStatefulSet, sts.Replicas)
+		return &Refusal{Rule: RuleNoReadableHubPod, Object: in.HubStatefulSet,
+			message: fmt.Sprintf("the hub has no readable pod: its StatefulSet %s declares %d, and the namespace holds none of them", in.HubStatefulSet, sts.Replicas)}
 	case len(missing) > 0:
-		return fmt.Errorf("the hub runs fewer pods than its StatefulSet %s declares, %d: the namespace holds no %s", in.HubStatefulSet, sts.Replicas, strings.Join(missing, ", "))
+		return &Refusal{Rule: RuleFewerHubPods, Object: in.HubStatefulSet, Pods: missing,
+			message: fmt.Sprintf("the hub runs fewer pods than its StatefulSet %s declares, %d: the namespace holds no %s", in.HubStatefulSet, sts.Replicas, strings.Join(missing, ", "))}
 	}
 	return nil
 }
@@ -389,27 +429,30 @@ func formatTime(t time.Time) string {
 // not a step's render: no authorization block holding an auth_callout, or no user.
 func checkExpectedRender(path string) error {
 	if path == "" {
-		return errors.New("no --expected-render: the step's read checks the auth.conf the step's apply writes, from the file it names")
+		return &Refusal{Rule: RuleNoExpectedRender,
+			message: "no --expected-render: the step's read checks the auth.conf the step's apply writes, from the file it names"}
 	}
 	text, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("cannot read the expected render: %w", err)
+		return &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
 	}
 	users, err := core.ConfUsers(text)
 	if err != nil {
-		return fmt.Errorf("the expected render %s does not parse: %w", path, err)
+		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
 	}
 	callout, err := hasCallout(text)
 	if err != nil {
-		return fmt.Errorf("the expected render %s does not parse: %w", path, err)
+		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
 	}
 	if !callout {
-		return fmt.Errorf("the expected render %s has no authorization block holding an auth_callout, as a step's render does", path)
+		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
+			message: fmt.Sprintf("the expected render %s has no authorization block holding an auth_callout, as a step's render does", path)}
 	}
 	if len(users) == 0 {
-		return fmt.Errorf("the expected render %s declares no user, in its authorization block or in any account", path)
+		return &Refusal{Rule: RuleExpectedRenderNoUser, Object: path,
+			message: fmt.Sprintf("the expected render %s declares no user, in its authorization block or in any account", path)}
 	}
-	return condition1("the expected render "+path, users)
+	return condition1("the expected render "+path, path, users)
 }
 
 // renderTagPrefix is the prefix of each release tag of the envoy-infra plugin.
@@ -427,11 +470,12 @@ var releaseVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[
 func checkRenderVersion(version string) error {
 	switch {
 	case version == "":
-		return errors.New("no --render-release: the step's read needs the envoy-infra release the step's apply runs")
+		return &Refusal{Rule: RuleNoRenderRelease, message: "no --render-release: the step's read needs the envoy-infra release the step's apply runs"}
 	case version == unstampedVersion:
-		return fmt.Errorf("--render-release %s is a build no release stamped, which names no commit", unstampedVersion)
+		return &Refusal{Rule: RuleUnstampedRenderRelease, Object: version,
+			message: fmt.Sprintf("--render-release %s is a build no release stamped, which names no commit", unstampedVersion)}
 	case !releaseVersion.MatchString(version):
-		return fmt.Errorf("--render-release %q is no release version", version)
+		return &Refusal{Rule: RuleNoReleaseVersion, Object: version, message: fmt.Sprintf("--render-release %q is no release version", version)}
 	}
 	return nil
 }

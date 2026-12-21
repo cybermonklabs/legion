@@ -4,7 +4,7 @@
 # must fail: TestTheReadsResolveTheRunningPodsImage/step-read
 --- a/packages/envoy/infra/barrierread/floor.go
 +++ b/packages/envoy/infra/barrierread/floor.go
-@@ -74,6 +74,7 @@
+@@ -81,6 +81,7 @@
  		if pod.Phase != "Running" {
  			continue
  		}
@@ -14,7 +14,7 @@
  			return time.Time{}, err
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -119,6 +119,7 @@
+@@ -132,6 +132,7 @@
  	Selector           map[string]string
  	Progressing        Condition
  	GracePeriod        time.Duration

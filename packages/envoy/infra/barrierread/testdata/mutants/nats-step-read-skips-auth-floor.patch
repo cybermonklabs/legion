@@ -3,12 +3,12 @@
 # must fail: TestTheStepReadRefusesAnOlderAuthRelease
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -228,9 +228,7 @@
+@@ -241,9 +241,7 @@
  	if err != nil {
- 		return "", err
+ 		return Result{}, err
  	}
 -	if _, err := checkFloor(ctx, rel, in.AuthFloor, auth); err != nil {
--		return "", err
+-		return Result{}, err
 -	}
 +	_ = auth
  	tag := renderTagPrefix + in.RenderRelease

@@ -3,13 +3,14 @@
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/older-revision
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -356,9 +356,6 @@
- 		if err != nil {
- 			return fmt.Errorf("cannot read the hub pod %s: %w", name, err)
+@@ -392,10 +392,6 @@
+ 			return &Refusal{Rule: RuleUnreadable, Pods: []string{name}, Err: err,
+ 				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
  		}
 -		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
--			return fmt.Errorf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))
+-			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
+-				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
 -		}
  		if callout && !pod.StartTime.After(rolloutEnded) {
- 			return fmt.Errorf("the hub pod %s started at %s, not after the auth service's rollout ended at %s, so a callout connection may hold a grant an older auth service gave; %s",
- 				name, formatTime(pod.StartTime), formatTime(rolloutEnded), restartRemedy(in.HubStatefulSet))
+ 			return &Refusal{Rule: RuleHubPodStartedBeforeAuthRollout, Pods: []string{name}, Remedy: RemedyRestartHubPods,
+ 				message: fmt.Sprintf("the hub pod %s started at %s, not after the auth service's rollout ended at %s, so a callout connection may hold a grant an older auth service gave; %s",

@@ -5,22 +5,24 @@
 # must fail: TestTheFloorRule/main-as-revision
 --- a/packages/envoy/infra/barrierread/floor.go
 +++ b/packages/envoy/infra/barrierread/floor.go
-@@ -56,9 +56,6 @@
- 	if floor == "" {
- 		return time.Time{}, errors.New("no auth floor: --auth-floor names the full commit of main the auth service must run, or a later one")
+@@ -60,10 +60,6 @@
+ 		return time.Time{}, &Refusal{Rule: RuleNoAuthFloor,
+ 			message: "no auth floor: --auth-floor names the full commit of main the auth service must run, or a later one"}
  	}
 -	if !fullCommit.MatchString(floor) {
--		return time.Time{}, fmt.Errorf("the auth floor %q is no full commit: it names 40 lower-case hex digits, never a branch or a tag", floor)
+-		return time.Time{}, &Refusal{Rule: RuleFloorNotFullCommit, Commits: []string{floor},
+-			message: fmt.Sprintf("the auth floor %q is no full commit: it names 40 lower-case hex digits, never a branch or a tag", floor)}
 -	}
  	switch status, err := rel.Compare(ctx, floor, "main"); {
  	case err != nil:
- 		return time.Time{}, fmt.Errorf("cannot compare the auth floor %s with main: %w", floor, err)
-@@ -114,8 +111,6 @@
- 			switch {
+ 		return time.Time{}, &Refusal{Rule: RuleUnreadable, Commits: []string{floor}, Err: err,
+@@ -127,9 +123,6 @@
  			case r == "":
- 				return "", fmt.Errorf("the image %s that the auth pod %s runs names no revision on one of its platforms", image, pod.Name)
+ 				return "", &Refusal{Rule: RuleImageNamesNoRevision, Pods: []string{pod.Name}, Object: image,
+ 					message: fmt.Sprintf("the image %s that the auth pod %s runs names no revision on one of its platforms", image, pod.Name)}
 -			case !fullCommit.MatchString(r):
--				return "", fmt.Errorf("the image %s that the auth pod %s runs names the revision %q, which is no full commit", image, pod.Name, r)
+-				return "", &Refusal{Rule: RuleRevisionNotFullCommit, Pods: []string{pod.Name}, Object: image, Commits: []string{r},
+-					message: fmt.Sprintf("the image %s that the auth pod %s runs names the revision %q, which is no full commit", image, pod.Name, r)}
  			case revision == "":
  				revision = r
  			case r != revision:

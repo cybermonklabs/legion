@@ -78,17 +78,18 @@ var (
 // A run whose kubectl logged nothing proves nothing, and fails as unknown.
 func TestTheReadsMakeNoKubernetesWrite(t *testing.T) {
 	for _, row := range []struct {
-		name   string
-		edit   func(*stack)
-		read   func(context.Context, Source, Release, Inputs) (Result, error)
-		passes bool
+		name    string
+		edit    func(*stack)
+		read    func(context.Context, Source, Release, Inputs) (Result, error)
+		refusal *Refusal
 	}{
-		{"barrier-read-pass", func(*stack) {}, Read, true},
+		{"barrier-read-pass", func(*stack) {}, Read, nil},
 		{"barrier-read-pod-refusal", func(s *stack) {
 			set(s.object("pod", "example-nats-1"), olderRev, "metadata", "labels", "controller-revision-hash")
-		}, Read, false},
-		{"step-read-pass", func(*stack) {}, StepRead, true},
-		{"step-read-refusal", func(s *stack) { s.rel.compares[floor+"..."+renderCommit] = Behind }, StepRead, false},
+		}, Read, &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{"example-nats-1"}, Object: olderRev, Remedy: RemedyRestartHubPods}},
+		{"step-read-pass", func(*stack) {}, StepRead, nil},
+		{"step-read-refusal", func(s *stack) { s.rel.compares[floor+"..."+renderCommit] = Behind }, StepRead,
+			&Refusal{Rule: RuleRenderReleaseBeforeFloor, Object: renderTag, Commits: []string{renderCommit}, Compared: Behind}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := releaseStack(t)
@@ -104,10 +105,10 @@ func TestTheReadsMakeNoKubernetesWrite(t *testing.T) {
 			src, err := OpenKubectl(context.Background(), routes.Target{Namespace: s.in.Namespace, StatefulSet: s.in.HubStatefulSet, Kubectl: kubectl, Context: "example-context"})
 			require.NoError(t, err)
 			result, err := row.read(context.Background(), src, s.rel, s.in)
-			if row.passes {
+			if row.refusal == nil {
 				requirePassed(t, result, err)
 			} else {
-				requireRefused(t, result, err)
+				requireRefused(t, result, err, *row.refusal)
 			}
 
 			calls, err := os.ReadFile(filepath.Join(dir, "calls"))

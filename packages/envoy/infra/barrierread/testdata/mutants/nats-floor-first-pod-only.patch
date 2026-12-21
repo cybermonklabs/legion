@@ -5,11 +5,11 @@
 # must fail: TestTheStepReadRefusesOnePodBehindTheFloor
 --- a/packages/envoy/infra/barrierread/floor.go
 +++ b/packages/envoy/infra/barrierread/floor.go
-@@ -80,6 +80,7 @@
+@@ -87,6 +87,7 @@
  		}
  		if revision == "" {
  			revision, first = got, pod.Name
 +			break
  		} else if got != revision {
- 			return time.Time{}, fmt.Errorf("the auth pods run different revisions: %s runs %s and %s runs %s", first, revision, pod.Name, got)
- 		}
+ 			return time.Time{}, &Refusal{Rule: RuleAuthPodsDisagree, Pods: []string{first, pod.Name}, Commits: []string{revision, got},
+ 				message: fmt.Sprintf("the auth pods run different revisions: %s runs %s and %s runs %s", first, revision, pod.Name, got)}

@@ -3,12 +3,12 @@
 # must fail: TestTheReadRefusesAStaticUserThatCanPublishABarrier
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -171,7 +171,7 @@
+@@ -184,7 +184,7 @@
  	if err != nil {
- 		return "", fmt.Errorf("the hub's auth.conf: %w", err)
+ 		return Result{}, invalidAuthConf(in, err)
  	}
--	if err := condition1("the hub's auth.conf", users); err != nil {
-+	if err := condition1("the hub's auth.conf", nil); err != nil {
- 		return "", err
+-	if err := condition1("the hub's auth.conf", in.HubConfigMap, users); err != nil {
++	if err := condition1("the hub's auth.conf", in.HubConfigMap, nil); err != nil {
+ 		return Result{}, err
  	}
- 	if in.RoleLeaseKeys {
+ 	var keys []string

@@ -28,9 +28,27 @@ func captured(t *testing.T, name string) []byte {
 	return body
 }
 
+// capturedFailure is a captured read that failed, by the file that holds its stderr.
+type capturedFailure struct {
+	file, stderr string
+}
+
+func (f capturedFailure) Error() string {
+	return "exit status 1: " + f.stderr
+}
+
+// requireCapturedFailure holds err to the failure of the captured read whose stderr file holds.
+func requireCapturedFailure(t *testing.T, err error, file string) {
+	t.Helper()
+	var failure capturedFailure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, file, failure.file)
+}
+
 // capturedTools answers each command the production Release runs from the captured answers: the
 // docker calls daemon-release-gate.sh's read_pin makes, with the formats it spells, and gh api's
-// compare and tag reads. It fails any other command, as the captured reads that failed did.
+// compare and tag reads. It fails each captured read that failed with its capturedFailure, and
+// any other command.
 func capturedTools(t *testing.T) func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	answers := map[string]string{
 		"docker buildx imagetools inspect " + capturedIndex + " --format {{json .Manifest.MediaType}}": "registry/index-mediatype.out",
@@ -58,7 +76,7 @@ func capturedTools(t *testing.T) func(ctx context.Context, name string, args ...
 			return captured(t, file), nil
 		}
 		if file, ok := failures[call]; ok {
-			return nil, errors.New("exit status 1: " + strings.TrimSpace(string(captured(t, file))))
+			return nil, capturedFailure{file: file, stderr: strings.TrimSpace(string(captured(t, file)))}
 		}
 		return nil, errors.New("no captured answer for " + call)
 	}
@@ -79,7 +97,7 @@ func TestTheRegistryParserReadsEachPlatformsRevision(t *testing.T) {
 	require.Equal(t, []string{capturedRevision}, revisions)
 
 	_, err = rel.Revisions(ctx, capturedMissing)
-	require.ErrorContains(t, err, "not found")
+	requireCapturedFailure(t, err, "registry/missing-mediatype.err")
 }
 
 // The production Release reads GitHub's comparison of two commits, as gh api's jq prints it, as
@@ -102,13 +120,13 @@ func TestTheReadsParseGitHubsCompareAndTagAnswers(t *testing.T) {
 		require.Equal(t, row.want, status, "%s...%s", row.base, row.head)
 	}
 	_, err := rel.Compare(ctx, capturedRevision, strings.Repeat("0", 40))
-	require.ErrorContains(t, err, "Not Found")
+	requireCapturedFailure(t, err, "github/compare-unknown.err")
 
 	commit, err := rel.TagCommit(ctx, "envoy-infra-v9.3.0")
 	require.NoError(t, err)
 	require.Equal(t, "8bfdf258a874a3b75cebde096cb7ef176c38bbb1", commit)
 	_, err = rel.TagCommit(ctx, "envoy-infra-v0.0.0-missing")
-	require.ErrorContains(t, err, "No commit found")
+	requireCapturedFailure(t, err, "github/tag-missing.err")
 
 	// Controls: an answer of another status, and one that says ahead while behind, are errors.
 	odd := toolRelease{run: func(context.Context, string, ...string) ([]byte, error) {

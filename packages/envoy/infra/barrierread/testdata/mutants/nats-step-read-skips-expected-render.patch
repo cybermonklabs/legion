@@ -3,13 +3,13 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/missing-first-form-deny
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -218,9 +218,6 @@
- 	if !callout {
- 		return "", errors.New("the hub runs no callout: a layout step places every client the callout admits, so it needs one")
+@@ -231,9 +231,6 @@
+ 		return Result{}, &Refusal{Rule: RuleNoCallout, Object: in.HubConfigMap,
+ 			message: "the hub runs no callout: a layout step places every client the callout admits, so it needs one"}
  	}
 -	if err := checkExpectedRender(in.ExpectedRender); err != nil {
--		return "", err
+-		return Result{}, err
 -	}
  	if err := checkRenderVersion(in.RenderRelease); err != nil {
- 		return "", err
+ 		return Result{}, err
  	}

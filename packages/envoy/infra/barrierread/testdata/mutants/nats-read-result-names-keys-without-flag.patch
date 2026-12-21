@@ -6,15 +6,12 @@
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/every-user-refuses/without-flag
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -196,10 +196,7 @@
+@@ -211,7 +211,7 @@
  	if err := condition3(ctx, src, in, sts, authConf, callout, rolloutEnded); err != nil {
- 		return "", err
+ 		return Result{}, err
  	}
--	if in.RoleLeaseKeys {
--		return PrerequisitesOnlyWithRoleLeaseKeys, nil
--	}
--	return PrerequisitesOnly, nil
-+	return PrerequisitesOnlyWithRoleLeaseKeys, nil
+-	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil
++	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: natsgrant.RoleLeaseKeys()}, nil
  }
  
  // StepRead is the step's read of the stack in names.

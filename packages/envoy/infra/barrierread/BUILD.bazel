@@ -8,6 +8,7 @@ go_library(
         "command.go",
         "floor.go",
         "read.go",
+        "refusal.go",
         "release.go",
         "source.go",
     ],
@@ -34,8 +35,6 @@ go_test(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_stretchr_testify//require",
     ],

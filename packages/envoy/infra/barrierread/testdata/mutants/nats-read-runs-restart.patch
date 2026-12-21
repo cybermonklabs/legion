@@ -3,8 +3,8 @@
 # must fail: TestTheReadsMakeNoKubernetesWrite/barrier-read-pod-refusal
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -357,6 +357,11 @@
- 			return fmt.Errorf("cannot read the hub pod %s: %w", name, err)
+@@ -393,6 +393,11 @@
+ 				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
  		}
  		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
 +			if r, ok := src.(interface {
@@ -12,9 +12,9 @@
 +			}); ok {
 +				r.restartHub(ctx, in.Namespace, in.HubStatefulSet)
 +			}
- 			return fmt.Errorf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))
+ 			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
+ 				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
  		}
- 		if callout && !pod.StartTime.After(rolloutEnded) {
 --- a/packages/envoy/infra/barrierread/source.go
 +++ b/packages/envoy/infra/barrierread/source.go
 @@ -6,6 +6,7 @@

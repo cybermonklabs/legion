@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/infra/routes"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> [--role-lease-keys] [--context <kubeconfig context>] [--kubectl <path>]
@@ -32,9 +31,6 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
   buildx imagetools, and GitHub through gh api. Exit 0 when its prerequisites passed, which proves
   no effective flow-control protection; 1 when it refuses, naming the cause; 2 on a usage error.
 `
-
-// passed is what a command prints when its read passes.
-const passed = "Prerequisites passed. Effective flow-control protection is not verified. Post-apply proof is required before dependent operations or hold release."
 
 // Opener opens what a command reads target's stack through: its Kubernetes objects and its
 // releases.
@@ -116,11 +112,7 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 		fmt.Fprintf(stderr, "envoy-infra %s: refused: %v\n", name, err)
 		return 1
 	}
-	report := passed + "\n"
-	if result == PrerequisitesOnlyWithRoleLeaseKeys {
-		report += "Every static user refuses the role-lease keys " + strings.Join(natsgrant.RoleLeaseKeys(), ", ") + ".\n"
-	}
-	if _, err := fmt.Fprint(stdout, report); err != nil {
+	if _, err := fmt.Fprint(stdout, result.String()); err != nil {
 		fmt.Fprintf(stderr, "envoy-infra %s: the prerequisites passed, and the result could not be printed: %v\n", name, err)
 		return 1
 	}

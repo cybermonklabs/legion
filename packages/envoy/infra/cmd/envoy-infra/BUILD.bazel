@@ -91,7 +91,6 @@ go_test(
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/rolegeneration",
         "//packages/envoy/rolegeneration/rolegenerationtest",

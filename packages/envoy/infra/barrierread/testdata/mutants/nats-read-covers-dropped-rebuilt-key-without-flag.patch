@@ -3,12 +3,12 @@
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt/without-flag
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -178,6 +178,8 @@
- 		if err := roleLeaseCondition("the hub's auth.conf", users); err != nil {
- 			return "", err
+@@ -193,6 +193,8 @@
+ 		if err := roleLeaseCondition("the hub's auth.conf", in.HubConfigMap, keys, users); err != nil {
+ 			return Result{}, err
  		}
 +	} else if admitting := admittingUsers(users, func(p *core.Rules) []string { return core.AdmittedSubjects(p, natsgrant.RoleLeaseKeys()[0:1]) }); len(admitting) > 0 {
-+		return "", errors.New(strings.Join(admitting, "; "))
++		return Result{}, errors.New(describeUsers(admitting))
  	}
  	callout, err := hasCallout(authConf)
  	if err != nil {

@@ -3,12 +3,13 @@
 # must fail: TestTheReadRefusesWhenAReadFails/pod
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -354,7 +354,7 @@
+@@ -389,8 +389,7 @@
  			continue
  		}
  		if err != nil {
--			return fmt.Errorf("cannot read the hub pod %s: %w", name, err)
+-			return &Refusal{Rule: RuleUnreadable, Pods: []string{name}, Err: err,
+-				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
 +			continue
  		}
  		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
- 			return fmt.Errorf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))
+ 			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
