@@ -37,7 +37,8 @@ Pin the two published archive SHA-256 digests and the input-manifest SHA-256 dig
 With the proof and statement modules built, run `lake exe goosecheck functions.tsv` from this directory.
 The checker enumerates all theorems defined in `Legion/Proof`, including helper theorems.
 It checks their transitive axioms, compares each listed proof's full type with its committed statement, and checks coverage in both directions between the generated functions and the list.
-Exit `0` means pass; exit `1` names a failure; exit `2` means unknown because no theorems or no rows were enumerated.
+The generated-function inventory includes children such as `workflow.chunk6`, where Goose puts function bodies; the gate separately compares the complete generated trees byte for byte.
+Exit `0` means pass; exit `1` names a failure; exit `2` means unknown because module discovery failed or no theorems or rows were enumerated.
 Both nonzero exits fail the gate.
 
 ## Inputs and results

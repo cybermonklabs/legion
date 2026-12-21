@@ -47,15 +47,27 @@ private def parseRows (text : String) : Except String (Array Row) := do
     rows := rows.push { key, location, proof }
   return rows
 
+private def sourceKind? (path : FilePath) : IO (Option IO.FS.FileType) := do
+  match ← path.symlinkMetadata.toBaseIO with
+  | .ok { type := .symlink, .. } => return some (← path.metadata).type
+  | .ok data => return some data.type
+  | .error (.noFileOrDirectory ..) => return none
+  | .error e => throw e
+
 private def sourceModules (root : FilePath) : IO (Array Name) := do
   let mut names := #[]
-  if (← root.isDir) then
+  match ← sourceKind? root with
+  | some .dir =>
     for path in ← root.walkDir do
       if path.extension == some "lean" then
         names := names.push ((path.withExtension "").components.foldl Name.str .anonymous)
+  | none => pure ()
+  | some _ => throw <| IO.userError s!"expected a directory at {root}"
   let rootFile := root.withExtension "lean"
-  if (← rootFile.pathExists) then
-    names := names.push (root.components.foldl Name.str .anonymous)
+  match ← sourceKind? rootFile with
+  | some .file => names := names.push (root.components.foldl Name.str .anonymous)
+  | none => pure ()
+  | some _ => throw <| IO.userError s!"expected a file at {rootFile}"
   return names.qsort Name.lt
 
 private def declModule (env : Environment) (decl : Name) : Name :=
@@ -117,13 +129,14 @@ private def unexpectedAxiom (decls : Array Name) : CoreM (Option String) := do
 private def statementMatches (env : Environment) (proof : TheoremVal) (spec : DefinitionVal) : IO Bool := do
   if spec.levelParams.length != proof.levelParams.length then return false
   let comparison : MetaM Bool := do
-    let body := spec.value.instantiateLevelParams spec.levelParams (proof.levelParams.map Level.param)
-    -- A statement is a Prop-valued definition. Its lambda parameters, including typeclass
-    -- arguments, become the universal binders in the required theorem type.
-    Meta.lambdaTelescope body fun xs conclusion => do
-      unless ← Meta.isProp conclusion do return false
+    let levels := proof.levelParams.map Level.param
+    let type := spec.type.instantiateLevelParams spec.levelParams levels
+    -- Use the type's binders, not the syntax of the definition's body.
+    Meta.withTransparency .all <| Meta.forallTelescopeReducing type fun xs resultType => do
+      unless ← Meta.isDefEq resultType (mkSort Level.zero) do return false
+      let conclusion := mkAppN (mkConst spec.name levels) xs
       let expected ← Meta.mkForallFVars xs conclusion
-      Meta.withTransparency .all (Meta.isDefEq proof.type expected)
+      Meta.isDefEq proof.type expected
   comparison.run'.toIO' { fileName := "GooseCheck", fileMap := default } { env }
 
 private def check (env : Environment) (rows : Array Row) (inv : Inventory) : IO Nat := do
@@ -164,9 +177,15 @@ private def run (path : String) : IO UInt32 := do
   if rows.isEmpty then
     IO.eprintln s!"UNKNOWN: {path} has no function rows"
     return 2
+  let mods? ← try
+    let proofs ← sourceModules (FilePath.mk "Legion/Proof")
+    let statements ← sourceModules (FilePath.mk "Legion/Statements")
+    pure (some (proofs ++ statements ++ packages.map (fun (_, root, _) => root)))
+  catch e =>
+    IO.eprintln s!"UNKNOWN: cannot enumerate proof and statement modules: {e}"
+    pure none
+  let some mods := mods? | return 2
   initSearchPath (← findSysroot)
-  let mods := (← sourceModules (FilePath.mk "Legion/Proof")) ++
-    (← sourceModules (FilePath.mk "Legion/Statements")) ++ packages.map (fun (_, root, _) => root)
   let env ← importModules (mods.map fun name => { module := name }) {} (level := .private)
   let inv := inventory env
   if inv.theorems.isEmpty then
