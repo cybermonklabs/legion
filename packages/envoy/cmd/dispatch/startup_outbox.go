@@ -9,7 +9,26 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-func (startup *startupState) startOutbox() {
+// Open the pools before starting the intakes, so a pool failure takes no intake hold.
+func (startup *startupState) openOutboxPools() *store.Pool {
+	database := startup.database
+	// The delivery relay's own pool, opened with every one of its connections at once and before
+	// the outbox that drives the relay: on the shared pool the relay's statements queue behind
+	// the requests, and a burst of messages to one session is relayed only once the connections
+	// those requests are growing the pool by have been built (store relayPoolSize).
+	if err := database.Pool.OpenRelay(); err != nil {
+		slog.Error("dispatch: open the delivery relay's pool", "error", err)
+		os.Exit(1)
+	}
+	outboxPool, err := database.Pool.Outbox()
+	if err != nil {
+		slog.Error("dispatch: open the events outbox's pool", "error", err)
+		os.Exit(1)
+	}
+	return outboxPool
+}
+
+func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
 	broker, met := startup.broker, startup.met
 	// The relay runs with or without NATS: a write commits its delivery intent but does not send
@@ -25,19 +44,6 @@ func (startup *startupState) startOutbox() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
-	// The delivery relay's own pool, opened with every one of its connections at once and before
-	// the outbox that drives the relay: on the shared pool the relay's statements queue behind
-	// the requests, and a burst of messages to one session is relayed only once the connections
-	// those requests are growing the pool by have been built (store relayPoolSize).
-	if err := database.Pool.OpenRelay(); err != nil {
-		slog.Error("dispatch: open the delivery relay's pool", "error", err)
-		os.Exit(1)
-	}
-	outboxPool, err := database.Pool.Outbox()
-	if err != nil {
-		slog.Error("dispatch: open the events outbox's pool", "error", err)
-		os.Exit(1)
-	}
 	// The relay runs in both arms; the intent pass and its claim renewal run on the relay's own
 	// pool, where the relay writes (store.OnRelayPool): the outbox's own holds two connections,
 	// the publisher hold's renewal and the scan's one statement at a time (store outboxPoolSize).

@@ -42,6 +42,7 @@ func runDispatch(startup *startupState) {
 		return
 	}
 	defer closeWatch()
+	outboxPool := startup.openOutboxPools()
 	startup.configureWakes()
 	startup.startStoreLoops()
 	startup.startGitHubLoops()
@@ -53,7 +54,7 @@ func runDispatch(startup *startupState) {
 		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()
-	startup.startOutbox()
+	startup.startOutbox(outboxPool)
 	startup.startLateBackgroundLoops()
 	startup.serve()
 }
