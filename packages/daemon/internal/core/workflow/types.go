@@ -192,6 +192,8 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// GateSnapshot is the captured gate-rejoin metadata, separate from ancestry coverage.
+	GateSnapshot []Input
 }
 
 type LineStep struct {

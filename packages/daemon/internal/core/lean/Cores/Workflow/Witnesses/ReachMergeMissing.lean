@@ -1,4 +1,5 @@
 import Cores.Workflow.ProgressStalls
+import Cores.Workflow.GateUnreadRules
 
 /-!
 # A missing attestation head at a merge gate
@@ -192,18 +193,102 @@ theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
 
 /-- The partial answer makes the merge task rejoin, leaving it waiting for its join. -/
 theorem route_rejoins :
-    (r2.tasks.getD 2 default).state = TaskRunning ∧
+    Inv r2 ∧ Progress.Kept r2 ∧
+      (r2.tasks.getD 2 default).state = TaskRunning ∧
       (r2.tasks.getD 2 default).wait = WaitJoin ∧
       (r2.tasks.getD 2 default).«at» = 1 ∧
       (r2.tasks.getD 2 default).joinAttempt = 2 ∧
       Progressing (fun _ => True) r2 := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
+  refine ⟨by inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, ?_⟩
   intro _ x ⟨hx, hF⟩
   exact three_tasks (P := fun x => Finished x = false → NextMove (fun _ => True) r2 x) (by decide +kernel)
     (fun h => absurd h (by decide +kernel)) (fun h => absurd h (by decide +kernel))
     (fun _ => .join (by decide +kernel) (by decide +kernel)) x hx hF
 
+def capturedR2 : State :=
+  let t := r2.tasks.getD 2 default
+  withTask r2 2 (capturedGateTask t t.joinedHead (gateSnapshot r2 t).gateSnapshot)
+
+/-- Enqueuing before the carrier write drops the captured head; the write makes the join name it. -/
+theorem control_capture_before_enqueue :
+    headOf (joinInputs r2.tasks (r2.tasks.getD 2 default)).1 "attestation:w:v:1" = "" ∧
+      headOf (joinInputs capturedR2.tasks (capturedR2.tasks.getD 2 default)).1 "attestation:w:v:1" = "r" ∧
+      EngineWrite r2 capturedR2 [] [] ∧ CloseAct r2 (.write capturedR2) := by
+  refine ⟨by decide +kernel, by decide +kernel, ?_, ?_⟩
+  · exact .captureGateJoin r2 2 "h" (gateSnapshot r2 (r2.tasks.getD 2 default)).gateSnapshot
+      (by decide +kernel) (by decide +kernel) (Or.inl rfl) (by decide +kernel)
+  · exact .captureGateJoin r2 2 "h" (gateSnapshot r2 (r2.tasks.getD 2 default)).gateSnapshot
+      (by decide +kernel) (by decide +kernel) (Or.inl rfl) (by decide +kernel)
+
+def changedGateTask : Task :=
+  { (r2.tasks.getD 2 default) with
+    wait := WaitAttestation,
+    joinedInputs := [{ key := "attestation:w:v:1", head := "new" }, { key := "head:t", head := "h" },
+      { key := "v", head := "hv" }, { key := "w", head := "hw" }],
+    gateSnapshot := [{ key := gateNeedPrefix ++ "attestation:w:v:1", head := "old" }],
+    readCompared := [{ key := "attestation:w:v:1", head := "new" }, { key := "v", head := "hv" },
+      { key := "w", head := "hw" }], readComparedKnown := true }
+
+def changedGateState : State :=
+  { r2 with tasks := [wTask, vTask, changedGateTask], evidence := [tPassW, { vPassW with readHead := "new" }] }
+
+/-- A changed attestation makes the old captured head irrelevant to the current read, not to the captured join. -/
+theorem changed_attestation_keeps_current_work :
+    joinedCurrent changedGateState.tasks changedGateTask = true ∧
+      ReadFound changedGateState changedGateTask ∧
+      headOf (joinInputs changedGateState.tasks changedGateTask).1 "attestation:w:v:1" = "old" := by
+  refine ⟨by decide +kernel, ?_, by decide +kernel⟩
+  exact readFound_of_complete (by decide +kernel)
+
+def noHeadTask : Task :=
+  { tTask with wait := WaitAttestation, needs := ["w"], joinedInputs := [{ key := "w", head := "hw" }],
+    gateSnapshot := [{ key := gateJoinGeneration, head := "3" }, { key := gateJoinHead, head := "h" },
+      { key := gateJoinPrefix ++ "w", head := "hw" }] }
+
+def noHeadState : State :=
+  { r0 with tasks := [wTask, noHeadTask], evidence := [], runs := [], rows := [] }
+
+/-- A repeated unreadable gate with no captured attestation head names no missing head. -/
+theorem no_head_gate_notice :
+    unreadable noHeadState noHeadTask = true ∧ gateSnapshotSame noHeadState noHeadTask = true ∧
+      (gateStalledNotice noHeadState noHeadTask).why =
+        "task t of L-7 has no current ancestry read after its join. Check its inputs or stop the task." ∧
+      (returnLacking { s := noHeadState, effects := [], «at» := 5 }).effects.any
+        (fun e => e.kind == EffectNotice && e.notice.why ==
+          "task t of L-7 has no current ancestry read after its join. Check its inputs or stop the task.") = true := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+def twoHeadTask : Task :=
+  { noHeadTask with gateSnapshot :=
+      [{ key := gateNeedPrefix ++ "attestation:w:v:1", head := "r" },
+       { key := gateNeedPrefix ++ "attestation:w:v:2", head := "r-extra" }] }
+
+theorem missing_heads_gate_notice :
+    (gateStalledNotice noHeadState twoHeadTask).why =
+      "task t of L-7 still lacks required attestation heads after its join: inputs not contained: attestation:w:v:1=r, attestation:w:v:2=r-extra. Make the task's branch contain those heads or stop the task." := by
+  decide +kernel
+
 /-! ## Controls -/
+
+def passedReadState : State := readOf r1 answer
+def passedReadTask : Task := { (passedReadState.tasks.getD 2 default) with state := TaskPassed }
+
+def withoutRunningGate (s : State) (t : Task) : Bool :=
+  gateReadLacksHead s { t with state := TaskRunning }
+
+def mutantRejoinsUnread (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || (t.state == TaskRunning && t.wait == WaitAttestation && merges t)) &&
+    !implements t && (unreadable s t || withoutRunningGate s t)
+
+/-- Dropping the running-state test makes the original passed/gate split false. -/
+theorem control_passed_split_breaks :
+    gateReadLacksHead passedReadState passedReadTask = false ∧
+      mutantRejoinsUnread passedReadState passedReadTask = true ∧
+      (GateUnreadRules.passedRejoins passedReadState passedReadTask ||
+        GateUnreadRules.gateRejoins passedReadState passedReadTask) = false := by
+  decide +kernel
 
 def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 [] []
 

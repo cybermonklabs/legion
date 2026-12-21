@@ -252,7 +252,7 @@ theorem joinCarried_grows (C : Stepping) : ProgressEntry.Grows C (joinCarried C)
   obtain ⟨h1, h2⟩ := SettleKeeps.joinedAgain_joinCarried C
   cases hl : C.s.lingers
   · rw [h2 hl]
-    exact ⟨(SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s.tasks)).map (·.id), by simp,
+    exact ⟨(SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s)).map (·.id), by simp,
       lastOf_mem _ _⟩
   · rw [h1 hl]; exact ProgressEntry.Grows.refl C
 

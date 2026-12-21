@@ -508,6 +508,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.ReadComparedKnown)
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
+	leancodec.List(w, t.GateSnapshot, PutInput)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -519,7 +520,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
-		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64()}
+		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64(),
+		GateSnapshot: leancodec.ReadList(r, GetInput)}
 	return t
 }
 
@@ -542,7 +544,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadCompared:            leancodec.MarkList(at+22, t.ReadCompared, MarkInput),
 		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
-		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber)}
+		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
+		GateSnapshot:            leancodec.MarkList(at+26, t.GateSnapshot, MarkInput)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -986,11 +989,14 @@ func PutJoin(w *leancodec.Writer, j workflow.Join) {
 	w.String(string(j.From))
 	w.String(j.Reason)
 	w.Bool(j.Carried)
+	w.String(j.Head)
+	leancodec.List(w, j.Snapshot, PutInput)
 }
 
 func GetJoin(r *leancodec.Reader) workflow.Join {
 	return workflow.Join{Task: r.String(), Attempt: r.Int64(), Role: r.String(), Place: r.Int64(),
-		Phase: workflow.Phase(r.String()), From: workflow.Phase(r.String()), Reason: r.String(), Carried: r.Bool()}
+		Phase: workflow.Phase(r.String()), From: workflow.Phase(r.String()), Reason: r.String(), Carried: r.Bool(),
+		Head: r.String(), Snapshot: leancodec.ReadList(r, GetInput)}
 }
 
 func MarkJoin(at int64, j workflow.Join) workflow.Join {
@@ -998,7 +1004,8 @@ func MarkJoin(at int64, j workflow.Join) workflow.Join {
 		Role: leancodec.MarkString(at+3, j.Role), Place: leancodec.MarkInt64(at+4, j.Place),
 		Phase: workflow.Phase(leancodec.MarkString(at+5, string(j.Phase))),
 		From:  workflow.Phase(leancodec.MarkString(at+6, string(j.From))), Reason: leancodec.MarkString(at+7, j.Reason),
-		Carried: leancodec.MarkBool(at+8, j.Carried)}
+		Carried: leancodec.MarkBool(at+8, j.Carried), Head: leancodec.MarkString(at+9, j.Head),
+		Snapshot: leancodec.MarkList(at+10, j.Snapshot, MarkInput)}
 }
 
 func PutMessage(w *leancodec.Writer, m workflow.Message) {

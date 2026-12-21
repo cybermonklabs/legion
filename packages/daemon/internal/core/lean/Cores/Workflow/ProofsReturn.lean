@@ -896,7 +896,9 @@ implementing place; else rejoined by `rejoinAttester` where the pass rejoins it 
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if rejoinsUnread s0 t = true then
+    if (t.state == TaskRunning && gateSnapshotSame s0 t) = true then tellGateStalled p t
+    else rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
 theorem returnLacking_eq (st : Stepping) :
@@ -910,7 +912,7 @@ theorem returnLacking_eq (st : Stepping) :
     unfold lackingStep
     split
     · rw [← returnInput_moved]
-    · split <;> rfl
+    · split <;> (try split) <;> rfl
 
 /-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
 not on main (`toldFor`). -/

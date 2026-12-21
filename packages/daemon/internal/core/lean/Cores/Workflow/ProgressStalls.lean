@@ -226,8 +226,8 @@ other task (the decidable `WaitsForCases` false of every task), has no next move
 whatever notices reach. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
-    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ∀ reaches, ¬ NextMove reaches s t :=
-  fun _ => not_nextMove hI hA hJ hR hW
+    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) (hN : ¬ GateStalled s t) : ∀ reaches, ¬ NextMove reaches s t :=
+  fun _ => not_nextMove hI hA hJ hR hW hN
 
 /-! ## The steps -/
 
@@ -533,7 +533,7 @@ def rankM (x : String) : Nat := if x = "w" then 0 else if x = "v" then 1 else 2
 /-- The passed merge task `t` implements nothing and its standing read lacks `v`'s attestation
 head `r`. The finish waits for the fence; the last pass rejoins a task for a missing attestation
 head only while it waits at the gate, so it leaves this passed task. `w` and `v` are done and
-`t` has no next move. The progress line's `PassedNoMerge` invariant excludes this state. -/
+`t` has no next move. `Close.Excluded.mergeMissingAttestationHead` excludes this state. -/
 theorem mergeMissingHead_stalls :
     Stalls sM [] 5 [] [] tM ∧ factOf step sM [] 5 [] [] = sM ∧ Kept sM ∧ Close.MergeMissingAttestationHead sM := by
   have hc : factOf step sM [] 5 [] [] = sM := by decide +kernel
@@ -760,7 +760,7 @@ theorem settleFixpoint_stalls :
     by decide +kernel, by decide +kernel⟩
   · simp only [settleFact, FactActs, ActsOK, CloseOK]
     decide +kernel
-  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-! ## A re-admission that carries a running task (row: p-guarantee-reach PR-9) -/
 

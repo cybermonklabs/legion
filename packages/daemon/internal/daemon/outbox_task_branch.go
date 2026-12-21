@@ -89,8 +89,17 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		return nil
 	}
 	var stored *record.StoredPlan
+	var evidence []record.Attestation
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err = r.records.Plan(ctx, tx, issue.Key, payload.Generation)
+		if err != nil || stored == nil || payload.ReadAttestations {
+			return err
+		}
+		if task, ok := stored.TaskOf(payload.Task); ok {
+			if _, _, has := record.GateJoinSnapshot(task.JoinedInputs); has {
+				evidence, err = r.records.Attestations(ctx, tx, issue.Key, payload.Generation)
+			}
+		}
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s for the branch of its task %s: %w", issue.Key, payload.Task, err)
@@ -121,6 +130,27 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			return wait.Errorf("join task %s of %s: its inputs have not passed at recorded heads", task.Task, issue.Key)
 		}
 	}
+	var gateHeads map[string]string
+	if snapshot, head, has := record.GateJoinSnapshot(task.JoinedInputs); has {
+		current, ready := stored.ReadInputs(task.Task, evidence)
+		var captured map[string]string
+		for key, value := range payload.Heads {
+			if strings.HasPrefix(key, "attestation:") {
+				if captured == nil {
+					captured = map[string]string{}
+				}
+				captured[key] = value
+			}
+		}
+		if !maps.Equal(captured, record.GateJoinHeads(task.JoinedInputs)) {
+			ready = false
+		}
+		if !ready || head != task.JoinedHead || !record.GateJoinGenerationMatches(task.JoinedInputs, payload.Generation) || !maps.Equal(snapshot, current) {
+			return r.joined(ctx, row, intake.TaskJoined{Issue: issue.Key, Generation: payload.Generation, Task: task.Task,
+				Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: payload.Attempt, SourceHeads: inputs})
+		}
+		gateHeads = inputs
+	}
 	sourceHeads = maps.Clone(inputs)
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
@@ -138,7 +168,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		needs = append(needs, need)
 	}
 	branch := task.BranchOf(issue.Key)
-	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, branch, needs, stored.TaskAttestations)
+	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, branch, needs, gateHeads, stored.TaskAttestations)
 	var missing *needBranchMissing
 	if errors.As(err, &missing) {
 		return r.joinCannotEnd(ctx, row, issue, task, missing)
@@ -166,6 +196,10 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		// A branch can include the agent's own commits or a manual conflict repair. Check
 		// every input at the resulting immutable head, outside the fact transaction.
 		for id, source := range inputs {
+			if strings.HasPrefix(id, "attestation:") && !record.IsCommitID(source) {
+				delete(inputs, id)
+				continue
+			}
 			compared, err := github.Compare(read, source, head)
 			if err != nil {
 				return fmt.Errorf("check joined input %s of task %s: %w", id, task.Task, err)
@@ -259,7 +293,7 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 // need. github and repo are the client and the repository it made its writes with (branchClient),
 // which the row's open of a pull request writes with too (openTaskPullRequest): a
 // githubrest.Client is bound to no context, so each keeps its own timeout.
-func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, branch string, needs []record.PlanTask, immutable bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
+func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, branch string, needs []record.PlanTask, gateHeads map[string]string, immutable bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err = r.branchClient(ctx, issue)
@@ -298,6 +332,26 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 		}
 		if joined == ghbranch.MergeConflict {
 			conflicts = append(conflicts, need.Task)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(gateHeads)) {
+		if !strings.HasPrefix(key, "attestation:") {
+			continue
+		}
+		head := gateHeads[key]
+		if !record.IsCommitID(head) {
+			conflicts = append(conflicts, key+"="+head)
+			continue
+		}
+		joined, err := ghbranch.Merge(ctx, github, repo, onto, head, fmt.Sprintf("%s: join %s", issue.Key, key), r.privateNameRules)
+		if err != nil {
+			if githubAnswered(err, http.StatusNotFound) && !mergeBaseMissing(err) {
+				return nil, false, githubrest.Client{}, ghrepo.Repository{}, &needBranchMissing{need: key, branch: head, err: err}
+			}
+			return nil, false, githubrest.Client{}, ghrepo.Repository{}, fmt.Errorf("join %s at %s: %w", key, head, err)
+		}
+		if joined == ghbranch.MergeConflict {
+			conflicts = append(conflicts, key+"="+head)
 		}
 	}
 	if onto == branch {

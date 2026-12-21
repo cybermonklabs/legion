@@ -134,6 +134,20 @@ func TestTheFirstStepOfATaskWhoseJoinConflictedIsToldToRepairIt(t *testing.T) {
 	lacks(t, "first step of g", stepText(t, stored, "g", 1), "GitHub could not")
 }
 
+func TestAConflictingAttestationHeadIsNamedAndUsedAsACommit(t *testing.T) {
+	t.Parallel()
+	const key = "attestation:a:b:1"
+	const head = "1111111111111111111111111111111111111111"
+	stored := textPlan(
+		textTask{id: "a", roles: []string{"implementer"}},
+		textTask{id: "b", roles: []string{"tester"}},
+		textTask{id: "c", needs: []string{"a", "b"}, roles: []string{"tester"}, conflicts: []string{key + "=" + head}})
+	text := stepText(t, stored, "c", 1)
+	holds(t, "attestation conflict", text, key+"="+head)
+	holds(t, "attestation conflict", text, "legion/LEGION-208.c.join@origin "+head)
+	lacks(t, "attestation conflict", text, head+"@origin")
+}
+
 // The first step of a task whose join branch GitHub could not merge into the task's branch, since
 // the task's own work there conflicts with what its needs did since, is told to merge it there, on
 // the task's branch, and the join branch takes none of that repair: of tasks a and c, h and k each

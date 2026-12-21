@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -81,9 +82,8 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	return p.ImplementationInputs(task)
 }
 
-// JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs.
-func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
+// workInputs resolves the direct needs and the implementation inputs behind them.
+func (p *StoredPlan) workInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
@@ -102,6 +102,98 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	return inputs, true
 }
 
+// GateJoinPrefix reserves the captured inputs of a deficient-read rejoin.
+const GateJoinPrefix = "gate-join:"
+
+// GateJoinHead records the task head from which the rejoin was last attempted.
+const GateJoinHead = GateJoinPrefix + "@head"
+
+// GateJoinGeneration prevents an earlier generation's snapshot suppressing a fresh rejoin.
+const GateJoinGeneration = GateJoinPrefix + "@generation"
+
+// GateJoinGenerationMatches says whether a captured join belongs to generation.
+func GateJoinGenerationMatches(joined map[string]string, generation uint64) bool {
+	return joined[GateJoinGeneration] == strconv.FormatUint(generation, 10)
+}
+
+// GateNeedPrefix identifies the heads the captured join must merge.
+const GateNeedPrefix = "gate-need:"
+
+// GateJoinHeads is the immutable attestation work the captured join can merge.
+func GateJoinHeads(joined map[string]string) map[string]string {
+	var heads map[string]string
+	for key, head := range joined {
+		if strings.HasPrefix(key, GateNeedPrefix) && IsCommitID(head) {
+			if heads == nil {
+				heads = make(map[string]string)
+			}
+			heads[strings.TrimPrefix(key, GateNeedPrefix)] = head
+		}
+	}
+	return heads
+}
+
+// JoinInputs adds the attestation heads captured for a deficient-read rejoin.
+func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
+	inputs, ready := p.workInputs(task)
+	if !ready {
+		return nil, false
+	}
+	row, _ := p.TaskOf(task)
+	for key, head := range row.JoinedInputs {
+		if strings.HasPrefix(key, GateNeedPrefix) {
+			inputs[strings.TrimPrefix(key, GateNeedPrefix)] = head
+		}
+	}
+	return inputs, true
+}
+
+// GateJoinSnapshot reads a rejoin's captured inputs and its task head.
+func GateJoinSnapshot(joined map[string]string) (map[string]string, string, bool) {
+	head, exists := joined[GateJoinHead]
+	if !exists {
+		return nil, "", false
+	}
+	inputs := map[string]string{}
+	for key, value := range joined {
+		if key != GateJoinHead && key != GateJoinGeneration && strings.HasPrefix(key, GateJoinPrefix) {
+			inputs[strings.TrimPrefix(key, GateJoinPrefix)] = value
+		}
+	}
+	return inputs, head, true
+}
+
+// SetGateJoinSnapshot replaces the captured inputs without changing coverage.
+func SetGateJoinSnapshot(joined, inputs map[string]string, head string, generation uint64) map[string]string {
+	out := maps.Clone(joined)
+	if out == nil {
+		out = map[string]string{}
+	}
+	for key := range out {
+		if strings.HasPrefix(key, GateJoinPrefix) || strings.HasPrefix(key, GateNeedPrefix) {
+			delete(out, key)
+		}
+	}
+	out[GateJoinHead] = head
+	out[GateJoinGeneration] = strconv.FormatUint(generation, 10)
+	for key, value := range inputs {
+		out[GateJoinPrefix+key] = value
+		if strings.HasPrefix(key, "attestation:") {
+			out[GateNeedPrefix+key] = value
+		}
+	}
+	return out
+}
+
+// CopyGateJoinSnapshot retains the captured inputs when coverage is replaced.
+func CopyGateJoinSnapshot(dst, src map[string]string) {
+	for key, value := range src {
+		if strings.HasPrefix(key, GateJoinPrefix) || strings.HasPrefix(key, GateNeedPrefix) {
+			dst[key] = value
+		}
+	}
+}
+
 // CompletionInputs keeps an implementing task's own work independent of later upstream
 // repairs. Its active steps read its joined inputs: the snapshot that started that work, until
 // an ancestry read of its passed head replaces them with the inputs that head was found to
@@ -118,13 +210,14 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 			inputs = map[string]string{}
 		}
 		for key := range inputs {
-			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) || strings.HasPrefix(key, readInputsPrefix) {
+			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) ||
+				strings.HasPrefix(key, readInputsPrefix) || strings.HasPrefix(key, GateJoinPrefix) || strings.HasPrefix(key, GateNeedPrefix) {
 				delete(inputs, key)
 			}
 		}
 	} else {
 		var ready bool
-		inputs, ready = p.JoinInputs(task)
+		inputs, ready = p.workInputs(task)
 		if !ready {
 			return nil, false
 		}
@@ -163,11 +256,11 @@ func ReadInputsDigest(inputs map[string]string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
-// ReadInputs is what an ancestry read of task's own head compares with it: the inputs its join
-// takes now and the heads at which its inputs were attested (NeededAttestationHeads). It is not
+// ReadInputs is what an ancestry read of task's own head compares with it: its current work
+// inputs and the heads at which its inputs were attested (NeededAttestationHeads). It is not
 // ready while an input is running.
 func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string]string, bool) {
-	inputs, ready := p.JoinInputs(task)
+	inputs, ready := p.workInputs(task)
 	if !ready {
 		return nil, false
 	}

@@ -42,14 +42,14 @@ def attestationKey (a : Attestation) : String := s!"attestation:{a.task}:{a.atte
 
 /-- #9982's rule, of task `T` in state `s`: a read of `T`'s own current head stands — `T` has a joined head, the head
 of its last own pass, and its record names that head under `T`'s own key, which only the ancestry read of that head
-writes — and that read found every input `T`'s attesters need. Each input `T`'s join takes now (each need and
-implementation input at the head it passed at, and a need's work head, `joinInputs`) is `T`'s own head or is held under
+writes — and that read found every input `T`'s attesters need. Each current work input (each need and
+implementation input at the head it passed at, and a need's work head, `workInputs`) is `T`'s own head or is held under
 its key; and for each passed attestation of an implementation input of `T` by an attester that does not read `T`, at
 the input's passed head, the head it read is `T`'s own or is held under its key. -/
 def ReadFound (s : State) (T : Task) : Prop :=
   T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧
-    (joinInputs s.tasks T).2 = true ∧
-    (∀ i ∈ (joinInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
+    (workInputs s.tasks T).2 = true ∧
+    (∀ i ∈ (workInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks T → a.verdict = VerdictPass →
       reads s.tasks a.attester T.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
@@ -111,10 +111,10 @@ theorem forIn_early {α : Type} (l : List α) (f : α → Option Bool × Unit �
       exact Or.inl rfl
 
 theorem joinedCurrent_spec {tasks : List Task} {t : Task} (h : joinedCurrent tasks t = true) :
-    (joinInputs tasks t).2 = true ∧
-      ∀ i ∈ (joinInputs tasks t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head := by
+    (workInputs tasks t).2 = true ∧
+      ∀ i ∈ (workInputs tasks t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head := by
   unfold joinedCurrent at h
-  generalize joinInputs tasks t = p at h ⊢
+  generalize workInputs tasks t = p at h ⊢
   obtain ⟨inputs, ready⟩ := p
   cases ready
   · simp at h
@@ -192,9 +192,9 @@ theorem implementationInputs_needs {ts : List Task} {t u : Task} (h : t.needs = 
   unfold implementationInputs needsFuel
   rw [h]
 
-theorem joinInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
-    joinInputs ts t = joinInputs ts u := by
-  unfold joinInputs
+theorem workInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
+    workInputs ts t = workInputs ts u := by
+  unfold workInputs
   rw [implementationInputs_needs h, h]
 
 theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» : String) :
@@ -227,7 +227,7 @@ theorem reads_view {a b : List Task} (h : a.map view = b.map view) («from» «t
 theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.tasks.map view)
     (he : a.evidence = b.evidence) (hid : T.id = U.id) (hn : T.needs = U.needs) (hj : T.joinedHead = U.joinedHead)
     (hi : T.joinedInputs = U.joinedInputs) (h : ReadFound a T) : ReadFound b U := by
-  have hJ : joinInputs b.tasks U = joinInputs a.tasks T := by rw [← joinInputs_needs hn, joinInputs_view hv]
+  have hJ : workInputs b.tasks U = workInputs a.tasks T := by rw [← workInputs_needs hn, workInputs_view hv]
   have hI : implementationInputs b.tasks U = implementationInputs a.tasks T := by
     rw [← implementationInputs_needs hn, implementationInputs_view hv]
   obtain ⟨h1, h2, h3, h4, h5⟩ := h

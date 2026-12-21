@@ -419,13 +419,10 @@ type TaskBranch struct {
 	ReadAttestations    bool  `json:"readAttestations,omitempty"`
 	AttestationPosition int   `json:"attestationPosition,omitempty"`
 	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
-	// Heads is the full commit id each need's branch stood at when the row first read it, by
-	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
-	// each merge of a need sends that commit as its head. GitHub's merge API takes no idempotency
-	// key, so a retry after an answer that was lost merges what the first attempt merged, never a
-	// commit pushed to the need since. Nil until the row's first run reads them, and again once a
-	// newer row of the task is queued (supersedeTaskBranchHeads), so the row then joins the needs
-	// as they stand. A release before this field refuses a row that carries it
+	// Heads keeps each need branch's commit id when the row first reads it, and a gate rejoin's
+	// captured attestation heads under their attestation keys. A retry merges those same commits,
+	// not work pushed after the first attempt. A newer row captures its own inputs. A release
+	// before this field refuses a row that carries it
 	// (DisallowUnknownFields), so a rollback past this field first takes it off every row:
 	// update outbox set payload = payload - 'heads' where kind = 'task_branch'.
 	Heads map[string]string `json:"heads,omitempty"`

@@ -358,8 +358,8 @@ const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 // is based on merged (validNoticeKinds says when it is written).
 const BaseMergedNotice NoticeKind = "base-merged"
 
-// TaskJoinFailedNotice is the architect's notice of a task whose join of its needs cannot end
-// (validNoticeKinds says when it is written).
+// TaskJoinFailedNotice tells the architect of a join that cannot end, or a merge task that remains
+// unreadable or lacks a captured attestation head after its join (validNoticeKinds).
 const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered

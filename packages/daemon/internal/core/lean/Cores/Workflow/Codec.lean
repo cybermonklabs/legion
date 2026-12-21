@@ -218,7 +218,7 @@ instance : Wire Task where
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
-    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber rest
+    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.gateSnapshot rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -245,10 +245,11 @@ instance : Wire Task where
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
+    let (gateSnapshot, bs) ← Wire.get (α := List Input) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, readCompared, readComparedKnown, pullRepo,
-      pullNumber⟩, bs)
+      pullNumber, gateSnapshot⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -655,7 +656,7 @@ instance : Wire ReadInputs where
 
 instance : Wire Join where
   put x rest := Wire.put x.task <| Wire.put x.attempt <| Wire.put x.role <| Wire.put x.place <|
-    Wire.put x.phase <| Wire.put x.from <| Wire.put x.reason <| Wire.put x.carried rest
+    Wire.put x.phase <| Wire.put x.from <| Wire.put x.reason <| Wire.put x.carried <| Wire.put x.head <| Wire.put x.snapshot rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (attempt, bs) ← Wire.get (α := Int64) bs
@@ -665,7 +666,9 @@ instance : Wire Join where
     let (from_, bs) ← Wire.get (α := Phase) bs
     let (reason, bs) ← Wire.get (α := String) bs
     let (carried, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, attempt, role, place, phase, from_, reason, carried⟩, bs)
+    let (head, bs) ← Wire.get (α := String) bs
+    let (snapshot, bs) ← Wire.get (α := List Input) bs
+    pure (⟨task, attempt, role, place, phase, from_, reason, carried, head, snapshot⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Message where
@@ -919,7 +922,8 @@ instance : Mark Task where
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain, Mark.mark (p + 22) x.readCompared,
-    Mark.mark (p + 23) x.readComparedKnown, Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber⟩
+    Mark.mark (p + 23) x.readComparedKnown, Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber,
+    Mark.mark (p + 26) x.gateSnapshot⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
@@ -1051,7 +1055,7 @@ instance : Mark ReadInputs where
 instance : Mark Join where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attempt, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.place, Mark.mark (p + 5) x.phase, Mark.mark (p + 6) x.from,
-    Mark.mark (p + 7) x.reason, Mark.mark (p + 8) x.carried⟩
+    Mark.mark (p + 7) x.reason, Mark.mark (p + 8) x.carried, Mark.mark (p + 9) x.head, Mark.mark (p + 10) x.snapshot⟩
 
 instance : Mark Message where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.body⟩

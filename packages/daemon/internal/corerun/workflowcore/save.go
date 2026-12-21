@@ -257,8 +257,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
-			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
+		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) ||
+			!slices.Equal(task.GateSnapshot, before.GateSnapshot) {
+			joined := headsOf(task.JoinedInputs)
+			for _, in := range task.GateSnapshot {
+				joined[in.Key] = in.Head
+			}
+			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, joined); err != nil {
 				return "", err
 			}
 		}

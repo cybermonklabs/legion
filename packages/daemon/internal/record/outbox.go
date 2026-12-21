@@ -671,6 +671,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // row tries again on its backoff, and the reason names the task, the need and the branch GitHub
 // lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
 // deletes its unsent rows.
+// It also tells the architect when a merge task remains unreadable or still lacks a captured
+// attestation head after a join, with the task head and inputs unchanged. The reason names each
+// missing key and head when there are any; no notice is repeated for the same join attempt.
 //
 // Three kinds are of an issue with several pull requests, its tasks' and the ones it links in
 // Dispatch: `pr-closed-others-open`, `pr-holds-close` and `pr-link-refused`,

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -264,7 +265,8 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
-	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
+	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
+	t.JoinedInputs, t.GateSnapshot = splitGateInputs(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
@@ -286,6 +288,20 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		return workflow.Task{}, err
 	}
 	return t, nil
+}
+
+func splitGateInputs(heads map[string]string) (inputs, snapshot []workflow.Input) {
+	for key, head := range heads {
+		in := workflow.Input{Key: key, Head: head}
+		if strings.HasPrefix(key, record.GateJoinPrefix) || strings.HasPrefix(key, record.GateNeedPrefix) {
+			snapshot = append(snapshot, in)
+		} else {
+			inputs = append(inputs, in)
+		}
+	}
+	slices.SortFunc(inputs, func(a, b workflow.Input) int { return cmp.Compare(a.Key, b.Key) })
+	slices.SortFunc(snapshot, func(a, b workflow.Input) int { return cmp.Compare(a.Key, b.Key) })
+	return inputs, snapshot
 }
 
 // retroHeldCodes are the holds of a retro (the engine's acceptance holds), whose telling the
@@ -435,7 +451,7 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 // toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an
 // input's head told to the tasks that need it, and a rejection that returns nothing told to the
 // reviewer (workflow's tellRejection).
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldGateStalled}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {

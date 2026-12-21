@@ -111,9 +111,9 @@ theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view
   congr 1
   exact forIn_congr_ids (ids_of_view h) _ _ fun u v r huv => by simp only [huv]
 
-theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
-    joinInputs a t = joinInputs b t := by
-  unfold joinInputs
+theorem workInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
+    workInputs a t = workInputs b t := by
+  unfold workInputs
   rw [implementationInputs_view h t]
   dsimp only
   congr 1
@@ -130,10 +130,15 @@ theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Tas
   obtain ⟨-, -, -, hp, hj, hs⟩ := view_eq hv
   rw [hp, hj, hs]
 
+theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
+    joinInputs a t = joinInputs b t := by
+  unfold joinInputs
+  rw [workInputs_view h t]
+
 theorem joinedCurrent_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinedCurrent a t = joinedCurrent b t := by
   unfold joinedCurrent
-  rw [joinInputs_view h t]
+  rw [workInputs_view h t]
 
 /-! ## A task whose attestation is complete -/
 

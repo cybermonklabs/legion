@@ -182,6 +182,13 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
 (`workflow/pullrequest.go:1937-1938` at daemon-cutover 3e5132c7). -/
 def NoticePullRequestClosed : String := "pr-closed-unmerged"
 
+def GateStalled (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ rejoinsUnread s t = true ∧ gateSnapshotSame s t = true
+
+instance (s : State) (t : Task) : Decidable (GateStalled s t) := by
+  unfold GateStalled
+  infer_instance
+
 /-- M7: a notice the core, or the engine for it, owes the recipient who can act, by the configuration the task stands
 in. Each configuration names its notice by recipient, kind, task and place. -/
 inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
@@ -213,6 +220,7 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   decision it is to reopen, reassign or cancel (`:1616-1618`). -/
   | pullRequestClosed : Idle t → phaseAt t = Merging → t.pullState = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
+  | gateStalled : GateStalled s t → NoticeOwed s t (gateStalledNotice s t)
 
 /-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
 for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). The task's
@@ -590,7 +598,8 @@ waits for no other task (the decidable test `WaitsForCases` false of every task)
 progress reads. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
-    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
+    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hN : ¬ GateStalled s t) : ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
@@ -599,7 +608,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
-  | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
+  | notice _ hn _ => cases hn <;> first | exact hI ‹Idle t› | exact hN ‹GateStalled s t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle

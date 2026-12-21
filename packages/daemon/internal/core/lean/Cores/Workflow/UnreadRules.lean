@@ -27,14 +27,20 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
   the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`); `rejoinAttester` asks that join.
 - `gate_attester_unread_rejoins` (main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774` and `:800-804`; its
   test `TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain`): so is such a task waiting for attestation at
-  its merge's gate (`UnreadGateAttesterCase`). Before, the pass rejoined only a passed task and left it waiting forever
+  its merge's gate (`UnreadGateAttesterCase`), where the snapshot its last join carried is not the one its gate reads
+  now. Before, the pass rejoined only a passed task and left it waiting forever
   (`Faults/GateAttesterUnreadWaits.lean`). LEGION decided the same rule at 2026-12-18 08:34Z (#10082);
   `GateUnreadRules.lean` states it with what the rejoin leads to and that the pass is otherwise the pass of 08:05Z.
+- `gate_attester_unread_stalls` (INFRA-6532, the change note `pr11504`): such a task whose last join carried the
+  snapshot its gate reads now (`UnreadGateStallCase`, `gateSnapshotSame`) is not rejoined: the pass leaves it as it was,
+  and the told record of its stall stands after the pass; while it stands, a later tell of the stall at the same issue,
+  generation and join attempt changes nothing (`StallsIn`, `StalledBy`, `tellGateStalled_spec`). The stall keeps the
+  same failed join from repeating and leaves the next move to the architect.
 - `returnsLacking_iff`, `cases_disjoint` and `returnLacking_frame`: every other case of the pass is as it was. The pass
   returns a task exactly where the pass before the decisions (`lackingPass`, whose case is `lackingCase`: LEGION's
   decisions of 2026-12-16 22:36Z and 22:53Z) returns it, or where it is in a new return case (`unreadCase`), and the two
-  cases never meet; from every stepping no task of which is in a new case (`unreadCase`, `rejoinsUnread`), the pass is
-  the pass before, state and effects.
+  cases never meet; from every stepping no task of which is in a new case (`unreadCase`, `rejoinsUnread`, whose task the
+  pass rejoins or tells stalled), the pass is the pass before, state and effects.
 - `merged_unread_stands`: a passed task no read of whose own head stands, whose own pull request merged to main, is
   not returned, not rejoined, not made done by the finish, and holds no task: it stands as on main (LEGION's decision
   of 2026-12-16 22:42Z), whether or not a run of it stands.
@@ -73,12 +79,20 @@ place is on its line (the place `rejoinAttester` sends it back to). -/
 def UnreadAttesterCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskPassed ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
-/-- Main's case at 22fa0ba1 (`workflow/attestation.go:774`, `:800-804`): `t` is `Unread`, implements nothing, merges,
-waits for attestation at the merge's gate (running, its wait `attestation`), and its first attesting place is on its
-line. -/
+/-- Main's case at 22fa0ba1 (`workflow/attestation.go:774`, `:800-804`), as INFRA-6532 leaves it to the rejoin: `t` is
+`Unread`, implements nothing, merges, waits for attestation at the merge's gate (running, its wait `attestation`), its
+first attesting place is on its line, and the snapshot its last join carried is not the one its gate reads now
+(`gateSnapshotSame`). -/
 def UnreadGateAttesterCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
-    (stepAt t (firstAttesting t)).2 = true
+    (stepAt t (firstAttesting t)).2 = true ∧ gateSnapshotSame s t = false
+
+/-- INFRA-6532's repeat of main's case: `t` is `Unread`, implements nothing, merges, waits for attestation at the
+merge's gate, and the snapshot its last join carried is the one its gate reads now (`gateSnapshotSame`): the pass tells
+its stall instead of rejoining it (`stallsAtGate`). -/
+def UnreadGateStallCase (s : State) (t : Task) : Prop :=
+  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
+    gateSnapshotSame s t = true
 
 instance (s : State) (t : Task) : Decidable (Unread s t) := by unfold Unread; infer_instance
 instance (s : State) (t : Task) : Decidable (UnreadCase s t) := by unfold UnreadCase; infer_instance
@@ -86,6 +100,8 @@ instance (s : State) (t : Task) : Decidable (UnreadGateCase s t) := by unfold Un
 instance (s : State) (t : Task) : Decidable (UnreadAttesterCase s t) := by unfold UnreadAttesterCase; infer_instance
 instance (s : State) (t : Task) : Decidable (UnreadGateAttesterCase s t) := by
   unfold UnreadGateAttesterCase; infer_instance
+instance (s : State) (t : Task) : Decidable (UnreadGateStallCase s t) := by
+  unfold UnreadGateStallCase; infer_instance
 
 /-- The statement over a settle pass `pass` (the copy's `returnLacking`, or a planted one) and a case: from every
 stepping whose tasks keep the rows' contract, each task in the case is returned to its last implementation step, its
@@ -100,6 +116,12 @@ and JoinAttempt raised. -/
 def RejoinsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, case st.s (st.s.tasks.getD j default) →
     (pass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default)
+
+/-- The statement over a settle pass and a case: from every stepping whose tasks keep the rows' contract, each task in
+the case is not rejoined: it stands as it was, and the told record of its stall stands after the pass (`StalledBy`). -/
+def StallsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, case st.s (st.s.tasks.getD j default) →
+    StalledBy st.s (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
 theorem unreadable_of_unread {s : State} {t : Task} (h : Unread s t) : unreadable s t = true := by
   obtain ⟨-, -, hd, hj, ho, hr, -⟩ := h
@@ -135,6 +157,15 @@ theorem rejoinsUnread_of_unreadAttesterCase {s : State} {t : Task} (h : UnreadAt
 /-- The copy's pass rejoins each task of the gate attester's case. -/
 theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : UnreadGateAttesterCase s t) :
     rejoinsUnread s t = true := by
+  obtain ⟨hU, hr, hw, hmg, hi, -, -⟩ := h
+  have hu := unreadable_of_unread hU
+  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
+  unfold rejoinsUnread
+  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
+
+/-- The copy's pass names each task of the gate stall's case in its rejoin case, which then tells the stall. -/
+theorem rejoinsUnread_of_unreadGateStallCase {s : State} {t : Task} (h : UnreadGateStallCase s t) :
+    rejoinsUnread s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
   have hu := unreadable_of_unread hU
   obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
@@ -149,14 +180,24 @@ theorem unread_returns : ReturnsIn UnreadCase returnLacking := fun st hc j hj hu
 theorem gate_unread_returns : ReturnsIn UnreadGateCase returnLacking := fun st hc j hj hu =>
   ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadGateCase hu)
 
-/-- The copy's settle rejoins each passed task that implements nothing and that it cannot read (08:05Z). -/
+/-- The copy's settle rejoins each passed task that implements nothing and that it cannot read (08:05Z): a passed task
+never stalls at the gate (`stallsAtGate_passed`). -/
 theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu)).1 hu.2.2.2
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu)
+    (stallsAtGate_passed hu.2.1)).1 hu.2.2.2
 
-/-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read
-(main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774`, `:800-804`). -/
+/-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read,
+where its last join's snapshot is not the one its gate reads now (main's merged #9982 at 22fa0ba1,
+`workflow/attestation.go:774`, `:800-804`; INFRA-6532). -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)
+    ((stallsAtGate_running hu.2.1).trans hu.2.2.2.2.2.2)).1 hu.2.2.2.2.2.1
+
+/-- The copy's settle does not rejoin such a task whose last join's snapshot is the one its gate reads now: it leaves
+it as it was, the told record of its stall standing (INFRA-6532). -/
+theorem gate_attester_unread_stalls : StallsIn UnreadGateStallCase returnLacking := fun st hc j hj hu =>
+  ((returnLacking_spec st hc).2.1 j hj).2.2.1 (rejoinsUnread_of_unreadGateStallCase hu)
+    ((stallsAtGate_running hu.2.1).trans hu.2.2.2.2.2)
 
 /-! ## Every other case is as it was -/
 
@@ -217,8 +258,9 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
       ih b fun a ha => h a (List.mem_cons_of_mem _ ha)
     simp only [hrest]
 
-/-- From every stepping no task of which is in a decided case, neither returned as one the settle cannot read nor
-rejoined, the settle's last pass is the pass before the decisions: the same state and the same effects. -/
+/-- From every stepping no task of which is in a decided case, neither returned as one the settle cannot read nor in
+the rejoin case (`rejoinsUnread`, which rejoins its task or tells it stalled at its gate), the settle's last pass is the
+pass before the decisions: the same state and the same effects. -/
 theorem returnLacking_frame (st : Stepping)
     (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ rejoinsUnread st.s t = false) :
     returnLacking st = lackingPass st := by
@@ -275,7 +317,7 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
       simp [h1, h2]
     rw [ho] at hcov
     exact absurd hcov (by decide)
-  exact ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, hnd, inputDone_of_standsOnMain hs,
+  exact ⟨((returnLacking_spec st hc).2.1 j hj).2.2.2 hr hu, hnd, inputDone_of_standsOnMain hs,
     fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
 
 /-- info: 'Workflow.UnreadRules.unread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -296,6 +338,10 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
 info: 'Workflow.UnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms gate_attester_unread_rejoins
+/--
+info: 'Workflow.UnreadRules.gate_attester_unread_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_attester_unread_stalls
 
 end UnreadRules
 

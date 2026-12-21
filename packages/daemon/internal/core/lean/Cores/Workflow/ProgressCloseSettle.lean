@@ -785,7 +785,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     exact ⟨r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide), r3⟩
   intro t ht hF0 ha
   refine Classical.byContradiction fun hno => ?_
-  have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
+  have noRead : ¬ ReadDue S t := fun h => hno (Or.inl (Or.inl h))
+  have noGate : ¬ GateStalled S t := fun h => hno (Or.inl (Or.inr h))
   have hOA : OpenAttesting S t := ⟨ht, hF0, ha⟩
   have hFound : ∀ id ∈ t.needs ++ implementationInputs S.tasks t, ∃ u ∈ S.tasks, u.id = id := fun id hid => by
     rcases List.mem_append.mp hid with h | h

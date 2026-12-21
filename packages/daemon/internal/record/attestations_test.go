@@ -175,6 +175,339 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	}
 }
 
+func TestGateRejoinAddsCapturedHeadsOnlyToTheJoin(t *testing.T) {
+	t.Parallel()
+	const head = "1111111111111111111111111111111111111111"
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", State: TaskDone, PassedHead: "ha", JoinedHead: "ha"},
+		{Task: "b", State: TaskDone, Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb"},
+		{Task: "c", State: TaskRunning, Needs: []string{"a", "b"}, JoinedHead: "hc", JoinedInputs: map[string]string{"a": "ha", "b": "hb"}},
+	}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"b": {{Position: 1, Role: "tester", Type: "testing"}},
+		"c": {{Position: 1, Role: "tester", Type: "testing"}},
+	}}
+	first, ready := p.JoinInputs("c")
+	if want := map[string]string{"a": "ha", "b": "hb"}; !ready || !reflect.DeepEqual(first, want) {
+		t.Fatalf("the first join's inputs = %v, ready %t; want %v, ready", first, ready, want)
+	}
+	evidence := []Attestation{{Task: "a", Attester: "b", Position: 1, SourceHead: "ha", ReadHead: head, Verdict: "pass"}}
+	read, ready := p.ReadInputs("c", evidence)
+	if want := map[string]string{"a": "ha", "b": "hb", "attestation:a:b:1": head}; !ready || !reflect.DeepEqual(read, want) {
+		t.Fatalf("the current read's inputs = %v, ready %t; want %v, ready", read, ready, want)
+	}
+	p.Tasks[2].JoinedInputs = SetGateJoinSnapshot(p.Tasks[2].JoinedInputs, read, "hc", 3)
+	work, ready := p.workInputs("c")
+	if want := map[string]string{"a": "ha", "b": "hb"}; !ready || !reflect.DeepEqual(work, want) {
+		t.Fatalf("work inputs after capture = %v, ready %t; want %v, ready", work, ready, want)
+	}
+	joined, ready := p.JoinInputs("c")
+	if want := map[string]string{"a": "ha", "b": "hb", "attestation:a:b:1": head}; !ready || !reflect.DeepEqual(joined, want) {
+		t.Fatalf("the captured join's inputs = %v, ready %t; want %v, ready", joined, ready, want)
+	}
+	completion, ready := p.CompletionInputs("c", 1)
+	if want := map[string]string{"a": "ha", "b": "hb"}; !ready || !reflect.DeepEqual(completion, want) {
+		t.Fatalf("completion's inputs = %v, ready %t; want %v, ready", completion, ready, want)
+	}
+	readAgain, ready := p.ReadInputs("c", evidence)
+	if want := map[string]string{"a": "ha", "b": "hb", "attestation:a:b:1": head}; !ready || !reflect.DeepEqual(readAgain, want) {
+		t.Fatalf("the current ancestry read after capture = %v, ready %t; want %v, ready", readAgain, ready, want)
+	}
+}
+
+func TestGateSnapshotSurvivesPersistedCoverageReplacement(t *testing.T) {
+	t.Parallel()
+	const attestedHead = "1111111111111111111111111111111111111111"
+	st, records := migratedStore(t), NewStore()
+	ctx := context.Background()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+	old := map[string]string{
+		"b":                             "old-coverage",
+		"head:a":                        "old-head",
+		"attestation:b:test:1":          "old-attestation",
+		"gate-join:@head":               "task-head",
+		"gate-join:@generation":         "3",
+		"gate-join:b":                   "captured-work",
+		"gate-join:attestation:b:test:1": attestedHead,
+		"gate-need:attestation:b:test:1": attestedHead,
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		must(t, records.SetJoinedHeads(ctx, tx, planIssue, gen, "a", "old-head", old))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		task, ok := readPlan(t, tx, planIssue, gen).TaskOf("a")
+		if !ok {
+			t.Fatal("persisted plan has no task a")
+		}
+		covered := map[string]string{
+			"b":                    "new-coverage",
+			"head:a":               "new-head",
+			"read:a":               "new-digest",
+			"attestation:b:test:1": "new-attestation",
+		}
+		CopyGateJoinSnapshot(covered, task.JoinedInputs)
+		must(t, records.SetJoinedHeads(ctx, tx, planIssue, gen, "a", "new-head", covered))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		task, ok := readPlan(t, tx, planIssue, gen).TaskOf("a")
+		if !ok {
+			t.Fatal("persisted plan has no task a")
+		}
+		want := map[string]string{
+			"b":                             "new-coverage",
+			"head:a":                        "new-head",
+			"read:a":                        "new-digest",
+			"attestation:b:test:1":          "new-attestation",
+			"gate-join:@head":               "task-head",
+			"gate-join:@generation":         "3",
+			"gate-join:b":                   "captured-work",
+			"gate-join:attestation:b:test:1": attestedHead,
+			"gate-need:attestation:b:test:1": attestedHead,
+		}
+		if task.JoinedHead != "new-head" || !reflect.DeepEqual(task.JoinedInputs, want) {
+			t.Fatalf("persisted replacement = head %q, inputs %v; want head %q, inputs %v",
+				task.JoinedHead, task.JoinedInputs, "new-head", want)
+		}
+		snapshot, head, has := GateJoinSnapshot(task.JoinedInputs)
+		if want := map[string]string{"b": "captured-work", "attestation:b:test:1": attestedHead}; !has || head != "task-head" || !reflect.DeepEqual(snapshot, want) {
+			t.Fatalf("persisted snapshot = %v, head %q, present %t; want %v at task-head", snapshot, head, has, want)
+		}
+		if got, want := GateJoinHeads(task.JoinedInputs), map[string]string{"attestation:b:test:1": attestedHead}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("persisted join heads = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestGateJoinSnapshotReplacesInputsAndCanReturnToEarlierHeads(t *testing.T) {
+	t.Parallel()
+	const (
+		headA = "1111111111111111111111111111111111111111"
+		headB = "2222222222222222222222222222222222222222"
+		old   = "3333333333333333333333333333333333333333"
+		newer = "4444444444444444444444444444444444444444"
+	)
+	original := map[string]string{"b": "coverage", "head:a": "covered-head", "read:a": "digest"}
+	if snapshot, head, has := GateJoinSnapshot(original); has || head != "" || len(snapshot) != 0 {
+		t.Fatalf("ordinary coverage has a gate snapshot: %v, head %q, present %t", snapshot, head, has)
+	}
+	st, records := migratedStore(t), NewStore()
+	ctx := context.Background()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		must(t, records.SetJoinedHeads(ctx, tx, planIssue, gen, "a", "covered-head", original))
+	})
+	previous := original
+	for _, tc := range []struct {
+		name         string
+		head         string
+		inputs       map[string]string
+		wantJoined   map[string]string
+		wantSnapshot map[string]string
+		wantHeads    map[string]string
+	}{
+		{
+			name: "first A", head: "task-A",
+			inputs: map[string]string{"b": "work-A", "attestation:b:test:1": headA, "attestation:b:old:1": old},
+			wantJoined: map[string]string{
+				"b": "coverage", "head:a": "covered-head", "read:a": "digest",
+				"gate-join:@head": "task-A", "gate-join:@generation": "3", "gate-join:b": "work-A",
+				"gate-join:attestation:b:test:1": headA, "gate-need:attestation:b:test:1": headA,
+				"gate-join:attestation:b:old:1": old, "gate-need:attestation:b:old:1": old,
+			},
+			wantSnapshot: map[string]string{"b": "work-A", "attestation:b:test:1": headA, "attestation:b:old:1": old},
+			wantHeads:    map[string]string{"attestation:b:test:1": headA, "attestation:b:old:1": old},
+		},
+		{
+			name: "then B", head: "task-B",
+			inputs: map[string]string{"b": "work-B", "attestation:b:test:1": headB, "attestation:b:new:2": newer},
+			wantJoined: map[string]string{
+				"b": "coverage", "head:a": "covered-head", "read:a": "digest",
+				"gate-join:@head": "task-B", "gate-join:@generation": "3", "gate-join:b": "work-B",
+				"gate-join:attestation:b:test:1": headB, "gate-need:attestation:b:test:1": headB,
+				"gate-join:attestation:b:new:2": newer, "gate-need:attestation:b:new:2": newer,
+			},
+			wantSnapshot: map[string]string{"b": "work-B", "attestation:b:test:1": headB, "attestation:b:new:2": newer},
+			wantHeads:    map[string]string{"attestation:b:test:1": headB, "attestation:b:new:2": newer},
+		},
+		{
+			name: "back to A", head: "task-A",
+			inputs: map[string]string{"b": "work-A", "attestation:b:test:1": headA, "attestation:b:old:1": old},
+			wantJoined: map[string]string{
+				"b": "coverage", "head:a": "covered-head", "read:a": "digest",
+				"gate-join:@head": "task-A", "gate-join:@generation": "3", "gate-join:b": "work-A",
+				"gate-join:attestation:b:test:1": headA, "gate-need:attestation:b:test:1": headA,
+				"gate-join:attestation:b:old:1": old, "gate-need:attestation:b:old:1": old,
+			},
+			wantSnapshot: map[string]string{"b": "work-A", "attestation:b:test:1": headA, "attestation:b:old:1": old},
+			wantHeads:    map[string]string{"attestation:b:test:1": headA, "attestation:b:old:1": old},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inTx(t, st, func(tx pgx.Tx) {
+				task, ok := readPlan(t, tx, planIssue, gen).TaskOf("a")
+				if !ok {
+					t.Fatal("persisted plan has no task a")
+				}
+				if !reflect.DeepEqual(task.JoinedInputs, previous) {
+					t.Fatalf("previous joined inputs = %v, want %v", task.JoinedInputs, previous)
+				}
+				next := SetGateJoinSnapshot(task.JoinedInputs, tc.inputs, tc.head, gen)
+				if !reflect.DeepEqual(task.JoinedInputs, previous) {
+					t.Fatalf("setting the snapshot changed its source: %v, want %v", task.JoinedInputs, previous)
+				}
+				if !reflect.DeepEqual(next, tc.wantJoined) {
+					t.Fatalf("joined inputs = %v, want %v", next, tc.wantJoined)
+				}
+				must(t, records.SetJoinedHeads(ctx, tx, planIssue, gen, "a", tc.head, next))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				task, ok := readPlan(t, tx, planIssue, gen).TaskOf("a")
+				if !ok {
+					t.Fatal("persisted plan has no task a")
+				}
+				if task.JoinedHead != tc.head || !reflect.DeepEqual(task.JoinedInputs, tc.wantJoined) {
+					t.Fatalf("persisted join = head %q, inputs %v; want head %q, inputs %v",
+						task.JoinedHead, task.JoinedInputs, tc.head, tc.wantJoined)
+				}
+				snapshot, head, has := GateJoinSnapshot(task.JoinedInputs)
+				if !has || head != tc.head || !reflect.DeepEqual(snapshot, tc.wantSnapshot) {
+					t.Fatalf("snapshot = %v, head %q, present %t; want %v at %q", snapshot, head, has, tc.wantSnapshot, tc.head)
+				}
+				if got := GateJoinHeads(task.JoinedInputs); !reflect.DeepEqual(got, tc.wantHeads) {
+					t.Fatalf("join heads = %v, want %v", got, tc.wantHeads)
+				}
+			})
+		})
+		previous = tc.wantJoined
+	}
+}
+
+func TestEmptyGateSnapshotClearsEarlierCapturedInputs(t *testing.T) {
+	t.Parallel()
+	joined := map[string]string{
+		"a":                             "coverage",
+		"gate-join:@head":               "old-head",
+		"gate-join:@generation":         "2",
+		"gate-join:a":                   "old-work",
+		"gate-join:attestation:a:test:1": "1111111111111111111111111111111111111111",
+		"gate-need:attestation:a:test:1": "1111111111111111111111111111111111111111",
+	}
+	got := SetGateJoinSnapshot(joined, nil, "new-head", 3)
+	if want := map[string]string{"a": "coverage", "gate-join:@head": "new-head", "gate-join:@generation": "3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("empty replacement = %v, want %v", got, want)
+	}
+	snapshot, head, has := GateJoinSnapshot(got)
+	if !has || head != "new-head" || len(snapshot) != 0 {
+		t.Fatalf("empty snapshot = %v, head %q, present %t; want an empty snapshot at new-head", snapshot, head, has)
+	}
+	if heads := GateJoinHeads(got); len(heads) != 0 {
+		t.Fatalf("empty snapshot retained join heads: %v", heads)
+	}
+	if got, want := SetGateJoinSnapshot(nil, nil, "first-head", 3), map[string]string{"gate-join:@head": "first-head", "gate-join:@generation": "3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("initial empty snapshot = %v, want %v", got, want)
+	}
+}
+
+func TestGateJoinGenerationMatchesRejectsEarlierGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		joined     map[string]string
+		generation uint64
+		want       bool
+	}{
+		{"current generation", map[string]string{"gate-join:@head": "task-head", "gate-join:@generation": "3"}, 3, true},
+		{"previous generation", map[string]string{"gate-join:@head": "task-head", "gate-join:@generation": "2"}, 3, false},
+		{"missing generation", map[string]string{"gate-join:@head": "task-head"}, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GateJoinGenerationMatches(tc.joined, tc.generation); got != tc.want {
+				t.Fatalf("generation %d matches %v = %t, want %t", tc.generation, tc.joined, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGateSnapshotDoesNotChangeImplementerCompletionInputs(t *testing.T) {
+	t.Parallel()
+	const head = "1111111111111111111111111111111111111111"
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", State: TaskDone, PassedHead: "a-new"},
+		{Task: "c", State: TaskRunning, Needs: []string{"a"}, PassedHead: "c-pass", JoinedInputs: map[string]string{
+			"a": "a-at-first-join", "head:c": "c-head", "read:c": "read-digest", "attestation:a:b:1": "old-attestation",
+		}},
+	}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"c": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
+	}}
+	for _, stage := range []string{"before capture", "after capture"} {
+		t.Run(stage, func(t *testing.T) {
+			if stage == "after capture" {
+				p.Tasks[1].JoinedInputs = SetGateJoinSnapshot(p.Tasks[1].JoinedInputs,
+					map[string]string{"a": "a-new", "attestation:a:b:1": head}, "c-head", 3)
+			}
+			for _, tc := range []struct {
+				position int
+				want     map[string]string
+			}{
+				{1, map[string]string{"a": "a-at-first-join"}},
+				{2, map[string]string{"a": "a-at-first-join", "c": "c-pass"}},
+			} {
+				got, ready := p.CompletionInputs("c", tc.position)
+				if !ready || !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("step %d completion = %v, ready %t; want %v, ready", tc.position, got, ready, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestGateJoinHeadsKeepsOnlyFullCommitIDs(t *testing.T) {
+	t.Parallel()
+	const (
+		sha1   = "0123456789abcdef0123456789abcdef01234567"
+		sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+	joined := map[string]string{
+		"gate-need:attestation:a:test:1":    sha1,
+		"gate-need:attestation:b:review:2":  sha256,
+		"gate-join:attestation:c:test:1":    sha1,
+		"attestation:d:test:1":              sha256,
+		"gate-need:attestation:branch:t:1":  "main",
+		"gate-need:attestation:ref:t:1":     "refs/heads/main",
+		"gate-need:attestation:tag:t:1":     "refs/tags/v1",
+		"gate-need:attestation:expr:t:1":    "HEAD~1",
+		"gate-need:attestation:short:t:1":   "0123456",
+		"gate-need:attestation:39:t:1":      "0123456789abcdef0123456789abcdef0123456",
+		"gate-need:attestation:41:t:1":      "0123456789abcdef0123456789abcdef012345678",
+		"gate-need:attestation:63:t:1":      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
+		"gate-need:attestation:65:t:1":      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",
+		"gate-need:attestation:upper:t:1":   "0123456789abcdef0123456789abcdef0123456A",
+		"gate-need:attestation:nonhex:t:1":  "0123456789abcdef0123456789abcdef0123456g",
+		"gate-need:attestation:space:t:1":   " 123456789abcdef0123456789abcdef01234567",
+		"gate-need:attestation:newline:t:1": "0123456789abcdef0123456789abcdef0123456\n",
+		"gate-need:attestation:empty:t:1":   "",
+	}
+	want := map[string]string{"attestation:a:test:1": sha1, "attestation:b:review:2": sha256}
+	if got := GateJoinHeads(joined); !reflect.DeepEqual(got, want) {
+		t.Fatalf("join heads = %v, want only full commit IDs %v", got, want)
+	}
+	if got := GateJoinHeads(map[string]string{
+		"gate-need:attestation:a:test:1": "main",
+		"gate-join:attestation:b:test:1": sha1,
+	}); len(got) != 0 {
+		t.Fatalf("invalid and non-need entries produced join heads: %v", got)
+	}
+}
+
 // The ancestry fence of a task that needs another holds the heads at which an attester beside or
 // above it passed that input, and never the head of an attester that reads the task itself: in the
 // plan c(a, b) tester, d(a) implementer reviewer, e(c, d) tester, d holds c's pass of a, neither c

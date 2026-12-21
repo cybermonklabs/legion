@@ -1675,6 +1675,11 @@ func TestLean_Witnesses_ReachFinishedOnMain_control_flag_drops(t *testing.T) {
 
 var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachMergeMissing",
 	"Workflow.Witnesses.ReachMergeMissing.route_rejoins",
+	"Workflow.Witnesses.ReachMergeMissing.control_capture_before_enqueue",
+	"Workflow.Witnesses.ReachMergeMissing.changed_attestation_keeps_current_work",
+	"Workflow.Witnesses.ReachMergeMissing.no_head_gate_notice",
+	"Workflow.Witnesses.ReachMergeMissing.missing_heads_gate_notice",
+	"Workflow.Witnesses.ReachMergeMissing.control_passed_split_breaks",
 	"Workflow.Witnesses.ReachMergeMissing.acts1_ok",
 	"Workflow.Witnesses.ReachMergeMissing.acts2_ok",
 	"Workflow.Witnesses.ReachMergeMissing.control_full",
@@ -1684,6 +1689,26 @@ var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "
 
 func TestLean_Witnesses_ReachMergeMissing_route_rejoins(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.route_rejoins")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_control_capture_before_enqueue(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.control_capture_before_enqueue")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_changed_attestation_keeps_current_work(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.changed_attestation_keeps_current_work")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_no_head_gate_notice(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.no_head_gate_notice")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_missing_heads_gate_notice(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.missing_heads_gate_notice")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_control_passed_split_breaks(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.control_passed_split_breaks")
 }
 
 func TestLean_Witnesses_ReachMergeMissing_acts1_ok(t *testing.T) {

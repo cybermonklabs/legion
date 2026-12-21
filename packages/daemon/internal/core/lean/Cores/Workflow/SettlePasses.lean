@@ -366,20 +366,23 @@ theorem lingers_released {st A B C : Stepping} (hK : SettleKeeps.Kept st A) (hl 
   rw [hC.1.2.2.2.1, hBl, hK.2.2.2.1, hl]
 
 /-- Where nothing is held at its retro, the later passes' effects and owed tasks are the run end's after the first
-pass's, then the carried joins. -/
+pass's, then the carried joins, their gates read on the first pass's tasks, evidence and generation, which the run end
+keeps (`carriedJoins_congr`). -/
 theorem later_effects {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
     (hB : RunsEnded none A B) (hC : HeldReleased B C) (hD : JoinedAgain C D)
     (hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default)) :
-    D.effects = A.effects ++ (runEnds A.s A.effects none).1 ++ numbered B.s.lastEffect (carriedJoins A.s.tasks) ∧
+    D.effects = A.effects ++ (runEnds A.s A.effects none).1 ++ numbered B.s.lastEffect (carriedJoins A.s) ∧
       D.s.owed = (runEnds A.s A.effects none).2.1 := by
   have hBt : B.s.tasks = A.s.tasks := by rw [hB]
+  have hBe : B.s.evidence = A.s.evidence := by rw [hB]
+  have hBg : B.s.generation = A.s.generation := by rw [hB]
   have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
   have hCl := lingers_released hK hl hB hC
   rw [hD.2 hCl, hCB]
   rw [hCB] at hCl
   refine ⟨?_, ?_⟩
-  · show B.effects ++ numbered B.s.lastEffect (carriedJoins B.s.tasks) = _
-    rw [hBt]
+  · show B.effects ++ numbered B.s.lastEffect (carriedJoins B.s) = _
+    rw [carriedJoins_congr hBt hBe hBg]
     rw [hB]
   · show B.s.owed = _
     rw [hB]
@@ -424,7 +427,8 @@ doc.go "A Settle at time t": the attestations settle (`AttestationsSettled`: wha
 event's time, `OpenRuns` and the settings); then each open run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
+is made again where Lingers is false, naming the gate snapshot and head its task's gate reads (`JoinedAgain`); then
+each task whose own head's read lacks an input, and each
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
@@ -516,13 +520,13 @@ theorem neededAttestationHeads_of_noInputs {s : State} {t : Task} (h : implement
   simp [h, hfold]
 
 /-- For a task that reads no implementation input, a read of its own head stands for the inputs it needs now where it
-covered the joined head and compared the inputs its join takes now, which are ready. -/
+covered the joined head and compared its current work inputs (`workInputs`), which are ready. -/
 theorem readStands_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = [])
-    (hc : ownHeadCovered t = true) (hk : t.readComparedKnown = true) (hj : (joinInputs s.tasks t).2 = true)
-    (he : t.readCompared = (joinInputs s.tasks t).1) : readStands s t = true := by
+    (hc : ownHeadCovered t = true) (hk : t.readComparedKnown = true) (hj : (workInputs s.tasks t).2 = true)
+    (he : t.readCompared = (workInputs s.tasks t).1) : readStands s t = true := by
   unfold readStands readInputs
   rw [neededAttestationHeads_of_noInputs h]
-  generalize joinInputs s.tasks t = p at hj he ⊢
+  generalize workInputs s.tasks t = p at hj he ⊢
   obtain ⟨i, r⟩ := p
   dsimp only at hj he
   subst hj
@@ -562,20 +566,20 @@ theorem returnLacking_none {st : Stepping}
     rfl
 
 /-- The return pass changes nothing where each task's own current head's read stands for the inputs it needs now (it
-covered the joined head and compared the inputs the task's join takes now, main's `ReadStands` at 22fa0ba1), its join
+covered the joined head and compared its current work inputs, `workInputs`, main's `ReadStands` at 22fa0ba1), its join
 is current and it reads no implementation input, or it neither passed nor waits for attestation. -/
 theorem returnLacking_read {st : Stepping}
     (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ t.readComparedKnown = true ∧
-      t.readCompared = (joinInputs st.s.tasks t).1 ∧ joinedCurrent st.s.tasks t = true ∧
+      t.readCompared = (workInputs st.s.tasks t).1 ∧ joinedCurrent st.s.tasks t = true ∧
       implementationInputs st.s.tasks t = []) ∨
       t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ t.wait ≠ WaitAttestation)) :
     returnLacking st = st := by
   refine returnLacking_none fun t ht => ?_
   rcases h t ht with ⟨hc, hk, he, hj, hi⟩ | ⟨hp, hw⟩
-  · have hready : (joinInputs st.s.tasks t).2 = true := by
+  · have hready : (workInputs st.s.tasks t).2 = true := by
       have hj' := hj
       unfold joinedCurrent at hj'
-      generalize joinInputs st.s.tasks t = p at hj' ⊢
+      generalize workInputs st.s.tasks t = p at hj' ⊢
       obtain ⟨i, r⟩ := p
       cases r
       · simp at hj'

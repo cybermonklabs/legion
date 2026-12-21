@@ -2,10 +2,11 @@ package workflow
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
-// The passed case is ProgressStalls.sM, outside the PassedNoMerge invariant.
+// The passed case is ProgressStalls.sM; the production loader refuses a passed merge.
 // The gate case has the same read at the merge's attestation wait. The read
 // compared v's pass of w at r but did not find r in t's head.
 func TestMergeMissingAttestationHeadRejoins(t *testing.T) {
@@ -52,6 +53,132 @@ func TestMergeMissingAttestationHeadRejoins(t *testing.T) {
 				!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" && e.Join.Attempt == 1 }) {
 				t.Fatalf("missing attestation head: task = %+v; effects = %+v; want t rejoined at its tester", task, effects)
 			}
+			join := effects[slices.IndexFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" })].Join
+			if headOf(join.Snapshot, gateNeedPrefix+"attestation:w:v:1") != "r" {
+				t.Fatalf("the queued rejoin does not capture the attestation head: %+v", join.Snapshot)
+			}
+			task.GateSnapshot = join.Snapshot
+			inputs, ready := joinInputs(got.Tasks, task)
+			if !ready || headOf(inputs, "attestation:w:v:1") != "r" {
+				t.Fatalf("the captured rejoin's inputs are %+v (ready %t), want attestation:w:v:1=r", inputs, ready)
+			}
+			if !strings.Contains(join.Reason, "attestation:w:v:1=r") {
+				t.Fatalf("the rejoined tester's reason omits the attestation head: %q", join.Reason)
+			}
 		})
+	}
+}
+
+func TestARepeatedMissingGateHeadTellsTheOwnerUntilInputsChange(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
+	merge := LineStep{Phase: Merging, Role: Merger, Claim: "m"}
+	s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
+		Tasks: []Task{
+			{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw",
+				JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}, ReadComparedKnown: true},
+			{ID: "v", Line: []LineStep{test, test}, At: 2, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv", JoinedHead: "hv",
+				JoinedInputs: []Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}, ReadCompared: []Input{{Key: "w", Head: "hw"}}, ReadComparedKnown: true},
+			{ID: "t", Line: []LineStep{test, merge}, At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"},
+				PassedHead: "h", JoinedHead: "h", JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+				ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "attestation:w:v:2", Head: "r-extra"},
+					{Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}}, ReadComparedKnown: true},
+		},
+		Evidence: []Attestation{
+			{Task: "w", Attester: "v", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "r", Verdict: VerdictPass},
+			{Task: "w", Attester: "v", Position: 2, Entry: 1, SourceHead: "hw", ReadHead: "r-extra", Verdict: VerdictPass}}}
+	first, firstEffects := Step(s, NewSettle(5))
+	if !slices.ContainsFunc(firstEffects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" }) {
+		t.Fatalf("the first missing-head read did not rejoin: %+v", firstEffects)
+	}
+	join := firstEffects[slices.IndexFunc(firstEffects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" })].Join
+	first.Tasks[2].GateSnapshot = join.Snapshot
+	// The join conflicts, and the tester's new completion reads the same head.
+	first.Tasks[2].Wait = WaitAttestation
+	first.Tasks[2].JoinBlocked = true
+	first.Rows = putRow(first.Rows, Row{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 6})
+	stopped, effects := Step(first, NewSettle(7))
+	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin }) ||
+		!slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectNotice && e.Notice.To == s.Owner && e.Notice.Kind == "task-join-failed" &&
+				strings.Contains(e.Notice.Why, "attestation:w:v:1=r") &&
+				strings.Contains(e.Notice.Why, "attestation:w:v:2=r-extra")
+		}) {
+		t.Fatalf("the unchanged conflict must tell the owner, not rejoin again: %+v", effects)
+	}
+	_, replay := Step(stopped, NewSettle(8))
+	if slices.ContainsFunc(replay, func(e Effect) bool { return e.Kind == EffectJoin || e.Kind == EffectNotice }) {
+		t.Fatalf("the same settled state repeated a join or notice: %+v", replay)
+	}
+	nextGeneration := clone(stopped)
+	nextGeneration.Generation++
+	_, generationEffects := Step(nextGeneration, NewSettle(9))
+	if !slices.ContainsFunc(generationEffects, func(e Effect) bool {
+		return e.Kind == EffectJoin && e.Join.Task == "t" && headOf(e.Join.Snapshot, gateJoinGeneration) == "4"
+	}) {
+		t.Fatalf("a new generation did not permit a fresh rejoin: %+v", generationEffects)
+	}
+	changed := clone(stopped)
+	changed.Evidence[0].ReadHead = "r2"
+	changed.Tasks[2].ReadCompared[0].Head = "r2"
+	_, changedEffects := Step(changed, NewSettle(9))
+	if !slices.ContainsFunc(changedEffects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" }) {
+		t.Fatalf("the changed attestation head did not permit a new rejoin: %+v", changedEffects)
+	}
+}
+
+func TestChangedAttestationDoesNotRequireOldGateSnapshotCoverage(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
+	m := Task{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
+		State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, JoinedHead: "h",
+		JoinedInputs: []Input{{Key: "attestation:w:v:1", Head: "new"}, {Key: "head:t", Head: "h"},
+			{Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+		GateSnapshot: []Input{{Key: gateNeedPrefix + "attestation:w:v:1", Head: "old"}},
+		ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "new"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+		ReadComparedKnown: true}
+	s := State{Attests: true, Tasks: []Task{
+		{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw"},
+		{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv", JoinedHead: "hv"},
+		m,
+	}, Evidence: []Attestation{{Task: "w", Attester: "v", Position: 1, Entry: 2, SourceHead: "hw", ReadHead: "new", Verdict: VerdictPass}}}
+	inputs, ready := joinInputs(s.Tasks, m)
+	if !ready || headOf(inputs, "attestation:w:v:1") != "old" {
+		t.Fatalf("the captured join must still use the old snapshot: %+v (ready %t)", inputs, ready)
+	}
+	if !readStands(s, m) || !containsAttestationHeads(s, m) {
+		t.Fatal("the fixture must read and hold the new attestation head")
+	}
+	if !joinedCurrent(s.Tasks, m) {
+		t.Fatal("the old gate snapshot incorrectly invalidates current work")
+	}
+}
+
+func TestAnUnreadableGateWithNoAttestationHeadsTellsTheOwner(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
+	s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
+		Tasks: []Task{
+			{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw"},
+			{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
+				State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w"}, JoinedHead: "h",
+				JoinedInputs: []Input{{Key: "w", Head: "hw"}},
+				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
+					{Key: gateJoinPrefix + "w", Head: "hw"}}},
+		}}
+	if !unreadable(s, s.Tasks[1]) || !gateSnapshotSame(s, s.Tasks[1]) {
+		t.Fatal("fixture must be unreadable with the same captured inputs and no attestation heads")
+	}
+	_, effects := Step(s, NewSettle(5))
+	const want = "task t of LEG-7 has no current ancestry read after its join. Check its inputs or stop the task."
+	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin }) ||
+		!slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectNotice && e.Notice.To == s.Owner && e.Notice.Kind == "task-join-failed" &&
+				e.Notice.Why == want && !strings.Contains(e.Notice.Why, "attestation:")
+		}) {
+		t.Fatalf("the owner must be told the gate is unreadable, with no head named: %+v", effects)
 	}
 }

@@ -490,6 +490,10 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let (step, ok) := stepAt t place
   if implements t || !ok then
     return st
+  let hasGate := gateReadLacksHead st.s t || headOf t.gateSnapshot gateJoinHead != ""
+  let reason := if hasGate then gateRejoinReason st.s t else rejoinReason
+  let snapshot := if hasGate then (gateSnapshot st.s t).gateSnapshot else []
+  let head := if hasGate then t.joinedHead else ""
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
@@ -498,7 +502,7 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   st := (emit st { (default : Effect) with
     kind := EffectJoin
     join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
-              reason := rejoinReason } }).2
+              reason, head, snapshot } }).2
   return st
 
 def settleAttestations (st : Stepping) : Stepping := Id.run do
@@ -536,6 +540,9 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
     -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+      if !rejected && !unreported row && gateSnapshotSame settled t then
+        st := queueAttestationRead st settled t
+        continue
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
@@ -1018,11 +1025,16 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
       continue
     let t := { t with joinUnqueued := false }
     st := { st with s.tasks := putTask st.s.tasks ti t }
+    let (snapshot, head) : List Input × String :=
+      if headOf t.gateSnapshot gateJoinHead != "" then
+        let (inputs, ready) := readInputs st.s t
+        if ready then ((gateSnapshotOf st.s t inputs).gateSnapshot, t.joinedHead) else ([], "")
+      else ([], "")
     st := (emit st { (default : Effect) with
       kind := EffectJoin
       join := { (default : Join) with
         task := t.id, attempt := t.joinAttempt, role := step.role, place := t.«at», phase := step.phase,
-        carried := true } }).2
+        carried := true, head, snapshot } }).2
   return st
 
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
@@ -1077,7 +1089,10 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
     if returnsLacking s0 t && lastImplementation u != 0 then
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
-      st := rejoinAttester st (taskIndex st.s.tasks t.id).1
+      if t.state == TaskRunning && gateSnapshotSame s0 t then
+        st := tellGateStalled st t
+      else
+        st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
 /-- Go's `settle` (`settle.go`). -/

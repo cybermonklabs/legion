@@ -340,6 +340,23 @@ def answeredTask (s : State) (t : Task) (inputs : List Input) (digest : String) 
   { t with joinedInputs := putInput (inputs.foldl putInput []) { key := readKey t, head := digest },
            readCompared := (readInputs s t).1, readComparedKnown := true }
 
+def capturedGateTask (t : Task) (head : String) (snapshot : List Input) : Task :=
+  { t with joinedHead := head, gateSnapshot := snapshot }
+
+def joinedTask (t : Task) (head : String) (inputs : List Input) (blocked : Bool) : Task := Id.run do
+  let mut snapshot := t.gateSnapshot
+  if t.gateSnapshot.any (fun «in» => «in».key == gateJoinHead) then
+    snapshot := putInput snapshot { key := gateJoinHead, head }
+  return { t with wait := "", joinedHead := head, joinedInputs := inputs, gateSnapshot := snapshot, joinBlocked := blocked }
+
+theorem joinedTask_eq (t : Task) (head : String) (inputs : List Input) (blocked : Bool) :
+    joinedTask t head inputs blocked =
+      { t with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked,
+        gateSnapshot := if t.gateSnapshot.any (fun «in» => «in».key == gateJoinHead) then
+            putInput t.gateSnapshot { key := gateJoinHead, head } else t.gateSnapshot } := by
+  unfold joinedTask
+  cases t.gateSnapshot.any (fun «in» => «in».key == gateJoinHead) <;> rfl
+
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=
   (s.tasks.filter fun t => t.state == TaskRunning && t.wait == "" && (stepAt t t.«at»).2).map fun t => (t.id, t.«at»)
@@ -459,13 +476,21 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) : i < s.tasks.length →
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
       EngineWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest)) [] []
+  /-- The join carrier records the captured inputs before it enqueues the gate rejoin. -/
+  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : List Input) :
+      (s.tasks.getD i default).wait = WaitJoin →
+      (s.tasks.getD i default).joinedHead = head →
+      (snapshot = (gateSnapshot s (s.tasks.getD i default)).gateSnapshot ∨
+        snapshot = (s.tasks.getD i default).gateSnapshot) →
+      headOf snapshot gateJoinHead ≠ "" →
+      EngineWrite s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)) [] []
   /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
   its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
   `SetStepWait(none)`, then `startWaited`). -/
-  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) :
+  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool) :
       (s.tasks.getD i default).wait = WaitJoin →
       EngineWrite s
-        (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs })
+        (withTask s i (joinedTask (s.tasks.getD i default) head inputs blocked))
         [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] []
   /-- The engine's start of a task's step opens its run in the issue's generation (`record.StartRun`,
   `workflow/steps.go:369`, `record/step_starts.go:561-571`): in the transaction that applies the core's `owe_task`
@@ -667,6 +692,14 @@ inductive CloseAct : State → Act → Prop
   /-- The record's running steps, which each load reads again (`corerun/workflowcore/load.go:101-109`,
   `pods/pods.go:389-391`): a task running at a step whose step waits for nothing. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
+  /-- The join carrier records its captured inputs before enqueuing the join. -/
+  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : List Input) :
+      (s.tasks.getD i default).wait = WaitJoin →
+      (s.tasks.getD i default).joinedHead = head →
+      (snapshot = (gateSnapshot s (s.tasks.getD i default)).gateSnapshot ∨
+        snapshot = (s.tasks.getD i default).gateSnapshot) →
+      headOf snapshot gateJoinHead ≠ "" →
+      CloseAct s (.write (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)))
   /-- The start of a task its needs made ready, which needs no task and holds the issue's own branch, so waits for no
   join (`joinsNeeds`, `workflow/line.go:616-619`): `arrive` (`workflow/tasks.go:185`,
   `workflow/engine_transition.go:398`) moves it to its first step (place 1), running, waiting for nothing

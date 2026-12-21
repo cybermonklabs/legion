@@ -289,7 +289,7 @@ attesting task whose own read is due or that waits for a task that does not atte
 and does not merge. -/
 def AttestSettled (s : State) : Prop :=
   ∀ t ∈ s.tasks, Finished t = false → Attesting t →
-    ReadDue s t ∨ ∃ u, WaitsFor s t u ∧
+    (ReadDue s t ∨ GateStalled s t) ∨ ∃ u, WaitsFor s t u ∧
       ((¬ Attesting u ∧ ¬ Unstarted u) ∨
         (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ u.state ≠ TaskPassed) ∨
         ((t.state = TaskPassed ∨ merges t = true) ∧
@@ -635,8 +635,9 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           · exact absurd hm (hM.2 t ht u hu h)
         exact NextMove.needsWait hun hu hm hnd (lower u hu (hn ▸ hrank t ht _ hm) huF hnp hmu)
     · have ha : Attesting t := Or.inr ⟨hrun, hwt⟩
-      rcases hA t ht hF ha with hrd | ⟨u, hw, hu⟩
+      rcases hA t ht hF ha with (hrd | hgate) | ⟨u, hw, hu⟩
       · exact NextMove.read ha hrd
+      · exact NextMove.notice _ (NoticeOwed.gateStalled hgate) (hR _ _ (NoticeOwed.gateStalled hgate))
       · refine NextMove.waitsOn ha hw ?_
         have hum := hw.mem
         have huF := waitsFor_open hw
@@ -668,8 +669,9 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     intro t ht hF ha ih
     by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
     · exact byRank_next hI hC hA hR hB t ht hF (Or.inr hwn)
-    rcases hA t ht hF ha with hr | ⟨u, hwu, hu⟩
+    rcases hA t ht hF ha with (hr | hgate) | ⟨u, hwu, hu⟩
     · exact NextMove.read ha hr
+    · exact NextMove.notice _ (NoticeOwed.gateStalled hgate) (hR _ _ (NoticeOwed.gateStalled hgate))
     · have hum := hwu.mem
       have huF := waitsFor_open hwu
       refine NextMove.waitsOn ha hwu ?_

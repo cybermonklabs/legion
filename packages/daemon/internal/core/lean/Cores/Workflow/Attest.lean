@@ -29,6 +29,7 @@ def EffectReadInputs : EffectKind := "read_attestations"
 def EffectJoin : EffectKind := "join"
 
 def ToldInputHead : String := "attestation-input-told"
+def ToldGateStalled : String := "attestation-gate-stalled"
 /-- The kind of the told record of a review whose failure is main's (`Review.lean`, `rejectionReturnsWork`). -/
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
@@ -127,7 +128,7 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
-def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
+def workInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in t.needs ++ implementationInputs tasks t do
     let (need, ok) := taskOf tasks id
@@ -138,11 +139,29 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
 
+def gateJoinPrefix : String := "gate-join:"
+def gateNeedPrefix : String := "gate-need:"
+def gateJoinHead : String := gateJoinPrefix ++ "@head"
+def gateJoinGeneration : String := gateJoinPrefix ++ "@generation"
+
+def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
+  let (inputs, ready) := workInputs tasks t
+  if !ready then return ([], false)
+  let mut inputs := inputs
+  for «in» in t.gateSnapshot do
+    if gateNeedPrefix.toList.isPrefixOf «in».key.toList then
+      inputs := putInput inputs { key := String.ofList («in».key.toList.drop gateNeedPrefix.length), head := «in».head }
+  return (inputs, true)
+
+def gateJoinAttestations (t : Task) : List Input :=
+  (t.gateSnapshot.filter fun «in» => gateNeedPrefix.toList.isPrefixOf «in».key.toList).map fun «in» =>
+    { key := String.ofList («in».key.toList.drop gateNeedPrefix.length), head := «in».head }
+
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
 joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
 (`head:`) and the digest of the inputs that read compared (`read:`), as main's `record.StoredPlan.CompletionInputs`
 leaves them out (cybermonklabs/legion#9982, 22fa0ba1, `record/attestations.go:121`), and as the completion route's proof
-does (`api/attestation.go`). A task that implements nothing reads the inputs its join takes now. -/
+does (`api/attestation.go`). A task that implements nothing reads its current work inputs. -/
 def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   if implements t then
@@ -151,7 +170,7 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
           !("read:".toList.isPrefixOf «in».key.toList) then
         inputs := inputs ++ [«in»]
   else
-    let (joined, ready) := joinInputs s.tasks t
+    let (joined, ready) := workInputs s.tasks t
     inputs := joined
     if !ready then
       return ([], false)
@@ -655,7 +674,7 @@ def inputsDone (tasks : List Task) (t : Task) : Bool :=
   t.needs.all fun id => (taskOf tasks id).2 && inputDone (taskOf tasks id).1
 
 def joinedCurrent (tasks : List Task) (t : Task) : Bool := Id.run do
-  let (inputs, ready) := joinInputs tasks t
+  let (inputs, ready) := workInputs tasks t
   if !ready then
     return false
   for «in» in inputs do
@@ -760,10 +779,10 @@ def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
   return heads
 
 /-- Go's `readInputs`, main's `record.StoredPlan.ReadInputs` (`record/attestations.go:166-176` at 22fa0ba1): what an
-ancestry read of `t`'s own head compares with it, the inputs its join takes now and the heads at which its inputs were
+ancestry read of `t`'s own head compares with it, its current work inputs and the heads at which its inputs were
 attested (`neededAttestationHeads`), in key order; not ready while an input is running. -/
 def readInputs (s : State) (t : Task) : List Input × Bool := Id.run do
-  let (inputs, ready) := joinInputs s.tasks t
+  let (inputs, ready) := workInputs s.tasks t
   if !ready then
     return ([], false)
   let mut inputs := inputs
@@ -876,10 +895,61 @@ def finishAttested (st : Stepping) : Stepping :=
 def merges (t : Task) : Bool :=
   t.line.any fun step => step.phase == Merging
 
-/-- A standing read missing an attestation head cannot change without a new join. -/
 def gateReadLacksHead (s : State) (t : Task) : Bool :=
   t.state == TaskRunning && t.wait == WaitAttestation && merges t && inputsDone s.tasks t && readStands s t &&
     !containsAttestationHeads s t
+
+def gateSnapshotOf (s : State) (t : Task) (inputs : List Input) : Task := Id.run do
+  let stands := ownHeadCovered t && t.readComparedKnown && t.readCompared == inputs
+  let mut kept : List Input := []
+  kept := putInput kept { key := gateJoinHead, head := t.joinedHead }
+  kept := putInput kept { key := gateJoinGeneration, head := s!"{s.generation}" }
+  for «in» in inputs do
+    kept := putInput kept { key := gateJoinPrefix ++ «in».key, head := «in».head }
+    if "attestation:".toList.isPrefixOf «in».key.toList &&
+        (!stands || headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head) then
+      kept := putInput kept { key := gateNeedPrefix ++ «in».key, head := «in».head }
+  return { t with gateSnapshot := kept }
+
+def gateSnapshot (s : State) (t : Task) : Task := Id.run do
+  let (inputs, ready) := readInputs s t
+  if !ready then return t
+  return gateSnapshotOf s t inputs
+
+def gateSnapshotSame (s : State) (t : Task) : Bool := Id.run do
+  if t.joinedHead == "" || headOf t.gateSnapshot gateJoinHead != t.joinedHead ||
+      headOf t.gateSnapshot gateJoinGeneration != s!"{s.generation}" then return false
+  let (inputs, ready) := readInputs s t
+  if !ready then return false
+  for «in» in inputs do
+    if headOf t.gateSnapshot (gateJoinPrefix ++ «in».key) != «in».head then return false
+  let count := (t.gateSnapshot.filter fun «in» =>
+    gateJoinPrefix.toList.isPrefixOf «in».key.toList && «in».key != gateJoinHead && «in».key != gateJoinGeneration).length
+  return count == inputs.length
+
+def gateRejoinReason (s : State) (t : Task) : String := Id.run do
+  let stands := readStands s t
+  let mut heads : List String := []
+  for «in» in neededAttestationHeads s t do
+    if !stands || headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head then
+      heads := heads ++ [«in».key ++ "=" ++ «in».head]
+  if heads.isEmpty then return rejoinReason
+  return rejoinReason ++ " Required attestation heads: " ++ String.intercalate ", " heads ++
+    ". If the join conflicts, merge those heads into the task's branch and resolve the conflicts before testing."
+
+def gateStalledNotice (s : State) (t : Task) : Notice :=
+  let heads := (gateJoinAttestations t).map fun «in» => «in».key ++ "=" ++ «in».head
+  let why := if heads.isEmpty then
+    s!"task {t.id} of {s.issue} has no current ancestry read after its join. Check its inputs or stop the task."
+  else
+    s!"task {t.id} of {s.issue} still lacks required attestation heads after its join: inputs not contained: {String.intercalate ", " heads}. Make the task's branch contain those heads or stop the task."
+  { to := s.owner, kind := "task-join-failed", task := t.id, place := t.«at», role := Architect, why }
+
+def tellGateStalled (st : Stepping) (t : Task) : Stepping := Id.run do
+  let told : Told := { kind := ToldGateStalled, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{t.joinAttempt}" }
+  if st.s.told.contains told then return st
+  let st := { st with s.told := putTold st.s.told told }
+  return (emit st { kind := EffectNotice, notice := gateStalledNotice st.s t }).2
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone

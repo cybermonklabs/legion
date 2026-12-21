@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -18,10 +21,12 @@ import (
 func TestTheMergeGateRejoinsWhenARealReadLacksAnAttestationHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		holds bool
+		name     string
+		holds    bool
+		conflict bool
 	}{
 		{name: "missing head"},
+		{name: "missing head conflicts", conflict: true},
 		{name: "head held", holds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +75,14 @@ func TestTheMergeGateRejoinsWhenARealReadLacksAnAttestationHead(t *testing.T) {
 			if tc.holds {
 				mergeGateIncludeRead(r, test, readHead)
 			}
+			if tc.conflict {
+				if err := os.WriteFile(filepath.Join(r.local(r.key, test.dir), "tester-read.txt"), []byte("C's conflicting work\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				r.inPod(test.dir, "add", "tester-read.txt")
+				r.inPod(test.dir, "commit", "--quiet", "-m", "Record C's conflicting work")
+				r.inPod(test.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+test.branch)
+			}
 			cHead := r.repo.Head(t, test.branch)
 			if got := r.ancestor(readHead, cHead); got != tc.holds {
 				t.Fatalf("C's head %s contains B's test head %s = %t, want %t", cHead, readHead, got, tc.holds)
@@ -108,10 +121,29 @@ func TestTheMergeGateRejoinsWhenARealReadLacksAnAttestationHead(t *testing.T) {
 			if retry.task != "c" || retry.phase != string(phase.Testing) || retry.place != 1 {
 				t.Fatalf("after C's queued join got %+v, want its first tester", retry)
 			}
-			// The tester brings in the missing head on its real branch and passes again.
-			mergeGateIncludeRead(r, retry, readHead)
+			if tc.conflict {
+				if !strings.Contains(retry.text, key+"="+readHead) || !strings.Contains(retry.text, "GitHub could not merge the join branch") {
+					t.Fatalf("C's rejoined tester was not told the conflict and %s=%s: %s", key, readHead, retry.text)
+				}
+				r.heldOutbox.hold(r.key, record.OutboxKindNotice)
+				defer r.heldOutbox.releaseKind(r.key, record.OutboxKindNotice)
+				mergeGateCompleteAndReplay(r, rejoined, retry)
+				mergeGateAwaitNotice(r, key, readHead)
+				if stopped := mergeGateSnapshotOf(r); stopped.pass != after.pass || stopped.attempt != after.attempt {
+					t.Fatalf("a new completion at the unchanged head rejoined C twice: after first join %+v, after completion %+v", after, stopped)
+				}
+				return
+			}
+			rejoinedHead := r.repo.Head(t, retry.branch)
+			if !r.ancestor(readHead, rejoinedHead) {
+				t.Fatalf("C's queued rejoin ended at %s without the attestation head %s", rejoinedHead, readHead)
+			}
+			// This is a new completion at the join's unchanged head, not a replay.
 			r.test(rejoined, retry)
 			mergeGateReachMerging(r)
+			if finished := mergeGateSnapshotOf(r); finished.pass != after.pass || finished.attempt != after.attempt {
+				t.Fatalf("C rejoined twice for the same inputs: after first join %+v, after completion %+v", after, finished)
+			}
 		})
 	}
 }
@@ -158,6 +190,47 @@ func mergeGateAwaitRealRead(r *tasksRig, head string) mergeGateSnapshot {
 		return got.inputs[record.HeadReadKey("c")] == head && got.inputs[record.ReadInputsKey("c")] != ""
 	})
 	return got
+}
+
+// Complete the new tester entry at its unchanged head, then replay that exact
+// HTTP completion. The replay is not a second tester entry.
+func mergeGateCompleteAndReplay(r *tasksRig, c *stepClaimant, step taskStep) {
+	r.t.Helper()
+	r.inPod(step.dir, "fetch", "--quiet", "origin")
+	r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
+	head := r.inPod(step.dir, "rev-parse", "HEAD")
+	if current := r.repo.Head(r.t, step.branch); head != current {
+		r.t.Fatalf("tester completed at %s, not its unchanged branch head %s", head, current)
+	}
+	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
+	req.Report = r.report(c.session, "test")
+	if status, body := r.complete(c, req); status != http.StatusOK {
+		r.t.Fatalf("the new tester entry's completion = %d %s, want 200", status, body)
+	}
+	if status, body := r.complete(c, req); status != http.StatusConflict || !strings.Contains(body, "HANDOFF_ALREADY_RECORDED") {
+		r.t.Fatalf("replaying that same completion = %d %s, want HANDOFF_ALREADY_RECORDED", status, body)
+	}
+	c.endTurn()
+}
+
+func mergeGateAwaitNotice(r *tasksRig, key, head string) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, stepRecordsWait, testwait.Poll, "the architect's missing-head notice", func() bool {
+		var count int
+		var reason string
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*), coalesce(max(payload->>'reason'), '') from outbox
+			where issue = $1 and kind = 'notice' and payload->>'kind' = $2 and payload->>'role' = 'architect'`,
+			r.key, string(record.TaskJoinFailedNotice)).Scan(&count, &reason); err != nil {
+			r.t.Fatalf("read the architect's notice: %v", err)
+		}
+		if count > 1 {
+			r.t.Fatalf("the same missing head produced %d architect notices", count)
+		}
+		if count == 1 && (!strings.Contains(reason, key) || !strings.Contains(reason, head)) {
+			r.t.Fatalf("the architect's notice %q does not name %s=%s", reason, key, head)
+		}
+		return count == 1
+	})
 }
 
 func mergeGateIncludeRead(r *tasksRig, step taskStep, readHead string) {

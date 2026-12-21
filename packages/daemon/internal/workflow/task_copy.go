@@ -98,6 +98,26 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 		return intake.Result{}, nil
 	}
 	if stored.TaskAttestations {
+		if snapshot, head, has := record.GateJoinSnapshot(joined.JoinedInputs); has {
+			evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			inputs, ready := stored.ReadInputs(fact.Task, evidence)
+			if !ready || head != joined.JoinedHead || !record.GateJoinGenerationMatches(joined.JoinedInputs, issue.Generation) || !maps.Equal(snapshot, inputs) {
+				if ready {
+					captured := record.SetGateJoinSnapshot(joined.JoinedInputs, inputs, joined.JoinedHead, issue.Generation)
+					if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, joined.JoinedHead, captured); err != nil {
+						return intake.Result{}, err
+					}
+					joined.JoinedInputs = captured
+					if i := slices.IndexFunc(stored.Tasks, func(t record.PlanTask) bool { return t.Task == fact.Task }); i >= 0 {
+						stored.Tasks[i] = joined
+					}
+				}
+				return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
+			}
+		}
 		current, ready := stored.JoinInputs(fact.Task)
 		// The join runs again with a new attempt (requeueJoin) for either of two reasons. An input
 		// went back to its implementer before this join's end was applied (!ready): the step never
@@ -113,7 +133,15 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 				return intake.Result{}, nil
 			}
 		}
-		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, fact.Inputs); err != nil {
+		covered := maps.Clone(fact.Inputs)
+		if covered == nil {
+			covered = map[string]string{}
+		}
+		record.CopyGateJoinSnapshot(covered, joined.JoinedInputs)
+		if _, _, has := record.GateJoinSnapshot(joined.JoinedInputs); has {
+			covered[record.GateJoinHead] = fact.Head
+		}
+		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, covered); err != nil {
 			return intake.Result{}, err
 		}
 	}

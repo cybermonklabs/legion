@@ -702,6 +702,7 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if covered == nil {
 		covered = map[string]string{}
 	}
+	record.CopyGateJoinSnapshot(covered, task.JoinedInputs)
 	covered[record.ReadInputsKey(task.Task)] = record.ReadInputsDigest(expected)
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err

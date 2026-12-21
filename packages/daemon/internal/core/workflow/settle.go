@@ -104,7 +104,11 @@ func (st *stepping) returnLacking() {
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
 			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
 		} else if rejoinsUnread(s0, t) {
-			st.rejoinAttester(ii)
+			if t.State == TaskRunning && gateSnapshotSame(s0, t) {
+				st.tellGateStalled(t)
+			} else {
+				st.rejoinAttester(ii)
+			}
 		}
 	}
 }
@@ -293,7 +297,14 @@ func (st *stepping) joinCarried() {
 		}
 		t.JoinUnqueued = false
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		var snapshot []Input
+		var head string
+		if headOf(t.GateSnapshot, gateJoinHead) != "" {
+			if inputs, ready := readInputs(st.s, t); ready {
+				snapshot, head = gateSnapshotOf(st.s, t, inputs).GateSnapshot, t.JoinedHead
+			}
+		}
 		st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: t.At, Phase: step.Phase,
-			Carried: true}})
+			Carried: true, Head: head, Snapshot: snapshot}})
 	}
 }

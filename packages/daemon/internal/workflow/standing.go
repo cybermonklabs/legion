@@ -619,9 +619,9 @@ type planTold struct {
 	unmerged  bool
 }
 
-// joinConflict is a need of a task whose join GitHub refused as a conflict, and the need's branch.
+// joinConflict names a task branch or an immutable attestation head that conflicted.
 type joinConflict struct {
-	task, branch string
+	task, branch, head string
 }
 
 // planToldOf is planTold of task of stored, the plan of issue's run, and nothing for no plan. A
@@ -644,6 +644,10 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		told.unmerged = of.JoinUnmerged
 	}
 	for _, need := range of.JoinConflicts {
+		if key, head, ok := strings.Cut(need, "="); ok && strings.HasPrefix(key, "attestation:") && head != "" {
+			told.conflicts = append(told.conflicts, joinConflict{task: key, head: head})
+			continue
+		}
 		row, _ := stored.TaskOf(need)
 		told.conflicts = append(told.conflicts, joinConflict{task: need, branch: row.BranchOf(issue.Key)})
 	}
@@ -790,13 +794,21 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	var lines string
 	if len(told.conflicts) > 0 {
 		tasks := make([]string, len(told.conflicts))
+		messageTasks := make([]string, len(told.conflicts))
 		heads := make([]string, len(told.conflicts))
 		for i, conflict := range told.conflicts {
-			tasks[i] = "task " + conflict.task
-			heads[i] = conflict.branch + "@origin"
+			if conflict.head != "" {
+				tasks[i] = conflict.task + "=" + conflict.head
+				messageTasks[i] = conflict.task
+				heads[i] = shellprefix.Word(conflict.head)
+			} else {
+				tasks[i] = "task " + conflict.task
+				messageTasks[i] = tasks[i]
+				heads[i] = conflict.branch + "@origin"
+			}
 		}
 		named := strings.Join(tasks, ", ")
-		joins := fmt.Sprintf("%s: join the work of %s", key, named)
+		joins := fmt.Sprintf("%s: join the work of %s", key, strings.Join(messageTasks, ", "))
 		if told.join == "" {
 			return fmt.Sprintf(" GitHub could not join the work of %s into this branch: their changes conflict."+
 				" Before your own work, join it in your working copy: `%s git fetch`, then `%s new @- %s -m \"%s\"`, %s, %s."+

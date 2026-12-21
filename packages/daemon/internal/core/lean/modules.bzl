@@ -1612,6 +1612,7 @@ MODULES = {
         "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
+        "Cores.Workflow.GateUnreadRules",
         "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.Witnesses.Restated": [
