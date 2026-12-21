@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // mayQueueForUnknownSession reports whether an attempt whose last try ended in failure is one
@@ -77,6 +78,12 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
+	if message.IssueKey != nil {
+		_, refusal := s.postDeliverySight(ctx, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}, &pending.resolved.attemptSessionID)
+		if refusal != "" {
+			return sendOutcome{failure: refusal}, nil
+		}
+	}
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
 		pending.urgency, wanted, pending.frame, false,

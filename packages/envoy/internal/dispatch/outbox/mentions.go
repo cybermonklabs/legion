@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -1003,6 +1004,9 @@ func suppressesCurrentRoute(payload any, current *string, d *destinations) bool 
 	if topic == "" {
 		return false
 	}
+	if id, own := strings.CutPrefix(topic, contracts.AgentTopicPrefix); own && d.withheld(id, "publish route") {
+		return true
+	}
 	sessionID := payloadString(payload, "suppressed_route_session_id")
 	if sessionID == "" {
 		target := payloadSuppressedRouteTarget(payload)
@@ -1208,8 +1212,10 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 // fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
 // its artifact (envelope).
 type fallbackEvent struct {
-	event model.Event
-	slug  string
+	event        model.Event
+	slug         string
+	judgeSight   bool
+	maskSubjects bool
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
@@ -1440,6 +1446,14 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		}
 		return full, false, false
 	}
+	sight, err := readFallbackSight(ctx, deps, copies, events)
+	if err != nil {
+		slog.Error("dispatch outbox: read fallback session sight", "error", err)
+		for _, held := range copies {
+			fail(held)
+		}
+		return full, false, false
+	}
 	type sentCopy struct {
 		held   fallbackCopy
 		out    fallbackSend
@@ -1463,7 +1477,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			fail(held)
 			continue
 		}
-		decision, out, err := decideFallbackCopy(ctx, deps, held, event)
+		decision, out, err := decideFallbackCopy(ctx, deps, held, event, sight)
 		if decision != fallbackWaitsForAnEarlierEvent || err != nil {
 			deps.held.forget(held)
 		}
@@ -1617,8 +1631,14 @@ func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, ha
 // What doubles still is a session this read named as a role's holder and the sender pinned
 // another mention to, the residual resolveUnpinnedRoleMentions holds.
 func decideFallbackCopy(
-	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent,
+	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent, sight accessrule.SessionSight,
 ) (fallbackDecision, fallbackSend, error) {
+	project := event.event.Project
+	if id, own := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); own && event.judgeSight &&
+		project != "" && !sight.Sees(id, project) {
+		slog.Info(withheldLog, "event", held.eventID, "project", project, "session", id, "route", "fallback")
+		return fallbackSettles, fallbackSend{}, nil
+	}
 	deliveries, err := mentionDeliveriesOf(ctx, deps.Store.Pool, held.commentID)
 	if err != nil {
 		return 0, fallbackSend{}, err
@@ -1660,6 +1680,18 @@ func decideFallbackCopy(
 	}
 	forward := fallbackRoleForward(ctx, deps, item, held.destination)
 	if forward != nil {
+		if event.judgeSight && project != "" {
+			forward.requireKnownHolder()
+		}
+		if event.judgeSight && forward.reachesHolder() {
+			withholdFromUnseenHolder(ctx, deps, forward, held.eventID, project)
+			if forward.skip == heldUnseen {
+				return fallbackSettles, fallbackSend{}, nil
+			}
+			if forward.err != nil {
+				return 0, fallbackSend{}, forward.err
+			}
+		}
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
 			if deliveries.liveFor(forward.holder) {
@@ -1709,6 +1741,16 @@ func decideFallbackCopy(
 		return 0, fallbackSend{}, err
 	} else if withdrawn {
 		return fallbackWithdrawn, fallbackSend{}, nil
+	}
+	if event.maskSubjects {
+		masked, skip, err := maskOneCopy(ctx, deps, item, copyReaderFor(held.destination, forward, project))
+		if err != nil {
+			return 0, fallbackSend{}, err
+		}
+		if skip {
+			return fallbackSettles, fallbackSend{}, nil
+		}
+		item = masked
 	}
 	return fallbackPublishes, fallbackSend{item: item, forward: forward}, nil
 }
@@ -1831,12 +1873,14 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 }
 
 // fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is.
-const fallbackEventsQuery = `
+var fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
-		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, '')
+		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, ''),
+		       ` + accessrule.SightMayWithholdSQL("p") + `, ` + accessrule.AnySightMayWithholdSQL() + `
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
+		left join projects p on p.key = ` + eventCopyProject + `
 		where e.id = any($1)
 	`
 
@@ -1857,6 +1901,7 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		if err := row.Scan(
 			&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.Project, &item.event.Seq,
 			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug,
+			&item.judgeSight, &item.maskSubjects,
 		); err != nil {
 			return fallbackEvent{}, err
 		}

@@ -383,6 +383,7 @@ func retryableDeliveryFailure(failure string) bool {
 	case failure == receiptTimeoutText,
 		failure == storeUnconfirmedText,
 		strings.HasPrefix(failure, listenerUnreachablePrefix),
+		strings.HasPrefix(failure, unreadDeliverySight),
 		strings.HasPrefix(failure, listenerAccountTokenPrefix),
 		strings.HasPrefix(failure, contracts.NoLiveSession):
 		return true

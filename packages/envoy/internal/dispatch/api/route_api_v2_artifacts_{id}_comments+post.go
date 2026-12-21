@@ -23,6 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Replay:   replayRecovered(s, s.replayComment),
-		Refusals: commentWriteRefusals(projectDocumentRefusals()...),
+		Refusals: commentWriteRefusals(projectDocumentRefusals(sessionOutsideProjectRefusal)...),
 	}
 })

@@ -207,7 +207,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	case bus.KeptCopyDispatchDelivery:
 		post, _ = bus.ParseDispatchPostEventID(notice.SourceEventID)
 	case bus.KeptCopyOutbox:
-		eventID, kindErr = strconv.ParseInt(notice.SourceEventID, 10, 64)
+		eventID, kindErr = keptOutboxEventID(notice.SourceEventID)
 	default:
 		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID, notice.KeepFor)
 	}
@@ -558,6 +558,14 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 		return laneCopy{state: laneCopyOther, item: item}, nil
 	}
 	return laneCopy{state: laneCopyOfEvent, item: item}, nil
+}
+
+func keptOutboxEventID(sourceEventID string) (int64, error) {
+	id, err := strconv.ParseInt(sourceEventID, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("invalid stored outbox event id %q", sourceEventID)
+	}
+	return id, nil
 }
 
 // copyOfEvent reports whether item is Dispatch's copy of kind want - what the outbox kept for an

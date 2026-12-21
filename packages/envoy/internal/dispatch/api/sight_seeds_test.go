@@ -40,6 +40,13 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	issue := tourIssue{Key: f.hidden.issue,
 		Document: f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.hidden.issue)}
+	seedExec(t, tour.database, "give HIDDEN's session its own project",
+		`insert into agent_sessions (id, project_key, listed_projects) values ($1, $2, array[$2::text])
+		 on conflict (id) do update set project_key = excluded.project_key, listed_projects = excluded.listed_projects`,
+		sightHiddenSession, sightHidden)
+	seedExec(t, tour.database, "tie HIDDEN's session to its project reader",
+		`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`,
+		sightHiddenSession, sightControl)
 	if second := createProjectDocument(t, tour.handler, sightHidden, "notes.md", "# Notes\n\nHIDDEN's second version.\n"); second.ID != f.hidden.document {
 		t.Fatalf("a second notes.md of HIDDEN is the document %s, want a second version of %s", second.ID, f.hidden.document)
 	}

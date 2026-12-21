@@ -256,6 +256,10 @@ If the stored event has no project, Dispatch publishes it only on the key-only i
 
 Unlinked project documents and project settings keep their own subjects.
 
+Dispatch sends a project's event to a session only if the session can see that project. Every person the broker tied to the session must be able to see it. For a private project, the session must also belong to the project or list it in its newest recorded token. If a private role copy has no live holder to check, Dispatch keeps it pending instead of sending it to Envoy's shared role lane.
+
+Routing an issue, claiming it as a session, following an ask, mentioning a session, and targeting an issue message can return `403 SESSION_OUTSIDE_PROJECT` when the writer can see the session but the session cannot see the item's project. Dispatch does not save the refused write.
+
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
 - An issue with a route sends its waking events to that role or session.

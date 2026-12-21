@@ -775,6 +775,12 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
+	if actor.Kind == "session" {
+		if err := s.refuseSessionOutsideIssue(r.Context(), key, actor.ID, "claim this issue"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {

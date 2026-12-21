@@ -13,6 +13,10 @@ import (
 // server's own work, checks nothing.
 type OwnerRule string
 
+// OwnerMessageRecipientSight reads a reply's inherited recipient under the
+// recipient's authority, not through the writer's restricted view of it.
+const OwnerMessageRecipientSight OwnerRule = "message-recipient-project-sight"
+
 type ownerRulesKey struct{}
 
 type ownerRules struct {

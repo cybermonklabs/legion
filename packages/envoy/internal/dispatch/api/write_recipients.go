@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
@@ -245,7 +246,12 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
 	answer.Known = err == nil
+	var origins []writeAudienceOrigin
+	project := ""
 	seen := map[string]int{}
+	collect := func(item model.WriteRecipient) {
+		origins = append(origins, writeAudienceOrigin{project: project, item: item})
+	}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
 			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
@@ -261,8 +267,14 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Items = append(answer.Items, item)
 	}
 	for _, event := range selected {
+		project = event.Event.Project
+		if !projectSeen(ctx)(project) {
+			answer.Known = false
+			answer.EventIDs = slices.DeleteFunc(slices.Clone(answer.EventIDs), func(id int64) bool { return id == event.Event.ID })
+			continue
+		}
 		for _, item := range event.Items {
-			add(item)
+			collect(item)
 		}
 		for _, subject := range event.Subjects {
 			if s.deps.Envoy == nil {
@@ -281,14 +293,15 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				if slices.ContainsFunc(interest.Topics, func(topic string) bool {
 					return topicMatchesSubject(topic, subject)
 				}) {
-					add(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
+					collect(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}
 		}
-		if err := s.addRecordedWriteRecipients(ctx, event.Event, add); err != nil {
+		if err := s.addRecordedWriteRecipients(ctx, event.Event, collect); err != nil {
 			answer.Known = false
 		}
 	}
+	s.maskWriteAudience(ctx, answer, origins, add)
 	// A session reached both through a role and its own subscription is named once. The
 	// addressed role keeps its holder information, so it does not need a second session row.
 	holders := map[string]int{}
@@ -322,6 +335,69 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+type writeAudienceOrigin struct {
+	project string
+	item    model.WriteRecipient
+}
+
+func (s *server) maskWriteAudience(ctx context.Context, answer *model.WriteRecipients, origins []writeAudienceOrigin, add func(model.WriteRecipient)) {
+	var projects, sessions []string
+	for _, origin := range origins {
+		if origin.project == "" {
+			continue
+		}
+		item := origin.item
+		before := len(sessions)
+		if item.Kind == "session" {
+			sessions = append(sessions, item.ID)
+		}
+		if item.SessionID != nil {
+			sessions = append(sessions, *item.SessionID)
+		}
+		for _, attempt := range item.Attempts {
+			if attempt.SessionID != nil {
+				sessions = append(sessions, *attempt.SessionID)
+			}
+		}
+		if len(sessions) != before {
+			projects = append(projects, origin.project)
+		}
+	}
+	slices.Sort(projects)
+	slices.Sort(sessions)
+	var sight accessrule.SessionSight
+	if len(sessions) != 0 && s.deps.System != nil {
+		var err error
+		sight, err = accessrule.ReadSessionSight(ctx, s.deps.System.Pool, slices.Compact(sessions), slices.Compact(projects))
+		if err != nil {
+			answer.Known = false
+		}
+	}
+	for _, origin := range origins {
+		item := origin.item
+		if origin.project != "" {
+			hidden := func(id string) bool { return id != "" && !sight.Sees(id, origin.project) }
+			if item.Kind == "session" && hidden(item.ID) {
+				answer.Known = false
+				continue
+			}
+			if item.SessionID != nil && hidden(*item.SessionID) {
+				item.SessionID = nil
+				answer.Known = false
+			}
+			if slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
+				return attempt.SessionID != nil && hidden(*attempt.SessionID)
+			}) {
+				item.Attempts = slices.DeleteFunc(slices.Clone(item.Attempts), func(attempt model.WriteRecipientAttempt) bool {
+					return attempt.SessionID != nil && hidden(*attempt.SessionID)
+				})
+				answer.Known = false
+			}
+		}
+		add(item)
+	}
 }
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {

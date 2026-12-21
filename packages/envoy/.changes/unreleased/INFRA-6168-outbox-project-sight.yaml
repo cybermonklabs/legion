@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch withholds project deliveries from sessions that cannot see the project. It keeps private role copies in Dispatch until it can check a live holder. Routing, claiming, following an ask, mentioning a session, or targeting an issue message at a visible session outside the project can return `403 SESSION_OUTSIDE_PROJECT` without saving the write.
+time: 2026-12-21T08:03:12Z
+custom:
+  Issue: INFRA-6168

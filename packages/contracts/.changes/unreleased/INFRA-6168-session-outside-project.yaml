@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch writes that direct a project item to a session can return `403 SESSION_OUTSIDE_PROJECT`.
+time: 2026-12-21T08:03:12Z
+custom:
+  Issue: INFRA-6168

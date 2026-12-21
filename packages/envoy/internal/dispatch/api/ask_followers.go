@@ -189,6 +189,20 @@ func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
+	if follow {
+		pool, err := s.readyPool()
+		if err == nil {
+			var project string
+			project, _, err = askProject(r.Context(), pool, askID)
+			if err == nil {
+				err = s.refuseSessionsOutsideProject(r.Context(), []string{sessionID}, project, "follow this ask")
+			}
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

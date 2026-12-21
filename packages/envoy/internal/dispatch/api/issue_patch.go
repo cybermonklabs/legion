@@ -398,6 +398,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	key := call.key
+	if input.Route != nil {
+		if sessions := sightTargets([]string{*input.Route}); len(sessions) != 0 {
+			if err := s.refuseSessionOutsideIssue(ctx, key, sessions[0], "be routed this issue"); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
 	parentKey := ""
 	if parent != nil {
 		parentKey = *parent

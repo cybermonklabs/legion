@@ -451,6 +451,22 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
+	if issueKey != nil && input.Target != nil {
+		target := *input.Target
+		switch route, parseErr := model.ParseRoute(target); {
+		case parseErr == nil && route.Kind == "session":
+			if err := s.refuseSessionOutsideIssue(ctx, *issueKey, route.ID, "receive this message"); err != nil {
+				return model.Message{}, nil, err
+			}
+		case parseErr == nil && route.Kind == "role":
+			resolved := s.resolveMentionTarget(ctx, target, delivery, 0)
+			if resolved.SessionID != nil {
+				if err := s.refuseSessionOutsideIssue(ctx, *issueKey, *resolved.SessionID, "receive this message"); err != nil {
+					return model.Message{}, nil, err
+				}
+			}
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -500,6 +516,17 @@ func (s *server) createStoredMessage(
 			rootTarget, delivery, err = threadRootDelivery(ctx, tx, *input.InReplyTo)
 			if err != nil {
 				return model.Message{}, nil, err
+			}
+			if issueKey != nil && rootTarget != nil {
+				if route, err := model.ParseRoute(*rootTarget); err == nil && route.Kind == "session" {
+					project, _, err := issueProject(ctx, tx, *issueKey)
+					if err != nil {
+						return model.Message{}, nil, err
+					}
+					if err := refuseSessionOutsideProjectIn(ctx, tx, route.ID, project, "receive this reply"); err != nil {
+						return model.Message{}, nil, err
+					}
+				}
 			}
 			input.Target = rootTarget
 			thread = messageReplyThread{

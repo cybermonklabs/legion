@@ -230,6 +230,38 @@ func audienceOf(t *testing.T, response *httptest.ResponseRecorder) model.WriteRe
 	return *answer.Recipients
 }
 
+func TestWriteAudienceAndReplayWithholdASubscriberOutsideTheProject(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	const hidden, visible = "ses_audience_outside", "ses_audience_inside"
+	f.interests[hidden] = []string{"notifications.dispatch.issue." + f.issue + ".>"}
+	f.interests[visible] = f.interests[hidden]
+	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'RECIP'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Pool.Exec(t.Context(), `insert into agent_sessions (id, project_key) values ($1, null), ($2, 'RECIP')`, hidden, visible); err != nil {
+		t.Fatal(err)
+	}
+	key := uuid.NewString()
+	path := "/api/v2/issues/" + f.issue + "/comments"
+	body := map[string]any{"body": "A project update for subscribers."}
+	for _, attempt := range []string{"write", "replay"} {
+		response := f.request(t, http.MethodPost, path, body, false, key, false)
+		audience := audienceOf(t, response)
+		has := func(session string) bool {
+			return slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == session
+			})
+		}
+		if has(hidden) {
+			t.Errorf("%s named subscriber %s outside the project", attempt, hidden)
+		}
+		if !has(visible) {
+			t.Errorf("%s omitted subscriber %s that sees the project: %+v", attempt, visible, audience)
+		}
+	}
+}
+
 // Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
 // row builds a fixture of its own, database, server and listener, so the rows run beside each other.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {

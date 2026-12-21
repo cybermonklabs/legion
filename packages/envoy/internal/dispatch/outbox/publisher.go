@@ -364,6 +364,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
 	chains := planChains(events)
+	if err := maskChains(ctx, deps, chains); err != nil {
+		return batchResult{}, err
+	}
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
@@ -1138,14 +1141,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
-	// The lookups' statements run one after another, and the gate is held from the first to the
-	// last (lanes.statement), so no other batch's statement is run between two of them.
-	var found *lookups
-	if err := deps.lanes.statement(func() error {
-		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
-		return err
-	}); err != nil {
+	found, err := readLookups(ctx, deps, want)
+	if err != nil {
 		return nil, err
 	}
 	// What the attempts that name no session yet hold back, which the destinations below read
@@ -1171,6 +1168,10 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	look           lookup
+	project        string
+	eventID        int64
+	withheldFrom   map[string]struct{}
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1207,7 +1208,7 @@ func (d *destinations) addDestination(dest destination) {
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
 func (d *destinations) addSession(sessionID, label, id string) {
-	if d.leftToMention(sessionID) {
+	if d.withheld(sessionID, label) || d.leftToMention(sessionID) {
 		return
 	}
 	d.addDestination(destination{
@@ -1245,6 +1246,9 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id string) {
+	if d.withheld(sessionID, label) {
+		return
+	}
 	hold := d.workingSessionHold(sessionID)
 	if hold == copyLeftToTheMention {
 		return
@@ -1332,6 +1336,12 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if item.judgeSight && event.Project != "" {
+		d.look, d.project, d.eventID = look, event.Project, event.ID
+		if want, collecting := look.(*wanted); collecting {
+			want.judgeProject(event.Project)
+		}
+	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")

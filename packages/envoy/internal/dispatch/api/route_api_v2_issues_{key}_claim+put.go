@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: claimCycleRefusals(
 			issueClosedRefusal,
+			sessionOutsideProjectRefusal,
 			apicode.Refusal{Condition: apicode.ForceWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 		),
 	}

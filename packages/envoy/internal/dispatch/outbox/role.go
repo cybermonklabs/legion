@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // roleForwardAckTimeout bounds the wait for the stream's acknowledgement of a role forward's
@@ -239,19 +240,24 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 		return
 	}
 	for _, event := range events {
-		// Written into the event's own list: a destination that waits stays in it, marked, so
-		// that it holds its key against the owner's later events, and one a row has taken over
-		// stays in it marked too, sending nothing and holding nothing (destination.waiting,
-		// destination.heldAsARow, planChains).
 		for index := range event.destinationsOf {
 			dest := &event.destinationsOf[index]
 			result, ok := resolved[dest.role]
-			if !ok {
+			if _, reached := event.delivered[dest.subject]; !ok || reached {
 				continue
 			}
 			dest.forward = forwardOf(dest.role, event.item, result.resolution, result.err, result.at)
 			dest.forward.mentionKeys = dest.mentionKeys
 			dest.forward.settledKeys = dest.settledKeys
+		}
+	}
+	withholdUnseenHolders(ctx, deps, events)
+	for _, event := range events {
+		for index := range event.destinationsOf {
+			dest := &event.destinationsOf[index]
+			if dest.forward == nil {
+				continue
+			}
 			if roleCopyWaitsForAMention(event, *dest) {
 				dest.waiting = true
 				event.mentionPending = true
@@ -1018,6 +1024,14 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	leads, seq, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder))
 	if err != nil || !leads {
+		return err
+	}
+	// Fallback and expiry sends can run handovers beside their own SQL reads.
+	if deps.lanes == nil && poolguard.Tracked(ctx) {
+		ctx = poolguard.ForConcurrentWorker(ctx)
+	}
+	item, skip, err := prepareKeptDelivery(ctx, deps, item, handover)
+	if err != nil || skip {
 		return err
 	}
 	stamped := keptAt.UnixMilli()

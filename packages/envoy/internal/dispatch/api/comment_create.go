@@ -940,15 +940,37 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if isSuggestion {
 		write = refusedWhenClosed
 	}
+	var project string
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		pool, err := s.readyPool()
+		if err == nil {
+			project, _, err = s.sessionOwnerProject(r.Context(), pool, owner)
+		}
+		if err == nil {
+			err = s.refuseSessionsOutsideProject(r.Context(), sightTargets(mentionTargets), project, "be mentioned on this comment")
+		}
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			resolved, err := s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			if err != nil || project == "" {
+				return resolved, err
+			}
+			var holders []string
+			for _, mention := range resolved.mentions {
+				if mention.SessionID != nil && routeRole(mention.Target) != "" {
+					holders = append(holders, *mention.SessionID)
+				}
+			}
+			return resolved, s.refuseSessionsOutsideProject(ctx, holders, project, "be mentioned on this comment")
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write)

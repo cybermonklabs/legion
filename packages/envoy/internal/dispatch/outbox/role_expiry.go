@@ -423,6 +423,20 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		resolution, err := resolveRole(ctx, deps, held.role)
 		forward := forwardOf(held.role, item, resolution, err, time.Now())
 		forward.settledKeys, forward.keepAttempt = item.MentionDedupeKeys, held.attempt+1
+		if forward.skip == "" && forward.err == nil {
+			masked, skip, err := prepareKeptDelivery(ctx, deps, item, forward)
+			switch {
+			case err != nil:
+				slog.Error("dispatch outbox: judge an expired copy", "event_id", held.eventID, "error", err)
+				fail(held)
+				continue
+			case skip:
+				records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+				continue
+			default:
+				item = masked
+			}
+		}
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})

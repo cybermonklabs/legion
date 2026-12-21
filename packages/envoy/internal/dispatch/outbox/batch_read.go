@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // A batch's read: the rows of pending events it plans from, each with its owner's routing and
@@ -33,9 +34,11 @@ type pendingEvent struct {
 	destinations []string
 	// refused is the event's refused_destinations: each subject NATS refused for good, with the
 	// error it was refused with (sendState refused). The event sends nothing to it again.
-	refused map[string]string
-	slug    string
-	routing routing
+	refused      map[string]string
+	slug         string
+	routing      routing
+	judgeSight   bool
+	maskSubjects bool
 	// candidates are the owner's events that are due and that the batch's choice of owners found
 	// (readBatch), and windowSize how many of the owner's events the batch read before it kept the
 	// first batchSize due ones: a candidate a window read whole does not hold is one past it.
@@ -90,7 +93,7 @@ type routing struct {
 // Postgres does not flatten into a join, so each is one lookup of events_pkey: as a join, the
 // planner, which expects many more kept rows than a batch keeps, merges them with a walk of every
 // event's id.
-const readBatchSQL = `
+var readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
 		from events
@@ -149,13 +152,13 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size
+	       r.window_size, ` + accessrule.SightMayWithholdSQL("p") + `, ` + accessrule.AnySightMayWithholdSQL() + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
-	left join projects p on p.key = e.project_key
+	left join projects p on p.key = ` + eventCopyProject + `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -212,6 +215,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.nextAttempt,
 			&item.candidates,
 			&item.windowSize,
+			&item.judgeSight,
+			&item.maskSubjects,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq

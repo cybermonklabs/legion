@@ -259,6 +259,13 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
+	scoped, refusal := s.postDeliverySight(ctx, d.post, target.SessionID)
+	if refusal != "" {
+		return sendOutcome{failure: refusal}
+	}
+	if scoped && (target.SessionID == nil || target.redirect != nil && target.redirect.keepForRole != "") {
+		return sendOutcome{failure: "the role has no live holder whose project access can be checked", roleNotKept: true}
+	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -268,7 +275,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	input := listenerSendInput(
 		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly,
 	)
-	if target.redirect == nil {
+	if target.redirect == nil && !scoped {
 		input.Role = routeRole(d.route)
 	}
 	send, err := s.deps.Envoy.Send(ctx, input)

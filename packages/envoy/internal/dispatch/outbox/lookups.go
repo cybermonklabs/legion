@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -43,6 +44,7 @@ type lookup interface {
 	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
 	threadLeaves(commentID string) ([]string, error)
+	sees(session, project string) bool
 }
 
 // wanted is the lookup a batch's first pass over its events runs: it answers nothing and records
@@ -53,6 +55,7 @@ type lookup interface {
 // (lookups.editOnly).
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
+	sessions, projects                                                                   map[string]struct{}
 }
 
 func newWanted() *wanted {
@@ -109,6 +112,19 @@ func (w *wanted) threadLeaves(commentID string) ([]string, error) {
 	return nil, nil
 }
 
+func (w *wanted) judgeProject(project string) {
+	if w.projects == nil {
+		w.projects = make(map[string]struct{})
+		w.sessions = make(map[string]struct{})
+	}
+	w.projects[project] = struct{}{}
+}
+
+func (w *wanted) sees(session, _ string) bool {
+	w.sessions[session] = struct{}{}
+	return true
+}
+
 // unansweredRecipients is a recipient read - the sessions a reply under a comment reaches, the
 // sessions an issue's primary document credits, the sessions a document credits - that an event's
 // destinations needed and whose read of its id failed (loadRecipients). The event's list ends
@@ -140,6 +156,7 @@ type lookups struct {
 	// read and kept whole like every other, and readings leaves it out.
 	editOnly map[string]struct{}
 	failed   map[string]error
+	sight    accessrule.SessionSight
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {

@@ -1254,3 +1254,6 @@ var (
 	// the answer that stands, and a changed answer is the mark of their disagreement.
 	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
 )
+
+// SessionOutsideProject refuses a write directed at a visible session that cannot see the item.
+var SessionOutsideProject = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)

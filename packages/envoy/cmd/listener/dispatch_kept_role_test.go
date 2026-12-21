@@ -171,6 +171,49 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	}
 }
 
+func TestDispatchDoesNotKeepAPrivateCopyForAnOutsideRoleHolder(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role, holder, key = "kept-private-dispatch", "ses_other_project", "T-1"
+	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	database := migratedDispatchDatabase(t)
+	broker := events.NewBroker()
+	outboxRoleIssue(t, database, key, role)
+	ctx := testwait.Context(t)
+	for _, query := range []string{
+		`update projects set visibility = 'private' where key = 'TT'`,
+		`insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`,
+		`insert into agent_sessions (id, project_key) values ('` + holder + `', 'OTHER')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, query); err != nil {
+			t.Fatalf("seed the private item and outside holder: %v", err)
+		}
+	}
+	event := outboxIssueEvent(t, database, broker, key, "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e34", "private item")
+	runOutbox(t, harness, database, broker)
+	testwait.Eventually(t, "Dispatch's outbox to decide what to do with the unheld role", func() bool {
+		var decided bool
+		if err := database.Pool.QueryRow(ctx, `select published_at is not null or next_attempt_at is not null from events where id = $1`,
+			event.ID).Scan(&decided); err != nil {
+			t.Fatalf("read the outbox's decision: %v", err)
+		}
+		return decided
+	})
+
+	lane.register(t, holder)
+	lane.claim(t, holder, role)
+	awaitKeptHandoversIdle(t, lane.deps.delivery, role)
+	if err := drainKeptRole(ctx, *lane.deps.delivery, role, time.Now); err != nil {
+		t.Fatalf("drain the role's kept lane: %v", err)
+	}
+	if got := len(lane.keys()); got != 0 {
+		t.Errorf("the listener forwarded %d private copies to outside holder %s; want none", got, holder)
+	}
+	if got := storedForwards(t, harness.client, contracts.LegacyAgentSubject(holder)); got != 0 {
+		t.Errorf("outside holder %s was sent %d private copies; want none", holder, got)
+	}
+}
+
 // outboxHeldRoleComment writes a comment on the issue key names that mentions sessionID - the
 // session the issue's route resolved to when the comment was written, so the comment suppresses
 // that route for it - with the attempt its sender died with in flight: pending under a claim
