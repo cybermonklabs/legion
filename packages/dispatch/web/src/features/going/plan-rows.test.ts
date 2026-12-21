@@ -1,51 +1,20 @@
 import { expect, test } from "bun:test";
 import type { paths } from "@legion/contracts/dispatch-api-v2";
 
-import type { PriorityView } from "../issue/issue-priority";
+import {
+  documentChange,
+  editedDraft,
+  newIssueTitles,
+  type Plan,
+  type PlanDraft,
+  type PlanRow,
+  type RowEdits,
+  rowChanges,
+  toggledDraft,
+} from "./plan-rows";
 
-type Plan =
-  paths["/api/v2/going-runs/{id}/plan"]["get"]["responses"][200]["content"]["application/json"];
-type PlanRow = NonNullable<Plan["rows"]>[number];
 type EditArtifact =
   paths["/api/v2/artifacts/{id}/edits"]["post"]["requestBody"]["content"]["application/json"];
-
-type Edits = Readonly<Record<string, unknown>>;
-type Draft = {
-  readonly edits: ReadonlyMap<number, Edits>;
-  readonly plan: Plan["plan"];
-  readonly run: Plan["run"];
-  readonly unticked: ReadonlySet<number>;
-};
-
-type FieldChange = {
-  readonly field: string;
-  readonly now: unknown;
-  readonly next: unknown;
-  readonly edited: boolean;
-  readonly priorityNow?: PriorityView;
-  readonly priorityNext?: PriorityView;
-};
-
-// Red only: W3 has no callable plan-row model. Replace these bindings with production imports
-// when E5 supplies them; this diagnostic proves discovery and invocation, not behavior.
-function unbound(entry: string): never {
-  throw new Error(`E5_PLAN_ROWS_UNBOUND: ${entry}`);
-}
-
-const toggledDraft: (draft: Draft, rows: readonly PlanRow[], row: number) => Draft = () =>
-  unbound("toggledDraft");
-const editedDraft: (draft: Draft, row: number, field: string, value: unknown) => Draft = () =>
-  unbound("editedDraft");
-const rowChanges: (
-  row: PlanRow,
-  edits: Edits | undefined,
-  newIssues: ReadonlyMap<number, string>
-) => readonly FieldChange[] = () => unbound("rowChanges");
-const documentChange: (
-  row: { tool: "dispatch_doc_edit"; arguments: EditArtifact & { artifact: string } },
-  planSummary: string
-) => { sentences: string; pieces: readonly { removed: string; added: string }[] } | undefined =
-  () => unbound("documentChange");
 
 function waitingPlan(rows: PlanRow[]) {
   return {
@@ -62,7 +31,7 @@ function waitingPlan(rows: PlanRow[]) {
 function update(
   row: number,
   issue: string,
-  args: Edits,
+  args: RowEdits,
   before: PlanRow["before"],
   after: PlanRow["after"],
   needs: number[] = []
@@ -82,25 +51,26 @@ function update(
   };
 }
 
-function draftOf(plan: Plan, unticked: number[], edits: [number, Edits][]): Draft {
+function draftOf(plan: Plan, unticked: number[], edits: [number, RowEdits][]): PlanDraft {
   return { edits: new Map(edits), plan: plan.plan, run: plan.run, unticked: new Set(unticked) };
 }
 
 test("unticking wire row zero unticks transitive dependents and leaves independent rows alone", () => {
+  const move = update(1, "DEMO-10", { parent: "$0" }, { parent: "DEMO-9" }, { parent: "$0" }, [0]);
   const plan = waitingPlan([
     {
       after: { title: "New parent" },
       arguments: { project: "DEMO", title: "New parent" },
       before: null,
       class: "create_plain",
-      fields: ["title"],
+      fields: ["issue"],
       item: "DEMO",
       needs: [],
       row: 0,
       state: "waiting",
       tool: "dispatch_issue",
     },
-    update(1, "DEMO-10", { parent: "$0" }, { parent: "DEMO-9" }, { parent: "$0" }, [0]),
+    move,
     update(
       2,
       "DEMO-20",
@@ -130,8 +100,13 @@ test("unticking wire row zero unticks transitive dependents and leaves independe
 
   expect([...next.unticked].sort((left, right) => left - right)).toEqual([0, 1, 3, 4]);
   expect(plan.rows.filter((row) => !next.unticked.has(row.row)).map((row) => row.row)).toEqual([2]);
+  expect(plan.rows.map(({ row }) => row)).toEqual([0, 1, 2, 3, 4]);
   expect([...draft.unticked]).toEqual([4]);
   expect([...next.edits]).toEqual([[2, { title: "Edited independent title" }]]);
+  expect(rowChanges(move, undefined, newIssueTitles(plan.rows, next))).toMatchObject([
+    { field: "parent", nowWords: "DEMO-9", nextWords: "New parent (new)" },
+  ]);
+  expect([...toggledDraft(next, plan.rows, 3).unticked]).toEqual([4]);
   // E6 owns display numbering: row labels stay 1–5, with display row 3 still selected.
 });
 
@@ -163,7 +138,14 @@ test("editing a proposed priority keeps the observed inherited priority and unre
   const draft = draftOf(plan, [2], [[1, { title: "Edited independent title" }]]);
   const newIssues = new Map<number, string>();
   const currentPriority = { own: null, level: 3, from: "DEMO-9" };
-  const title = { field: "title", now: "Old title", next: "New title", edited: false };
+  const title = {
+    field: "title",
+    now: "Old title",
+    next: "New title",
+    nowWords: "Old title",
+    nextWords: "New title",
+    edited: false,
+  };
 
   const original = rowChanges(row, draft.edits.get(0), newIssues);
   expect(original).toMatchObject([
@@ -171,6 +153,8 @@ test("editing a proposed priority keeps the observed inherited priority and unre
       field: "priority",
       now: null,
       next: 2,
+      nowWords: "P3, from DEMO-9",
+      nextWords: "P2",
       edited: false,
       priorityNow: currentPriority,
       priorityNext: { own: 2, level: 2, from: null },
@@ -190,6 +174,8 @@ test("editing a proposed priority keeps the observed inherited priority and unre
       field: "priority",
       now: null,
       next: 1,
+      nowWords: "P3, from DEMO-9",
+      nextWords: "P1",
       edited: true,
       priorityNow: currentPriority,
       priorityNext: { own: 1, level: 1, from: null },
@@ -238,7 +224,10 @@ test("a two-block document edit separates its own sentences from both ordered di
   );
   expect(change?.pieces).toEqual([
     { removed: "The review window is three days.", added: "The review window is seven days." },
-    { removed: "Approval comes from the team lead.", added: "Approval comes from the on-call reviewer." },
+    {
+      removed: "Approval comes from the team lead.",
+      added: "Approval comes from the on-call reviewer.",
+    },
   ]);
   // E6 must assert details.open === false, sentences outside the fold, and both pairs in order on open.
 });
