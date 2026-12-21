@@ -117,6 +117,7 @@ func declareCapabilityJudge(route string, judge any) {}
 func init() {
 	declareCapabilityJudge("POST /api/v2/maps/main", (*server).judgeMain)
 	declareCapabilityJudge("POST /api/v2/maps/unique", (*server).judgeUnique)
+	declareCapabilityJudge("POST /api/v2/maps/guarded", (*server).judgeGuarded)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

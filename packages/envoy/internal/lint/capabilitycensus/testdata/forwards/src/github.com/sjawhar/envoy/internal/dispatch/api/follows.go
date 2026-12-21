@@ -121,3 +121,35 @@ func (s *server) handleTwoPathsPinned(w http.ResponseWriter, r *http.Request) {
 func (s *server) judgeTwoPathsPinned(input string) (*ruleAtCall, error) {
 	return nil, earlierTitle(context.Background(), input)
 }
+
+// scanWrapped hands scanInto the row its caller hands it and each destination that caller gives.
+func scanWrapped(row pgx.Row, extra ...any) (string, error) {
+	return scanInto(row, extra...)
+}
+
+// wrappedRow hands scanWrapped a row and an inert destination, which scanWrapped spreads on to
+// scanInto: the read is its QueryRow's.
+func wrappedRow(ctx context.Context, key string) error {
+	var name string
+	_, err := scanWrapped(rowPool.QueryRow(ctx, "select title, name from rows where key = $1", key), &name)
+	return err
+}
+
+func (s *server) handleWrappedRow(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, wrappedRow(r.Context(), r.Header.Get("Key")))
+}
+
+func (s *server) judgeWrappedRow(input string) (*ruleAtCall, error) { return nil, nil }
+
+// wrappedNoted is wrappedRow with a destination that is not inert, so the Scan's error is unread.
+func wrappedNoted(ctx context.Context, key string) error {
+	var note noted
+	_, err := scanWrapped(rowPool.QueryRow(ctx, "select title, name from rows where key = $1", key), &note)
+	return err
+}
+
+func (s *server) handleWrappedNoted(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, wrappedNoted(r.Context(), r.Header.Get("Key")))
+}
+
+func (s *server) judgeWrappedNoted(input string) (*ruleAtCall, error) { return nil, nil }

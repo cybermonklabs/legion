@@ -1,6 +1,6 @@
-// Package keeper stands in for a package of the module that package api calls, which the census
-// reads from its summary: a refusal type whose copy a method returns, a call whose arguments are
-// another call's results, and a named result a function literal assigns.
+// Package keeper stands in for a package of the module that package api calls, read from its
+// summary: a refusal type whose copy a method returns, a call whose arguments are another call's
+// results, values function literals assign or declare, and a func value's parameter a callee gives.
 package keeper
 
 import "errors"
@@ -62,4 +62,38 @@ func view(f func()) { f() }
 func Viewed(id string) (err error) {
 	view(func() { _, err = load(id) })
 	return err
+}
+
+// Kept returns what a literal it passes view keeps from a local the literal declares itself.
+func Kept(id string) (failed error) {
+	view(func() {
+		_, err := load(id)
+		failed = err
+	})
+	return failed
+}
+
+// source hands use each item it holds.
+type source func(use func(string) error) error
+
+// stored is the source of the one item id.
+func stored(id string) source {
+	return func(use func(string) error) error { return use(id) }
+}
+
+// foldRead hands use the source it builds, as a fold of stored rows hands its caller's function
+// the updates it reads.
+func foldRead(id string, use func(source) error) error {
+	return use(stored(id))
+}
+
+// Folded returns what the function it gives foldRead answers, which calls the source foldRead
+// builds with a function that loads each item: the source is that function's own parameter.
+func Folded(id string) error {
+	return foldRead(id, func(items source) error {
+		return items(func(item string) error {
+			_, err := load(item)
+			return err
+		})
+	})
 }

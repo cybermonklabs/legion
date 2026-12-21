@@ -42,6 +42,7 @@ var _ = capabilityMatrixStates{
 	"api.server.handleClosersOwn":     {noFixture: "a rule of the forwards module"},
 	"api.server.handleGenericCollect": {noFixture: "a rule of the forwards module"},
 	"api.server.handleStoppedLiteral": {noFixture: "a rule of the forwards module"},
+	"api.server.handleWrappedNoted":   {noFixture: "a rule of the forwards module"},
 	"api.childParent":                 {noFixture: "a rule of the forwards module"},
 	"api.parentTitle":                 {noFixture: "a rule of the forwards module"},
 	"indexer.Later.Run":               {noFixture: "a rule of the forwards module"},

@@ -1,6 +1,6 @@
 // Package plantstore holds the entry a route stop names, which refuses once in its own body and
 // once beneath it where Census.Held pins its own refusal alone, the entry a judge names at-call,
-// beneath which a 403 is made that Census.Held does not pin, and a Drops route stop (Sweep).
+// beneath which a 403 is made that Census.Held does not pin, and two Drops stops (Sweep, SweepAll).
 package plantstore
 
 type LockedError struct{ Holder string }
@@ -45,7 +45,7 @@ func foreign(name string) error {
 }
 
 // Sweep drops the lock refusal of each name it meets and answers how many it swept: a Drops stop
-// of another package, whose signature the summary does not keep.
+// of another package whose signature, which the summary records, carries no error out.
 func (s *Store) Sweep(names []string) int {
 	swept := 0
 	for _, name := range names {
@@ -55,4 +55,21 @@ func (s *Store) Sweep(names []string) int {
 		swept++
 	}
 	return swept
+}
+
+// SweepAll sweeps as Sweep does and answers the first lock refusal it met: a Drops stop of another
+// package whose error result carries a refusal out.
+func (s *Store) SweepAll(names []string) (int, error) {
+	var first error
+	swept := 0
+	for _, name := range names {
+		if err := locked(s.locked, name); err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		swept++
+	}
+	return swept, first
 }

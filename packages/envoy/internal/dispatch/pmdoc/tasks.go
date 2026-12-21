@@ -28,7 +28,11 @@ type TaskProgress struct {
 // (parseSource). A read-back's budget counts no elements and this read checks no table padding,
 // so neither refuses.
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
-	defer recoverPanic(&progress, &err, "counting task items")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&progress, "counting task items", recovered)
+		}
+	}()
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(LineFeeds(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)
