@@ -224,6 +224,18 @@ func newV2IssueScanRig(t *testing.T, database *store.Store, extra testServerOpti
 // traced and left unmeasured.
 func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, issueScanReport) {
 	t.Helper()
+	return rig.measure(t, req, false)
+}
+
+// measureRequestThatMayReadNothing is measureRequest for a request whose answer may need no
+// statement, such as a changed_after read whose cursor is at the event horizon.
+func (rig *v2IssueScanRig) measureRequestThatMayReadNothing(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, issueScanReport) {
+	t.Helper()
+	return rig.measure(t, req, true)
+}
+
+func (rig *v2IssueScanRig) measure(t *testing.T, req *http.Request, mayReadNothing bool) (*httptest.ResponseRecorder, issueScanReport) {
+	t.Helper()
 	rig.trace.take()
 	beforeSent := len(rig.sent.Statements())
 	ctx := context.WithValue(req.Context(), countedRead{}, true)
@@ -269,7 +281,7 @@ func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*htt
 			t.Fatalf("untraced wire statement touched issues or issue_last_event: %q (traced had %d entries)", trimmed, len(traced))
 		}
 	}
-	if len(measured) == 0 {
+	if len(measured) == 0 && !mayReadNothing {
 		t.Fatalf("%s %s sent no SQL statements", req.Method, req.URL.RequestURI())
 	}
 	return rec, analyzeStatementsIssuesScans(t, rig.database, measured, rig.disableSeqScan)
