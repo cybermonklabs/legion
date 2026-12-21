@@ -98,7 +98,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.CloseChecksRead{},
+		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.TaskBranchRead{}, intake.CloseChecksRead{},
 		intake.MergeSnapshotRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.ForwardMergeComputed{},
 		intake.HandoffComplete{}, intake.DefectReport{}, intake.DefectWithdrawal{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{},

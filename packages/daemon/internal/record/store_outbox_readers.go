@@ -266,6 +266,27 @@ func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string
 	return queued, nil
 }
 
+// TaskBranchReadWaiting says whether the outbox holds a task_branch_read row (TaskBranchRead) of
+// task of issue at generation that waits: due or backing off, under no live lease, as OutboxWaiting
+// reads a waiting row. Such a row reads the branch when it runs, so a read asked now would read what
+// it reads, and none is queued beside it. A row a lane runs now is not waiting: its own fact may
+// ask the next read, which reads the branch after it. The row answered is held until tx ends (for
+// update), as OutboxWaiting holds it, so a lane's claim of it waits for the asking fact's commit.
+func (s *Postgres) TaskBranchReadWaiting(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (bool, error) {
+	var waiting bool
+	err := tx.QueryRow(ctx, `select true from outbox where issue = $1 and kind = $2
+		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4
+		and not coalesce(lease_token <> '' and lease_until > now(), false)
+		limit 1 for update`, issue, string(OutboxKindTaskBranchRead), int64(generation), task).Scan(&waiting)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether a read of the branch of task %s of %s at generation %d waits: %w", task, issue, generation, err)
+	}
+	return waiting, nil
+}
+
 // OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
 // notice and row except, the outbox still holds, and whether it holds one: the one the order of
 // role messages lets run once except, a role message that finishes, is gone

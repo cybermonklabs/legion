@@ -27,6 +27,10 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
+// taskBranchReadStamp is the stamp of 20261221034628_task_branch_read, which adds the plan_tasks
+// columns of a task's branch heads that the record's read of a plan names.
+const taskBranchReadStamp = 20261221034628
+
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
 // generation, at the task's place, of an episode other than 0, whose start obligation of that place
@@ -74,7 +78,10 @@ func waitingTasks(s coreworkflow.State) []string {
 // poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It answers
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It also
+// applies 20261221034628_task_branch_read out of stamp order, as the store's own fixtures apply a
+// migration a reader of this release names: it only adds the two plan_tasks columns of a task's
+// branch heads, with their defaults, which the record's read of a plan names. It answers
 // a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the
 // deploy of this release: it applies what the binary embeds at or above that stamp.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
@@ -92,8 +99,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp {
-			break
+		if migration.Version >= legacyWaitConversionStamp && migration.Version != taskBranchReadStamp {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -47,7 +48,8 @@ func readChecksOf(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fa
 
 // finishedAtMerge is LEGION-208 at its merge (seedAt) in verifying: where merged, by today's merge of
 // its own pull request #42 into main at merge-42; else with #42 gone and no link, by the merger's
-// report, which finishes its merge with nothing merged.
+// report and the read of its task's branch that finds nothing main lacks (answerBranchRead), which
+// finish its merge with nothing merged.
 func finishedAtMerge(t *testing.T, engine *Engine, merged bool) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -62,6 +64,7 @@ func finishedAtMerge(t *testing.T, engine *Engine, merged bool) (*pgxpool.Pool, 
 			return record.NewStore().DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
 		})
 		reportMerger(t, pool, apply, root.Key, "merger-report")
+		answerBranchRead(t, pool, apply, root.Key, plan.DefaultTask, "head", "the merger's report")
 	}
 	closedDone(t, pool, root.Key, "the end of the merge")
 	return pool, apply, root
@@ -91,15 +94,16 @@ func notRunChecks(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return ids
 }
 
-// The run at its merge holds no pull request of its own and links none, so its merger's report
-// finishes its merge with nothing merged: the issue stands in verifying with no merge snapshot. The
-// read of its checks answers its Verification document's one check, passing, of each kind the
-// document can name (after_merge, default_branch, before_merge), or none. Nothing merged that the
-// check could read, so the check is recorded not run, for no merge to check, never as passed, and
-// the issue goes on to done: close-wait.md's last version and the done notice say it. The control,
-// "merged", is today's merge of #42 into main at merge-42, whose snapshot each passing check proves:
-// the same read closes it with no check recorded not run. The fault it catches is a close that waits
-// for ever on a check no merge can ever let count (its basis read against an empty snapshot).
+// The run at its merge holds no pull request of its own and links none, so its merger's report and
+// the read of its branch, which finds nothing main lacks, finish its merge with nothing merged: the
+// issue stands in verifying with no merge snapshot. The read of its checks answers its Verification
+// document's one check, passing, of each kind the document can name (after_merge, default_branch,
+// before_merge), or none. Nothing merged that the check could read, so the check is recorded not
+// run, for no merge to check, never as passed, and the issue goes on to done: close-wait.md's last
+// version and the done notice say it. The control, "merged", is today's merge of #42 into main at
+// merge-42, whose snapshot each passing check proves: the same read closes it with no check recorded
+// not run. The fault it catches is a close that waits for ever on a check no merge can ever let
+// count (its basis read against an empty snapshot).
 func TestAMergeThatFinishedWithNothingMergedRecordsItsChecksNotRunAndCloses(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{"", dispatch.CheckAfterMerge, dispatch.CheckDefaultBranch, dispatch.CheckBeforeMerge} {
@@ -155,6 +159,7 @@ func TestTheDoneNoticeOfAChildWhoseMergeHadNothingToCheckNamesItsChecksNotRun(t 
 					return record.NewStore().DeletePullRequest(t.Context(), tx, waitRepo, waitChildNumber)
 				})
 				reportMerger(t, rig.pool, rig.apply, waitChild, "merger-report")
+				answerBranchRead(t, rig.pool, rig.apply, waitChild, plan.DefaultTask, "head", "the merger's report")
 			} else {
 				rig.mergeChild()
 			}
@@ -238,11 +243,12 @@ func TestARealMergeWithAnAfterMergeCheckStaysInVerifyingUntilItPasses(t *testing
 }
 
 // A task with no pull request of its own finishes its merge on the merge of the one pull request
-// its issue links, acme/deploy#6990 at merge-6990: the merge snapshot names that merge, and an
-// after_merge check runs against it as against any merge, recorded not run in no case. In "failing",
-// the check has no result at merge-6990 yet, so the issue stays in verifying; in "passing" the check
-// passes there and the issue closes. The fault it catches is a merge snapshot left empty by a
-// finish at a linked merge, under which the check is recorded not run though a merge exists.
+// its issue links, acme/deploy#6990 at merge-6990, and the read of its branch that follows: the
+// merge snapshot names that merge, and an after_merge check runs against it as against any merge,
+// recorded not run in no case. In "failing", the check has no result at merge-6990 yet, so the
+// issue stays in verifying; in "passing" the check passes there and the issue closes. The fault it
+// catches is a merge snapshot left empty by a finish at a linked merge, under which the check is
+// recorded not run though a merge exists.
 func TestAMergeFinishedOnItsLinkedMergeChecksThatMerge(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []bool{false, true} {
@@ -257,6 +263,7 @@ func TestAMergeFinishedOnItsLinkedMergeChecksThatMerge(t *testing.T) {
 			merged := deployMerged
 			merged.Base, merged.MergedAt = "main", linkedAt.Add(time.Hour)
 			mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", merged))
+			answerBranchRead(t, pool, apply, root.Key, plan.DefaultTask, "head", "the merge of "+linkedPR)
 			closedDone(t, pool, root.Key, "the merge of "+linkedPR)
 			if snapshot := storedIssue(t, pool, root.Key).Merge; snapshot.Number != 6990 || snapshot.SHA != "merge-6990" {
 				t.Fatalf("the merge snapshot of %s is %+v; want acme/deploy#6990 at merge-6990", root.Key, snapshot)
@@ -280,10 +287,11 @@ func TestAMergeFinishedOnItsLinkedMergeChecksThatMerge(t *testing.T) {
 }
 
 // M merges and has no pull request of its own; X, which M needs, merged its own pull request into
-// main at merge-x before M's merger reports. The merger's report finishes M's merge, and the merge
-// snapshot names X's merge, the work M's merge brings to main, so a merge-based check runs against
-// it. The fault it catches is a snapshot that reads the merging task's own pull request alone and
-// drops a needed task's merge, under which every check is recorded not run though work merged.
+// main at merge-x before M's merger reports. The merger's report and the read of M's branch that
+// follows finish M's merge, and the merge snapshot names X's merge, the work M's merge brings to
+// main, so a merge-based check runs against it. The fault it catches is a snapshot that reads the
+// merging task's own pull request alone and drops a needed task's merge, under which every check is
+// recorded not run though work merged.
 func TestAMergeFinishedWithNoPullRequestOfItsOwnTakesANeededTasksMerge(t *testing.T) {
 	t.Parallel()
 	f := mergeTaskAtItsMerge(t)
@@ -299,6 +307,7 @@ func TestAMergeFinishedWithNoPullRequestOfItsOwnTakesANeededTasksMerge(t *testin
 	report := completedBy(t, key, claim.RoleMerger, "merger", "m", "")
 	report.Claim, report.Entry, report.HandoffRecord, report.HandoffVersion = run.Claim, run.Entry.Entry, "", 0
 	mustTake(t, "M's merger's report", apply("merger-report", report))
+	answerBranchRead(t, f.pool, apply, key, "m", "head", "M's merger's report")
 	closedDone(t, f.pool, key, "M's merger's report")
 	if snapshot := storedIssue(t, f.pool, key).Merge; snapshot.Number != x.Number || snapshot.SHA != "merge-x" {
 		t.Fatalf("the merge snapshot of %s is %+v; want X's %s at merge-x", key, snapshot, fmt.Sprintf("%s#%d", x.Repo, x.Number))

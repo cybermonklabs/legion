@@ -244,8 +244,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	case Reviewing:
 		st.settleRound(ti, row, before, at, carried, ended, worked)
 	case Merging:
-		if r.Role == Merger && mergeFinishes(st.s, st.s.Tasks[ti]) {
-			st.finishMerge(ti, PullRequestKey{})
+		if r.Role == Merger {
+			st.settleMergeFinish(ti, PullRequestKey{})
 		}
 	}
 	if stands == Retro && r.Rating != 0 {
@@ -517,26 +517,83 @@ func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice)
 		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 }
 
-// mergeFinishes says whether t, at its merge, has nothing left to merge, so its merge finishes: t
-// runs there with no wait (a task its merge's gate holds has no merger yet), holds no pull request of
-// its own (PullState empty: the record holds no row of it, whatever PullRequest, which can be another
-// task's; an own pull request closed without merging is still a row, whose branch can hold work main
-// lacks), no link of the issue's set holds its close (CloseHeld false: none is open, unread or
-// refused, and the boot has taken the links), and no pull request the issue links ended without
-// merging as the issue's (LinkedClosed false: none closed without merging, and none merged into
-// another issue's branch, which is no merge of the issue): the merger was told to merge each, and
-// the architect decides one that ended so.
-func mergeFinishes(s State, t Task) bool {
-	return t.State == TaskRunning && t.Wait == "" && standing(t) == Merging && t.PullState == "" && !s.CloseHeld && !s.LinkedClosed
+// MergesWithNoPull says whether t stands at its merge with nothing of its own to merge: t runs there
+// with no wait (a task its merge's gate holds has no merger yet) and holds no pull request of its
+// own (PullState empty: the record holds no row of it, whatever PullRequest, which can be another
+// task's; an own pull request closed without merging is still a row, whose branch can hold work
+// main lacks). The loader reads the issue's links for a settle of such a task (its settleSubject),
+// since its merge's finish reads them (mergeFinishes).
+func MergesWithNoPull(t Task) bool {
+	return t.State == TaskRunning && t.Wait == "" && standing(t) == Merging && t.PullState == ""
 }
 
-// finishMerge finishes the merge of the task at ti, which has nothing left to merge (mergeFinishes),
-// at the merger's report or at the merge of merge, a pull request the issue links: each start still
-// owed to the task at its place is mooted, no longer wanted; the task stands in verifying at its
-// merge and runs no step, so its agent leaves the running agents, as a task done past its last place
-// leaves them (moveOn); the merger's completion is owed where a run of the merger given the task
-// stands there and its row holds no completion (the engine's mergedEntry); and the runner takes the
-// merge (finish_merge), whose move tells the close-waits notice, so the core tells none.
+// mergeFinishes says whether t, at its merge, has nothing left to merge, so its merge finishes: t
+// stands at its merge with nothing of its own to merge (MergesWithNoPull), no link of the issue's
+// set holds its close (CloseHeld false: none is open, unread or refused, and the boot has taken
+// the links), and no pull request the issue links ended without merging as the issue's
+// (LinkedClosed false: none closed without merging, and none merged into another issue's branch,
+// which is no merge of the issue): the merger was told to merge each, and the architect decides one
+// that ended so.
+func mergeFinishes(s State, t Task) bool {
+	return MergesWithNoPull(t) && !s.CloseHeld && !s.LinkedClosed
+}
+
+// mergeTrigger is what finishes the merge of t, at its merge, and whether anything does: linked,
+// the pull request the issue links whose merge to main the step applies (a pull_request event's,
+// PullRequestKey{} for none), which names the finish; else the merger's report taken, its row at
+// t's merge completed (an entry of the merge clears that row's completion, so a completion there is
+// the current entry's: a report taken stands, and no later event takes it again or refuses it);
+// else a pull request the issue links merged to main as the issue's (LinkedMerged). Neither of the
+// last two names a pull request: the runner's finish takes the newest merge of the run, else of the
+// issue's set.
+func mergeTrigger(s State, t Task, linked PullRequestKey) (PullRequestKey, bool) {
+	if linked != (PullRequestKey{}) {
+		return linked, true
+	}
+	step, _ := stepAt(t, t.At)
+	if step.Role == Merger && rowAt(s.Rows, t.ID, t.At, Merger).Completed != 0 {
+		return PullRequestKey{}, true
+	}
+	return PullRequestKey{}, s.LinkedMerged
+}
+
+// settleMergeFinish finishes the merge of the task at ti where it has nothing left to merge
+// (mergeFinishes), its merge has what finishes it (mergeTrigger, linked the pull request the issue
+// links whose merge the step applies, PullRequestKey{} for none) and a read of its branch found
+// nothing its base lacks at the head the daemon last heard (BranchClear): MovedAt is the step's
+// time, and the merge finishes (finishMerge), named by what finished it. Where all but that read
+// hold, it asks the read (read_branch, naming the task's merge as finish_merge would) and finishes
+// nothing: a commit on the branch that its base lacks is work no merge took, and the read's answer
+// opens the task's pull request for it, or clears the branch, after which a settle finishes the
+// merge here. The merger's report at the merge, the merge of a linked pull request and every settle
+// run it, so a finish a hold or a missing read kept back is judged again once that hold or read
+// changes, with no new report.
+func (st *stepping) settleMergeFinish(ti int, linked PullRequestKey) {
+	t := st.s.Tasks[ti]
+	if !mergeFinishes(st.s, t) {
+		return
+	}
+	merge, triggered := mergeTrigger(st.s, t, linked)
+	if !triggered {
+		return
+	}
+	if !t.BranchClear {
+		step, _ := stepAt(t, t.At)
+		st.emit(Effect{Kind: EffectReadBranch, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role}})
+		return
+	}
+	st.s.MovedAt = st.at
+	st.finishMerge(ti, merge)
+}
+
+// finishMerge finishes the merge of the task at ti, which has nothing left to merge
+// (settleMergeFinish), at the merger's report, at the merge of merge, a pull request the issue
+// links, or at a settle: each start still owed to the task at its place is mooted, no longer
+// wanted; the task stands in verifying at its merge and runs no step, so its agent leaves the
+// running agents, as a task done past its last place leaves them (moveOn); the merger's completion
+// is owed where a run of the merger given the task stands there and its row holds no completion
+// (the engine's mergedEntry); and the runner takes the merge (finish_merge), whose move tells the
+// close-waits notice, so the core tells none.
 func (st *stepping) finishMerge(ti int, merge PullRequestKey) {
 	t := st.s.Tasks[ti]
 	step, _ := stepAt(t, t.At)

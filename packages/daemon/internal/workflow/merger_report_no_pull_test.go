@@ -23,8 +23,10 @@ var atMergePlace = record.TaskPlace{Kind: record.PlaceMerge}
 // open pull request. X's implementer completes and X passes, so M moves into its merge and its
 // merger's start is queued; the outbox runs the start. The record then holds no pull request of
 // the issue: neither open, nor merged, nor closed, and the issue links none. M's merger reports. M
-// has nothing to merge, so the report is taken and finishes M's merge as the merge of its own pull
-// request would: the issue stands in verifying at testing and M is done at its merge.
+// has nothing of its own to merge, so the report is taken and asks the read of M's branch (the
+// workflow core's read_branch); once that read finds nothing main lacks, M's merge finishes as the
+// merge of its own pull request would: the issue stands in verifying at testing and M is done at
+// its merge.
 //
 // It is ProgressProof's cx_mergeAtClosedPull (infra-6532/progress's
 // Cores/Workflow/ProgressCloseCx.lean, fact_mergeAtClosedPull): there the merger's report is taken
@@ -90,11 +92,14 @@ func TestAMergerReportWithNothingToMergeFinishesTheMerge(t *testing.T) {
 	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleMerger)
 	report := completedBy(t, f.issue.Key, claim.RoleMerger, "merger", "m", "")
 	report.Claim, report.Entry, report.HandoffRecord = run.Claim, run.Entry.Entry, "merger-report"
-	result := applyFactsRaw(t, f.pool, f.engine)("merger-report", report)
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	result := apply("merger-report", report)
 	m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
 	t.Logf("after the merger's report: refusal %+v (unspent %t, duplicate %t); issue in %s; M = state %s, place %+v, wait %q",
 		result.Refusal, result.Unspent, result.Duplicate, issueAt(t, f.pool, f.issue.Key), m.State, m.Place, m.StepWait)
 	mustTake(t, "the merger's report of M, which has nothing to merge", result)
+	answerBranchReadClear(t, f, apply, "m", "head-m", "the merger's report of M")
+	m = tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
 	closedDone(t, f.pool, f.issue.Key, "the merger's report of M, which has nothing to merge")
 	if m.State != record.TaskDone || m.Place != atMergePlace {
 		t.Fatalf("after the merger's report M is %s at %+v; want it done at its merge", m.State, m.Place)
@@ -109,9 +114,10 @@ func TestAMergerReportWithNothingToMergeFinishesTheMerge(t *testing.T) {
 // loader reads as M's PullState: workflowcore's task), is none. Which engine path leaves a run so is
 // not what this test decides; it is the state the finish of a merge must read right. M's merger
 // reports before a merge, as its role says. M has nothing to merge of its own and the issue links
-// nothing, so the report is taken and finishes M's merge: the issue stands in verifying and M is done
-// at its merge. The control, "its own pull request open", is the same report with M's own pull
-// request open and named by the run: it is taken, and M stays at its merge until that pull request
+// nothing, so the report is taken and, once the read of M's branch it asks finds nothing main
+// lacks, M's merge finishes: the issue stands in verifying and M is done at its merge. The control,
+// "its own pull request open", is the same report with M's own pull request open and named by the
+// run: it is taken, and M stays at its merge until that pull request
 // merges, as today. The fault it catches is the finish reading the pull request of the report, X's
 // open one, in place of M's own, under which M's merge never finishes.
 func TestAMergerReportOfATaskWithNoPullRequestOfItsOwnBesideAnotherTasksOpenOneFinishesTheMerge(t *testing.T) {
@@ -174,7 +180,8 @@ func TestAMergerReportOfATaskWithNoPullRequestOfItsOwnBesideAnotherTasksOpenOneF
 			report.Claim, report.Entry, report.Commit = run.Claim, run.Entry.Entry, own.HeadSHA
 			report.HandoffRecord, report.HandoffVersion = "", 0
 			report.Summary = fmt.Sprintf("Merging %s#%d at %s.", own.Repo, own.Number, own.HeadSHA)
-			result := applyFactsRaw(t, f.pool, f.engine)("merger-report", report)
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			result := apply("merger-report", report)
 			row := taskRoleRow(t, f.pool, f.engine, key, "m", claim.RoleMerger)
 			m := tasksOf(t, f.pool, f.engine, key)["m"]
 			t.Logf("after the merger's report: refusal %+v (unspent %t, duplicate %t); issue in %s; M = state %s, place %+v, wait %q; "+
@@ -191,6 +198,8 @@ func TestAMergerReportOfATaskWithNoPullRequestOfItsOwnBesideAnotherTasksOpenOneF
 				}
 				return
 			}
+			answerBranchReadClear(t, f, apply, "m", own.HeadSHA, "the merger's report of M, which holds no pull request of its own")
+			m = tasksOf(t, f.pool, f.engine, key)["m"]
 			closedDone(t, f.pool, key, "the merger's report of M, which holds no pull request of its own")
 			if m.State != record.TaskDone || m.Place != atMergePlace {
 				t.Fatalf("after the merger's report M is %s at %+v; want it done at its merge", m.State, m.Place)

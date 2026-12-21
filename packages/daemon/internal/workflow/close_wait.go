@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -584,7 +585,9 @@ func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.Wa
 // entry happens at, nil for an entry at no merge of its own (the end of a next change, an entry
 // again at a later merge of the set): where it is another pull request than the one the issue's
 // merge snapshot names, the merge whose checks the close reads (keepMergeOfRun), the notice names
-// both.
+// both. The journal says that a merged issue waits there, or, where the issue's run merged nothing
+// (view's record.CloseFacts.NothingMerged), that it waits with no merge for its checks to read,
+// and names no pull request.
 func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, pr *record.PullRequest) error {
 	if err := e.publishWait(ctx, tx, issue); err != nil {
 		return err
@@ -596,19 +599,31 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if pr != nil && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
 		applied = prName(pr.Repo, pr.Number)
 	}
-	e.logOnCommit(ctx, "workflow: a merged issue waits in verifying for the checks of its goal", "issue", issue.Key, "tree", issue.Tree,
-		"pullRequest", prName(issue.Merge.Repo, issue.Merge.Number), "applied", applied, "beneath", view.wait.Beneath)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: closeWaitsReason(issue, applied, view.wait)})
+	if view.facts.NothingMerged {
+		e.logOnCommit(ctx, "workflow: an issue whose run merged nothing waits in verifying, with no merge for its checks to read",
+			"issue", issue.Key, "tree", issue.Tree, "beneath", view.wait.Beneath)
+	} else {
+		e.logOnCommit(ctx, "workflow: a merged issue waits in verifying for the checks of its goal", "issue", issue.Key, "tree", issue.Tree,
+			"pullRequest", prName(issue.Merge.Repo, issue.Merge.Number), "applied", applied, "beneath", view.wait.Beneath)
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: closeWaitsReason(issue, applied, view)})
 }
 
-// closeWaitsReason is the close-waits notice of an entry into verifying: the merge, as
+// closeWaitsRead is the last sentence of every close-waits notice of an entry into verifying.
+const closeWaitsRead = "Read what the close waits for in close-wait.md and in legion state."
+
+// closeWaitsReason is the close-waits notice of an entry into verifying read as view: the merge, as
 // owner/name#number, that the issue waits there with the status testing, each issue beneath it the
 // close waits for, and where the wait is read. The merge is the one the issue's merge snapshot
 // names, whose checks the close reads; applied, where not empty, is the pull request whose merge
 // made the move, another one, and the notice names it as the merge and the snapshot's as the merge
-// the checks are read at. A snapshot that names no merge is the finish of a merge whose run merged
-// nothing (FinishMerge), and the notice says so.
-func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait) string {
+// the checks are read at. An entry whose run merged nothing (view's record.CloseFacts.NothingMerged,
+// the finish of a merge with nothing to merge, FinishMerge) says what happens to its checks and
+// what else holds its close instead (nothingMergedWaitsReason).
+func closeWaitsReason(issue record.Issue, applied string, view closeView) string {
+	if view.facts.NothingMerged {
+		return nothingMergedWaitsReason(issue.Key, view.wait)
+	}
 	merge := prName(issue.Merge.Repo, issue.Merge.Number)
 	reason := fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", merge, issue.Key, issue.Key)
 	switch {
@@ -618,12 +633,50 @@ func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait)
 	case !issue.Merge.Merged():
 		reason = fmt.Sprintf("The merge of %s had nothing to merge. %s now waits in verifying for the checks of its goal, with the status testing.", issue.Key, issue.Key)
 	}
-	if len(wait.Beneath) > 0 {
-		reason += " Its close also waits for these issues beneath it:" + bulleted(wait.Beneath) + "\n"
+	if len(view.wait.Beneath) > 0 {
+		reason += " Its close also waits for these issues beneath it:" + bulleted(view.wait.Beneath) + "\n"
 	} else {
 		reason += " "
 	}
-	return reason + "Read what the close waits for in close-wait.md and in legion state."
+	return reason + closeWaitsRead
+}
+
+// nothingMergedWaitsReason is the close-waits notice of key's entry into verifying where its run
+// merged nothing (record.CloseFacts.NothingMerged). Every check of the goal reads a merge and none
+// exists, so the read of the checks records each one not run and none as passed, and no production
+// check opens (record.CloseWaitOf): the issue goes on to done at that read, unless the read finds
+// an open child or checks changed since the approved Verification document, once nothing else of
+// wait, the close's wait as the entry read it, holds it. The notice names each such term (an issue
+// beneath it, a pull request of its set, an open defect, an open request for new work, its open
+// next change), or says that nothing else holds the close.
+func nothingMergedWaitsReason(key string, wait record.CloseWait) string {
+	var holds []string
+	for _, beneath := range wait.Beneath {
+		holds = append(holds, fmt.Sprintf("issue %s, beneath it", beneath))
+	}
+	for _, pr := range wait.PullRequests {
+		holds = append(holds, fmt.Sprintf("pull request %s of its set", prName(pr.Repo, pr.Number)))
+	}
+	for _, id := range wait.Defects {
+		holds = append(holds, "open defect "+id)
+	}
+	for _, id := range wait.Requests {
+		holds = append(holds, fmt.Sprintf("open request %s for new work", id))
+	}
+	if wait.OpenChange {
+		holds = append(holds, "its open next change")
+	}
+	reason := fmt.Sprintf("The merge of %s had nothing to merge, and none of its pull requests merged. %s now waits in verifying, with the status testing."+
+		" Every check of its goal reads a merge and none exists, so the read of its checks records each check not run, for %s, and none as passed,"+
+		" and no production check opens. %s goes on to done at that read", key, key, record.CheckNotRunNoMerge, key)
+	if len(holds) > 0 {
+		reason += " once nothing else holds its close"
+	}
+	reason += ", unless the read finds an open child of it or checks changed since the approval of its Verification document."
+	if len(holds) == 0 {
+		return reason + " Nothing else holds its close. " + closeWaitsRead
+	}
+	return reason + " Its close also waits for:" + bulleted(holds) + "\n" + closeWaitsRead
 }
 
 // bulleted is items one to a line, each after a dash, so a notice that names many items keeps each
@@ -1455,7 +1508,11 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // (mergingScope), whose merge the issue waited on and which stands in verifying over its done
 // (TaskScope.at): the issue's every other task is done already. That task is done already too, and
 // stays where it stands (Walk.Place), as a leave's task does (endTasks): at its merge, or where the
-// end of a next change with no pull request left it (endChange).
+// end of a next change with no pull request left it (endChange). The close moves on the checks'
+// pass where the issue's run merged, and on nothing_merged where it merged nothing (closeTrigger):
+// the journal names that trigger and the close's reason, and the done's reason, which leave tells
+// each turn the close keeps, and a child's child-closed, in a running tree and a lingering one
+// alike, say the same, so a close with nothing merged never reads as a pass.
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	s, err := e.mergingScope(ctx, tx, issue)
@@ -1477,28 +1534,54 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.publishWait(ctx, tx, s.issue); err != nil {
 		return err
 	}
+	trigger, reason := closeTrigger(view.facts.NothingMerged, stored)
 	at := s.at()
-	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
+	row, ok := s.walk.row(at, trigger, record.TaskPlace{}, Snapshot{Phase: at})
 	if !ok {
-		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
+		return fmt.Errorf("close %s on %s: its table holds no row out of %s", issue.Key, trigger, at)
 	}
-	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
+	e.logOnCommit(ctx, "workflow: an issue in verifying closes", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation,
+		"trigger", trigger, "reason", reason)
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return err
 	}
-	if lingers {
-		return e.closeLingeringMember(ctx, tx, s, row)
+	// What the close says to the architect above a child after "<KEY> is done": nothing for the
+	// checks' pass, and the close's reason where its run merged nothing, in either tree.
+	said := ""
+	if trigger == TriggerNothingMerged {
+		said = reason
 	}
-	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
+	if lingers {
+		return e.closeLingeringMember(ctx, tx, s, row, said)
+	}
+	_, written, err := e.arrive(ctx, tx, &s, trigger, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
 	if err != nil {
 		return err
 	}
-	by := "Legion (the checks of its goal passed)"
-	if notRun := checksNotRun(stored); notRun != "" {
-		by = "Legion (nothing merged; " + notRun + ")"
+	return e.leaveSaying(ctx, tx, written, "done", "Legion ("+reason+")", said)
+}
+
+// closeTrigger is the trigger of a close out of verifying and the reason the close gives: the
+// checks' pass where the issue's run merged; else, where it merged nothing
+// (record.CloseFacts.NothingMerged), nothing_merged, for each check the stored wait records not run
+// (checksNotRun), or for no merge to check where the issue names no check of its own.
+func closeTrigger(nothingMerged bool, stored record.StoredWait) (TriggerKind, string) {
+	if !nothingMerged {
+		return TriggerChecksPassed, "the checks of its goal passed"
 	}
-	return e.leave(ctx, tx, written, "done", by)
+	return TriggerNothingMerged, "nothing merged; " + cmp.Or(checksNotRun(stored), record.CheckNotRunNoMerge)
+}
+
+// mergeTrigger is the trigger of the move out of merging read on view, the close's wait as at the
+// entry into verifying: the merge of a pull request, or, where the issue's run merged nothing
+// (record.CloseFacts.NothingMerged: the finish of a merge with no merge of its run or its set to
+// take, FinishMerge), nothing_merged, so the journal never names a merge that did not happen.
+func mergeTrigger(view closeView) TriggerKind {
+	if view.facts.NothingMerged {
+		return TriggerNothingMerged
+	}
+	return TriggerPullRequestMerged
 }
 
 // checksNotRun names each check stored records not run (StoredWait.NotRun), as "check c-1, c-2
@@ -1516,21 +1599,23 @@ func checksNotRun(stored record.StoredWait) string {
 
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
 // lingering tree, on row, the table's row out of verifying: the status done, the move's end named
-// at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
-// step and no reader reads that end (standingStep), its task done where it stands (closeOnChecks),
-// the issue written where its tasks put it (putScope), and child-closed to the architect above a
-// child. It retires nobody and suspends nothing. The linger's own rows suspended every claim of
-// the member but the ones it spared, and queued the pod's suspension for a member it spared none
-// of (beginLinger). The close of the last check it spared a worker for queues it when that close
-// retires the worker (checkClosed), and so does the end of a retro whose agent it spared
-// (finishRetroAfterClose): a member closes on its checks only once each check has closed. The
-// tree's close retires every member's claims.
-func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
+// on the row's trigger at its task's own place (placeNamed), where no step ends, since an issue in
+// verifying runs no step and no reader reads that end (standingStep), its task done where it
+// stands (closeOnChecks), the issue written where its tasks put it (putScope), and child-closed to
+// the architect above a child, which gives said after its first sentence where said is not empty,
+// as leave's notice of the same close in a running tree does (leaveSaying). It retires nobody and
+// suspends nothing. The linger's own rows suspended every claim of the member but the ones it
+// spared, and queued the pod's suspension for a member it spared none of (beginLinger). The close
+// of the last check it spared a worker for queues it when that close retires the worker
+// (checkClosed), and so does the end of a retro whose agent it spared (finishRetroAfterClose): a
+// member closes on its checks only once each check has closed. The tree's close retires every
+// member's claims.
+func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row, said string) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
 		return err
 	}
-	if err := e.nameMoveEnd(ctx, s, TriggerChecksPassed, placeNamed(s.walk.Place, row.To), record.PhaseRow{}); err != nil {
+	if err := e.nameMoveEnd(ctx, s, row.Trigger, placeNamed(s.walk.Place, row.To), record.PhaseRow{}); err != nil {
 		return err
 	}
 	if err := e.moveTask(ctx, tx, &s, row.To, s.walk.Place, record.TaskDone); err != nil {
@@ -1543,17 +1628,16 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)
+	e.logOnCommit(ctx, "workflow: a lingering tree's member closed", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status,
+		"trigger", row.Trigger)
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
-	reason := fmt.Sprintf("%s is done", issue.Key)
-	if stored, err := storedWaitOf(issue); err == nil {
-		if notRun := checksNotRun(stored); notRun != "" {
-			reason += "; " + notRun
-		}
+	notice := fmt.Sprintf("%s is done", issue.Key)
+	if said != "" {
+		notice += "; " + said
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: reason})
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: notice})
 }
 
 // judgeEachOnChecks judges, on the controller's tick and at boot, each of issues whose checks

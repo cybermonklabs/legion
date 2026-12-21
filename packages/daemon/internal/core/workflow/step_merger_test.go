@@ -104,9 +104,10 @@ func mergerSequences() []sequence {
 		s.Receipts = append(s.Receipts, MergerReceipt{Claim: cMerger, Commit: "m1", Generation: 4, Entry: 2})
 	})
 	// atMerge is task a running at its merge, its merger owed its first entry, with no pull request of
-	// its own while the record holds the issue's open pull request, another task's under several merges;
-	// atMergeNoPull holds no pull request at all; atMergeOwn holds a's own open pull request.
-	atMerge := retroOwesMerger(atRetro())
+	// its own while the record holds the issue's open pull request, another task's under several merges,
+	// and a read of its branch that found nothing its base lacks (BranchClear); atMergeNoPull holds no
+	// pull request at all; atMergeOwn holds a's own open pull request.
+	atMerge := with(retroOwesMerger(atRetro()), func(s *State) { s.Tasks[0].BranchClear = true })
 	atMergeNoPull := with(atMerge, func(s *State) { s.PullRequest = PullRequest{} })
 	atMergeOwn := with(atMerge, func(s *State) {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead = s.PullRequest.State, s.PullRequest.Head

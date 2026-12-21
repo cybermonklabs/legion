@@ -307,7 +307,7 @@ var IssueRecordFields = []RecordFieldDecision{
 		Keys:   []string{"closeWait.beneath", "closeWait.openChildren", "closeWait.pullRequests", "closeWait.checks", "closeWait.production", "closeWait.productionChecks", "closeWait.defects", "closeWait.unapproved", "closeWait.unread"},
 		Reason: "the stored wait, each item the close waits for with its state and since when: the owning architect acts on each item, and a role that reported a defect reads it there from its report on, before the merge too, as close-wait.md renders the same items"},
 	{Field: "ClosedOnChecksAt", Column: ColumnWithheld,
-		Reason: "the mark that the issue closed because the checks of its goal passed, which alone decides whether a fail recorded after the close tells the controller: the time of the close reaches a reader in the last version of close-wait.md, and a closed issue waits for nothing"},
+		Reason: "the mark that the issue closed out of verifying on the judge of its checks, because they passed or, where its run merged nothing, with every check recorded not run, which alone decides whether a fail recorded after the close tells the controller: the time of the close reaches a reader in the last version of close-wait.md, and a closed issue waits for nothing"},
 	{Field: "NextChange", Column: ColumnWithheld,
 		Reason: "the generation of the open next change, the guard that keeps a second change of the issue from starting while one is open and what starts its branch at the merge it starts from (record.IssueBranchOf, `NextChangeStart`): a reader sees the open change as the issue's own `generation` and `phase`, and close-wait.md names it with its reasons"},
 	{Field: "NextChangeFollows", Column: ColumnWithheld,

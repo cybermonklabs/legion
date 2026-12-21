@@ -897,7 +897,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
 // Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
-// returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
+// returnAttested returns each revocable failed input so, and the settle's return pass (returnLacking)
 // each task whose own head's read lacks an input. An input that leaves its place for it leaves no
 // start owed there: each is mooted, no longer wanted.
 func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
@@ -1361,7 +1361,7 @@ func readLacksInput(s State, t Task) bool {
 // current generation alone, so a task a re-admission carried into a new generation, its place and
 // joined head with it, has none, and the read of its head names that run's entry
 // (queueAttestationRead). While an input t reads through an attester still runs, its join is not
-// ready and t waits. The settle's last pass returns such a task that implements, passed or waiting for
+// ready and t waits. The settle's return pass returns such a task that implements, passed or waiting for
 // attestation at the merge's gate, to its last implementation step through the ordinary start
 // (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such a task that implements
 // nothing, passed or waiting at the gate (rejoinAttester, 08:05Z; main's workflow/attestation.go:800-804

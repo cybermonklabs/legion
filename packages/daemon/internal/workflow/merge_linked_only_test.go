@@ -11,10 +11,12 @@ import (
 )
 
 // A merging task with no pull request of its own, whose issue links one open pull request to
-// merge, ends its merge once that linked pull request merges. M merges and waits at its merge's
-// gate for X; X's implementer completes, so M moves into its merge and its merger's start runs. The
-// record then holds no pull request of either task, and the issue links acme/deploy#6990, open. The
-// merger completes, which finishes nothing while #6990 is open; then #6990 merges. The issue must
+// merge, ends its merge once that linked pull request merges and a read of the task's branch finds
+// nothing main lacks. M merges and waits at its merge's gate for X; X's implementer completes, so M
+// moves into its merge and its merger's start runs. The record then holds no pull request of either
+// task, and the issue links acme/deploy#6990, open. The merger completes, which finishes nothing
+// while #6990 is open; then #6990 merges, which asks the read of M's branch (the workflow core's
+// read_branch), and the read's answer, nothing ahead of main, finishes the merge. The issue must
 // stand in verifying, its merge taken.
 func TestAMergeWithOnlyALinkedPullRequestEndsWhenTheLinkedPullRequestMerges(t *testing.T) {
 	t.Parallel()
@@ -86,6 +88,7 @@ func TestAMergeWithOnlyALinkedPullRequestEndsWhenTheLinkedPullRequestMerges(t *t
 	stillOpen(t, f.pool, f.issue.Key, phase.Merging, "the merger's completion while "+linkedPR+" is open")
 
 	linked := apply("merged-6990", deployMerged)
+	answerBranchReadClear(t, f, apply, "m", "head-m", "the merge of "+linkedPR)
 	m = tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
 	got := storedIssue(t, f.pool, f.issue.Key)
 	t.Logf("at the linked merge: refusal %+v; issue in %s at %q; M = state %s, place %+v, wait %q",

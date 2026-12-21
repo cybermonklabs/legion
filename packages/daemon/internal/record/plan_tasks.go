@@ -386,3 +386,50 @@ func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue str
 	noteRecordWrite(ctx)
 	return nil
 }
+
+// SetTaskBranchHead writes head as the last head the daemon heard for the branch of task of the
+// plan of issue at generation (PlanTask.BranchHead), where a writer of a commit to that branch left
+// it: a push, the merge of a pull request into it, or the end of the task's join. A read of the
+// branch that found another head clear (BranchReadHead) then stands no more. head "" is a write that
+// named no head: the read is dropped with it, so no read before the write stands, and the next
+// read is taken at the head it reads. A task the plan does not hold writes nothing. A write keeps
+// issue among the writes of ctx (noteIssueWrite), so the fact settles the issue and the workflow
+// core judges again the merge that read lets finish.
+func (s *Postgres) SetTaskBranchHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set branch_head = $4,
+		branch_read_head = case when $4 = '' then '' else branch_read_head end
+		where issue = $1 and generation = $2 and task = $3 and (branch_head, branch_read_head) is distinct from
+			($4, case when $4 = '' then '' else branch_read_head end)`, issue, int64(generation), task, head)
+	if err != nil {
+		return fmt.Errorf("write the head %q heard for the branch of task %s of %s at generation %d: %w", head, task, issue, generation, err)
+	}
+	if tag.RowsAffected() > 0 {
+		noteRecordWrite(ctx)
+		noteIssueWrite(ctx, issue)
+	}
+	return nil
+}
+
+// SetTaskBranchRead writes head, where a read of the branch of task of the plan of issue at
+// generation found the branch holding nothing its base lacks, as both that read's head
+// (PlanTask.BranchReadHead) and the last head heard for the branch (BranchHead): the read stands
+// until a writer of a commit to the branch writes another head (SetTaskBranchHead). head "" and a
+// task the plan does not hold are refused. A write keeps issue among the writes of ctx, so the fact
+// settles the issue and the workflow core judges again the merge that read lets finish.
+func (s *Postgres) SetTaskBranchRead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error {
+	describe := fmt.Sprintf("write that the branch of task %s of %s at generation %d holds nothing its base lacks at %s", task, issue, generation, head)
+	if head == "" {
+		return fmt.Errorf("%s: the read names no head", describe)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set branch_head = $4, branch_read_head = $4
+		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task, head)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task", describe)
+	}
+	noteRecordWrite(ctx)
+	noteIssueWrite(ctx, issue)
+	return nil
+}

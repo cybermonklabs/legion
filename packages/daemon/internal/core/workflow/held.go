@@ -14,17 +14,17 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // on main instead (applyOnMain). While the tree lingers, nothing ends a hold. At a task's merge the
 // task's own pull request answers its merger instead (atMergePull). A pull request that is not the
 // task's own, merged to main (mergedToMain: a merge into another issue's branch is no merge of the
-// issue), finishes the merge of a task at its merge that has nothing else left to merge
-// (mergeFinishes): the runner raises it for a merge of a pull request the issue links.
+// issue), finishes the merge of a task at its merge that has nothing else left to merge, or asks the
+// read of its branch the finish waits for (settleMergeFinish, naming that pull request): the runner
+// raises it for a merge of a pull request the issue links.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
 		ti, found := taskIndex(s.Tasks, p.Task)
-		if !found || !mergedToMain(p.PullRequest) || !mergeFinishes(s, s.Tasks[ti]) {
+		if !found || !mergedToMain(p.PullRequest) {
 			return s, nil
 		}
 		st := &stepping{s: s, at: at}
-		st.s.MovedAt = at
-		st.finishMerge(ti, PullRequestKey{Repo: p.PullRequest.Repo, Number: p.PullRequest.Number})
+		st.settleMergeFinish(ti, PullRequestKey{Repo: p.PullRequest.Repo, Number: p.PullRequest.Number})
 		return st.s, st.effects
 	}
 	st := &stepping{s: s, at: at}

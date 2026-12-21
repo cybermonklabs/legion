@@ -690,7 +690,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 //
 // A push to the branch of a task none of whose steps implements, which has no pull request of its
-// own, asks the open of that task's pull request (queueTaskPullRequestOpen).
+// own, asks the open of that task's pull request (queueTaskPullRequestOpen). A push to the branch of
+// any task of an issue's plan is the last head heard for that branch (heardTaskBranchHead), so a
+// read of it that found an earlier head clear no longer lets the task's merge finish.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
 	if fact.After == record.NoCommit {
 		return intake.Result{}, nil
@@ -710,6 +712,9 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 		return intake.Result{}, err
 	}
 	if err := e.queueTaskPullRequestOpen(ctx, tx, fact.Repo, fact.Branch); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.heardTaskBranchHead(ctx, tx, fact.Repo, fact.Branch, fact.After); err != nil {
 		return intake.Result{}, err
 	}
 	if _, isIssueBranch := claim.BranchIssue(fact.Branch); !isIssueBranch {
@@ -1070,6 +1075,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, err
 	}
 	if err := e.queueTaskPullRequestOpen(ctx, tx, pr.Repo, pr.Base); err != nil {
+		return intake.Result{}, err
+	}
+	// A merge into the branch of a task leaves that branch at its merge commit, "" where the fact
+	// names none, which drops the branch's read: a read before it no longer lets the task's merge
+	// finish (heardTaskBranchHead).
+	if err := e.heardTaskBranchHead(ctx, tx, pr.Repo, pr.Base, fact.MergeSHA); err != nil {
 		return intake.Result{}, err
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
@@ -1638,14 +1649,16 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	// Choose the row from the whole issue entering verifying with no hold, as storeEnteredWait
 	// reads it after the move's write. In merging it is still accepted (record.Accepted), which
 	// hides an admitted descendant (record.HeldUnderAccepted) that must count on entry into verifying.
-	// Read from this entry's time, so no read made before the merge counts (D4).
+	// Read from this entry's time, so no read made before the merge counts (D4). The same reading
+	// says whether the run merged anything: a finish with nothing merged moves on nothing_merged,
+	// never on a merge (mergeTrigger), as the table's move does (transition).
 	entering := s.issue
 	entering.Phase, entering.Hold = phase.Verifying, nil
 	chosen, err := e.closeWaitFrom(ctx, tx, entering, now)
 	if err != nil {
 		return nil, err
 	}
-	row, ok := w.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging, CloseWaits: !chosen.wait.Done()})
+	row, ok := w.row(phase.Merging, mergeTrigger(chosen), record.TaskPlace{}, Snapshot{Phase: phase.Merging, CloseWaits: !chosen.wait.Done()})
 	if !ok {
 		return nil, nil
 	}
@@ -1664,7 +1677,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
 	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), whether the member
 	// waits in verifying or closes.
-	if err := e.nameMoveEnd(ctx, s, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
+	if err := e.nameMoveEnd(ctx, s, row.Trigger, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
 		return nil, err
 	}
 	if err := e.moveTask(ctx, tx, &s, row.To, row.ToPlace, record.TaskDone); err != nil {
@@ -1683,7 +1696,8 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	e.logOnCommit(ctx, "workflow: a lingering tree's member waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", name, "status", issue.Status)
+	e.logOnCommit(ctx, "workflow: a lingering tree's member waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", name, "status", issue.Status,
+		"trigger", row.Trigger)
 	return nil, e.waitEntered(ctx, tx, issue, view, pr)
 }
 

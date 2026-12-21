@@ -1213,7 +1213,8 @@ type rateLimit struct {
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
 // calls (an issue branch's create; a task branch's create, merges, comparisons and pull request;
-// the read, comment and close of a task's pull request) spend REST core and secondary budgets.
+// the read, comparisons and pull request of a task's branch read; the read, comment and close of a
+// task's pull request) spend REST core and secondary budgets.
 // A kind not named here is never deferred for a limit another row met. MergeQueueRead and
 // ConflictConfirm deliberately stay out: a deferral would spend a mergeStateLadderReads attempt
 // without making a read. Their failed reads wait for the longer of the runtime's wait and
@@ -1225,6 +1226,7 @@ type rateLimit struct {
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskBranchRead:        {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindMergeRead:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
@@ -1554,6 +1556,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.pullRequestLinkRead(ctx, row, value)
 	case record.PullRequestBranchRead:
 		return r.pullRequestBranchRead(ctx, row, value)
+	case record.TaskBranchRead:
+		return r.taskBranchRead(ctx, row, value)
 	case record.CloseRead:
 		return r.closeRead(ctx, row)
 	case record.CloseWaitPublish:

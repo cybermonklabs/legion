@@ -3,17 +3,27 @@ body: >-
   The merge of a task that holds no pull request of its own now finishes instead of standing with
   nothing left that could move it. With no linked pull request left to merge, the merger's
   completion finishes it; with linked pull requests to merge, the merge of the last of them onto the
-  issue's base finishes it. The task is done at its merge and the issue waits in verifying, as after
-  the merge of a task's own pull request. Its merge snapshot names the newest merge of the issue's
-  pull requests, such as the last linked one or a needed task's, and its checks run against that
-  merge. Where none of them merged as the issue's merge, each check of its Verification document is
-  recorded not run, for no merge to check, never as passed (daemon API contract entry
-  20261220223437, checks-not-run): close-wait.md lists it under "Checks not run", the state shows it
-  with the answer `not_run`, and the done notice says "not run: no merge to check". No production
-  check opens without a merge, and the issue goes on to done. The merge does not finish while a
-  linked pull request is open, unread, closed without merging (the architect is told of the close),
-  or merged into another issue's branch, which is no merge of the issue (the architect is told of
-  that merge), or while the task holds a pull request of its own, closed ones included. A task's own
+  issue's base finishes it. Before it finishes, the daemon reads the task's branch against its base
+  (a new outbox row, task_branch_read) at the newest head it heard for that branch: where the branch
+  holds nothing its base lacks the merge finishes, and where it holds work the daemon opens the
+  task's pull request and the merge waits for it, so a commit pushed after the join is never
+  dropped. The merger's completion stays taken, and the finish is judged again on every settle of
+  the issue, so a merge whose last hold clears with no new merge event (the boot's read of the links,
+  the removal of the last link) still finishes. The task is done at its merge and the issue waits in
+  verifying, as after the merge of a task's own pull request. Its merge snapshot names the newest
+  merge of the issue's pull requests, such as the last linked one or a needed task's, and its checks
+  run against that merge. Where none of them merged as the issue's merge, each check of its
+  Verification document is recorded not run, for no merge to check, never as passed (daemon API
+  contract entry 20261220223437, checks-not-run): close-wait.md lists it under "Checks not run", the
+  state shows it with the answer `not_run`, and the done notice says "not run: no merge to check".
+  No production check opens without a merge, and the issue goes on to done with the move
+  `nothing_merged`, never `checks_passed`, and the reason "nothing merged; no merge to check" where
+  no check is named; the finish into verifying is journaled on `nothing_merged` too, and its
+  close-waits notice says each check is recorded not run and names what else holds the close. The
+  merge does not finish while a linked pull request is open, unread, closed
+  without merging (the architect is told of the close), or merged into another issue's branch,
+  which is no merge of the issue (the architect is told of that merge), or while the task holds a
+  pull request of its own, closed ones included. A task's own
   pull request at its merge now reaches its merger: a new
   one tells the running merger and becomes the work of its run, a merge of it into another issue's
   branch ends the merger's run, and a new one with no merger running starts the merger on it. After

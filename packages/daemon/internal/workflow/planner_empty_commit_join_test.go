@@ -246,8 +246,9 @@ func TestAMergeTaskReachesItsMergeOnceItsInputPassedAtNoCommit(t *testing.T) {
 // request of M (daemon/outbox_task_branch.go's openTaskPullRequest; M's row is deleted as the state
 // it leaves). M's planner passes at no commit, which is M's last step: M has no head of its own, so
 // its merge's gate asks no read of it and opens once every other task is done and M's join is current
-// and attested (the workflow core's mergeAttested). M reaches its merge, and its merger's report
-// finishes the merge, M having nothing to merge: the issue stands in verifying.
+// and attested (the workflow core's mergeAttested). M reaches its merge, its merger's report asks the
+// read of M's branch (the workflow core's read_branch), and once that read finds nothing main lacks
+// the merge finishes, M having nothing to merge: the issue stands in verifying.
 //
 // The control: M's planner names M's branch head, which still needs its read and a current head at
 // the gate, as today: M waits at its gate with its read asked until the read of its head stands.
@@ -322,7 +323,9 @@ func TestAMergeTaskThatPassedAtNoCommitReachesItsMergeAndItsMergerFinishesIt(t *
 			report := completedBy(t, key, claim.RoleMerger, "merger", "m", "")
 			report.Claim, report.Entry, report.HandoffRecord = run.Claim, run.Entry.Entry, "merger-report"
 			reported := apply("merger-report", report)
-			m = trace("the merger's report")
+			mustTake(t, "M's merger's report", reported)
+			answerBranchReadClear(t, f, apply, "m", "head-m", "the merger's report")
+			m = trace("the merger's report and the read of M's branch")
 			issue := storedIssue(t, f.pool, key)
 			t.Logf("the merger's report: refusal %+v, unspent %t, duplicate %t; issue in %s at %s", reported.Refusal, reported.Unspent, reported.Duplicate,
 				issue.Phase, issue.Status)

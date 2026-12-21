@@ -286,9 +286,11 @@ type Issue struct {
 	// verifying, and the time of the close once it closed. It is the workflow's JSON, kept as the
 	// workflow wrote it, and nil where no wait was stored.
 	CloseWait json.RawMessage
-	// ClosedOnChecksAt is when the issue closed because the checks of its goal passed, nil for
-	// every issue that closed otherwise or has not closed. A failed result on a closed issue
-	// tells the controller only where it is set.
+	// ClosedOnChecksAt is when the issue closed out of verifying on the judge of its checks
+	// (workflow's closeOnChecks): because the checks of its goal passed, or, where its run merged
+	// nothing (CloseFacts.NothingMerged), with every check recorded not run and none passed. It is
+	// nil for every issue that closed otherwise or has not closed. A failed result on a closed
+	// issue tells the controller only where it is set.
 	ClosedOnChecksAt *time.Time
 	// NextChange is the generation of the next change of the issue that is open: one that started
 	// and has neither merged, nor ended with no pull request, nor been ended by a person's done

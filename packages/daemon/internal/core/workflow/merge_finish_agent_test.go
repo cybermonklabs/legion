@@ -7,9 +7,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// Task a stands at its merge with nothing left to merge, its merger running as agent m-agent, which
-// the record lists among the running agents. Task b's implementer step runs as m-agent too, so its
-// start waits for that agent. The merger's report finishes a's merge, so a runs no step any more:
+// Task a stands at its merge with nothing left to merge, its branch read clear, its merger running as
+// agent m-agent, which the record lists among the running agents. Task b's implementer step runs as
+// m-agent too, so its start waits for that agent. The merger's report finishes a's merge, so a runs no
+// step any more:
 // m-agent leaves the running agents, and the hand-on of agents that follows starts b. The fault it
 // catches is a finish that keeps a's merger among the running agents, under which b's start waits
 // for an agent no step holds, for good.
@@ -18,6 +19,7 @@ func TestTheFinishOfAMergeFreesItsMergersAgent(t *testing.T) {
 	const implB = "LEG-7/impl-b"
 	start := with(retroOwesMerger(atRetro()), func(s *State) {
 		s.PullRequest = PullRequest{}
+		s.Tasks[0].BranchClear = true
 		s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Wait: WaitAgent,
 			Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: implB, Agent: "m-agent", Implements: true}}})
 		s.RunningAgentsKnown = true

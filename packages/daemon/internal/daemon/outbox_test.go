@@ -2333,6 +2333,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindConflictConfirm:       false,
 		record.OutboxKindPullRequestLinkRead:   false,
 		record.OutboxKindPullRequestBranchRead: false,
+		record.OutboxKindTaskBranchRead:        false,
 		// A supervise row starts, stops or tells a claim through its machine, not a role's topic.
 		record.OutboxKindSupervise: false,
 		// A declared wait's time wake applies a workflow fact, not a role message.

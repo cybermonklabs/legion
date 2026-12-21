@@ -301,6 +301,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// The read a clear of the issue's generation queues carries its mark.
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
+		TaskBranchRead{Generation: 1, Task: "m"},
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-208:\nThanks, that settles it."},
 		// A message that carries the person's decision on the agent's ask names it.
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
@@ -530,7 +531,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindTaskBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass}
@@ -651,6 +652,11 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
 		// writes is held (dispatch://INFRA-5910 D5).
 		OutboxKindPullRequestBranchRead: "",
+		// The read of a task's branch that the finish of its merge waits for reads GitHub, opens the
+		// task's pull request where the branch holds work its base lacks, as the task's join does,
+		// and applies what it read as a fact; it starts no turn, and the start its fact may make is
+		// held.
+		OutboxKindTaskBranchRead: "",
 		// The role-holders publication writes Dispatch the sessions that hold an issue's roles and
 		// the project is paused changes those holders, which Dispatch should show. The pause's own
 		// stops suspend as released, which keeps each holder, so they queue none.
@@ -960,6 +966,10 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
 		{name: "a branch read of an empty branch", payload: PullRequestBranchRead{Generation: 1, Repo: "acme/deploy", Number: 3955, Branches: []string{""}},
 			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
+		{name: "a task branch read of no generation", payload: TaskBranchRead{Task: "m"},
+			reason: "a task branch read names the generation and the task whose branch it reads"},
+		{name: "a task branch read of no task", payload: TaskBranchRead{Generation: 1},
+			reason: "a task branch read names the generation and the task whose branch it reads"},
 		{name: "a merge-queue read of a negative pull request", payload: MergeQueueRead{Number: -42, Head: "c0de"}, reason: "a merge-queue read names the pull request it reads and the head"},
 		{name: "a merge-queue removal of no pull request", payload: MergeQueueRemoval{Head: "c0de"}, reason: "a merge-queue removal names the pull request that left the queue and the head"},
 		{name: "a merge-queue removal with no head", payload: MergeQueueRemoval{Number: 42, Unread: true}, reason: "a merge-queue removal names the pull request that left the queue and the head"},

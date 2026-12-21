@@ -690,6 +690,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
 		}
+	case TaskBranchRead:
+		if value.Generation == 0 || value.Task == "" {
+			return fmt.Errorf("a task branch read names the generation and the task whose branch it reads; it names generation %d and task %q",
+				value.Generation, value.Task)
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}

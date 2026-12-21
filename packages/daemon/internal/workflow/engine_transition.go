@@ -70,13 +70,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	snapshot := transitionSnapshot(at, pr)
 	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
 	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
-	// closes nothing (D4, "A merge is not sufficient by itself").
+	// closes nothing (D4, "A merge is not sufficient by itself"). The same reading says whether the
+	// run merged anything: a finish with nothing merged moves on nothing_merged, never on a merge
+	// (mergeTrigger), and every later reader of trigger here takes that.
 	if trigger == TriggerPullRequestMerged {
 		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
 		if err != nil {
 			return err
 		}
 		snapshot.CloseWaits = !view.wait.Done()
+		trigger = mergeTrigger(view)
 	}
 	row, ok := w.row(at, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
@@ -512,12 +515,13 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // noticeFor is what a transition of issue on trigger out of from into to tells the architect: that
 // from finished, with its worker's handoff. Three moves tell it nothing (a notice of no kind, which
 // notice drops). The first is its own sign-off, whose only recipient would be the architect that
-// just acted. The second is the merge that closes the issue, whose close tells the architect above
-// a child child-closed itself (leave) and closes the child's own architect with its other claims,
-// and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
-// the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
-// the architect above the child with a child-status (ChildStartedNotice), and the child's own
-// architect, which the move starts (gateOpened), learns of the child from its catch-up.
+// just acted. The second is the merge that closes the issue, or the finish of a merge that merged
+// nothing (TriggerNothingMerged), whose close tells the architect above a child child-closed
+// itself (leave) and closes the child's own architect with its other claims, and suspends a root's
+// architect with the rest of its tree. The third is a child's gate opening, the move out of
+// admitted that starts the child's first phase (StartFirstPhase). That start tells the architect
+// above the child with a child-status (ChildStartedNotice), and the child's own architect, which
+// the move starts (gateOpened), learns of the child from its catch-up.
 //
 // The gate's opening is the one move out of admitted (Table). On a tree's own root it tells the
 // root's own architect, and its notice names no role: a phase-finished names the worker whose phase
@@ -541,7 +545,7 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
-	case TriggerSignOff, TriggerPullRequestMerged:
+	case TriggerSignOff, TriggerPullRequestMerged, TriggerNothingMerged:
 		return record.Notice{}
 	}
 	return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}

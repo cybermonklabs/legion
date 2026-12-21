@@ -88,6 +88,9 @@
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
+//     BranchClear says the last read of the task's branch (task_branch_read) found nothing its base
+//     lacks at the last head the daemon heard for that branch: record.PlanTask.BranchReadHead is
+//     not empty and equals BranchHead, which each writer of a commit to the branch moves.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
@@ -150,6 +153,12 @@
 //     other than the pull request the event's task is read with, ended without merging as the
 //     issue's: closed without merging, or merged into another issue's branch (MergedIntoIssueBase)
 //     (the engine's LinkedClosed).
+//   - LinkedMerged: a pull request the issue links, its link not refused, whose row is the issue's,
+//     other than the pull request the event's task is read with, merged to main as the issue's
+//     (merged, not MergedIntoIssueBase) (the engine's LinkedMerged). A Settle reads Linked,
+//     LinkedClosed and LinkedMerged for the task its subject names: one that waits at its merge's
+//     gate, else one held for its children, else one at its merge with nothing of its own to merge
+//     (MergesWithNoPull); they are empty and false where it names none.
 //   - Entries, by Role: the highest entry the record holds for each role, over its runs of every
 //     generation and step and its phases rows (record.RoleEntryRun and record.PhaseRowsEntry, as the
 //     engine's enter reads them), which a generation's clear does not lower.
@@ -375,13 +384,22 @@
 //     snapshot of the run's newest merge where it made one, the change it ends, the stored wait,
 //     the row that writes close-wait.md, the first read of the checks and the close-waits notice).
 //     Merge names the linked pull request whose merge finished it, none where the merger's report
-//     did. It opens no wait.
+//     or a settle did (the runner then takes the newest merge of the run, else of the issue's set).
+//     It opens no wait.
+//   - read_branch: the runner reads whether the branch of T, the task Step names (Task, Place and
+//     Role of the merge, as finish_merge names them), holds a commit its base lacks (the outbox's
+//     task_branch_read), where T's merge waits for that read alone (To finish a merge, below). The
+//     runner queues it only where no read of T waits already, so a step that asks again while one
+//     is owed queues none. Nothing at the branch: the read's answer clears the branch at the head
+//     it read where that is the last head the daemon heard (BranchClear at the next load); a commit
+//     its base lacks: the read opens T's pull request, whose row then makes PullState non-empty.
+//     It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
 // retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it; a merge's
-// finish emits no notice, its finish_merge after its moots); then the
+// finish emits no notice, its finish_merge after its moots, and a read_branch in its place); then the
 // round's tells (a round stuck on a merge state messages the reviewer, then tells the owner); then
 // end_step; then rate_retro; then read_merge_state; then the answer to the
 // caller, where there is one. A report that is not current emits, after its closes, its judge_close,
@@ -599,8 +617,8 @@
 //     request event moves it on;
 //     testing and step move on at pass and return at fail;
 //     reviewing settles the round (below);
-//     merging, where r.Role is the merger and T has nothing left to merge, finishes T's merge (To
-//     finish a merge, below);
+//     merging, where r.Role is the merger, judges T's merge (To judge T's merge, below), r's
+//     completion now on the merger's row;
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
 //     is open at its ConflictingHead, row now names a Record and its Commit is the PullRequest's
@@ -622,12 +640,21 @@
 // row, and the work it holds is T's to merge), CloseHeld is false (no linked pull request is open,
 // unread or refused, and the boot has taken the links) and LinkedClosed is false (no linked pull
 // request closed without merging or merged into another issue's branch, which the architect
-// decides). So T's work is on main: it had none of its own, and each pull request the issue links
-// merged as the issue's merge. To finish a merge: each task still owed
+// decides). Its merge has what finishes it where, in this order: a pull request the issue links
+// merged to main in the event the step applies (that pull request names the finish); the merger's
+// row at T's At holds a completion (the merger's report taken: an entry of the merge clears that
+// row, so the completion is the current entry's, and no later event takes it again or refuses it);
+// or LinkedMerged (a pull request the issue links merged to main as the issue's). So T's work is on
+// main: it had none of its own, and each pull request the issue links merged as the issue's merge,
+// once T's branch holds nothing its base lacks, which BranchClear says. To judge T's merge: where T
+// has nothing left to merge and its merge has what finishes it, the merge finishes where
+// BranchClear, and read_branch names T's ID, At and its step's Role where it does not, which
+// changes nothing else. To finish a merge: MovedAt is the step's time; each task still owed
 // to T at its place is mooted as no longer wanted; T is verifying; MergerOwed is whether Runs holds
 // a given run of T's merger at T's At whose row there holds no completion; and finish_merge names
 // T's ID, At and its step's Role, with Merge the linked pull request whose merge finished it, none
-// for the merger's report. It tells no notice: the runner's take of the merge tells close-waits.
+// for the merger's report or LinkedMerged. It tells no notice: the runner's take of the merge tells
+// close-waits.
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
 // holds moves and tells nothing. T leaves its place: every task still owed to T at that place is
@@ -779,9 +806,9 @@
 //
 // A PullRequest event p at time t where p is not Own (the runner raises one for each merge of a pull
 // request the issue links, naming the task that merges) changes nothing but where p merged to main
-// (merged, not MergedIntoIssueBase) and T, the task p.Task names, has nothing left to merge: MovedAt
-// is t and T's merge finishes (To finish a
-// merge, above), Merge naming p's Repo and Number. Otherwise PullRequest becomes
+// (merged, not MergedIntoIssueBase): then T's merge is judged (To judge T's merge, above), T the
+// task p.Task names, p's merge what finishes it, Merge naming p's Repo and Number. Otherwise
+// PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
 // implementing, its steps not passed or its work not on main (a passed task
 // whose work is on main stands there, and its event moves nothing), and row, the implementer's
@@ -859,6 +886,9 @@
 //     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
 //     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
 //     gate lets it through.
+//   - Where OutOfWorkflow is false, each task's merge is judged (To judge T's merge, above), in the
+//     order of Tasks: a finish a hold of the close or a missing read of the branch kept back is so
+//     taken at the fact that changed what it reads, with no new report.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

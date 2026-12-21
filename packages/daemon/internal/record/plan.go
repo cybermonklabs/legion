@@ -330,6 +330,16 @@ type PlanTask struct {
 	JoinedInputs map[string]string
 	JoinReported []int
 	JoinReturnTo int
+	// BranchHead is the last head the daemon heard for the task's branch (plan_tasks.branch_head):
+	// each writer of a commit to that branch writes the head it left (SetTaskBranchHead), "" where
+	// that writer named none, or none ran since store migration 20261221034628_task_branch_read.
+	// BranchReadHead is the head at which the last read of the branch found it holding nothing its
+	// base lacks (plan_tasks.branch_read_head, SetTaskBranchRead), "" for none. The read stands only
+	// while the two are one head (workflowcore's branchClear): the merge of a task with no pull
+	// request of its own finishes only then, so a commit landed after the read is never lost. A carry
+	// to a new generation copies neither, so its first read reads the branch again.
+	BranchHead     string
+	BranchReadHead string
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -1360,7 +1370,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.branch_head, plan_tasks.branch_read_head`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1402,7 +1412,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.BranchHead, &task.BranchReadHead}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {

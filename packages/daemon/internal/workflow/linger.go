@@ -124,6 +124,14 @@ import (
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+	return e.leaveSaying(ctx, tx, issue, status, by, "")
+}
+
+// leaveSaying is leave, whose notice to the architect above a child (leftNotice) gives said after
+// its first sentence where said is not empty: the words of a close out of verifying whose run
+// merged nothing (closeOnChecks), so that notice reads as a lingering tree's close of the same
+// child does (closeLingeringMember).
+func (e *Engine) leaveSaying(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by, said string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -366,7 +374,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, openNames, members)}); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, said, openNames, members)}); err != nil {
 		return err
 	}
 	// This departure may be the last one any merged ancestor of the issue waited for, and not
@@ -508,13 +516,20 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 // tree's records). A child with nothing to name gets the first sentence alone, so every reader of
 // that bare reason stays valid. The record holds no state that says a pull request is in the merge
 // queue (the daemon hears only GitHub's removal from it, intake.PullRequestDequeued), so the
-// notice cannot say so. A child done on its checks whose stored wait records checks not run
-// (checksNotRun) says so after its first sentence, so the done never reads as their pass.
-func leftNotice(child record.Issue, status string, names []string, members []record.Issue) string {
+// notice cannot say so. said, where not empty, follows the first sentence: the words of a close out
+// of verifying whose run merged nothing (leaveSaying), "nothing merged; " and each check not run,
+// or "no merge to check" where it names none. Any other done whose stored wait records checks not
+// run (checksNotRun) names them there. Either way the done never reads as a pass.
+func leftNotice(child record.Issue, status, said string, names []string, members []record.Issue) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
-	if stored, err := storedWaitOf(child); err == nil && status == record.DoneStatus {
-		if notRun := checksNotRun(stored); notRun != "" {
-			reason += "; " + notRun
+	switch {
+	case said != "":
+		reason += "; " + said
+	case status == record.DoneStatus:
+		if stored, err := storedWaitOf(child); err == nil {
+			if notRun := checksNotRun(stored); notRun != "" {
+				reason += "; " + notRun
+			}
 		}
 	}
 	switch {
@@ -943,11 +958,20 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.waitEntered(ctx, tx, issue, view, nil)
 }
 
-// closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
+// closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set. Where
+// no merge of its own is in hand (MergePullRequestRow holds none merged to main), the merge to
+// judge again is that of a task with no pull request of its own, which the workflow core finishes
+// (its settleMergeFinish): the issue is named for the fact's settle (record.SettleIssue), so a
+// change of the set that holds no write of the issue's own rows (a link removed or refused, the
+// boot's take of the links) has the core judge that finish again.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	pr, err := e.store.MergePullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+	if err != nil {
 		return judgedMerge{}, err
+	}
+	if pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+		record.SettleIssue(ctx, merged.Key)
+		return judgedMerge{}, nil
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
 	if err != nil {

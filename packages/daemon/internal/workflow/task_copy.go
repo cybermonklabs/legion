@@ -66,7 +66,10 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 // a stop and a later version of the task left behind, whose start again queued a join of its own,
 // on the same branch with the same needs or not; and one whose start at its task's place is held
 // by its issue's wait on open Dispatch children (record.StartHeldByChildren), whose join and start
-// wait for ReturnFromChildren.
+// wait for ReturnFromChildren. Every end of a join of a task of the issue's plan at its generation,
+// whatever else it changes, writes the head it names as the last head heard for the task's branch
+// (record.Store.SetTaskBranchHead): the join merged into that branch, so a read of it before the
+// join no longer lets the task's merge finish.
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation {
@@ -79,6 +82,12 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	joined, ok := stored.TaskOf(fact.Task)
 	if !ok {
 		return intake.Result{}, nil
+	}
+	// The join merged its needs into the task's branch, and an attestation read read its head:
+	// either is the last head heard for the branch (fact.Head), "" where the join read none, which
+	// drops the branch's read, so no read before the join lets the task's merge finish.
+	if err := e.store.SetTaskBranchHead(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head); err != nil {
+		return intake.Result{}, err
 	}
 	if fact.ReadAttestations {
 		return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)

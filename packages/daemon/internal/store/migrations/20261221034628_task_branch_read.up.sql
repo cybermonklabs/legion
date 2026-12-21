@@ -1,0 +1,40 @@
+-- 20261221034628_task_branch_read.up.sql — the read of a task's branch that the finish of its
+-- merge waits for, where the task has no pull request of its own: the outbox kind
+-- task_branch_read and the two heads of plan_tasks that say whether such a read stands.
+--
+-- plan_tasks.branch_head is the last head the daemon heard for the task's branch: each writer of a
+-- commit to that branch (a push, the merge of a pull request into it, the end of the task's join)
+-- writes the head it left, '' where it named none (record.Store.SetTaskBranchHead).
+-- plan_tasks.branch_read_head is the head at which the last read of the branch found it holding
+-- nothing its base lacks (record.Store.SetTaskBranchRead). The workflow core's loader reads the
+-- read as standing only while the two are one head that is not '' (workflowcore's branchClear), so
+-- a commit landed after the read lapses it. Every row this migration finds holds '' in both: no
+-- read stands, and the merge of a task with no pull request of its own waits for one.
+--
+-- The outbox kind is the Go constant record.OutboxKindTaskBranchRead alone:
+-- 20261207062440_drop_outbox_kinds removed the registry table and its foreign key, so the kind
+-- needs no change of a table. The release before holds no decoder for it
+-- (record.DecodeOutboxPayload refuses a kind it does not know), and none of its lanes lists it
+-- (record.LaneKinds), so its sweep starts no lane for such a row and the row stays unrun.
+--
+-- The way back, run with every project's daemon on the database stopped and before the earlier
+-- image is pinned, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the ways
+-- back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It deletes every
+-- queued task_branch_read row across all projects, so no row of a kind the earlier release cannot
+-- decode stays in its outbox; the merges those reads were queued for finish as the earlier release
+-- finishes them. Where the rollback also runs the way back of 20261207062440_drop_outbox_kinds, run
+-- this block before it: that way back restores a foreign key that refuses any queued
+-- task_branch_read row with SQLSTATE 23503. It drops the two columns, which the earlier release
+-- neither reads nor writes: kept, a head a read found clear before the rollback would stand again
+-- at a roll forward over the commits the earlier release let land on the branch unheard. It deletes
+-- this migration's schema_version row, so a roll forward applies this file again, and every
+-- branch is read again. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'task_branch_read';
+-- alter table plan_tasks drop column if exists branch_head, drop column if exists branch_read_head;
+-- delete from schema_version where version = 20261221034628;
+-- commit;
+alter table plan_tasks add column branch_head text not null default '',
+  add column branch_read_head text not null default '';

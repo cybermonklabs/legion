@@ -67,11 +67,12 @@ func reportMerger(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fa
 
 // The task of a run at its merge holds no pull request of its own, and its issue links pull requests
 // its merger is told to merge. The merger completes first, as its role says, which finishes nothing
-// while a linked one is open; the merge finishes when the last linked one merges, and not before. The
-// control, "its own pull request open", is today's merge: the linked merge leaves it in merging, and
-// the merge of the task's own pull request takes it. The faults it catches: a linked merge that never
-// finishes a merge with no pull request of its own (the take reads the task's own pull request
-// alone), and a finish at the first of two linked merges.
+// while a linked one is open; the last linked merge asks the read of the task's branch (the workflow
+// core's read_branch), and the merge finishes once that read finds nothing main lacks, and not
+// before. The control, "its own pull request open", is today's merge: the linked merge leaves it in
+// merging, and the merge of the task's own pull request takes it. The faults it catches: a linked
+// merge that never finishes a merge with no pull request of its own (the take reads the task's own
+// pull request alone), and a finish at the first of two linked merges.
 func TestAMergeWithNoPullRequestOfItsOwnFinishesWhenItsLastLinkedPullRequestMerges(t *testing.T) {
 	t.Parallel()
 	t.Run("one linked pull request", func(t *testing.T) {
@@ -80,7 +81,8 @@ func TestAMergeWithNoPullRequestOfItsOwnFinishesWhenItsLastLinkedPullRequestMerg
 		reportMerger(t, pool, apply, root.Key, "merger-report")
 		stillOpen(t, pool, root.Key, phase.Merging, "the merger's completion while "+linkedPR+" is open")
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
-		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
+		answerBranchRead(t, pool, apply, root.Key, "default", "head", "the merge of "+linkedPR)
+		closedDone(t, pool, root.Key, "the merge of "+linkedPR+" and the read of the task's branch")
 	})
 	t.Run("two linked pull requests", func(t *testing.T) {
 		t.Parallel()
@@ -89,7 +91,8 @@ func TestAMergeWithNoPullRequestOfItsOwnFinishesWhenItsLastLinkedPullRequestMerg
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR+" while acme/deploy#6991 is open")
 		mustSpend(t, "the merge of acme/deploy#6991", apply("merged-6991", deployMerged2))
-		closedDone(t, pool, root.Key, "the merge of acme/deploy#6991, the last linked one")
+		answerBranchRead(t, pool, apply, root.Key, "default", "head", "the merge of acme/deploy#6991, the last linked one")
+		closedDone(t, pool, root.Key, "the merge of acme/deploy#6991, the last linked one, and the read of the task's branch")
 	})
 	t.Run("control: its own pull request open", func(t *testing.T) {
 		t.Parallel()
@@ -180,7 +183,8 @@ func TestAMergeWithNoPullRequestOfItsOwnWhoseLinkedPullRequestMergesIntoAnotherI
 			merged.Base, merged.MergedAt = tc.base, linkedAt.Add(time.Hour)
 			mustSpend(t, "the merge of "+linkedPR+" into "+tc.base, apply("merged-6990", merged))
 			if tc.base == "main" {
-				closedDone(t, pool, root.Key, "the merge of "+linkedPR+" onto main")
+				answerBranchRead(t, pool, apply, root.Key, "default", "head", "the merge of "+linkedPR+" onto main")
+				closedDone(t, pool, root.Key, "the merge of "+linkedPR+" onto main and the read of the task's branch")
 				return
 			}
 			if pr := storedPullRequest(t, pool, "acme/deploy", 6990); pr == nil || !pr.MergedIntoIssueBase {

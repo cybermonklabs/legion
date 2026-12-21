@@ -82,6 +82,9 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.FinishMerge(ctx, tx, issue, f.Step.Task, f.Merge.Repo, int(f.Merge.Number))
 	}},
+	workflow.EffectReadBranch: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		return c.readBranch(ctx, tx, subject, f.Step.Task)
+	}},
 	workflow.EffectJudgeClose: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
@@ -873,6 +876,31 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 		return err
 	}
 	return c.flow.Enqueue(ctx, tx, subject, read)
+}
+
+// readBranch queues the read of task's branch that the finish of its merge waits for
+// (record.TaskBranchRead), unless a read of that task waits already
+// (record.Store.TaskBranchReadWaiting): the core asks it at each step that judges the merge while no
+// read stands, and a waiting read reads the branch as it stands when it runs. A row a lane runs now
+// waits no more, so the fact that row applies may ask the next read. A task the plan does not hold,
+// such as the one task of an issue with no plan rows, has no branch heads to read for.
+func (c Core) readBranch(ctx context.Context, tx pgx.Tx, subject, task string) error {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	if _, ok := stored.TaskOf(task); !ok {
+		return nil
+	}
+	waiting, err := c.store.TaskBranchReadWaiting(ctx, tx, issue.Key, issue.Generation, task)
+	if err != nil || waiting {
+		return err
+	}
+	return c.flow.Enqueue(ctx, tx, subject, record.TaskBranchRead{Generation: issue.Generation, Task: task})
 }
 
 // join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and

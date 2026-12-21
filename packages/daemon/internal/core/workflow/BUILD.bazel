@@ -46,6 +46,7 @@ go_test(
         "late_review_other_task_test.go",
         "main_9982_table_test.go",
         "merge_finish_agent_test.go",
+        "merge_finish_settle_table_test.go",
         "merge_pull_table_test.go",
         "merged_gate_table_test.go",
         "merged_stands_table_test.go",

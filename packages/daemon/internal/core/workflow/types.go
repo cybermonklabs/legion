@@ -96,7 +96,13 @@ type State struct {
 	Linked           []PullRequest
 	CloseHeld        bool
 	LinkedClosed     bool
-	Entries          []RoleEntry
+	// LinkedMerged says a pull request the issue links, its link not refused, whose row is the
+	// issue's, other than the pull request the event's task is read with, merged to main as the
+	// issue's (merged, not into another issue's branch: the engine's LinkedMerged). With CloseHeld
+	// and LinkedClosed false, every pull request the issue links then merged as the issue's merge,
+	// which finishes the merge of a task with nothing of its own to merge (settleMergeFinish).
+	LinkedMerged bool
+	Entries      []RoleEntry
 
 	AgentWaiters       []AgentWaiter
 	RunningAgentsKnown bool
@@ -193,6 +199,12 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// BranchClear says the last read of the task's branch found it holding nothing its base lacks,
+	// at the last head the daemon heard for that branch (the loader's record.PlanTask.BranchReadHead,
+	// not empty and equal to BranchHead). A task with no pull request of its own finishes its merge
+	// only then (settleMergeFinish): a commit on its branch that its base lacks is work no merge
+	// took. Each writer of a commit to the branch moves BranchHead, so a read before it lapses.
+	BranchClear bool
 }
 
 type LineStep struct {
@@ -471,11 +483,20 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 const EffectTakeMerge EffectKind = "take_merge"
 
 // EffectFinishMerge has the runner finish the merge of the task Step names (its Task, Place and
-// Role), which stands at its merge with nothing left to merge (mergeFinishes), as the merge of a
+// Role), which stands at its merge with nothing left to merge (settleMergeFinish), as the merge of a
 // task's own pull request is taken: the task done at its merge and the issue in verifying, or done
 // where its close waits for nothing. Merge names the linked pull request whose merge finished it,
-// none where the merger's report did.
+// none where the merger's report or a settle did.
 const EffectFinishMerge EffectKind = "finish_merge"
+
+// EffectReadBranch has the runner read whether the branch of the task Step names (its Task, Place
+// and Role, as finish_merge names them) holds a commit its base lacks (the outbox's
+// task_branch_read): the task's merge has what finishes it, but its branch has no clear read at the
+// head the daemon last heard (BranchClear false, settleMergeFinish). The runner queues the read only
+// where no read of that task waits already, so a step that asks it again while one is owed queues
+// none. The read's answer (intake.TaskBranchRead) clears the branch or opens the task's pull
+// request, and the settle it raises judges the finish again.
+const EffectReadBranch EffectKind = "read_branch"
 
 // EffectRunPullRequest has the runner give the open run Step names (its Task, Place, Role, Claim,
 // Entry and Generation) the work of the pull request Merge names, the task's own pull request that

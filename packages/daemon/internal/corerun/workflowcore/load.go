@@ -187,15 +187,21 @@ func mergeContract(tasks []workflow.Task) error {
 	return nil
 }
 
-// settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
-// task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
-// takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
-// a task held for its children.
+// settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest),
+// with the issue's links beside it: a task that waits at its merge's gate
+// (workflow.WaitsAtMergeGate), so that the move into its merge takes a merge already made and owes
+// no merger start (the copy's MergedGate.GatePullLoaded); else a task held for its children; else a
+// task at its merge with nothing of its own to merge (workflow.MergesWithNoPull), whose merge's
+// finish at the settle reads whether a linked pull request holds, ended unmerged or merged
+// (State.Linked, LinkedClosed and LinkedMerged).
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return tasks[i].ID, true
 	}
 	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+		return tasks[i].ID, true
+	}
+	if i := slices.IndexFunc(tasks, workflow.MergesWithNoPull); i >= 0 {
 		return tasks[i].ID, true
 	}
 	return "", false
@@ -248,9 +254,10 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
 // waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
+// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), the state and head
 // of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge). The
+// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge), and
+// whether its branch's last read stands clear (branchClear). The
 // own pull request of a task of the plan is the row the record ranks for it
 // (record.Store.PullRequestRowOfTask); that of the task of a run with no plan rows is the issue's
 // merge pull request (record.Store.MergePullRequestRow), the one the report of that run reads
@@ -275,6 +282,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	t.BranchClear = branchClear(l.task)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
@@ -292,6 +300,15 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		return workflow.Task{}, err
 	}
 	return t, nil
+}
+
+// branchClear says whether the last read of task's branch found it holding nothing its base lacks
+// at the last head the daemon heard for that branch: the head the read found clear
+// (record.PlanTask.BranchReadHead) is the branch's head as each writer of a commit to it last left
+// it (BranchHead), so a commit any writer added after the read makes the read stand no more. A task
+// no read found clear, and a task whose writer left no head the read can match, has none.
+func branchClear(task record.PlanTask) bool {
+	return task.BranchReadHead != "" && task.BranchReadHead == task.BranchHead
 }
 
 // withPull sets t's own pull request fields from pr, t's own pull request; nil leaves them empty.
@@ -359,8 +376,8 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, whether one of them is closed without merging, and the
-// claim of its implementer.
+// issue's linked pull requests beside it, whether one of them is closed without merging and
+// whether one merged to main as the issue's, and the claim of its implementer.
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
@@ -377,6 +394,9 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 		s.Linked = append(s.Linked, c.pullRequestOf(issue, other))
 	}
 	if s.LinkedClosed, err = c.flow.LinkedClosed(ctx, tx, issue, pr); err != nil {
+		return err
+	}
+	if s.LinkedMerged, err = c.flow.LinkedMerged(ctx, tx, issue, pr); err != nil {
 		return err
 	}
 	if _, ok := stored.TaskOf(task); stored != nil && !ok {

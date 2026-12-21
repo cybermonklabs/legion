@@ -563,7 +563,11 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // row a restart stopped runs again as the durable row it is. Recovery queues a read where none
 // waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
 // could not complete fills the fields that row lacks from GitHub (daemon's closeRead). Nothing is
-// told again of a wait that stood in verifying before the boot.
+// told again of a wait that stood in verifying before the boot. An issue of the project that
+// awaits its merge with no merge of its own in hand is named for the boot fact's settle
+// (record.SettleIssue): the merge of its task with no pull request of its own waited for the boot
+// to take the links (CloseHeld), and the workflow core judges its finish again now that it has
+// (its settleMergeFinish).
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -574,9 +578,12 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-			if err != nil {
-				return err
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+			if listed.Project == e.cfg.Project {
+				record.SettleIssue(ctx, listed.Key)
 			}
 			continue
 		}

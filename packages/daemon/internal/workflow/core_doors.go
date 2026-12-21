@@ -457,6 +457,24 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 // one is (the workflow core's mergeFinishes): its merger was told to merge it, and the architect is
 // told and decides (lastClosed, or the merge's pr-merged-into-base notice).
 func (e *Engine) LinkedClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (bool, error) {
+	return e.linkedRowOf(ctx, tx, issue, own, func(row record.PullRequest) bool {
+		return row.State == record.PullRequestClosed || row.State == record.PullRequestMerged && row.MergedIntoIssueBase
+	})
+}
+
+// LinkedMerged says whether a pull request issue links, other than own (nil for none), merged to
+// main as the issue's (record.IssueMerged: merged, not into another issue's branch). Its link is
+// not refused and its row is the issue's. Where no link holds the close and none ended without
+// merging (CloseHeld and LinkedClosed false), every pull request the issue links then merged as the
+// issue's merge, which finishes the merge of a task with no pull request of its own at a settle as
+// a linked merge's event does (the workflow core's mergeTrigger).
+func (e *Engine) LinkedMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (bool, error) {
+	return e.linkedRowOf(ctx, tx, issue, own, func(row record.PullRequest) bool { return record.IssueMerged(&row) })
+}
+
+// linkedRowOf says whether a pull request issue links, its link not refused, whose row is the
+// issue's and is not own (nil for none), has a row that holds.
+func (e *Engine) linkedRowOf(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest, holds func(record.PullRequest) bool) (bool, error) {
 	links, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
@@ -469,8 +487,7 @@ func (e *Engine) LinkedClosed(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if err != nil {
 			return false, err
 		}
-		ended := row != nil && (row.State == record.PullRequestClosed || row.State == record.PullRequestMerged && row.MergedIntoIssueBase)
-		if !ended || row.Issue != issue.Key || own != nil && e.samePullRequest(*row, *own) {
+		if row == nil || !holds(*row) || row.Issue != issue.Key || own != nil && e.samePullRequest(*row, *own) {
 			continue
 		}
 		return true, nil

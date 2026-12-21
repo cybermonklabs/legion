@@ -1246,6 +1246,16 @@ type Store interface {
 	// Attestation evidence survives phase clears and is keyed independently for each input.
 	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
+	// SetTaskBranchHead writes the head a writer of a commit to task's branch left as the last head
+	// heard for it ("" for none named, which drops the branch's read), and SetTaskBranchRead the
+	// head at which a read found the branch holding nothing its base lacks (PlanTask.BranchHead,
+	// BranchReadHead).
+	SetTaskBranchHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
+	SetTaskBranchRead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
+	// TaskBranchReadWaiting says whether a task_branch_read row of task of issue at generation waits
+	// in the outbox, due or backing off, under no live lease: a read queued now would read what it
+	// reads.
+	TaskBranchReadWaiting(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (bool, error)
 	PutAttestation(ctx context.Context, tx pgx.Tx, evidence Attestation) error
 	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,

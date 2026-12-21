@@ -68,6 +68,7 @@ go_test(
         "owed_test.go",
         "owner_step_test.go",
         "point_way_back_test.go",
+        "premise_branch_clear_test.go",
         "premise_link_contract_test.go",
         "premise_merge_role_test.go",
         "premise_move_keeps_pull_test.go",

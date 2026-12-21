@@ -862,6 +862,11 @@ const claimStartObligationVersion = 20261217084906
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
+// taskBranchReadVersion is the version of 20261221034628_task_branch_read, which adds
+// plan_tasks.branch_head and branch_read_head: record's reads of a plan's tasks name them, so a
+// fixture below it that reads a plan through record applies it first (applyVersion).
+const taskBranchReadVersion = 20261221034628
+
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
 // them leaves each one recorded and its tables and columns standing.
