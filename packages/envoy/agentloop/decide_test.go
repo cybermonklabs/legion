@@ -96,8 +96,9 @@ func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 		t.Errorf("the body's questions are %v, want the request's %v", body["questions"], questions)
 	}
 
+	probability := 0.92
 	want := map[string]Decision{
-		"answered": {Type: "noul", Noul: 0.92},
+		"answered": {Type: "noul", Noul: &probability},
 		"fruit":    {Type: "choice", Choice: "plum", Confidence: 0.81, Probabilities: map[string]float64{"plum": 0.81, "pear": 0.19}},
 		"clarity": {
 			Type: "score", Score: json.RawMessage("2.4"), Confidence: 0.7,
@@ -111,7 +112,7 @@ func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 	}
 	for name, want := range want {
 		got := result.Answers[name]
-		if got.Type != want.Type || got.Choice != want.Choice || got.Noul != want.Noul ||
+		if got.Type != want.Type || got.Choice != want.Choice || !reflect.DeepEqual(got.Noul, want.Noul) ||
 			got.Confidence != want.Confidence || !reflect.DeepEqual(got.Probabilities, want.Probabilities) {
 			t.Errorf("the %s answer is %+v, want %+v", name, got, want)
 		}

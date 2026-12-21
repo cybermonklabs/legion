@@ -198,11 +198,14 @@ func TestLiveDecide(t *testing.T) {
 	if answer.Type != "noul" {
 		t.Errorf("the answer's type is %q, want noul, the question's own", answer.Type)
 	}
+	if answer.Noul == nil {
+		t.Fatal("the noul answer has no probability")
+	}
 	if !result.Usage.Metered || result.Usage.CostUSD <= 0 {
 		t.Errorf("usage %+v, want it metered and priced at the request's own price", result.Usage)
 	}
 
-	t.Logf("the answer: the label says the item is in stock, with probability %.3f", answer.Noul)
+	t.Logf("the answer: the label says the item is in stock, with probability %.3f", *answer.Noul)
 	t.Logf("usage: %d input, %d output; cost: $%.6f, at the price the request carried",
 		result.Usage.Input, result.Usage.Output, result.Usage.CostUSD)
 }
