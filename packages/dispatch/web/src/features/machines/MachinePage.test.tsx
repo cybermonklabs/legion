@@ -160,11 +160,11 @@ test("picking a window puts it in the address and draws it", async () => {
   try {
     const picks = await screen.findAllByTestId("window-pick");
 
-    // The address names the server as well as the window: the socket, the server's pid and the
-    // window id, form-encoded.
+    // The address names the server as well as the window: the host, the socket, the server's
+    // pid and the window id, form-encoded.
     expect(picks.map((pick) => pick.getAttribute("href"))).toEqual([
-      "/machines/sand-devbox?window=%2Ftmp%2Fa-socket%3A4242%3A%401",
-      "/machines/sand-devbox?window=%2Ftmp%2Fa-socket%3A4242%3A%402",
+      "/machines/sand-devbox?window=sand-devbox%3A%252Ftmp%252Fa-socket%3A4242%3A%401",
+      "/machines/sand-devbox?window=sand-devbox%3A%252Ftmp%252Fa-socket%3A4242%3A%402",
     ]);
     expect(picks.map((pick) => pick.getAttribute("data-picked"))).toEqual(["true", "false"]);
 
@@ -278,6 +278,58 @@ test("two tmux servers on one socket are told apart by their process ids", async
       `${SOCKET_A} · pid 4242`,
       `${SOCKET_A} · pid 7777`,
     ]);
+  } finally {
+    machine.close();
+  }
+});
+
+function inPod(host: string): Partial<Agent> {
+  return { host, machine_id: host, machine_label: "example-devpods" };
+}
+
+// Each pod runs its own tmux on the same default socket and, in a process namespace of its own,
+// under the same pid, so only the pod tells the two servers apart.
+test("a machine label's page draws every pod's server apart, though their sockets and pids are the same", async () => {
+  const onePane = { ...PLACE, layout: "b262,80x24,0,0,0" };
+  const machine = renderMachine(
+    [
+      session(id("b"), onePane, inPod("example-pod-b")),
+      session(id("a"), onePane, inPod("example-pod-a")),
+    ],
+    "example-devpods"
+  );
+  try {
+    const servers = await screen.findAllByTestId("machine-server");
+
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("example-devpods");
+    expect(screen.getByText("2 sessions · 2 in a pane")).toBeDefined();
+    expect(servers.map((server) => within(server).getByRole("heading").textContent)).toEqual([
+      `example-pod-a · ${SOCKET_A}`,
+      `example-pod-b · ${SOCKET_A}`,
+    ]);
+    expect(
+      servers.map((server) => within(server).getByTestId("window-pane").getAttribute("data-agent"))
+    ).toEqual([id("a"), id("b")]);
+    expect(
+      servers.map((server) => within(server).getByTestId("window-pick").getAttribute("href"))
+    ).toEqual([
+      "/machines/example-devpods?window=example-pod-a%3A%252Ftmp%252Fa-socket%3A4242%3A%401",
+      "/machines/example-devpods?window=example-pod-b%3A%252Ftmp%252Fa-socket%3A4242%3A%401",
+    ]);
+    expect(screen.getByRole("link", { name: "Agents on this machine" }).getAttribute("href")).toBe(
+      "/agents?machine=example-devpods"
+    );
+  } finally {
+    machine.close();
+  }
+});
+
+test("a pod's own name is no machine for the sessions its label names", async () => {
+  const machine = renderMachine([session(id("a"), PLACE, inPod("example-pod-a"))], "example-pod-a");
+  try {
+    expect((await screen.findByTestId("machine-unknown")).textContent).toBe(
+      "No live session reports this machine, so there is nothing to draw."
+    );
   } finally {
     machine.close();
   }

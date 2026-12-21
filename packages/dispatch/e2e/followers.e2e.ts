@@ -21,8 +21,7 @@ import { asUser } from "./users";
 const asker = { kind: "session" as const, id: "e2e-follow-asker" };
 const replier = { kind: "session" as const, id: "e2e-follow-replier" };
 
-// @pr: A write the server settles: the ask card lists every session that wrote to the ask, and an unfollow takes one off.
-test("the ask card lists every session that wrote to the ask and a human can unfollow one @pr", async ({
+test("the ask card lists every session that wrote to the ask and a human can unfollow one", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

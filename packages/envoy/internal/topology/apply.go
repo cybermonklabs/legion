@@ -51,6 +51,29 @@ func (r *Refusal) Error() string {
 	return r.Difference.String() + ": " + r.Reason
 }
 
+// UnansweredWrite is a create or an update that the hub answered ErrCodeTemporarilyUnavailable,
+// with the changes it carried. A member gives that answer while it knows no leader, and the leader
+// the hub chooses next can still take the same request (jsStreamCreateRequest,
+// server/jetstream_api.go:1560-1567 of v2.15.4), so the write may have been made, and a later read
+// that finds the store as declared cannot tell it from one the hub held.
+type UnansweredWrite struct {
+	Changes []Change
+	Err     error
+}
+
+func (e *UnansweredWrite) Error() string { return e.Err.Error() }
+
+func (e *UnansweredWrite) Unwrap() error { return e.Err }
+
+// unansweredWrite returns err as an UnansweredWrite carrying changes where the hub answered it
+// ErrCodeTemporarilyUnavailable, and err itself otherwise.
+func unansweredWrite(err error, changes ...Change) error {
+	if isAPIError(err, ErrCodeTemporarilyUnavailable) {
+		return &UnansweredWrite{Changes: changes, Err: err}
+	}
+	return err
+}
+
 // Apply makes, through conn, each stream of stores and, in fixed mode, each declared consumer the
 // hub lacks, a stream before its consumers, and returns one change for each it made. For a stream
 // or consumer the hub holds, it reads the raw configuration nats-server returns and compares every
@@ -89,6 +112,9 @@ func (r *Refusal) Error() string {
 // consumer that the read found missing, in either mode, and in fixed mode (FixedNames) every one,
 // with the create action, which nats-server refuses where a consumer of another configuration took
 // the name meanwhile.
+//
+// A create or an update the hub answers ErrCodeTemporarilyUnavailable ends Apply with an
+// UnansweredWrite naming the changes that write carried, since the hub may have made it.
 func Apply(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Change, error) {
 	var changes []Change
 	var refusals []error
@@ -113,7 +139,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 	}
 	if !found {
 		if err := makeStream(ctx, conn, store.Config()); err != nil {
-			return nil, nil, err
+			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}
 		changes := []Change{{Stream: name}}
 		for _, consumer := range store.Consumers {
@@ -122,7 +148,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 			}
 			change, err := makeConsumer(ctx, conn, name, consumer)
 			if err != nil {
-				return changes, nil, err
+				return changes, nil, unansweredWrite(err, Change{Stream: name, Consumer: consumer.Config.Durable})
 			}
 			changes = append(changes, change)
 		}
@@ -142,7 +168,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 			err = request(ctx, conn, streamUpdateSubject(name), body, nil)
 		}
 		if err != nil {
-			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
+			return nil, refusals, unansweredWrite(fmt.Errorf("update %s: %w", named(name, ""), err), changes...)
 		}
 	}
 	for _, consumer := range store.Consumers {
@@ -170,7 +196,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 		}
 		change, err := makeConsumer(ctx, conn, stream, consumer)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, unansweredWrite(err, Change{Stream: stream, Consumer: durable})
 		}
 		return []Change{change}, nil, nil
 	}
@@ -191,7 +217,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 			return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
 		}
 		if err != nil {
-			return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
+			return nil, refusals, unansweredWrite(fmt.Errorf("update %s: %w", named(stream, durable), err), changes...)
 		}
 	}
 	return changes, refusals, nil
