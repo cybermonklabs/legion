@@ -28,7 +28,9 @@ body: |-
   of `envoy-infra:aws:Dispatch`, `dev-postgres.sh`'s move and the load test's seed restores),
   `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
   bypasses the marks. The sweep starts only once a definition's fill has ended, so its ranks never
-  run beside the fill's counts. The fill and the sweep plan no parallel worker, and a write that changes
+  run beside the fill's counts. The fill counts its largest issues, those of 20,000 links or more
+  up to 228,000 links in all, one at a time across every process with no other count of the fill
+  beside them. The fill and the sweep plan no parallel worker, and a write that changes
   nothing the count reads runs no mark insert. Each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
   the sweep's lease and one for the socket's relay, 130 in all. On `envoy-infra:gcp:Dispatch`'s
