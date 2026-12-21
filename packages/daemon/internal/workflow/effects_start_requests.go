@@ -286,7 +286,7 @@ type startMarks struct {
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
 // the reason StartOrOwe's own comment gives, built by the same builder (startRequest); so is the
 // boot's start of a phase owner level with its entry that the project release stopped
-// (resume.go's startStoppedClaim), with its phase's resume task and no slot mark, since neither
+// (resume_release.go's startStoppedClaim), with its phase's resume task and no slot mark, since neither
 // puts a worker to work on a phase it was not already at.
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
@@ -495,7 +495,7 @@ const (
 // the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
 // beside a member's phase worker (admit's startMidPhaseMembers), the boot's start of a claim the
 // project release stopped that is not behind its entry, with no task or a phase owner's resume
-// task (resume.go's startStoppedClaim), the start with no task that admission's repair writes for
+// task (resume_release.go's startStoppedClaim), the start with no task that admission's repair writes for
 // a claim the project release stopped, in place of a held start whose task/run fence alone, or
 // whose generation, the issue has left (admit's finishFencedStarts, record.ReleaseStoppedStart),
 // and the phase's resume task a ready worker level with the entry its run names is given

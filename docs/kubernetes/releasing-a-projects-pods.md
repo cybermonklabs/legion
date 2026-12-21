@@ -64,7 +64,8 @@ The release does five things, in this order:
    The daemon sends the issue key, merge status, session names, and the stored final heads of merged pull requests.
    The shim leaves out those heads and their ancestors even if a squash merge and branch deletion left them visible locally.
    A new commit on top of a merged head can still count.
-   If the daemon cannot read the stored information or it exceeds the frame's bounds, it treats the workspace as unread.
+   If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
+   If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.
    The shim counts each commit once, runs no Git commands, and sends no commit contents.
    This covers the ordinary work the pod update round and idle release count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Idle release](idle-release.md#idle-release)).
    A workspace read that fails does not report a clean workspace.
@@ -172,7 +173,7 @@ A restart while the release still runs ends it the same way.
 The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
 It stops if that daemon still holds the project at the end of the wait (`takeProjectHold` and `projectLockWait`, `packages/daemon/internal/daemon/project_lock.go`).
 So the release stays unended while the restarted daemon waits, and its boot ends the release only once it holds the project.
-The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it had (`startReleaseStopped`, `packages/daemon/internal/workflow/resume.go`):
+The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it had (`startReleaseStopped`, `packages/daemon/internal/workflow/resume_release.go`):
 
 - a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
 
@@ -196,7 +197,7 @@ Those starts go through each new issue pod's start gate as starts no request rai
 A claim that admission's pass or the cutover's repair starts at the same boot gets no second start.
 Any other claim of an issue that left the workflow is left to the close that stops it, and a claim of a tree that lingers or waits in the line to the re-admission or the promotion that starts it, as the boot's resume by rule leaves it.
 At the boot, a task can stand stopped at a step: its architect stopped it with `stop_task`, before the boot or during the release, or the boot stopped it because it still has a step to run of a role the deployment no longer defines (`stopLostRoles`, which runs before the boot's starts).
-While that stop holds the issue, the boot does not start the claim of the role whose step that task stands at, and that claim gets its work when the task, started again, reaches that step (`LeftToTaskRestart`, `packages/daemon/internal/workflow/resume.go`).
+While that stop holds the issue, the boot does not start the claim of the role whose step that task stands at, and that claim gets its work when the task, started again, reaches that step (`LeftToTaskRestart`, `packages/daemon/internal/workflow/resume_release.go`).
 A task stopped at the architect's acceptance stands at no role's step, so the boot starts the architect's claim as it starts any other.
 A claim whose current session records a name it does not hold, which only a daemon from before the session hold can leave, is suspended by the same boot with the operator's suspend before that start, which takes it over from the release, so the boot does not start it ([Operator configuration](operator-configuration.md#operator-configuration) says how to settle it); a name only its abandoned session records suspends nothing, and the boot starts it.
 The release's ask is no task, and no daemon sends it again.

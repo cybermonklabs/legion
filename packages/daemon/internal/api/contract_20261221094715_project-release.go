@@ -79,7 +79,7 @@ import (
 // record neither finished nor ended by a boot, store.ProjectRelease.Runs), both doors' pause routes
 // answer 409 `PROJECT_RELEASING`, the Failure body alone, and pause nothing. This entry's fixture
 // records the key paths of `projectRelease` on the state and `heldPods` on the refusal, and the
-// domains and registrations of the four enumerated fields. The numbered records are unchanged.
+// enumerated domains and additions to agent-action values. The numbered records are unchanged.
 const projectReleaseContract = 20261221094715
 
 func init() {
