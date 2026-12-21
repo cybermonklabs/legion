@@ -110,9 +110,9 @@ const (
 // it is submitted later. SubmittedAt is zero for a review a listener that predates submitted_at
 // carried, one whose time could not be read, and every mark recorded before the field; the core
 // reads it as the time 0, so such a review falls before every timed one, and the order is the same
-// whatever order the reviews are delivered in. A review with no id is newer than every mark and is
-// kept as none. An approval or a request for changes that falls at or before the mark a pull
-// request keeps (ReviewSeen) decides nothing.
+// whatever order the reviews are delivered in. A review with no id is newer than every mark and
+// does not replace the stored mark. An approval or a request for changes that falls at or before
+// the mark a pull request keeps (ReviewSeen) decides nothing.
 type ReviewOrder struct {
 	SubmittedAt time.Time
 	ID          int64
