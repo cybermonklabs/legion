@@ -147,6 +147,9 @@ def byMergeState : String := "GitHub's merge state for the head"
 def byMergeStateUnread : String := "a read of GitHub's merge state for the head that failed"
 def byDraft : String := "GitHub's draft flag of the pull request"
 def byPush : String := "a push"
+/-- Go `byDeferredReviewExpired` (`core/workflow/review.go:459` at c2101c3a): the summary of the notice an expired wait
+for a merge-state answer tells (`tellDeferredReviewExpired`). -/
+def byDeferredReviewExpired : String := "the wait for a merge-state answer expired"
 
 /-- R13 (v117) and A8: the merger may merge the head, which the approval reads yes at. -/
 def mergeMayWords (pr : PullRequest) (head : String) : String :=
@@ -162,11 +165,11 @@ def codeOnItsWay (pr : PullRequest) : Bool :=
   pr.pushes.any fun p => p.sha != noCommit && (p.before == "" || p.before == pr.head)
 
 /-- An approval of `reviewed` stands for the round, and no push is on its way: the review approves the pull request's
-head (doc.go lines 717-718), or on the task's own pull request (`own`) R13's approval reads yes (spec v117), so a merge
-of main since the review keeps the round's approval (R27: "A forward merge of main (R13) is no change of the task's
-work"). It reads no commit an approval approved. -/
+head (doc.go lines 717-718), or on the task's own pull request (`own`) R13's approval reads yes at that very reviewed
+head, so a merge of main since the review keeps the round's approval of its own reviewed head, never a different
+review's (Go `approvalStands`, `core/workflow/review.go:287-290` at c2101c3a: `reviewed == pr.Approval.Head`). -/
 def approvalStands (pr : PullRequest) (own : Bool) (reviewed : String) : Bool :=
-  reviewed != "" && (reviewed == pr.head || own && pr.approval.yes) && !codeOnItsWay pr
+  reviewed != "" && (reviewed == pr.head || own && pr.approval.yes && reviewed == pr.approval.head) && !codeOnItsWay pr
 
 /-- An approval of `reviewed` is set aside where it does not stand and no push is on its way (doc.go line 725). -/
 def approvalSetAside (pr : PullRequest) (own : Bool) (reviewed : String) : Bool :=
@@ -404,8 +407,12 @@ def rejoinedRow (row : Row) : Row :=
                          decision := if unreported row && row.decision.state == DecisionApproved then row.decision
                                      else default }
 
+/-- Go's `withoutLinkedDecisions` (`core/workflow/review.go:1019-1032` at c2101c3a): a new reviewer entry forgets the
+linked decisions and their per-round notice marks: any decision that holds a review, an entry, a base or a told or
+stuck mark counts, not only one `decisionHeld` reads. -/
 def withoutLinkedDecisions (linked : List PullRequest) : List PullRequest :=
-  if !linked.any (fun pr => decisionHeld pr.decision) then linked
+  if !linked.any (fun pr => let d := pr.decision
+      decisionHeld d || d.review != 0 || d.entry != 0 || d.base != "" || d.told != [] || d.stuck != []) then linked
   else linked.map fun pr => { pr with decision := default }
 
 /-- Go's `clearRejoinedRound`: the round of `step`, at `place` of `t`'s line, as the rejoin of `t` that enters it leaves
@@ -450,6 +457,9 @@ def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   else if d.told.length == 0 && d.toldState != "" then [{ state := d.toldState, hold := "" }]
   else d.told
 
+/-- Go's `tellStuckMergeState` (`core/workflow/review.go:856-889` at c2101c3a). Since c2101c3a, at an expired wait for a
+merge-state answer (`byDeferredReviewExpired`) the reviewer gets no role message: the owner's notice names the
+reviewer's topic instead (`review.go:869-876`). -/
 def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
   let mut st := st
   let mut row := row
@@ -462,11 +472,15 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ 
   let findings := toldFindings d r.head
   if findings.contains finding then
     return st
+  let mut topic := ""
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
-    st := (emit st { (default : Effect) with
-      kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
+    if by_ == byDeferredReviewExpired then
+      topic := roleTopicPrefix ++ reviewer
+    else
+      st := (emit st { (default : Effect) with
+        kind := EffectRoleMessage
+        message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
   d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
   if r.other > 0 then
     let linked := st.s.linked
@@ -477,7 +491,8 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ 
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason } }).2
+      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason,
+      topic } }).2
   return st
 
 /-! ## What a round attests -/
@@ -667,42 +682,34 @@ def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : St
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 
-/-- The words of a review round of `task` at `place` that answered nothing (LEGION 2026-12-17 23:07Z), which the
-route's work-point tell says to the reviewer; right also for an approval that waits on GitHub. -/
-def roundWords (task : String) (place : Int64) : String :=
-  s!"task {task}'s review round at place {place} has answered nothing: no task moved and none returned. " ++
-    "Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " ++
-    "The architect is told if the round stays open."
-
-/-- The round effect of task `t`'s review whose completion `worked` records: the reviewer's claim, its task, place and
-entry, and the words to the reviewer. -/
-def roundEffect (t : Task) (worked : StepRecord) : Effect :=
+/-- The Open of task `t`'s review round, at the episode the next effect of `s` takes (Go `openRound`,
+`core/workflow/review.go:546-548` at c2101c3a): kind `round` (`ObligationRound`), subject `roundSubject`, owed by the
+issue's owner with the start limit. The round's words to the reviewer (`roundWords`) are gone with c2101c3a. -/
+def roundEffect (s : State) (t : Task) : Effect :=
   { (default : Effect) with
-    kind := EffectRound
-    owe := { (default : Owe) with claim := worked.claim, role := Reviewer, task := t.id, place := t.«at»,
-                                  phase := Reviewing, entry := worked.entry }
-    message := { «to» := worked.claim, role := Reviewer, body := roundWords t.id t.«at» } }
+    kind := EffectOpen
+    «open» := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := s.lastEffect + 1,
+                owner := s.owner, workLimit := Core.StartBound, «until» := 0 } }
 
 /-- The task at `ti` of `st` runs, waits for nothing, and is owed to no one. -/
 def roundDue (st : Stepping) (ti : Nat) : Bool :=
   let t := st.s.tasks.getD ti default
   t.state == TaskRunning && t.wait == "" && st.s.owed.all (fun o => o.task != t.id)
 
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: a
+/-- Go's `openRound` (`core/workflow/review.go:540-550` at c2101c3a), with INFRA-6532 spec R7 revised 2026-12-19: a
 reviewer's completion whose review round answers nothing, its task running at its review, waiting for nothing, owed to
-no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWaits`), emits the round effect
-(`roundEffect`) and records its id as the task's `round`. The composed route opens the round obligation on it (LEGION
-2026-12-19 07:21:25Z, `Daemon.coreEffect`: kind round, subject `roundSubject`, the effect's id its episode, the start
-limit, the issue's owner, its architect, told at its points), closes it `answered` at the reviewer's next report, which
-clears the task's `round` (`clearRound`; `Daemon.answerRound`), and ends it at the core's round moot (`endRound`,
-`rejoinAttester`). A round that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer,
-which the engine asks (`askMergeState`; CoreDeletions-2's 4acf7572 deleted the core's ask); nor does a completion with
-no round standing (a rerun at the merge of a review-phase step of another role). `settleRound` calls it at each exit
-that moves no task, through `roundOpens`. -/
-def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
+no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWaits`; together Go's `roundRuns`,
+`review.go:555-558`), opens the round obligation itself: since c2101c3a the core emits the generic `EffectOpen`
+(`roundEffect`: kind `round`, subject `roundSubject`, episode the effect's own id, the issue's owner, the start limit)
+and records that id as the task's `round`. The reviewer's next accepted report clears it (`clearRound`) and closes it
+`answered` last among the report's effects (`report`); the core moots it where the round ends (`endRound`,
+`rejoinAttester`). A round that waits on GitHub opens none: it holds no obligation, and its next move is GitHub's
+answer, which the engine asks; nor does a completion with no round standing (a rerun at the merge of a review-phase
+step of another role). `settleRound` calls it at each exit that moves no task, through `roundOpens`. -/
+def openRound (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t && !roundWaits st.s t then
-    let (id, st) := emit st (roundEffect t worked)
+    let (id, st) := emit st (roundEffect st.s t)
     { st with s.tasks := putTask st.s.tasks ti { t with round := id } }
   else st
 

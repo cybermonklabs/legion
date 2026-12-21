@@ -121,11 +121,14 @@ instance : Wire ReviewDecision where
     pure (⟨state, head, body, person, refused, deferred, toldHead, toldState, told, review, entry, base, stuck⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Go `PutApproval`/`GetApproval` (`core/workflow/leancopy/codec.go:1274-1282` at c2101c3a): yes, then the approved
+head. -/
 instance : Wire Approval where
-  put x rest := Wire.put x.yes rest
+  put x rest := Wire.put x.yes <| Wire.put x.head rest
   get bs := do
     let (yes, bs) ← Wire.get (α := Bool) bs
-    pure (⟨yes⟩, bs)
+    let (head, bs) ← Wire.get (α := String) bs
+    pure (⟨yes, head⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire PullRequest where
@@ -272,10 +275,13 @@ instance : Wire Task where
       pullRepo, pullNumber⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Go `PutRun`/`GetRun` (`core/workflow/leancopy/codec.go:641-661` at c2101c3a): since c2101c3a the run's pull request
+after `raisedAt`. -/
 instance : Wire Run where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.role <| Wire.put x.claim <|
     Wire.put x.entry <| Wire.put x.movedBack <| Wire.put x.given <| Wire.put x.reviewed <|
-    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait <| Wire.put x.raisedAt rest
+    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait <| Wire.put x.raisedAt <|
+    Wire.put x.pullRequest rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
@@ -289,8 +295,9 @@ instance : Wire Run where
     let (reviewType, bs) ← Wire.get (α := Bool) bs
     let (beforeWait, bs) ← Wire.get (α := Bool) bs
     let (raisedAt, bs) ← Wire.get (α := Core.Time) bs
-    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait, raisedAt⟩,
-      bs)
+    let (pullRequest, bs) ← Wire.get (α := Int64) bs
+    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait, raisedAt,
+      pullRequest⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReviewRead where
@@ -752,11 +759,23 @@ instance : Wire Refusal where
     pure (⟨status, code, words⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Go `PutEffect`'s and `GetEffect`'s binding (`core/workflow/leancopy/codec.go:926-929` and `:937` at c2101c3a): the
+task, the head, the entry and the pull request, written inline after the message. -/
+instance : Wire ApprovalBinding where
+  put x rest := Wire.put x.task <| Wire.put x.head <| Wire.put x.entry <| Wire.put x.pullRequest rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (head, bs) ← Wire.get (α := String) bs
+    let (entry, bs) ← Wire.get (α := Int64) bs
+    let (pullRequest, bs) ← Wire.get (α := Int64) bs
+    pure (⟨task, head, entry, pullRequest⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Effect where
   put x rest := Wire.put x.id <| Wire.put x.kind <| Wire.put x.owe <| Wire.put x.notice <|
     Wire.put x.refuse <| Wire.put x.open <| Wire.put x.close <| Wire.put x.moot <|
     Wire.put x.step <| Wire.put x.read <| Wire.put x.merge <| Wire.put x.tell <| Wire.put x.late <|
-    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message rest
+    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message <| Wire.put x.bind rest
   get bs := do
     let (id, bs) ← Wire.get (α := Core.EffectID) bs
     let (kind, bs) ← Wire.get (α := EffectKind) bs
@@ -775,8 +794,9 @@ instance : Wire Effect where
     let (join, bs) ← Wire.get (α := Join) bs
     let (agentWait, bs) ← Wire.get (α := AgentWaitIdentity) bs
     let (message, bs) ← Wire.get (α := Message) bs
+    let (bind_, bs) ← Wire.get (α := ApprovalBinding) bs
     pure (⟨id, kind, owe, notice, refuse, o, close, moot, step, read, merge, tell, late, inputs, join,
-      agentWait, message⟩, bs)
+      agentWait, message, bind_⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-! ## Each instance's law, by name -/
@@ -935,8 +955,9 @@ instance : Mark ReviewDecision where
     Mark.mark (p + 10) x.review, Mark.mark (p + 11) x.entry, Mark.mark (p + 12) x.base,
     Mark.mark (p + 13) x.stuck⟩
 
+/-- Go `MarkApproval` (`core/workflow/leancopy/codec.go:1284-1286` at c2101c3a). -/
 instance : Mark Approval where
-  mark p x := ⟨Mark.mark (p + 1) x.yes⟩
+  mark p x := ⟨Mark.mark (p + 1) x.yes, Mark.mark (p + 2) x.head⟩
 
 instance : Mark PullRequest where
   mark p x := ⟨Mark.mark (p + 1) x.state, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.draft,
@@ -982,11 +1003,13 @@ instance : Mark Task where
     Mark.mark (p + 23) x.round, Mark.mark (p + 24) x.readCompared, Mark.mark (p + 25) x.readComparedKnown,
     Mark.mark (p + 26) x.pullRepo, Mark.mark (p + 27) x.pullNumber⟩
 
+/-- Go `MarkRun` (`core/workflow/leancopy/codec.go:663-670` at c2101c3a): the pull request at `+13`. -/
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.movedBack,
     Mark.mark (p + 7) x.given, Mark.mark (p + 8) x.reviewed, Mark.mark (p + 9) x.phase,
-    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait, Mark.mark (p + 12) x.raisedAt⟩
+    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait, Mark.mark (p + 12) x.raisedAt,
+    Mark.mark (p + 13) x.pullRequest⟩
 
 instance : Mark ReviewRead where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.entry⟩
@@ -1132,13 +1155,19 @@ instance : Mark Notice where
 instance : Mark Refusal where
   mark p x := ⟨Mark.mark (p + 1) x.status, Mark.mark (p + 2) x.code, Mark.mark (p + 3) x.words⟩
 
+/-- Go `MarkEffect`'s binding (`core/workflow/leancopy/codec.go:950-952` at c2101c3a): task, head, entry and pull
+request at the effect's `+19`, `+20`, `+21` and `+22`, so the binding marks from `p + 18`. -/
+instance : Mark ApprovalBinding where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.entry,
+    Mark.mark (p + 4) x.pullRequest⟩
+
 instance : Mark Effect where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.owe,
     Mark.mark (p + 4) x.notice, Mark.mark (p + 5) x.refuse, Mark.mark (p + 6) x.open,
     Mark.mark (p + 7) x.close, Mark.mark (p + 8) x.moot, Mark.mark (p + 9) x.step,
     Mark.mark (p + 10) x.read, Mark.mark (p + 11) x.merge, Mark.mark (p + 12) x.tell,
     Mark.mark (p + 13) x.late, Mark.mark (p + 14) x.inputs, Mark.mark (p + 15) x.join,
-    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message⟩
+    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message, Mark.mark (p + 18) x.bind⟩
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 
@@ -1206,7 +1235,7 @@ instance : Mark Effect where
 #guard_msgs in #print axioms attestationRead_get_put
 /-- info: 'Workflow.pullRequestEvent_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullRequestEvent_get_put
-/-- info: 'Workflow.approval_get_put' depends on axioms: [propext] -/
+/-- info: 'Workflow.approval_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms approval_get_put
 /-- info: 'Workflow.review_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms review_get_put
