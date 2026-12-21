@@ -15,11 +15,8 @@ import "slices"
 // fingerprint it had before the edit (docs' refuseChangedAsks).
 // Both input trees remain unchanged. readBack is the read-back of a document-level block
 // that the batch's checks already made (docs' blockReadBacks), taken rather than rendering
-// and parsing the block again; nil reads each block back here (ReadBackBlock).
+// and parsing the block again; a caller with none passes ReadBackBlock.
 func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
-	if readBack == nil {
-		readBack = ReadBackBlock
-	}
 	tops := blocksByID(before.Children)
 	var held *heldDerived
 	heldBefore := func() *heldDerived {

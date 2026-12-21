@@ -257,15 +257,15 @@ func occurrenceIn(all []quoteMatch, r Range) (occurrence, matches int, found boo
 }
 
 // FindWritten is Find over the matchers that read a quote as written - exactly, then with its
-// whitespace normalized (writtenCascade) - and not as markdown: a quote that opens with a list
-// item's marker selects an item where it matches no text as written (FindListItem), and the
+// whitespace normalized (writtenCascadeSteps) - and not as markdown: a quote that opens with a
+// list item's marker selects an item where it matches no text as written (FindListItem), and the
 // markdown reading, which takes the marker for list syntax and drops it, comes after that
 // selection. Only a document edit asks it; the range is Find's for a quote either matcher holds.
 func (f *QuoteFinder) FindWritten(quote string, occurrence *int) (Range, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, err
 	}
-	matches := f.cascade(writtenCascade, quote)
+	matches := f.cascade(writtenCascadeSteps, quote)
 	match, err := f.choose(quote, matches, occurrence, nil)
 	if err != nil {
 		return Range{}, err
@@ -396,20 +396,20 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
 		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
 	}
-	return f.cascade(quoteCascade[:], quote), nil
+	return f.cascade(quoteCascadeSteps, quote), nil
 }
 
-// cascade is the matches of quote's first matcher of matchers that has any, as quoteCascade orders
-// them. An edit's finder (EditQuoteFinder) counts only a match inside one textblock: a matcher
+// cascade is the matches of quote's first matcher of quoteCascade's first steps that has any. An
+// edit's finder (EditQuoteFinder) counts only a match inside one textblock: a matcher
 // whose every match spans two or more gives way to the next, and where no matcher has a match
 // inside one, the matches are the spans of the first that had any, which choose resolves to the
 // first of. So what an edit's finder answers is matches all inside one textblock, or all spans. A
 // heading quote's matches and a list item's selection lie inside one textblock by their own rule
 // (headingQuoteMatches, listItemQuoteMatches), so they need no reading here.
-func (f *QuoteFinder) cascade(matchers []func(flattenedText, string) []quoteMatch, quote string) []quoteMatch {
+func (f *QuoteFinder) cascade(steps int, quote string) []quoteMatch {
 	var spans []quoteMatch
-	for _, matcher := range matchers {
-		matches := matcher(f.text, quote)
+	for step := range steps {
+		matches := quoteCascade(step, f.text, quote)
 		if len(matches) == 0 {
 			continue
 		}
@@ -537,9 +537,9 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 	if len(starts) == 0 {
 		return nil
 	}
-	for _, matcher := range quoteCascade {
+	for step := range quoteCascadeSteps {
 		var matches []quoteMatch
-		for _, match := range matcher(text, item.Text) {
+		for _, match := range quoteCascade(step, text, item.Text) {
 			for _, s := range starts {
 				if match.From == s.from && match.To <= s.end {
 					matches = append(matches, match)
@@ -995,15 +995,26 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 	return written && !bare, own
 }
 
-// quoteCascade is the matcher cascade a plain quote runs through, in its order: exact text first,
-// then whitespace-normalized text, then the quote read as markdown against inline markup. A quote
-// takes the matches of the first matcher that has any (QuoteFinder.matches), a list item's quote
-// the first that has any at a start of an item it selects (listItemQuoteMatches), and a heading
-// quote's title the first that has any that are a heading's whole text (headingQuoteMatches).
-// writtenCascade is its first two, which read the quote as written (FindWritten).
-var (
-	quoteCascade   = [...]func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
-	writtenCascade = quoteCascade[:2]
+// quoteCascade is the matches of quote in text by the step'th matcher of the cascade a plain quote
+// runs through, in its order: exact text first, then whitespace-normalized text, then the quote
+// read as markdown against inline markup. A quote takes the matches of the first matcher that has
+// any (QuoteFinder.matches), a list item's quote the first that has any at a start of an item it
+// selects (listItemQuoteMatches), and a heading quote's title the first that has any that are a
+// heading's whole text (headingQuoteMatches). quoteCascadeSteps is how many matchers it has, and
+// writtenCascadeSteps its first ones, which read the quote as written (FindWritten).
+func quoteCascade(step int, text flattenedText, quote string) []quoteMatch {
+	switch step {
+	case 0:
+		return exactQuoteMatches(text, quote)
+	case 1:
+		return normalizedQuoteMatches(text, quote)
+	}
+	return markdownQuoteMatches(text, quote)
+}
+
+const (
+	quoteCascadeSteps   = 3
+	writtenCascadeSteps = 2
 )
 
 func exactQuoteMatches(text flattenedText, quote string) []quoteMatch {
@@ -1236,8 +1247,8 @@ func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMat
 		}
 		return matches
 	}
-	for _, step := range quoteCascade {
-		if matches := wholeHeadings(step(text, title)); len(matches) > 0 {
+	for step := range quoteCascadeSteps {
+		if matches := wholeHeadings(quoteCascade(step, text, title)); len(matches) > 0 {
 			return matches
 		}
 	}

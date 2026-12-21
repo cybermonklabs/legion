@@ -273,12 +273,20 @@ func Holds(fn *Function) bool {
 }
 
 // carriedLive is, for each function of pkg, a summary the closure carries, whether a call of it can
-// run something a rule reads: it holds a call or an effect, or it holds a literal that can, which
-// the census walks with it, one of a go statement among them.
+// run something a rule reads: it holds a call or an effect, it writes a parameter into a variable or
+// a field (a Store's Params), whose calls the census follows the parameter at (storedParamHolder),
+// or it holds a literal that can, which the census walks with it, one of a go statement among them.
 func carriedLive(pkg *Package) []bool {
 	live := make([]bool, len(pkg.Functions))
 	for index := range pkg.Functions {
 		live[index] = Holds(&pkg.Functions[index])
+	}
+	for _, store := range pkg.Stores {
+		for _, param := range store.Params {
+			if param.Func > 0 && param.Func <= len(live) {
+				live[param.Func-1] = true
+			}
+		}
 	}
 	// A literal comes after its holder, so one pass from the last carries each literal's
 	// liveness up its holders.
@@ -551,6 +559,24 @@ func (b *builder) calledFunction(c *ast.CallExpr) *types.Func {
 	}
 	fn, _ := object.(*types.Func)
 	return fn
+}
+
+// onceRuns is f where value is a call of sync.OnceFunc, sync.OnceValue or sync.OnceValues of f,
+// whose result runs f; nil for any other value.
+func (b *builder) onceRuns(value ast.Expr) ast.Expr {
+	call, ok := ast.Unparen(value).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	fn := b.calledFunction(call)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "sync" {
+		return nil
+	}
+	switch fn.Name() {
+	case "OnceFunc", "OnceValue", "OnceValues":
+		return call.Args[0]
+	}
+	return nil
 }
 
 // calledName is the name of the function call names, as guardName gives it (calledFunctionName):
@@ -874,6 +900,9 @@ func (b *builder) record() {
 			fn.Within = n.within.index + 1
 		}
 		fn.Goes = n.goes
+		if n.sig != nil && n.sig.Variadic() {
+			fn.Variadic = n.sig.Params().Len()
+		}
 		fn.Census = b.recordLeaves(n, b.recordCensus(n))
 		if n.unwraps != "" {
 			fn.Unwraps = b.str(n.unwraps) + 1
@@ -1045,10 +1074,13 @@ func (b *builder) recordCalls(n *node) []Call {
 			for at, argument := range c.expr.Args {
 				var param types.Type
 				switch {
-				case signature.Variadic() && at >= params.Len()-1:
-					if !c.expr.Ellipsis.IsValid() {
-						param = params.At(params.Len() - 1).Type().(*types.Slice).Elem()
+				case signature.Variadic() && at >= params.Len()-1 && c.expr.Ellipsis.IsValid():
+					elem := params.At(params.Len() - 1).Type().(*types.Slice).Elem()
+					if _, isFunc := elem.Underlying().(*types.Signature); isFunc {
+						record.Funcs = append(record.Funcs, ArgFrom{Index: at, From: b.reads(n, n.sink.SpreadFuncs(argument))})
 					}
+				case signature.Variadic() && at >= params.Len()-1:
+					param = params.At(params.Len() - 1).Type().(*types.Slice).Elem()
 				case at < params.Len():
 					param = params.At(at).Type()
 				}
@@ -1717,9 +1749,10 @@ func (b *builder) storedParamHolder(n *node) *node {
 
 // storeFunc reads value, a func value n (nil for a package-level declaration) writes into a
 // Store: a function it names, a literal the summary keeps none of (inert), nil, a parameter of n
-// or of a function whose body holds n, which that function never assigns, the result of a call of
-// n's (storeResult), and any other value of n's body by where it comes from (storeOrigins); any
-// other value is open.
+// or of a function whose body holds n, which that function never assigns, the function a call of
+// sync.OnceFunc, OnceValue or OnceValues is given, whose result runs it (onceRuns), the result of a
+// call of n's (storeResult), and any other value of n's body by where it comes from
+// (storeOrigins); any other value is open.
 func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
 	if targets := b.functionValue(value); len(targets) > 0 {
 		for _, t := range targets {
@@ -1729,6 +1762,10 @@ func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
 				each.inert = true
 			}
 		}
+		return
+	}
+	if runs := b.onceRuns(value); runs != nil {
+		b.storeFunc(each, runs, n)
 		return
 	}
 	if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && b.storeResult(each, call, 0, n) {
@@ -1846,7 +1883,7 @@ func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, 
 
 // storeElements reads value, a slice, an array or a map of func values written into variable
 // (storeFunc for each element): a literal, an append to variable itself, to nil or to a literal,
-// variable itself or a slicing of it, or nil; any other value is open.
+// variable itself, a slicing of it or a copy of it (copiedSlice), or nil; any other value is open.
 func (b *builder) storeElements(each *storeWrites, variable *types.Var, value ast.Expr, n *node) {
 	info := b.pass.TypesInfo
 	same := func(expression ast.Expr) bool {
@@ -1874,6 +1911,10 @@ func (b *builder) storeElements(each *storeWrites, variable *types.Var, value as
 		}
 		return
 	case *ast.CallExpr:
+		if copied := copiedSlice(info, x); copied != nil {
+			b.storeElements(each, variable, copied, n)
+			return
+		}
 		builtin, _ := ast.Unparen(x.Fun).(*ast.Ident)
 		if builtin == nil || len(x.Args) == 0 {
 			break

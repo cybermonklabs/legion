@@ -126,10 +126,10 @@ const (
 func judgePass(pass *analysis.Pass, table Census) error {
 	switch pass.Pkg.Path() {
 	case serverPath:
-		if slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") }) {
+		if !servedHere(pass) {
 			return nil
 		}
-		return servedPass(pass)
+		return servedPass(pass, table)
 	case apiPath:
 	default:
 		return nil
