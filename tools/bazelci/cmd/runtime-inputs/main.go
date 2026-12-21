@@ -2,7 +2,7 @@
 // export, the identities of the services a CI job's results depend on outside the repository.
 //
 //	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]
-//	runtime-inputs browser <lane>
+//	runtime-inputs browser
 //
 // services prints LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS: --services-json is the job's
 // service containers by name (toJSON of the job's services), each read with docker inspect;
@@ -12,8 +12,8 @@
 // `bazel --bazelrc=PATH test --config=ci` reads.
 //
 // browser prints LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS as services does, for the one
-// service "dispatch-browser" that a Dispatch browser shard of <lane> (full or pull-request)
-// starts itself (runtimeinputs.BrowserService). It runs from the checkout's root and
+// service "dispatch-browser" that a Dispatch browser shard starts itself
+// (runtimeinputs.BrowserService). It runs from the checkout's root and
 // reads the environment: BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container
 // image and options, and PATH, for the leg's tools. The PostgreSQL server is
 // runtimeinputs.PostgreSQLServerBinaries. It takes none of the JSON options, which name services.
@@ -29,14 +29,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 	"github.com/sjawhar/legion/tools/bazelci/runtimeinputs"
 )
 
-const usage = "usage: runtime-inputs {services,browser <lane>} [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]"
+const usage = "usage: runtime-inputs {services,browser} [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -74,12 +73,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc writes the service identities, so it goes with services\n%s\n", usage)
 		return 2
 	}
-	browserLane := len(kinds) == 2 && kinds[0] == "browser" && slices.Contains(runtimeinputs.BrowserLanes[:], kinds[1])
-	if !browserLane && (len(kinds) != 1 || kinds[0] != "services") {
-		fmt.Fprintf(stderr, "runtime-inputs: want one kind, services or browser <lane> (full or pull-request); got %q\n%s\n", kinds, usage)
+	if len(kinds) != 1 || (kinds[0] != "services" && kinds[0] != "browser") {
+		fmt.Fprintf(stderr, "runtime-inputs: want one kind, services or browser; got %q\n%s\n", kinds, usage)
 		return 2
 	}
-	if browserLane {
+	if kinds[0] == "browser" {
 		jsonOption := ""
 		flags.Visit(func(f *flag.Flag) {
 			if strings.HasSuffix(f.Name, "-json") {
@@ -98,8 +96,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var assignments []string
 	var err error
-	if browserLane {
-		assignments, err = browser(kinds[1])
+	if kinds[0] == "browser" {
+		assignments, err = browser()
 	} else {
 		assignments, err = identities(*servicesJSON, *imagesJSON, *settingsJSON)
 	}
@@ -122,8 +120,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 // browserService reads the inputs of a browser shard's service; tests replace it.
 var browserService = runtimeinputs.BrowserService
 
-// browser returns the service identities of a browser shard of lane.
-func browser(lane string) ([]string, error) {
+// browser returns the service identities of a browser shard.
+func browser() ([]string, error) {
 	required := func(name string) (string, error) {
 		value, ok := os.LookupEnv(name)
 		if !ok {
@@ -140,7 +138,6 @@ func browser(lane string) ([]string, error) {
 		return nil, err
 	}
 	images, settings, err := browserService(runtimeinputs.Browser{
-		Lane:             lane,
 		Root:             ".",
 		Path:             os.Getenv("PATH"),
 		Image:            image,

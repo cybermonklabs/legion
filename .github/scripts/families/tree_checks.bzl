@@ -344,8 +344,9 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
-    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
+    # Job test-arm64: the Dispatch lint's choice of check or check --exact from the run's base
+    # (fixture git remotes; no GitHub): dispatch-modules-mode.sh, which the boundary check
+    # (:dispatch_boundary) runs first, alone and through with-legion-base.sh.
     harness_test(
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
@@ -353,6 +354,7 @@ def tree_checks_targets():
             "dispatch-modules-mode.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
+            "with-legion-base.sh",
         ],
     )
 
@@ -591,15 +593,22 @@ def tree_checks_targets():
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
-    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
-    # choose check or check --exact. Its data are the files the check reads, so a change to any of
-    # them reaches it.
+    # module cache lacks: no-sandbox, requires-network. It chooses check or check --exact from the
+    # change since the run's base, LEGION_BASE_SHA, which with-legion-base.sh hands it as
+    # DISPATCH_MODULES_BASE once it has checked that the checkout holds the commit, whatever the
+    # event; with the no-base fact CI_COMPARISON_KIND=none it chooses check. Its data are the files
+    # the check reads, so a change to any of them reaches it.
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",
-        src = "dispatch-boundary.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "DISPATCH_MODULES_BASE",
+            ".github/scripts/dispatch-boundary.sh",
+        ],
         checkout = True,
         data = [
+            "dispatch-boundary.sh",
             "dispatch-modules-mode.sh",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
@@ -622,7 +631,10 @@ def tree_checks_targets():
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],
-        env_inherit = ["GITHUB_EVENT_NAME"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "requires-network",
