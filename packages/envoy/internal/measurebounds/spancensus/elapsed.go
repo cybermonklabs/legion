@@ -3,7 +3,6 @@ package main
 import (
 	"go/ast"
 	"go/token"
-	"strings"
 )
 
 var elapsedTimeFuncs = map[string]bool{"Since": true, "Until": true}
@@ -105,20 +104,6 @@ type fieldKey struct {
 	name  string
 }
 
-// fieldDecls are the declarations of the field that sel, x.F, selects. Where
-// x's type is shown, one is the field that declares F in its struct type or in
-// a struct type that one embeds, if any. Where it is not, many are the fields
-// that declare F in the directory's struct types.
-func (pk *pkgIndex) fieldDecls(sel *ast.SelectorExpr, depth int) (one *ast.Field, many []*ast.Field) {
-	if pk.isPackage(sel.X) {
-		return nil, nil
-	}
-	if t := pk.typeOf(sel.X, depth); t != nil {
-		return pk.declaredField(pk.structOf(t), sel.Sel.Name, depth), nil
-	}
-	return nil, pk.fields[sel.Sel.Name]
-}
-
 // fieldOf is the declaration of the field sel selects, as P9 reads it: where
 // x's type is not shown, the one field that may be selected, and none where
 // several may.
@@ -128,81 +113,6 @@ func (pk *pkgIndex) fieldOf(sel *ast.SelectorExpr) (fieldKey, bool) {
 		one = many[0]
 	}
 	return fieldKey{one, sel.Sel.Name}, one != nil
-}
-
-// declaredField is the field of st that declares name, or else of a struct
-// type st embeds.
-func (pk *pkgIndex) declaredField(st *ast.StructType, name string, depth int) *ast.Field {
-	if depth > maxDepth || st == nil {
-		return nil
-	}
-	for _, field := range st.Fields.List {
-		if declares(field, name) {
-			return field
-		}
-	}
-	for _, field := range st.Fields.List {
-		if len(field.Names) == 0 {
-			if found := pk.declaredField(pk.structOf(field.Type), name, depth+1); found != nil {
-				return found
-			}
-		}
-	}
-	return nil
-}
-
-// declares reports whether field declares name: as one of its names or, an
-// embedded field, as its type's name.
-func declares(field *ast.Field, name string) bool {
-	for _, nm := range field.Names {
-		if nm.Name == name {
-			return true
-		}
-	}
-	return len(field.Names) == 0 && embeddedName(field.Type) == name
-}
-
-// embeddedName is the name an embedded field of type t declares.
-func embeddedName(t ast.Expr) string {
-	name := baseName(t)
-	if i := strings.LastIndex(name, "."); i >= 0 {
-		return name[i+1:]
-	}
-	return name
-}
-
-// structOf is the struct type that t names, through pointers, parentheses and
-// type arguments: one written out, a local type declared as one, which only
-// go/parser's object names, or a directory type declared as one.
-func (pk *pkgIndex) structOf(t ast.Expr) *ast.StructType {
-	for {
-		switch x := t.(type) {
-		case *ast.ParenExpr:
-			t = x.X
-		case *ast.StarExpr:
-			t = x.X
-		case *ast.IndexExpr:
-			t = x.X
-		case *ast.IndexListExpr:
-			t = x.X
-		case *ast.StructType:
-			return x
-		case *ast.Ident:
-			ts := pk.types[x.Name]
-			if x.Obj != nil {
-				if decl, ok := x.Obj.Decl.(*ast.TypeSpec); ok {
-					ts = decl
-				}
-			}
-			if ts == nil {
-				return nil
-			}
-			st, _ := ts.Type.(*ast.StructType)
-			return st
-		default:
-			return nil
-		}
-	}
 }
 
 type varSet struct {

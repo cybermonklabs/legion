@@ -244,11 +244,12 @@ func (l *closingListener) closeNext(n int64) {
 // closingDial takes every dial made of it, however many go unrecorded on dials: a start given a
 // deadline tries until it, and a loaded machine that cuts its relayed handshakes at connectTimeout
 // has it make more tries than dials holds while its row reads none of them. The row has the
-// listener close twice as many dials as dials holds, reads none of them, and requires a Dial given
-// the test's give-up as its deadline (testwait.GiveUpAt) to connect at a dial past those, moving
-// the Dial's waits between tries, on a fake, as each is armed (callOnDialClock). A listener that
-// held a dial at its accept once dials was full would take no later dial, and the Dial would end
-// at its deadline unconnected. Under -timeout 0 there is no give-up to set the deadline at.
+// listener close twice as many dials as dials holds, reads none of them, and requires the Dial of
+// the deadline rows (startsWithDeadline), given the test's give-up as its deadline
+// (testwait.GiveUpAt), to connect at a dial past those, moving the Dial's waits between tries,
+// on a fake, as each is armed (callOnDialClock). A listener that held a dial at its accept once
+// dials was full would take no later dial, and the Dial would end at its deadline unconnected.
+// Under -timeout 0 there is no give-up to set the deadline at.
 func TestClosingDialTakesEveryDialPastWhatDialsHolds(t *testing.T) {
 	t.Parallel()
 	deadline, bounded := testwait.GiveUpAt(t)
@@ -260,11 +261,7 @@ func TestClosingDialTakesEveryDialPastWhatDialsHolds(t *testing.T) {
 	listener.closeNext(closed)
 	waits := clocktest.New(time.Now())
 	_, err := callOnDialClock(t, waits, "the Dial through closingDial", func() (struct{}, error) {
-		conn, err := Dial(t.Name(), []string{listener.url}, lookupOf(nil), WithDialClock(waits), WithStartDeadline(deadline))
-		if err == nil {
-			conn.Close()
-		}
-		return struct{}{}, err
+		return struct{}{}, startsWithDeadline[0].start(t, listener.url, waits, deadline)
 	})
 	if got := listener.taken.Load(); err != nil || got <= closed {
 		t.Fatalf("the Dial ended after %d dials with %v: want it connected at a dial past the %d the listener closes", got, err, closed)
@@ -319,8 +316,6 @@ func movedUntilReturned[T any](t *testing.T, dialClock *clocktest.Fake, what str
 
 // movedUntil waits until done holds, what naming that wait, and until then hands move the earliest
 // wait armed on dialClock each time one is armed, for move to move dialClock there.
-// movedUntilReturned's move is dialClock.Set alone; a row that reads its dials around each move
-// passes a move that does.
 func movedUntil(t *testing.T, dialClock *clocktest.Fake, what string, done func() bool, move func(at time.Time)) {
 	t.Helper()
 	for {

@@ -108,16 +108,14 @@
 // P9 also follows struct fields by their declaration. F contains every field
 // declaration set by x.F = v or a keyed composite literal T{F: v} from a value
 // containing E in a scope function. Comparison (i) also counts an operand
-// containing a selector x.F whose declaration is in F. A selector's
-// declaration is the field of that name in the struct of x's shown type, read
-// as a call's receiver below, or in a struct type that one embeds; where x's
-// type is not shown, it is the one field of that name among the directory
-// types declared as structs, and none where several declare it. A literal's
-// key is the field of the literal's struct type, the type an array, slice or
-// map literal elides for it included. A struct type is a directory type
-// declared as one, a local type declared as one, or a struct type written
-// out. A selector on an imported package names no field. Field assignment
-// takes the corresponding right-hand expression, or the only expression.
+// containing a selector x.F whose declaration is in F. Where x's type is
+// shown, a selector's declaration is the field that gives x.F its shown type
+// (below); where it is not, it is the one field of that name among the
+// directory types declared as structs, and none where several declare it. A
+// literal's key is found the same way in the literal's struct type, the type
+// an array, slice or map literal elides for it included. A selector on an
+// imported package names no field. Field assignment takes the corresponding
+// right-hand expression, or the only expression.
 //
 // P23. At the nats.go version pinned by packages/envoy/go.mod,
 // v1.56.1-0.20261214110948-3817e088bf1f, these exported request methods take
@@ -164,15 +162,17 @@
 // Multi-result declarations use the corresponding result type, and the first
 // of two names given one type assertion's value the asserted type. A range
 // variable uses the ranged slice, array, map or channel's key/element type.
-// A field x.F, where x's type is shown, uses the type of the declaration P9
-// reads for the selector; where it is not, the one type that every field
-// named F of the directory types declared as structs gives, when they agree
-// on one named type. A type assertion x.(T) has type T. An index uses its
-// collection's element type. A call uses T for new(T), make(T, ...) or
-// conversion to a directory type T, otherwise its uniquely resolved
-// directory declaration's result type. T{...} and &T{...} have type T.
-// Pointers, parentheses and type arguments are removed. An imported pkg.T
-// names no directory receiver.
+// A field x.F, where x's type is shown, uses the type of its declaration: the
+// field of that name in the struct of x's type, or in a struct type that one
+// embeds. A struct type is a directory type declared as one, a local type
+// declared as one, or a struct type written out. Where x's type is not shown,
+// x.F uses the one type that every field named F of the directory types
+// declared as structs gives, when they agree on one named type. A type
+// assertion x.(T) has type T. An index uses its collection's element type. A
+// call uses T for new(T), make(T, ...) or conversion to a directory type T,
+// otherwise its uniquely resolved directory declaration's result type.
+// T{...} and &T{...} have type T. Pointers, parentheses and type arguments
+// are removed. An imported pkg.T names no directory receiver.
 //
 // ids is the helper name. line is where the call starts. Span arguments
 // occupy the helper's time.Duration parameter positions. Missing ones are

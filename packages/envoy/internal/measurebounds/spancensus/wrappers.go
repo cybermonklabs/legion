@@ -13,7 +13,7 @@ var (
 	testwaitDl = map[string]bool{"Remaining": true, "Context": true, "Margin": true}
 )
 
-// A call record's flag kinds, which its flag spells before any ":" and value.
+// A call record's flag kinds, which its flag begins with.
 const (
 	flagOwn       = "own:a"
 	flagDeadline  = "deadline"
