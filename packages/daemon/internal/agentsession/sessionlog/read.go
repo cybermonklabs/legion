@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -117,25 +118,30 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 	return snap, nil
 }
 
-// Range reads session sid's events with from <= seq <= to in one statement outside
-// a transaction. The statement takes its own snapshot, as in READ COMMITTED.
+// Range reads session sid's events with from <= seq <= to in one statement outside a transaction.
+// The statement takes its own snapshot, as in READ COMMITTED. On a connection failure, the
+// read-only transaction's BEGIN can discard each closed connection remaining in the pool.
 func (l *PG) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
-	const query = `select ` + eventColumns + ` from events where session_id = $1 and seq >= $2 and seq <= $3 order by seq`
-	var err error
-	for range 2 {
-		var rows pgx.Rows
-		rows, err = l.pool.QueryText(ctx, query, sid, from, to)
+	const where = `seq >= $2 and seq <= $3 order by seq`
+	rows, err := l.pool.QueryText(ctx, `select `+eventColumns+` from events where session_id = $1 and `+where, sid, from, to)
+	if err == nil {
+		var evs []event.Event
+		evs, _, err = scanEvents(sid, rows)
+		rows.Close()
 		if err == nil {
-			var evs []event.Event
-			evs, _, err = scanEvents(sid, rows)
-			rows.Close()
-			if err == nil {
-				return evs, nil
-			}
+			return evs, nil
 		}
-		var pgErr *pgconn.PgError
-		if ctx.Err() != nil || errors.As(err, &pgErr) {
-			break
+	}
+	var answer *pgconn.PgError
+	if ctx.Err() == nil && (!errors.As(err, &answer) || fault.SessionConnectionUnusable(err)) {
+		var evs []event.Event
+		err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			var err error
+			evs, _, err = queryEvents(ctx, tx, where, sid, from, to)
+			return err
+		})
+		if err == nil {
+			return evs, nil
 		}
 	}
 	return nil, fmt.Errorf("sessionlog: range %s [%d, %d]: %w", sid, from, to, err)

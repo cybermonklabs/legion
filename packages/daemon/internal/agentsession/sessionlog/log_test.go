@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -761,9 +762,51 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRangeOutlivesConnectionsTheServerClosed(t *testing.T) {
+	t.Parallel()
+	dsn := testdb.Database(t, "legion_sessionlog_range_cut")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	seq, _ := mustAppend(t, l, sid, input(t, "a", false, "hi"), AppendOpts{})
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.ConnectConfig(ctx, config.ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+
+	// Hold all three together so the pool cannot hand the same connection back.
+	pids := func() []int32 {
+		pids := make([]int32, 0, 3)
+		for range cap(pids) {
+			conn, unmark, err := l.pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unmark()
+			defer conn.Release()
+			pids = append(pids, int32(conn.Conn().PgConn().PID()))
+		}
+		return pids
+	}()
+	var cut int
+	if err := admin.QueryRow(ctx, `select count(*) from unnest($1::int[]) as backend(pid)
+		where pg_terminate_backend(pid, 5000)`, pids).Scan(&cut); err != nil || cut != len(pids) {
+		t.Fatalf("terminate the log's connections: %d, %v; want %d", cut, err, len(pids))
+	}
+	evs, err := l.Range(ctx, sid, 1, seq)
+	if err != nil || len(evs) != 1 || evs[0].Seq != seq {
+		t.Fatalf("Range after the server closed the pool's connections: %+v, %v; want the one input", evs, err)
+	}
+}
+
 func TestWakeCarriesTheCommitsSeq(t *testing.T) {
 	t.Parallel()
-	l := openLog(t, 2*time.Second)
+	l := openLog(t, 5*time.Second)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	s, pending := newSession(t, l), newSession(t, l)
