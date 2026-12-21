@@ -333,10 +333,9 @@
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
-//   - late_review: Late carries the report of a review whose request for changes returned its
-//     inputs before the reviewer completed, to the worker of each input it failed: that input's
-//     Claim, Role and Task, the Reviewed task, the Report the row now holds, and the review's head
-//     and body.
+//   - late_review: Late carries a failed report to the worker of an input already sent back. Its
+//     ReworkPass and ReworkPlace identify the existing return to which the report belongs. A late
+//     review of an input that is no longer doing that rework carries neither.
 //   - read_attestations: Inputs asks the ancestry read of a passed task's head, which its
 //     attestation waits for: the Task, its join Attempt, and the Position and Entry of its step's
 //     latest run.
@@ -550,7 +549,8 @@
 //     not refused);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
-//     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
+//     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head, unless the report
+//     fails that input and it is reworking the same head T's join recorded),
 //     ATTESTATION_STALE_READ (r.Read is of another task, place, entry than entry's, attempt, head
 //     or inputs, r.Entry being rule 8's alone; the inputs of a task that implements are its
 //     JoinedInputs but the keys of what was read of them, attestation:, head: and read:, as

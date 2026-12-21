@@ -293,3 +293,48 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 		t.Fatalf("the completion carries entry %d and the read %+v, want the claim's entry 1 and a read of the run's entry 2", last.Entry, last.AttestationRead)
 	}
 }
+
+func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(role), func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, role, nil)
+			records := record.NewStore()
+			setJoined := func(joinedA string) {
+				t.Helper()
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return records.SetJoinedHeads(ctx, tx, attester.issue, 1, "c", req.Commit, map[string]string{"a": joinedA, "b": "source-b"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				task := storedTaskID(t, tx, records, attester.issue, 1, "a")
+				if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+				return records.PutReturnCounts(ctx, tx, attester.issue, 1, "a", record.ReturnCounts{Pass: 1})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if role == claim.RoleTester {
+				pass := req
+				pass.Verdict, pass.GrantID = "pass", attester.grant(t)
+				refused(t, h.complete(pass), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			}
+			req.FailedTasks = []string{"a"}
+			setJoined("another-a-head")
+			req.GrantID = attester.grant(t)
+			refused(t, h.complete(req), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			if len(facts.recorded()) != 0 {
+				t.Fatal("the refused reports applied a fact")
+			}
+			setJoined("source-a")
+			req.GrantID = attester.grant(t)
+			completion(t, h.complete(req))
+			proof := lastCompletion(t, facts).AttestationRead
+			if proof == nil || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+				t.Fatalf("report proof = %+v, want both inputs read at the joined head", proof)
+			}
+		})
+	}
+}

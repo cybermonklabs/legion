@@ -832,8 +832,21 @@ func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workf
 	if err != nil {
 		return err
 	}
+	report := c.flow.AttestationReport(issue, row)
+	if l.ReworkPass > 0 {
+		return c.queueSharedReturn(ctx, tx, issue, l, row, report)
+	}
 	return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(l.Role), Claim: claim.Token(l.Claim),
-		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, c.flow.AttestationReport(issue, row))})
+		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, report)})
+}
+
+func (c Core) queueSharedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, target workflow.LateReview, row record.PhaseRow, report string) error {
+	body := fmt.Sprintf("Task %s failed this work and shares the return already under way.%s", target.Reviewed, report)
+	added, err := c.store.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, target.Task, target.ReworkPass, target.ReworkPlace, row.HandoffRecord, row.HandoffVersion, body)
+	if err != nil || !added {
+		return err
+	}
+	return c.flow.Enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: claim.Role(target.Role), Claim: claim.Token(target.Claim), Body: body})
 }
 
 // readInputs queues the ancestry read of r's task's head its attestation waits for, unless an

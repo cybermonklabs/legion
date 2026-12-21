@@ -402,15 +402,20 @@ func completionInputs(s State, t Task, place int64, failed []string) ([]Input, b
 	return inputs, true
 }
 
-// CompletionReadInputs supplies the source heads for a route's ancestry read. Step judges the
-// report against the current state, which can change after that read.
-func CompletionReadInputs(s State, t Task, place int64, row Row, r Report) ([]Input, bool) {
+// SharedReturnReadInputs supplies the heads for a route's ancestry read when the ordinary input
+// snapshot is not ready. Step judges the report again after the read.
+func SharedReturnReadInputs(s State, t Task, place int64, row Row, r Report) ([]Input, bool) {
 	inputs := attestedInputs(s, t, place)
 	failed, code, _ := attestationReport(t.ID, inputs, r.FailedTasks, reportFails(r, row))
-	if code != "" {
-		failed = nil
+	if code == "" {
+		for _, id := range failed {
+			input, _ := taskOf(s.Tasks, id)
+			if reworksHead(input, headOf(t.JoinedInputs, id)) {
+				return completionInputs(s, t, place, failed)
+			}
+		}
 	}
-	return completionInputs(s, t, place, failed)
+	return nil, false
 }
 
 func headOf(inputs []Input, key string) string {
@@ -744,8 +749,7 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
 		input, _ := taskOf(st.s.Tasks, id)
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if !onMain(input) && reworksHead(input, a.SourceHead) {
-			st.tellSharedReturn(input, t, row, carried)
+		if st.tellSharedReturn(input, a.SourceHead, t, row, carried) {
 			continue
 		}
 		place := lastImplementation(input)
@@ -762,23 +766,31 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	}
 }
 
-func (st *stepping) tellSharedReturn(input, attester Task, row Row, carried Handoff) {
-	if carried.Version == 0 {
-		return
+func (st *stepping) tellSharedReturn(input Task, source string, attester Task, row Row, carried Handoff) bool {
+	l, ok := SharedReturnTarget(st.s, input, source)
+	if ok && carried.Version != 0 {
+		l.Reviewed, l.Report = attester.ID, carried
+		l.ReviewHead, l.ReviewBody = row.Decision.Head, row.Decision.Body
+		st.emit(Effect{Kind: EffectLateReview, Late: l})
+	}
+	return ok
+}
+
+// SharedReturnTarget identifies the worker and episode without moving the task. Both completion
+// and a GitHub rejection can supply the last fact needed for a return.
+func SharedReturnTarget(s State, input Task, source string) (LateReview, bool) {
+	if onMain(input) || !reworksHead(input, source) {
+		return LateReview{}, false
 	}
 	step := input.Line[input.At-1]
-	claim := claimOf(st.s, input, input.At)
-	for _, run := range st.s.OpenRuns {
-		if run.Generation == st.s.Generation && run.Task == input.ID && run.Place == input.At && run.Role == step.Role {
+	claim := claimOf(s, input, input.At)
+	for _, run := range s.OpenRuns {
+		if run.Generation == s.Generation && run.Task == input.ID && run.Place == input.At && run.Role == step.Role {
 			claim = run.Claim
 			break
 		}
 	}
-	st.emit(Effect{Kind: EffectLateReview, Late: LateReview{
-		Claim: claim, Role: step.Role, Task: input.ID, Reviewed: attester.ID,
-		Report: carried, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body,
-		ReworkPass: input.Pass, ReworkPlace: input.At,
-	}})
+	return LateReview{Claim: claim, Role: step.Role, Task: input.ID, ReworkPass: input.Pass, ReworkPlace: input.At}, true
 }
 
 // passAttested records, on an attesting plan, the head of the pass of the task at index ti at its
@@ -933,8 +945,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if !onMain(input) && reworksHead(input, a.SourceHead) {
-			st.tellSharedReturn(input, t, row, carried)
+		if st.tellSharedReturn(input, a.SourceHead, t, row, carried) {
 			continue
 		}
 		place := lastImplementation(input)

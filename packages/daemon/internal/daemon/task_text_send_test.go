@@ -142,4 +142,25 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	if strings.Contains(sent, aText) {
 		t.Fatalf("the task sent to b's implementer = %q, want no text of a, %q", sent, aText)
 	}
+
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, clock, true); err != nil {
+			return err
+		}
+		if err := records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "b", record.ReturnCounts{Pass: 2}); err != nil {
+			return err
+		}
+		if _, err := records.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, "b", 1, 1, "old-review", 1, "Old return report."); err != nil {
+			return err
+		}
+		_, err := records.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, "b", 2, 1, "new-review", 1, "Check the rework for malformed input.")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resent, _, err := sender.taskText(ctx, got, *got.Pending)
+	if err != nil || !strings.Contains(resent, "Check the rework for malformed input.") || strings.Contains(resent, "Old return report.") {
+		t.Fatalf("task text for the current return = %q (%v), want only the new report", resent, err)
+	}
+	holdsText(t, "resent implementer of b", resent, bNow, bWas)
 }

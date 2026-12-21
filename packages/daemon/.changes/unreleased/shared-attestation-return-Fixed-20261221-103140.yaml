@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  When a tester or reviewer fails a task already sent back for rework, Legion accepts the
+  report without restarting that work. The agent doing the rework gets the report in an Envoy
+  message, and Legion includes it when it sends the task text again.
+time: 2026-12-21T10:31:40Z
+custom:
+    Issue: INFRA-3570

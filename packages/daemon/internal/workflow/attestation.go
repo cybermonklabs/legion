@@ -283,7 +283,15 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
-			// Another attester already returned this input. Never start it twice.
+			if report.row.HandoffRecord != "" {
+				text := joinedText
+				if text == "" {
+					text = attestationReport(s.issue, report.row)
+				}
+				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, text); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})

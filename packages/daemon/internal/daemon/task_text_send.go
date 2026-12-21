@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -62,7 +64,21 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if d.RetroRun > 0 {
 		run = uint64(d.RetroRun)
 	}
-	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, run, d.PlanTask, own)
+	var target *reworkDelivery
+	if d.PlanTask != "" && d.RetroRun == 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
+		}
+		entry := d.Entry
+		if entry == 0 {
+			entry = d.PhaseAssignmentEntry
+		}
+		if entry > 0 {
+			target = &reworkDelivery{claim: c.Token, role: role, entry: entry}
+		}
+	}
+	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, run, d.PlanTask, own, target)
 	if err != nil {
 		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
 	}
@@ -96,8 +112,8 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 //
 // The issue and its plan are separate reads, so they are made in one read-only transaction that
 // reads one snapshot (repeatable read): a version taken between them is read whole or not at all.
-func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation, run uint64, planTask, task string) (string, error) {
-	if !workflow.HoldsTaskText(task) {
+func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation, run uint64, planTask, task string, target *reworkDelivery) (string, error) {
+	if !workflow.HoldsTaskText(task) && target == nil {
 		return task, nil
 	}
 	rewritten := task
@@ -111,9 +127,42 @@ func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store
 			return err
 		}
 		rewritten = workflow.SentTask(task, planTask, plan)
+		if target != nil && plan.TaskAttestations {
+			rewritten, err = withSharedReturnReports(ctx, tx, records, stored, plan, planTask, *target, rewritten)
+			return err
+		}
 		return nil
 	}); err != nil {
 		return "", err
 	}
 	return rewritten, nil
+}
+
+type reworkDelivery struct {
+	claim claim.Token
+	role  claim.Role
+	entry int64
+}
+
+func withSharedReturnReports(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, plan *record.StoredPlan, taskID string, target reworkDelivery, task string) (string, error) {
+	active, ok := plan.TaskOf(taskID)
+	if !ok || active.State != record.TaskRunning || active.Place.Kind != record.PlaceStep || active.Counts.Pass == 0 {
+		return task, nil
+	}
+	run, ok, err := records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, target.claim, target.role, target.entry)
+	if err != nil || !ok || run.Mark != record.RunOpen || run.Ref.Place() != active.Place.StepPlace(taskID) {
+		return task, err
+	}
+	reports, err := records.SharedReturnReports(ctx, tx, run.Ref, active.Counts.Pass)
+	if err != nil {
+		return "", err
+	}
+	var prefix strings.Builder
+	for _, report := range reports {
+		line := report + "\n\n"
+		if !strings.Contains(task, line) {
+			prefix.WriteString(line)
+		}
+	}
+	return prefix.String() + task, nil
 }
