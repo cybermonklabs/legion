@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] [-build-only <dir> | -binaries <dir>] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
-# TestForcedOrder… (or <prefix>… with -tests), built with -tags odatrace and -race (unless -norace), against a
+# TestForcedOrder… (or <prefix>… with -tests), built with -tags odatrace, -trimpath and -race (unless -norace), against a
 # nats-server whose own code carries the hold points internal/testnats/hooks.go drives. The hooks
 # are no fork: the script
 # copies nats-server's module at that version out of the module cache, applies
@@ -46,6 +46,15 @@
 #                    (TestLastSeqFault). Any other value is refused.
 #   -norace          builds without -race: for rows whose outcomes no timing decides, such as
 #                    internal/lastseqfault's, where the race detector only slows the run.
+#   -build-only <d>  builds each package's test binary into <d> and runs nothing: with a manifest
+#                    (binary, import path and directory a line), nats-version (the version the
+#                    tests see) and test2json, which -binaries reads. hooked_binaries.bzl's action
+#                    runs it, so a Bazel target's test binaries are built once and cached.
+#   -binaries <d>    runs the test binaries a -build-only run left in <d> (a path from the runfiles
+#                    root under Bazel) in place of building: each in its package's directory, the
+#                    packages side by side, each binary's events from test2json, with the same
+#                    checks of the prefix's tests and of skips. -server, -drop and -norace belong
+#                    to the build and are refused here.
 #
 # The tests run with ENVOY_FORCED_ORDER_NATS_VERSION set to the nats-server version the tests link
 # (v<server>): a test binary built on the hooked copy names a directory as nats-server's
@@ -56,12 +65,16 @@
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
 # line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
 # Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
+# -trimpath keeps the hooked copy's temporary directory out of the build cache's keys, so a later
+# build reuses what an earlier one compiled.
 # The CI jobs count that timeout in their time budgets. Under the deadline of the Bazel target that
 # runs the script (LEGION_DEADLINE_END, from bazel/sh/deadline.sh), each test binary's timeout is
 # held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump: the
 # deadline's TERM stops a hung test with nothing printed, and go test's own timeout prints every
 # goroutine's stack. A timeout of 0, which go reads as none, takes what the deadline leaves too. A
-# binary that starts with 60 s or less of the deadline left fails at once and says so.
+# binary that starts with 60 s or less of the deadline left fails at once and says so. Each target
+# that runs this script keeps its slowest run within half of its Bazel timeout (the deadline rule
+# of .github/ci-notes/forced-order.md).
 # The copies of go.mod and go.sum, or of go.work and go.work.sum, may gain the checksums the build
 # needs; the repository's own files are never written. scripts/forced-order.test.sh holds it to
 # these refusals.
@@ -97,7 +110,7 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] [-build-only <dir> | -binaries <dir>] <package>..." >&2
   exit 2
 }
 
@@ -106,6 +119,8 @@ server=""
 drops=()
 tests=TestForcedOrder
 race=-race
+build_only=""
+binaries=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -141,6 +156,18 @@ while [ $# -gt 0 ]; do
       race=""
       shift
       ;;
+    -build-only)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-build-only '' names no directory"
+      build_only="$(mkdir -p "$2" && cd "$2" && pwd)" || die "-build-only $2: no directory can be made there"
+      shift 2
+      ;;
+    -binaries)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-binaries '' names no directory"
+      binaries="$2"
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -150,6 +177,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -ge 1 ] || usage
+[ -z "$build_only" ] || [ -z "$binaries" ] ||
+  die "-build-only and -binaries are two runs: build the test binaries with one and run them with the other"
+if [ -n "$binaries" ]; then
+  [ -z "$server" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
+    die "-binaries runs test binaries built already: -server, -drop and -norace belong to the -build-only run that built them"
+  # Under Bazel the script runs from the checkout (bazel/sh/checkout.sh), and a $(rootpath) names a
+  # runfile of the main repository.
+  if [[ $binaries != /* ]] && [ -n "${TEST_SRCDIR:-}" ]; then
+    binaries="$TEST_SRCDIR/_main/$binaries"
+  fi
+  binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
+  [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
+    die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
+fi
 timeout="${GO_TEST_TIMEOUT:-10m}"
 # The seconds of a deadline kept past a test binary's timeout, for a hung test's goroutine dump and
 # what the script does after the tests end.
@@ -158,7 +199,7 @@ if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   timeout_seconds="$(go_seconds "$timeout")" ||
     die "-timeout $timeout is not whole hours, minutes and seconds (12m, 1h30m), so it cannot be held within the deadline"
 fi
-command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
+[ -n "$binaries" ] || command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
@@ -191,6 +232,166 @@ exec "\$binary" "\$@"
 EOF
   chmod +x "$work/capped"
   exec_flags=(-exec "$work/capped")
+fi
+
+# follow <runner> <package>...: runs the tests through <runner>, which writes go test -json's
+# events, and prints Go's verbose output from them.
+follow() {
+  local runner=$1
+  shift
+  # Every package named must also run one. A package whose forced-order tests all skip would end
+  # in `ok`: the script prints a FAIL line instead and fails the run.
+  events_dir="$work"
+  if [ -n "${RUNNER_TEMP:-}" ]; then
+    events_dir="$RUNNER_TEMP/go-test-events"
+    mkdir -p "$events_dir"
+  fi
+  events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+
+  # Follow each package's events independently: another package's output may interrupt a line.
+  # Merge stderr into the log outside the pipeline so it never enters the events file.
+  {
+    "$runner" "$@" |
+      tee --output-error=exit "$events" |
+      jq --unbuffered -nRj --arg tests "$tests" '
+        def start_line: if .open_source == null then "" else "\n" end;
+
+        # The output of a package (source "" for an event with no Package) can leave a line open, and
+        # text from another source then starts a new line. A non-JSON line (source false) and the
+        # verdict this script writes (source null) always end their line.
+        def emit($text; $source):
+          if $text == "" then .text = ""
+          else
+            .text = (if .open_source == $source then $text else start_line + $text end)
+            | .open_source = (if $text | endswith("\n") then null else $source end)
+          end;
+
+        # Raw inputs are strings. Null marks the end of the stream.
+        foreach (inputs, null) as $line (
+          {ran: {}, refused: [], text: "", open_source: null};
+          if $line == null then .
+          else
+            ($line | fromjson? // null) as $event
+            | if ($event | type) != "object" then emit($line + "\n"; false)
+              else
+                ($event.Package // "") as $package
+                | ($event.Output // "") as $output
+                | if $package == "" then emit($output; $package)
+                  elif ($event.Action == "pass" or $event.Action == "fail")
+                    and ($event.Test // "" | test("^" + $tests + "[^/]*$")) then
+                    .ran[$package] = true | emit($output; $package)
+                  elif $event.Action == "output" and $event.Test == null
+                    and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
+                    .refused += [$package]
+                    | emit("FAIL\t\($package)\t(forced-order.sh: every \($tests) test of the package skipped, so none ran)\n"; null)
+                  else emit($output; $package) end
+              end
+          end;
+          if $line != null then .text
+          elif .refused != [] then
+            (start_line + "forced-order.sh: no \($tests) test ran in: \(.refused | join(" "))\n"),
+            ("" | halt_error(1))
+          else empty end
+        )
+      ' || {
+      statuses=("${PIPESTATUS[@]}")
+      # Keep the first failure, in pipeline order: Go, tee, then jq.
+      for status in "${statuses[@]}"; do
+        if [ "$status" -ne 0 ]; then
+          exit "$status"
+        fi
+      done
+    }
+  } 2>&1
+}
+
+# -binaries: each package's binary from the manifest a -build-only run wrote, by its directory.
+if [ -n "$binaries" ]; then
+  given_binaries=()
+  given_imports=()
+  given_dirs=()
+  for package in "$@"; do
+    dir="${package#./}"
+    dir="${dir%/}"
+    line="$(awk -F '\t' -v dir="$dir" '$3 == dir' "$binaries/manifest")"
+    [ -n "$line" ] || die "-binaries $binaries holds no test binary of $package: build it with -build-only"
+    IFS=$'\t' read -r binary import_path _ <<<"$line"
+    given_binaries+=("$binaries/$binary")
+    given_imports+=("$import_path")
+    given_dirs+=("$module/$dir")
+  done
+  ENVOY_FORCED_ORDER_NATS_VERSION="$(cat "$binaries/nats-version")"
+  export ENVOY_FORCED_ORDER_NATS_VERSION
+  echo "forced-order.sh: test binaries of nats-server $ENVOY_FORCED_ORDER_NATS_VERSION, hooked, from $binaries, in $module" >&2
+
+  # Every package named must declare a test of the prefix, as go test -list says for a build.
+  undeclared=()
+  for i in "${!given_binaries[@]}"; do
+    listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "^$tests")" ||
+      die "${given_imports[$i]}'s test binary could not list its tests: $listed"
+    grep -q "^$tests" <<<"$listed" || undeclared+=("${given_imports[$i]}")
+  done
+  [ ${#undeclared[@]} -eq 0 ] || die "no $tests test in: ${undeclared[*]}"
+
+  # Each binary in its package's directory, as go test runs it, through the launcher under a
+  # deadline. Each binary's events go on to follow as they come, so the log shows the run as it
+  # goes and keeps what came before a kill. jq flushes each line as it prints it, and a pipe keeps a
+  # write of up to PIPE_BUF bytes whole, so another binary's lines do not split a short event.
+  launch=()
+  [ -z "${LEGION_DEADLINE_END:-}" ] || launch=("$work/capped")
+
+  # given_verdicts <import path>: one binary's events from test2json, then a line with test2json's
+  # exit status. A binary prints no `ok` or `FAIL` line of its package, so the verdict line is
+  # written before the package's pass or fail event, where go test writes it. A binary that panics,
+  # on its timeout among others, ends with no event of its package: its FAIL line then comes from
+  # the exit status, and the run fails.
+  # shellcheck disable=SC2329 # run_given_binaries runs it, and follow runs that by its name
+  given_verdicts() {
+    jq --unbuffered -nRr --arg package "$1" '
+      foreach inputs as $line ({verdict: false, failed: false, out: []};
+        ($line | fromjson? // null) as $event
+        | if ($event | type) != "object" then .out = [$line]
+          elif $event.ForcedOrderExit != null then
+            if .verdict then .out = []
+            else
+              .failed = true
+              | .out = [({Action: "output", Package: $package,
+                  Output: "FAIL\t\($package)\t(forced-order.sh: the test binary exited \($event.ForcedOrderExit) with no verdict of its package)\n"} | tojson),
+                ({Action: "fail", Package: $package} | tojson)]
+            end
+          elif $event.Test == null and ($event.Action == "pass" or $event.Action == "fail") then
+            .verdict = true
+            | .out = [({Action: "output", Package: $event.Package,
+                Output: "\(if $event.Action == "pass" then "ok  " else "FAIL" end)\t\($event.Package)\t\($event.Elapsed // 0)s\n"} | tojson),
+              ($event | tojson)]
+          else .out = [$event | tojson] end;
+        .out[], (if .failed then "" | halt_error(1) else empty end))'
+  }
+
+  # shellcheck disable=SC2329 # follow runs it by its name
+  run_given_binaries() {
+    local i pids=() status=0
+    for i in "${!given_binaries[@]}"; do
+      (
+        (
+          code=0
+          (cd "${given_dirs[$i]}" &&
+            exec "$binaries/test2json" -t -p "${given_imports[$i]}" ${launch[@]+"${launch[@]}"} "${given_binaries[$i]}" \
+              -test.v=test2json -test.paniconexit0 -test.count=1 -test.timeout="$timeout" -test.run "^$tests") ||
+            code=$?
+          printf '{"ForcedOrderExit":%d}\n' "$code"
+          exit "$code"
+        ) | given_verdicts "${given_imports[$i]}"
+      ) &
+      pids+=("$!")
+    done
+    for i in "${!pids[@]}"; do
+      wait "${pids[$i]}" || status=1
+    done
+    return "$status"
+  }
+  follow run_given_binaries "$@"
+  exit
 fi
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
@@ -237,7 +438,7 @@ else
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace ${race:+"$race"})
+flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -trimpath ${race:+"$race"})
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
 # below would take the replacement's place, so a module that replaces nats-server is refused.
@@ -319,6 +520,26 @@ else
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
 
+# -build-only: each package's test binary, named as go test -c names it, and what -binaries reads
+# beside them.
+if [ -n "$build_only" ]; then
+  "${go_cmd[@]}" test "${flags[@]}" -c -o "$build_only/" "$@" || die "go test -c could not build the test binaries"
+  : >"$build_only/manifest"
+  for package in "$@"; do
+    dir="${package#./}"
+    dir="${dir%/}"
+    import_path="$("${go_cmd[@]}" list "${flags[@]}" -f '{{.ImportPath}}' "$package")" || die "go list could not read $package"
+    binary="${import_path##*/}.test"
+    [ -x "$build_only/$binary" ] || die "go test -c wrote no $binary for $import_path"
+    printf '%s\t%s\t%s\n' "$binary" "$import_path" "$dir" >>"$build_only/manifest"
+  done
+  printf '%s\n' "$ENVOY_FORCED_ORDER_NATS_VERSION" >"$build_only/nats-version"
+  # Go builds test2json on demand (go tool test2json) rather than shipping it in GOTOOLDIR.
+  "${go_cmd[@]}" build -trimpath -o "$build_only/test2json" cmd/test2json || die "go build could not build test2json"
+  echo "forced-order.sh: the test binaries of $# package(s) are in $build_only" >&2
+  exit 0
+fi
+
 # Every package named must declare a test of the prefix: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.
 "${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "^$tests" "$@" >"$work/list" ||
@@ -331,71 +552,8 @@ empty="$(awk -v prefix="^$tests" '
 ' "$work/list")"
 [ -z "$empty" ] || die "no $tests test in: $empty"
 
-# Every package named must also run one. A package whose forced-order tests all skip would end
-# in `ok`: the script prints a FAIL line instead and fails the run.
-events_dir="$work"
-if [ -n "${RUNNER_TEMP:-}" ]; then
-  events_dir="$RUNNER_TEMP/go-test-events"
-  mkdir -p "$events_dir"
-fi
-events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
-
 run_forced_order_tests() {
   "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count=1 -v -timeout "$timeout" -run "^$tests" "$@"
 }
 
-# Follow each package's events independently: another package's output may interrupt a line.
-# Merge stderr into the log outside the pipeline so it never enters the events file.
-{
-  run_forced_order_tests "$@" |
-    tee --output-error=exit "$events" |
-    jq --unbuffered -nRj --arg tests "$tests" '
-      def start_line: if .open_source == null then "" else "\n" end;
-
-      # The output of a package (source "" for an event with no Package) can leave a line open, and
-      # text from another source then starts a new line. A non-JSON line (source false) and the
-      # verdict this script writes (source null) always end their line.
-      def emit($text; $source):
-        if $text == "" then .text = ""
-        else
-          .text = (if .open_source == $source then $text else start_line + $text end)
-          | .open_source = (if $text | endswith("\n") then null else $source end)
-        end;
-
-      # Raw inputs are strings. Null marks the end of the stream.
-      foreach (inputs, null) as $line (
-        {ran: {}, refused: [], text: "", open_source: null};
-        if $line == null then .
-        else
-          ($line | fromjson? // null) as $event
-          | if ($event | type) != "object" then emit($line + "\n"; false)
-            else
-              ($event.Package // "") as $package
-              | ($event.Output // "") as $output
-              | if $package == "" then emit($output; $package)
-                elif ($event.Action == "pass" or $event.Action == "fail")
-                  and ($event.Test // "" | test("^" + $tests + "[^/]*$")) then
-                  .ran[$package] = true | emit($output; $package)
-                elif $event.Action == "output" and $event.Test == null
-                  and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
-                  .refused += [$package]
-                  | emit("FAIL\t\($package)\t(forced-order.sh: every \($tests) test of the package skipped, so none ran)\n"; null)
-                else emit($output; $package) end
-            end
-        end;
-        if $line != null then .text
-        elif .refused != [] then
-          (start_line + "forced-order.sh: no \($tests) test ran in: \(.refused | join(" "))\n"),
-          ("" | halt_error(1))
-        else empty end
-      )
-    ' || {
-    statuses=("${PIPESTATUS[@]}")
-    # Keep the first failure, in pipeline order: Go, tee, then jq.
-    for status in "${statuses[@]}"; do
-      if [ "$status" -ne 0 ]; then
-        exit "$status"
-      fi
-    done
-  }
-} 2>&1
+follow run_forced_order_tests "$@"

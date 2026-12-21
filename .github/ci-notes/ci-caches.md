@@ -199,8 +199,9 @@ module's forced-order targets (`forced_order_daemon_test` and `forced_order_inta
 ci.yaml's test-x86_64 legs): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/`
 (the intake's target `./internal/intake/`) in the daemon module, in a copy of go.work with absolute
 `use` paths and nats-server replaced by a hooked
-copy in a new temporary directory. Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
+copy in a new temporary directory. It builds with `-trimpath`, which every compile's key holds
+(cmd/go/internal/work/exec.go, `trimpath`), so this fill's race build passes it too. The hooked
+copy's files differ from the module's, so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
 odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
@@ -320,10 +321,11 @@ race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -r
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
-directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
-that import one cannot share an entry with a build of the checkout: they compile in each run,
-whatever the fill built.
+(#what-the-go-daemon-fill-builds-on-each-leg). forced-order.sh builds with `-trimpath`, which
+every compile's key holds (cmd/go/internal/work/exec.go, `trimpath`), so the fill's race build
+passes it too. The hooked copy's files differ from the module's, so nats-server's packages and the
+packages that import one cannot share an entry with a build of the checkout: they compile in each
+run, whatever the fill built.
 
 The entry's size, measured when the fill built a broader package list than its readers name:
 1.52 GB of build cache and 1.03 GB of module cache on disk, 327 MB and, without the module zips

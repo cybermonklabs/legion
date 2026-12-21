@@ -62,16 +62,16 @@ Service initialization, tool and cache setup, the service checks and Bazel analy
 
 ## The LoadLastSeq fault targets
 
-`lastseqfault_test` and `lastseqfault_listener_test` run `forced-order.sh -norace -tests TestLastSeqFault` on `./internal/lastseqfault/` and `./cmd/listener/`: Envoy's writes that expect an empty subject, through nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072).
-Their `long` timeout, and the `external` tag that `requires-network` and `no-sandbox` give them (`test_tags` in `bazel/sh/defs.bzl`), keep them off a pull request's run ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)); Bazel takes no external test's result from its cache, so every merge group runs them, one target per package so the group runs them side by side.
+`lastseqfault_test` and `lastseqfault_listener_test` run `forced-order.sh -binaries <dir> -tests TestLastSeqFault` on `./internal/lastseqfault/` and `./cmd/listener/`: Envoy's writes that expect an empty subject, through nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072).
+Each package's test binary is built once, without the race detector and offline from `@go_module_proxy`, by an action Bazel caches (`hooked_test_binaries`, `packages/envoy/scripts/hooked_binaries.bzl`, which runs `forced-order.sh -build-only`), so a target's deadline holds its tests and not the build; the action builds again only when a file it declares changes.
+They run in the checkout, since each report names the checkout's `HEAD` as its commit: so they keep `no-sandbox`, and the `external` tag it gives them (`test_tags` in `bazel/sh/defs.bzl`), with their `long` timeout, keeps them off a pull request's run ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)); Bazel takes no external test's result from its cache, so every merge group runs them, one target per package so the group runs them side by side.
 They also carry `merge-group-placement`, which no route's selection reads.
 A case's vocabulary, its expectations and the judge build without the `odatrace` tag, so their unit tests run in `internal/lastseqfault`'s own `go_test` on each pull request that reaches it; only the cases need the hooked server.
 They build without the race detector: each fault lands at a point of the trial's sequence, a hold at the second writer's publish or a one-time failure at a hook point, and the record is read at two fixed points, so no outcome rests on timing, and the detector only slows the run.
 Each trial is judged against the outcome declared for it, a control's in its case (`lastseqfault.Case.Expect`) and harm of Envoy's code in `internal/lastseqfault/asks`, so a target is red where an outcome moves, either way, where a declared harm rests on no answered ask or, in a row a service writes, on a hub rule that does not hold that service on a listed patched build, and where any harm is declared once the run's own nats-server is a listed patched build or at or above a release with the fix.
 The cases make a block unreadable by its mode, which root ignores; the legs run their steps as the runner's own user, not root, and `LASTSEQFAULT_REQUIRE=1` makes a skip fail, so a run as root fails rather than passing with nothing run.
-In four-CPU build Jobs at commit 0efee97f, ten uncached runs of each target (`--runs_per_test=10`, four at a time) took 234 to 274 s, 252 s on average, for `lastseqfault_test`, and 221 to 395 s, 297 s on average, for `lastseqfault_listener_test`, each run judging the same outcomes.
-As uid 0 of a user namespace (`unshare -r`), each target failed in under 60 s.
-Each target's 900 s deadline is 3.3 and 2.3 times its slowest run there, 626 and 505 s to spare, and go test's timeout inside it is held to what the deadline leaves after the build, less 60 s.
+The deadline rule: each target's slowest run takes at most half of its Bazel timeout, the `long` class's 900 s, in a measurement of ten uncached runs that runs it beside the targets the merge group's leg runs with it, its build action warm.
+Where a target's slowest run takes more, it is split by case, every part on the same binaries, before it takes a longer timeout class: a failing fault target holds every merge-queue group behind it.
 
 ## The clusters' stores, and the room they need
 

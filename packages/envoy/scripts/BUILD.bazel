@@ -7,6 +7,7 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
+load(":hooked_binaries.bzl", "hooked_test_binaries")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -386,13 +387,13 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
-# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
-# -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
-# the module cache (go mod download fetches what it lacks) and patches with
-# internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
-# forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as the sibling forced_order_*_test targets run it.
-harness_test(
+# Job test-arm64: forced-order.sh's refusal harness. Its cases test the script's own build, so it
+# builds at test time: its summary case runs go test -race in a module of its own against the
+# hooked nats-server, which forced-order.sh copies out of the module cache and patches with
+# internal/testnats/testdata/hooked, and its other cases run forced-order.sh on packages/envoy's
+# hooktest packages in the checkout (no-sandbox). The go tool makes @go_module_proxy go's only
+# module source, so no case reaches the network.
+tool_harness_test(
     name = "forced_order_test",
     timeout = "long",
     src = "forced-order.test.sh",
@@ -400,14 +401,14 @@ harness_test(
     data = [
         ":files",
         ":forced_order_test_go_srcs",
-        "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = ["no-sandbox"],
+    tools = [
+        "go",
+        "jq",
     ],
 )
 
@@ -814,16 +815,43 @@ harness_test(
 )
 
 # The LoadLastSeq fault cases (nats-io/nats-server#9072), one target per package, so the merge
-# group runs them side by side: forced-order.sh builds the hooked nats-server the module links and
-# runs the package's TestLastSeqFault… tests against it, without the race detector (-norace), since
-# no outcome of theirs may rest on timing. Each trial is judged against its declared outcome (its
-# case's Expect for a control, internal/lastseqfault/asks for Envoy's code), so a target is red
-# where an outcome differs from the declared one. Their long timeout and the external tag that
-# requires-network and no-sandbox add keep them off pull requests, and Bazel caches no external
-# test, so every merge group runs them; merge-group-placement is read by no route's selection. The
-# cases make a block unreadable by its mode, which root ignores, and skip where they cannot run:
-# LASTSEQFAULT_REQUIRE=1 makes each skip fail, so a run as root fails. Each writes its report to the
-# test's outputs, with the checkout's HEAD as its commit.
+# group runs them side by side. Each package's test binary is built on the hooked nats-server the
+# module links once, by an action Bazel caches (hooked_test_binaries, forced-order.sh -build-only),
+# without the race detector, since no outcome of the cases may rest on timing; the target runs it
+# through forced-order.sh -binaries, so its deadline holds the tests alone. Each trial is judged
+# against its declared outcome (its case's Expect for a control, internal/lastseqfault/asks for
+# Envoy's code), so a target is red where an outcome differs from the declared one. The targets
+# run in the checkout (no-sandbox), since the report names the checkout's HEAD as its commit, and so
+# Bazel caches no result of theirs: every merge group runs them, and their long timeout keeps them
+# off pull requests; merge-group-placement is read by no route's selection. The cases make a block
+# unreadable by its mode, which root ignores, and skip where they cannot run: LASTSEQFAULT_REQUIRE=1
+# makes each skip fail, so a run as root fails. Each writes its report to the test's outputs.
+hooked_test_binaries(
+    name = "lastseqfault_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./internal/lastseqfault/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_listener_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_listener_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./cmd/listener/"],
+)
+
 # keep
 harness_test(
     name = "lastseqfault_test",
@@ -832,9 +860,10 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_binaries)",
         "-tests",
         "TestLastSeqFault",
-        "-norace",
         "-timeout",
         "12m",
         "./internal/lastseqfault/",
@@ -842,17 +871,14 @@ harness_test(
     checkout = True,
     data = [
         ":files",
-        ":lastseqfault_go_srcs",
-        "//:go_work",
+        ":lastseqfault_binaries",
         "//packages/envoy/internal/lastseqfault:all_files",
-        "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
     env = {"LASTSEQFAULT_REQUIRE": "1"},
     tags = [
         "merge-group-placement",
         "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -864,9 +890,10 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_listener_binaries)",
         "-tests",
         "TestLastSeqFault",
-        "-norace",
         "-timeout",
         "12m",
         "./cmd/listener/",
@@ -874,18 +901,15 @@ harness_test(
     checkout = True,
     data = [
         ":files",
-        ":forced_order_go_srcs",
-        "//:go_work",
+        ":lastseqfault_listener_binaries",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/lastseqfault:all_files",
-        "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
     env = {"LASTSEQFAULT_REQUIRE": "1"},
     tags = [
         "merge-group-placement",
         "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -903,12 +927,20 @@ go_srcs(
     ],
 )
 
-# The LoadLastSeq fault target of internal/lastseqfault compiles its own cases.
+# The LoadLastSeq fault binaries of internal/lastseqfault compile its own cases, and those of
+# cmd/listener the listener's.
 # keep
 go_srcs(
     name = "lastseqfault_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_listener_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/cmd/listener:listener_test"],
 )
 
 # The linked-server run also compiles the Legion and topology forced-order tests.
