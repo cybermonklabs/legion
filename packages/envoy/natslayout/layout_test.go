@@ -35,6 +35,8 @@ var containmentHolders = map[string]string{
 	"KV_envoy_roles":              "ROLECLAIMS",
 	"KV_envoy_ci_state":           "CISTATE",
 	"KV_envoy_merge_state":        "CISTATE",
+	"ENVOY_INTAKE_DELIVERIES":     "STORE",
+	"OBJ_envoy_intake_bodies":     "STORE",
 	"KV_envoy_role_leases":        "ROLELEASES",
 	"KV_envoy_role_succession":    "ROLESUCCESSION",
 	"KV_envoy_presence":           "PRESENCE",
@@ -755,4 +757,80 @@ func TestTheContextSourceRowsCrossIntoNotificationsAlone(t *testing.T) {
 	require.Empty(t, first.Disjoint)
 	require.Empty(t, mustAccount(t, first, "JETSTREAM").ServiceImports)
 	require.Empty(t, mustAccount(t, first, "JETSTREAM").StreamImports)
+}
+
+// The intake receiver sits in INTAKE at each step, an account with no JetStream, which imports
+// exactly the receiver's own calls, each same-name from the account that holds the store it names,
+// with $JS.API.INFO from JETSTREAM: its stored publishes on each route's deliveries and on its
+// object store's chunks and metadata, never the deliveries' fence, and its JetStream API calls,
+// both stores' infos, the two route durables' infos and the body stream's stored-message get and
+// purge. No other account imports a subject of its stored publishes, and at the containment cut
+// none imports one of its calls; at the first hold CLIENTS' whole-API import still reaches them.
+func TestTheIntakeReceiverCrossesExactlyItsCalls(t *testing.T) {
+	t.Parallel()
+	deliveries, bodies := bus.IntakeDeliveriesStream, "OBJ_"+bus.IntakeBodiesBucket
+	publishes := []string{
+		bus.IntakeDeliverySubjects + ".github.>",
+		bus.IntakeDeliverySubjects + ".slack.>",
+		"$O." + bus.IntakeBodiesBucket + ".C.>",
+		"$O." + bus.IntakeBodiesBucket + ".M.>",
+	}
+	calls := []string{
+		"$JS.API.STREAM.INFO." + deliveries,
+		"$JS.API.CONSUMER.INFO." + deliveries + "." + bus.IntakeGitHubDurable,
+		"$JS.API.CONSUMER.INFO." + deliveries + "." + bus.IntakeSlackDurable,
+		"$JS.API.STREAM.INFO." + bodies,
+		"$JS.API.STREAM.MSG.GET." + bodies,
+		"$JS.API.STREAM.PURGE." + bodies,
+	}
+	storeOf := func(subject string) string {
+		if strings.HasPrefix(subject, bus.IntakeDeliverySubjects+".") || slices.Contains(strings.Split(subject, "."), deliveries) {
+			return deliveries
+		}
+		return bodies
+	}
+	for _, step := range []Step{StepFirstHold, StepContainment} {
+		l := declared(t, step, Inputs{})
+		require.Equal(t, containmentHolderAt(step, deliveries), holderOf(l, deliveries), "%s holds %s", step, deliveries)
+		require.Equal(t, containmentHolderAt(step, bodies), holderOf(l, bodies), "%s holds %s", step, bodies)
+		intake := mustAccount(t, l, IntakeAccount)
+		require.Nil(t, intake.JetStream, "%s: INTAKE holds JetStream", step)
+		require.Equal(t, IntakeAccount, l.Place(Occupant{Kind: natsgrant.KindIntakeReceiver, User: natscred.ServiceUser}), "%s places the intake receiver", step)
+		var got []string
+		for _, i := range intake.ServiceImports {
+			require.Empty(t, i.Alias, "%s: INTAKE imports %s under an alias", step, i.Subject)
+			if i.Subject == "$JS.API.INFO" {
+				require.Equal(t, JetStreamAccount, i.From, "%s: INTAKE imports $JS.API.INFO from %s", step, i.From)
+				continue
+			}
+			require.Equal(t, holderOf(l, storeOf(i.Subject)), i.From, "%s: INTAKE imports %s from %s, which does not hold its store", step, i.Subject, i.From)
+			got = append(got, i.Subject)
+		}
+		require.ElementsMatch(t, slices.Concat(publishes, calls), got, "%s", step)
+		require.Empty(t, intake.StreamImports, "%s: INTAKE imports a stream", step)
+		for _, a := range l.Accounts {
+			if a.Name == IntakeAccount {
+				continue
+			}
+			for _, i := range a.ServiceImports {
+				for _, subject := range slices.Concat(publishes, []string{bus.IntakeDeliveryFenceSubject}) {
+					require.False(t, natsgrant.SubjectsOverlap(i.Subject, subject), "%s: %s imports %s, which carries %s", step, a.Name, i.Subject, subject)
+				}
+				for _, call := range calls {
+					reads := strings.HasPrefix(call, "$JS.API.STREAM.INFO.") || strings.HasPrefix(call, "$JS.API.CONSUMER.INFO.")
+					reaches := i.From == holderOf(l, storeOf(call)) && natsgrant.SubjectsOverlap(i.Subject, call)
+					require.False(t, step == StepContainment && reaches && !(reads && strings.HasPrefix(a.Name, readerAccountPrefix)), "%s: %s imports %s from %s, which carries %s", step, a.Name, i.Subject, i.From, call)
+				}
+			}
+		}
+	}
+}
+
+// containmentHolderAt is the account that holds stream at step, as containmentHolders writes it:
+// JETSTREAM at the first hold.
+func containmentHolderAt(step Step, stream string) string {
+	if step == StepFirstHold {
+		return "JETSTREAM"
+	}
+	return containmentHolders[stream]
 }

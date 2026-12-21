@@ -75,6 +75,18 @@
   {"kind": "webhook-listener", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
   {"kind": "webhook-listener", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0", "crosses": true},
 
+  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "envoy.intake.deliveries.github.h1.r1", "crosses": true},
+  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "envoy.intake.deliveries.slack.h1.r1", "crosses": true},
+  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "$O.envoy_intake_bodies.C.n1", "crosses": true},
+  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "$O.envoy_intake_bodies.M.n1", "crosses": true},
+  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES", "crosses": true},
+  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github", "crosses": true},
+  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack", "crosses": true},
+  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies", "crosses": true},
+  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies", "crosses": true},
+  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies", "crosses": true},
+  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "envoy.intake.deliveries.fence", "crosses": false},
+
   {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.dispatch.acme.issue", "crosses": true},
   {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.kept.role.r1", "crosses": true},
   {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.kept.for.5.r1", "crosses": true},

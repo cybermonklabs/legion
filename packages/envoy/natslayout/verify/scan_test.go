@@ -292,7 +292,7 @@ type governedCapture struct {
 func governedCaptures() []governedCapture {
 	var out []governedCapture
 	for _, c := range bus.StreamCarriedSubjects() {
-		if !subjectUnder(c, governed) || !strings.HasSuffix(c, ".>") {
+		if !slices.ContainsFunc(governed, func(space string) bool { return subjectUnder(c, space) }) || !strings.HasSuffix(c, ".>") {
 			continue
 		}
 		_, whole := Covered(c)

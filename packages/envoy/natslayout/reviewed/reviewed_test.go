@@ -229,10 +229,10 @@ func rowsHidingOthers(families []Family) []string {
 			if other.Pattern == row.Pattern || !bus.SubjectContains(row.Pattern, other.Pattern) {
 				continue
 			}
-			covered = true
 			if slices.ContainsFunc(row.Except, func(except string) bool { return bus.SubjectContains(except, other.Pattern) }) {
 				continue
 			}
+			covered = true
 			for _, writer := range other.Writers {
 				if !slices.Contains(want, writer) {
 					want = append(want, writer)

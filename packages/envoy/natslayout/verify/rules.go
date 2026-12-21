@@ -22,6 +22,7 @@ var rules = []func(*judge){
 	systemAccount,
 	placementAccount,
 	storeOccupant,
+	storePlaced,
 	exportDestination,
 	operatorImport,
 	closedCrossing,
@@ -242,7 +243,7 @@ func classification(j *judge) {
 			if !ok {
 				continue
 			}
-			if g, ok := natsgrant.SubjectsMeet(m, governed); ok {
+			if g, ok := governedPart(m); ok {
 				if _, ok := covered(j.rows.families, g); !ok {
 					j.refuse(RuleClassification, x.Account, g, "the crossing %s from %s reaches %s, which no family row covers, so it never joins", x.Subject, x.From, g)
 				}
@@ -500,7 +501,7 @@ func familyCoverage(j *judge) {
 func captureResidual(j *judge) {
 	for _, a := range j.l.Accounts {
 		for _, c := range j.captures(a.Name) {
-			part, ok := natsgrant.SubjectsMeet(c.subject, governed)
+			part, ok := governedPart(c.subject)
 			if !ok {
 				continue
 			}
@@ -1133,6 +1134,30 @@ func closedListCrossed(j *judge) {
 			return x.Account == notifications && x.From == natslayout.ClientsAccount && subjectUnder(family, x.Subject)
 		}) {
 			j.refuse(RuleClosedListCrossed, notifications, family, "no crossing from %s carries this closed-list family", natslayout.ClientsAccount)
+		}
+	}
+}
+
+// storePlaced: each stream the module declares, the notification stream, each store of topology's
+// table and the intake receiver's two stores, sits in exactly one account of the step, so no store
+// a step leaves out keeps its global-account placement unjudged.
+func storePlaced(j *judge) {
+	streams := []string{bus.Stream}
+	for _, s := range topology.Declared() {
+		streams = append(streams, s.Name())
+	}
+	for stream := range intakeCaptures() {
+		streams = append(streams, stream)
+	}
+	for _, stream := range streams {
+		var holders []string
+		for _, a := range j.l.Accounts {
+			if a.JetStream != nil && slices.Contains(a.JetStream.Streams, stream) {
+				holders = append(holders, a.Name)
+			}
+		}
+		if len(holders) != 1 {
+			j.refuse(RuleStorePlaced, strings.Join(holders, ","), stream, "the step places it in %d accounts, not one", len(holders))
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -31,6 +32,7 @@ const (
 	RuleSystemAccount          Rule = "system-account"
 	RulePlacementAccount       Rule = "placement-account"
 	RuleStoreOccupant          Rule = "store-occupant"
+	RuleStorePlaced            Rule = "store-placed"
 	RuleOperatorImport         Rule = "operator-import"
 	RuleClosedCrossing         Rule = "closed-crossing"
 	RuleLegionLane             Rule = "legion-lane"
@@ -131,13 +133,24 @@ func CutWriters(step natslayout.Step) Grants {
 }
 
 // InputFor is l's input with grants: the captures of every stream l places (the notification
-// stream's carried subjects, each topology store's subjects, each bucket's keys), each account's
-// consumers that topology declares on the streams l places there, and the writer sets each planned
-// cut leaves at l's step. It names no consumer of the context source: those come from the tests.
+// stream's carried subjects, each topology store's subjects, the intake receiver's delivery
+// stream's subjects and its object store's chunks and metadata, each bucket's keys), each
+// account's consumers that topology and the intake stores declare on the streams l places there,
+// and the writer sets each planned cut leaves at l's step. It names no consumer of the context
+// source: those come from the tests.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {
 		declared[s.Name()] = s
+	}
+	intake := intakeCaptures()
+	intakeConsumers := map[string][]string{}
+	for _, s := range stores.Declared(stores.Copies) {
+		if s.Stream != nil {
+			for _, consumer := range s.Consumers {
+				intakeConsumers[s.Stream.Name] = append(intakeConsumers[s.Stream.Name], consumer.Durable)
+			}
+		}
 	}
 	in := Input{
 		Layout:           l,
@@ -165,6 +178,11 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 				in.Captures[stream] = []string{kvKeys + strings.TrimPrefix(stream, kvStream) + ".>"}
 			case ok && store.Stream != nil:
 				in.Captures[stream] = slices.Clone(store.Config().Subjects)
+			case intake[stream] != nil:
+				in.Captures[stream] = slices.Clone(intake[stream])
+			}
+			if consumers := intakeConsumers[stream]; len(consumers) > 0 {
+				in.AccountConsumers[a.Name] = append(in.AccountConsumers[a.Name], consumers...)
 			}
 			if store, ok := declared[stream]; ok {
 				for _, consumer := range store.Consumers {
@@ -176,11 +194,29 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 	return in
 }
 
+// intakeCaptures are the subjects each of the intake receiver's stores captures, by its stream, as
+// internal/intake/stores declares them: the delivery stream's subjects, and the body store's chunks
+// and metadata.
+func intakeCaptures() map[string][]string {
+	captures := map[string][]string{}
+	for _, s := range stores.Declared(stores.Copies) {
+		switch {
+		case s.Stream != nil:
+			captures[s.Stream.Name] = slices.Clone(s.Stream.Subjects)
+		case s.Object != nil:
+			captures[objStream+s.Object.Bucket] = []string{objSubjects + s.Object.Bucket + ".C.>", objSubjects + s.Object.Bucket + ".M.>"}
+		}
+	}
+	return captures
+}
+
 const (
-	jsAPI    = "$JS.API." // the JetStream API
-	jsAck    = "$JS.ACK." // a consumer's acknowledgements
-	kvKeys   = "$KV."     // a bucket's keys, $KV.<bucket>.<key>
-	kvStream = "KV_"      // a bucket's stream, KV_<bucket>
+	jsAPI       = "$JS.API." // the JetStream API
+	jsAck       = "$JS.ACK." // a consumer's acknowledgements
+	kvKeys      = "$KV."     // a bucket's keys, $KV.<bucket>.<key>
+	kvStream    = "KV_"      // a bucket's stream, KV_<bucket>
+	objStream   = "OBJ_"     // an object store's stream, OBJ_<bucket>
+	objSubjects = "$O."      // an object store's chunks and metadata, $O.<bucket>.C.> and $O.<bucket>.M.>
 )
 
 // Check is every refusal of in, each naming its rule, in the order of the rules; none for a step

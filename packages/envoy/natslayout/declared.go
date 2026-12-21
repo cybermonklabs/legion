@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	intakestores "github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -20,11 +21,13 @@ import (
 )
 
 const (
-	jsAPI    = "$JS.API." // the JetStream API
-	jsAck    = "$JS.ACK." // a consumer's acknowledgements
-	jsFlow   = "$JS.FC."  // a consumer's flow-control replies
-	kvKeys   = "$KV."     // a bucket's keys, $KV.<bucket>.<key>
-	kvStream = "KV_"      // a bucket's stream, KV_<bucket>
+	jsAPI       = "$JS.API." // the JetStream API
+	jsAck       = "$JS.ACK." // a consumer's acknowledgements
+	jsFlow      = "$JS.FC."  // a consumer's flow-control replies
+	kvKeys      = "$KV."     // a bucket's keys, $KV.<bucket>.<key>
+	kvStream    = "KV_"      // a bucket's stream, KV_<bucket>
+	objStream   = "OBJ_"     // an object store's stream, OBJ_<bucket>
+	objSubjects = "$O."      // an object store's chunks and metadata, $O.<bucket>.C.> and $O.<bucket>.M.>
 )
 
 // The responses the declaration's exports carry. A pull's messages, heartbeats and status all
@@ -49,7 +52,8 @@ type store struct {
 }
 
 // stores are every stream and bucket that bus, topology's table, consumernames, natsgrant's hold
-// barrier and listenerwire/native name, in the order the store accounts list them.
+// barrier and listenerwire/native name, in the order the store accounts list them. The intake
+// receiver's two stores are no ordinary principal's: only INTAKE's crossings reach them.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},
@@ -83,7 +87,25 @@ func stores() []store {
 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
 	bucket(native.PositionsBucket, StoreAccount, false)
 	bucket(native.ContextRecordsBucket, StoreAccount, false)
+	deliveries, bodies, _ := intakeStores()
+	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
 	return rows
+}
+
+// intakeStores are the intake receiver's delivery stream and its body store's stream, as
+// internal/intake/stores declares them, and the subjects its deliveries take: every subject the
+// delivery stream captures but the fence, which no writer publishes.
+func intakeStores() (deliveries, bodies string, routes []string) {
+	for _, s := range intakestores.Declared(intakestores.Copies) {
+		switch {
+		case s.Stream != nil:
+			deliveries = s.Stream.Name
+			routes = slices.DeleteFunc(slices.Clone(s.Stream.Subjects), func(subject string) bool { return subject == bus.IntakeDeliveryFenceSubject })
+		case s.Object != nil:
+			bodies = objStream + s.Object.Bucket
+		}
+	}
+	return deliveries, bodies, routes
 }
 
 // holderAt is the account that holds st at step.
@@ -118,6 +140,8 @@ var whys = map[string]string{
 		"since any requester beside it could aim an answer at that subject.",
 	ServingAccount: "Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage " +
 		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
+	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
+		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
 	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
@@ -190,7 +214,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.add(Account{Name: account, Why: why(step, account), JetStream: &JetStream{Streams: streams}})
 	}
-	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount} {
+	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
 		b.add(Account{Name: account, Why: why(step, account)})
 	}
 	if step == StepContainment {
@@ -200,13 +224,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	info := jsAPI + "INFO"
-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount} {
+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
 		b.service(JetStreamAccount, account, info, readResponse)
 	}
 
 	fanoutStream := kvStream + topology.FanoutStateBucket
 	readiness := jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutReadinessKey
 	contextStream := kvStream + native.ContextRecordsBucket
+	deliveries, bodies, routes := intakeStores()
 
 	// CLIENTS: at the first hold every JetStream call through JETSTREAM's whole API; at the
 	// containment cut each store's calls from the account that holds it, and the readiness get,
@@ -220,7 +245,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		for _, st := range table {
-			if st.stream != contextStream {
+			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
 			if st.today {
@@ -242,6 +267,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, live := range in.CatchupLiveSubjects {
 		b.stream(ServingAccount, ClientsAccount, live)
 	}
+
 	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}
 	for _, machine := range in.EdgeMachines {
 		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
@@ -256,6 +282,27 @@ func declare(step Step, in Inputs) (Layout, error) {
 	if step == StepContainment {
 		for _, account := range storeAccounts {
 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
+		}
+	}
+
+	// INTAKE: each call of the intake receiver's grant (natsgrant.IntakeReceiver), from the account
+	// that holds the store it names: its stored publishes, each route's deliveries in place of the
+	// grant's whole deliveries prefix, so the deliveries' fence crosses from nowhere, and its object
+	// store's chunks and metadata, and its JetStream API calls, at both steps, since INTAKE imports
+	// no whole API.
+	for _, call := range natsgrant.IntakeReceiver().Publish {
+		tokens := strings.Split(call, ".")
+		switch {
+		case call == bus.IntakeDeliverySubjects+".>":
+			for _, route := range routes {
+				b.service(holder(deliveries), IntakeAccount, route, Response{})
+			}
+		case strings.HasPrefix(call, objSubjects+strings.TrimPrefix(bodies, objStream)+"."), slices.Contains(tokens, bodies):
+			b.service(holder(bodies), IntakeAccount, call, Response{})
+		case slices.Contains(tokens, deliveries):
+			b.service(holder(deliveries), IntakeAccount, call, Response{})
+		default:
+			b.fail(fmt.Errorf("natslayout: the intake receiver's grant allows %s, which names neither of its stores", call))
 		}
 	}
 
@@ -464,14 +511,14 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
 	)
 	for _, kind := range []string{
-		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindIntakeReceiver,
-		natsgrant.KindDaemon, natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind,
-		natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe,
-		natsgrant.KindConsumerAge,
+		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
+		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
+		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}

@@ -9,10 +9,30 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-// governed is the subject space whose every family the protected family table names: a capture
-// there passes only as its rows cover it. The table's rows outside it, the legion wake and input
-// lanes, keep their closed lists instead.
-const governed = bus.NotificationTopicPrefix + "envoy.>"
+// governed are the subject spaces whose every family the protected family table names, the
+// notification stream's envoy subjects and every subject the intake receiver's two stores capture
+// (intakeCaptures): a capture there passes only as its rows cover it. The table's rows outside
+// them, the legion wake and input lanes, keep their closed lists instead.
+var governed = governedSpaces()
+
+func governedSpaces() []string {
+	spaces := []string{bus.NotificationTopicPrefix + "envoy.>"}
+	for _, captures := range intakeCaptures() {
+		spaces = append(spaces, captures...)
+	}
+	return spaces
+}
+
+// governedPart is subject's part in a governed space, and false where it meets none. The spaces
+// are disjoint, so a capture meets one at most.
+func governedPart(subject string) (string, bool) {
+	for _, space := range governed {
+		if part, ok := natsgrant.SubjectsMeet(subject, space); ok {
+			return part, true
+		}
+	}
+	return "", false
+}
 
 // Covered is the family table's row that covers subject's whole language, the narrowest such row,
 // and false when no row does. A row covers no subject one of its exceptions holds, and covers a
@@ -69,7 +89,7 @@ func exceptionsCovered(rows []reviewed.Family, row reviewed.Family, subject stri
 func uncovered(rows []reviewed.Family, captures []string) []string {
 	var out []string
 	for _, c := range captures {
-		part, ok := natsgrant.SubjectsMeet(c, governed)
+		part, ok := governedPart(c)
 		if ok && !coversCapture(rows, part) {
 			out = append(out, c)
 		}

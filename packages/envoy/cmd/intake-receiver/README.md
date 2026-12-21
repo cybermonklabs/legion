@@ -32,6 +32,8 @@ With none, the connection carries no credential; this is useful only for a local
 Use the receiver's least-privilege grant in production.
 Its reply inbox prefix is separate from every session's and the processor's.
 The receiver uses the pure NATS dial path, not the notification bus client's stream discovery.
+Under a layout step, connect through the auth service, with a service token file or a Google audience: it places the receiver in its own account, `INTAKE`, the only account from which its deliveries and bodies reach their stores.
+A seed's static user renders into `CLIENTS`, where neither family crosses, so the receiver's publishes from there are not stored.
 
 ## Routes and storage
 

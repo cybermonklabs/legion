@@ -5,7 +5,7 @@ accounts {
   JETSTREAM {
     jetstream: enabled
     exports: [
-      {"accounts": ["CLICKHOUSE", "ROLE", "FANOUT", "CATCHUP_STORE", "SERVING", "CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
+      {"accounts": ["CLICKHOUSE", "ROLE", "FANOUT", "CATCHUP_STORE", "SERVING", "INTAKE", "CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_NOTIFICATIONS.>"}
@@ -377,6 +377,16 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_listener.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
+      {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.github.>"}
+      {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.slack.>"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies"}
+      {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.C.>"}
+      {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.M.>"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}
@@ -716,6 +726,22 @@ accounts {
     ]
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+    ]
+  }
+  # The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body would skip the receiver's webhook verification, so no other identity reaches its stores.
+  INTAKE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "STORE", "subject": "envoy.intake.deliveries.github.>"}}
+      {"service": {"account": "STORE", "subject": "envoy.intake.deliveries.slack.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies"}}
+      {"service": {"account": "STORE", "subject": "$O.envoy_intake_bodies.C.>"}}
+      {"service": {"account": "STORE", "subject": "$O.envoy_intake_bodies.M.>"}}
     ]
   }
   # The diagnostic readers of JETSTREAM's streams, which import only that store account's read requests, so a reader reaches no other account's streams.

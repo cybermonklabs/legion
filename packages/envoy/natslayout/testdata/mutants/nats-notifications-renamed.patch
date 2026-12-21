@@ -3,8 +3,8 @@
 # must fail: TestNotificationsIsJETSTREAMInEveryStep
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -52,7 +52,7 @@
- // barrier and listenerwire/native name, in the order the store accounts list them.
+@@ -56,7 +56,7 @@
+ // receiver's two stores are no ordinary principal's: only INTAKE's crossings reach them.
  func stores() []store {
  	rows := []store{
 -		{bus.Stream, JetStreamAccount, true},
@@ -12,7 +12,7 @@
  		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
  		{native.MailboxStream, MailboxesAccount, false},
  	}
-@@ -126,6 +126,7 @@
+@@ -151,6 +151,7 @@
  	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
  	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
  	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",

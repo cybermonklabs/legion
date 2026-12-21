@@ -1,0 +1,16 @@
+# nats-intake-bodies-into-clients: CLIENTS also imports the receiver's body chunk and metadata publishes, so a CLIENTS client stores a body object the receiver never verified.
+# package: ./natslayout/
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+# package: ./infra/core/
+# must fail: TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -298,7 +298,7 @@
+ 				b.service(holder(deliveries), IntakeAccount, route, Response{})
+ 			}
+ 		case strings.HasPrefix(call, objSubjects+strings.TrimPrefix(bodies, objStream)+"."), slices.Contains(tokens, bodies):
+-			b.service(holder(bodies), IntakeAccount, call, Response{})
++			b.service(holder(bodies), IntakeAccount, call, Response{}); if strings.HasPrefix(call, objSubjects) { b.service(holder(bodies), ClientsAccount, call, Response{}) }
+ 		case slices.Contains(tokens, deliveries):
+ 			b.service(holder(deliveries), IntakeAccount, call, Response{})
+ 		default:

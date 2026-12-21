@@ -238,5 +238,29 @@
     "class": "never-joins",
     "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
     "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+  },
+  {
+    "pattern": "envoy.intake.deliveries.>",
+    "writers": ["intake-receiver"],
+    "except": ["envoy.intake.deliveries.fence"],
+    "class": "never-joins",
+    "writer_accounts": {"first-hold": ["INTAKE"], "containment": ["INTAKE"]},
+    "capture_account": {"first-hold": "JETSTREAM", "containment": "STORE"}
+  },
+  {
+    "pattern": "envoy.intake.deliveries.fence",
+    "writers": [],
+    "except": [],
+    "class": "no-crossing",
+    "writer_accounts": {"first-hold": [], "containment": []},
+    "capture_account": {"first-hold": "JETSTREAM", "containment": "STORE"}
+  },
+  {
+    "pattern": "$O.envoy_intake_bodies.>",
+    "writers": ["intake-receiver"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": {"first-hold": ["INTAKE"], "containment": ["INTAKE"]},
+    "capture_account": {"first-hold": "JETSTREAM", "containment": "STORE"}
   }
 ]

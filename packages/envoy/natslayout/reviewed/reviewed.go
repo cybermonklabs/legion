@@ -41,6 +41,7 @@ const (
 	IdentityDispatchListener    = "dispatch-listener"
 	IdentityDispatchOutbox      = "dispatch-outbox"
 	IdentityEdgeListener        = "edge-listener"
+	IdentityIntakeReceiver      = "intake-receiver"
 	IdentityDaemon              = "daemon"
 	IdentityFanout              = "fanout"
 	IdentityRoleStorage         = "role-storage"
@@ -325,7 +326,7 @@ type familyRow struct {
 // identities are the names a family writer or a residual exception may give.
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
-	IdentityEdgeListener, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
+	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
 	IdentityCatchupStore, IdentityHeldOperator, IdentityRetirementWriter, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,

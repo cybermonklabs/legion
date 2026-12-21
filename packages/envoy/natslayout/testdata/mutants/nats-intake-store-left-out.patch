@@ -1,0 +1,16 @@
+# nats-intake-store-left-out: the declaration leaves the intake receiver's delivery stream out of every step.
+# package: ./natslayout/
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -88,7 +88,8 @@
+ 	bucket(native.PositionsBucket, StoreAccount, false)
+ 	bucket(native.ContextRecordsBucket, StoreAccount, false)
+ 	deliveries, bodies, _ := intakeStores()
+-	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
++	rows = append(rows, store{bodies, StoreAccount, false}) // 
++	_ = deliveries
+ 	return rows
+ }
+ 

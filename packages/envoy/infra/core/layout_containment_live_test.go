@@ -385,3 +385,82 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	s.reload(t, text)
 	readerImports(t)
 }
+
+// The intake account: at each step INTAKE holds no JetStream, and a static user there under the
+// receiver's grant (natsgrant.IntakeReceiver) has each of its stored publishes, a GitHub delivery, a
+// Slack delivery, a body chunk and a body metadata record, stored with its PubAck, and its
+// STREAM.INFO, CONSUMER.INFO, STREAM.MSG.GET and STREAM.PURGE requests answered, through INTAKE's
+// same-name imports; its publish of the deliveries' fence, which its grant allows, stores nothing.
+// A client allowed every subject stores none of those publishes from CLIENTS, from fan-out's
+// account, or at the containment cut from LEGACY, a store account that holds neither store: the
+// exports reach INTAKE alone. CLIENTS gets no answer to the stores' infos at the containment cut;
+// at the first hold its whole-API import from JETSTREAM still answers them, which the test records
+// as such, and only a client's own grant refuses there.
+func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
+	t.Parallel()
+	deliveries, bodies := bus.IntakeDeliveriesStream, "OBJ_"+bus.IntakeBodiesBucket
+	metadata := "$O." + bus.IntakeBodiesBucket + ".M.n1"
+	publishes := []string{
+		bus.IntakeDeliverySubjects + ".github.h1.r1",
+		bus.IntakeDeliverySubjects + ".slack.h1.r1",
+		"$O." + bus.IntakeBodiesBucket + ".C.n1",
+		metadata,
+	}
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			l := natsLayout(t, step)
+			intakeAccount, ok := l.Account(natslayout.IntakeAccount)
+			require.True(t, ok, "%s declares no INTAKE", step)
+			require.Nil(t, intakeAccount.JetStream, "INTAKE holds JetStream")
+			sides, added := storeSides(t, l, deliveries, bodies)
+			receiver := &rigStatic{name: "fixture-intake-receiver", account: natslayout.IntakeAccount, grant: natsgrant.IntakeReceiver()}
+			others := []*rigStatic{
+				{name: "fixture-clients-everything", account: natslayout.ClientsAccount, grant: adminGrant},
+				{name: "fixture-fanout-everything", account: natslayout.FanoutAccount, grant: adminGrant},
+			}
+			if step == natslayout.StepContainment {
+				others = append(others, &rigStatic{name: "fixture-legacy-everything", account: natslayout.LegacyAccount, grant: adminGrant})
+			}
+			r := startStepRig(t, step, nil, nil, "", slices.Concat(added, []*rigStatic{receiver}, others)...)
+			side := static(t, r.s.url, sides[deliveries].name, sides[deliveries].seed)
+			createIn(t, side.Conn, deliveries, bus.IntakeDeliverySubjects+".github.>", bus.IntakeDeliverySubjects+".slack.>", bus.IntakeDeliveryFenceSubject)
+			createIn(t, side.Conn, bodies, "$O."+bus.IntakeBodiesBucket+".C.>", "$O."+bus.IntakeBodiesBucket+".M.>")
+			for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
+				_, err := rigJetStream(t, side.Conn).CreateOrUpdateConsumer(rigContext(t), deliveries, jetstream.ConsumerConfig{Durable: durable, AckPolicy: jetstream.AckExplicitPolicy})
+				require.NoError(t, err)
+			}
+			intake := connectStatic(t, r.s.url, receiver)
+			for _, subject := range publishes {
+				require.True(t, stored(t, intake.Conn, subject), "the receiver's publish of %s was not stored", subject)
+			}
+			require.False(t, stored(t, intake.Conn, bus.IntakeDeliveryFenceSubject), "the receiver's publish of the deliveries' fence was stored")
+			for _, request := range []struct{ subject, body string }{
+				{"$JS.API.STREAM.INFO." + deliveries, ""},
+				{"$JS.API.CONSUMER.INFO." + deliveries + "." + bus.IntakeGitHubDurable, ""},
+				{"$JS.API.CONSUMER.INFO." + deliveries + "." + bus.IntakeSlackDurable, ""},
+				{"$JS.API.STREAM.INFO." + bodies, ""},
+				{"$JS.API.STREAM.MSG.GET." + bodies, `{"last_by_subj":"` + metadata + `"}`},
+				{"$JS.API.STREAM.PURGE." + bodies, `{"filter":"` + metadata + `"}`},
+			} {
+				got := answers(t, intake.Conn, request.subject, []byte(request.body))
+				require.Len(t, got, 1, "the receiver's %s", request.subject)
+				require.NotContains(t, string(got[0].Data), `"error"`, "the receiver's %s", request.subject)
+			}
+			for _, other := range others {
+				c := static(t, r.s.url, other.name, other.seed)
+				for _, subject := range publishes {
+					require.False(t, stored(t, c.Conn, subject), "a %s publish of %s was stored", other.account, subject)
+				}
+			}
+			clients := static(t, r.s.url, others[0].name, others[0].seed)
+			for _, stream := range []string{deliveries, bodies} {
+				want := 0
+				if step == natslayout.StepFirstHold {
+					want = 1
+				}
+				require.Len(t, answers(t, clients.Conn, "$JS.API.STREAM.INFO."+stream, nil), want, "a CLIENTS info of %s", stream)
+			}
+		})
+	}
+}

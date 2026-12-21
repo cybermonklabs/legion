@@ -21,6 +21,7 @@ const (
 	FanoutAccount         = "FANOUT"
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
+	IntakeAccount         = "INTAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
 	RoleClaimsAccount     = "ROLECLAIMS"

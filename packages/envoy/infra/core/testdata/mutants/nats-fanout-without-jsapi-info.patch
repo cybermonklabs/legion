@@ -3,12 +3,12 @@
 # must fail: TestAFanoutAccountClientReadsItsBuckets
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -199,7 +199,7 @@
+@@ -224,7 +224,7 @@
  	}
  
  	info := jsAPI + "INFO"
--	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount} {
-+	for _, account := range []string{ClickHouseAccount, RoleAccount, CatchupStoreAccount, ServingAccount} {
+-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
++	for _, account := range []string{ClickHouseAccount, RoleAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
  		b.service(JetStreamAccount, account, info, readResponse)
  	}
  

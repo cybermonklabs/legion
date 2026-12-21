@@ -1,0 +1,16 @@
+# nats-intake-slack-route-dropped: INTAKE imports the GitHub route's deliveries alone, so the receiver's Slack delivery is never stored.
+# package: ./natslayout/
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+# package: ./infra/core/
+# must fail: TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -100,7 +100,7 @@
+ 		switch {
+ 		case s.Stream != nil:
+ 			deliveries = s.Stream.Name
+-			routes = slices.DeleteFunc(slices.Clone(s.Stream.Subjects), func(subject string) bool { return subject == bus.IntakeDeliveryFenceSubject })
++			routes = slices.DeleteFunc(slices.Clone(s.Stream.Subjects), func(subject string) bool { return subject == bus.IntakeDeliveryFenceSubject || strings.Contains(subject, ".slack.") })
+ 		case s.Object != nil:
+ 			bodies = objStream + s.Object.Bucket
+ 		}

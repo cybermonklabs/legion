@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -72,6 +73,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.Listener(testMachine)
 		case natsgrant.KindWebhookListener:
 			grant = natsgrant.WebhookListener(testMachine)
+		case natsgrant.KindIntakeReceiver:
+			grant = natsgrant.IntakeReceiver()
 		case natsgrant.KindDaemon:
 			grant = natsgrant.Daemon()
 		case natsgrant.KindMeasure:
@@ -354,7 +357,45 @@ type verifierRow struct {
 }
 
 func verifierRows() []verifierRow {
+	intakeDeliveries := bus.IntakeDeliverySubjects + ".github.>"
+	intakeBodies := "$O." + bus.IntakeBodiesBucket + ".C.>"
+	intakeReceiver := natslayout.Occupant{Kind: natsgrant.KindIntakeReceiver, User: natscred.ServiceUser}
 	return []verifierRow{
+		{"intake-crossing-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, intakeDeliveries, "")
+		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
+		{"intake-crossing-into-clients-containment", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, intakeBodies, "")
+		}, RuleClassification, "$O." + bus.IntakeBodiesBucket + ".>", false},
+		{"intake-crossing-into-fanout", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, intakeDeliveries, "")
+		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
+		{"intake-receiver-in-clients", containment, func(t *testing.T, in *Input) {
+			i := slices.IndexFunc(in.Layout.Placements, func(p natslayout.Placement) bool { return p.Occupant == intakeReceiver })
+			require.GreaterOrEqual(t, i, 0, "the step places no intake receiver")
+			in.Layout.Placements[i].Account = natslayout.ClientsAccount
+		}, RuleClassification, natsgrant.KindIntakeReceiver + "/" + natscred.ServiceUser, false},
+		{"intake-fence-crossed", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.IntakeAccount, natslayout.JetStreamAccount, bus.IntakeDeliverySubjects+".>", "")
+		}, RuleClassification, bus.IntakeDeliveryFenceSubject, false},
+		{"intake-fence-row-dropped", containment, func(t *testing.T, in *Input) {
+			in.rows.families = slices.DeleteFunc(in.rows.families, func(f reviewed.Family) bool { return f.Pattern == bus.IntakeDeliveryFenceSubject })
+		}, RuleFamilyCoverage, bus.IntakeDeliveryFenceSubject, false},
+		{"intake-store-left-out", containment, func(t *testing.T, in *Input) {
+			store := mustAccount(t, &in.Layout, natslayout.StoreAccount)
+			store.JetStream.Streams = slices.DeleteFunc(slices.Clone(store.JetStream.Streams), func(s string) bool { return s == bus.IntakeDeliveriesStream })
+		}, RuleStorePlaced, bus.IntakeDeliveriesStream, false},
+		{"intake-store-left-out-first-hold", firstHold, func(t *testing.T, in *Input) {
+			jetstream := mustAccount(t, &in.Layout, natslayout.JetStreamAccount)
+			jetstream.JetStream.Streams = slices.DeleteFunc(slices.Clone(jetstream.JetStream.Streams), func(s string) bool { return s == "OBJ_"+bus.IntakeBodiesBucket })
+		}, RuleStorePlaced, "OBJ_" + bus.IntakeBodiesBucket, false},
+		{"intake-store-in-two-accounts", containment, func(t *testing.T, in *Input) {
+			jetstream := mustAccount(t, &in.Layout, natslayout.JetStreamAccount)
+			jetstream.JetStream.Streams = append(slices.Clone(jetstream.JetStream.Streams), bus.IntakeDeliveriesStream)
+		}, RuleStorePlaced, bus.IntakeDeliveriesStream, false},
+		{"intake-export-from-clients", containment, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.StoreAccount, natslayout.ClientsAccount, intakeDeliveries, natslayout.SameName())
+		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
 		{"fc-export-to-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.>", "")
 		}, RuleFlowControlExport, "$JS.FC.>", false},

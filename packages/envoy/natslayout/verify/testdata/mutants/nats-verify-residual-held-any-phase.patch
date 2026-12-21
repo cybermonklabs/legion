@@ -4,15 +4,15 @@
 # must fail: TestTheVerifierRefuses/residual-aimed-answer
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -13,7 +13,6 @@
- 	"github.com/nats-io/nats-server/v2/server"
+@@ -14,7 +14,6 @@
  
  	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/intake/stores"
 -	"github.com/sjawhar/envoy/natscred"
  	"github.com/sjawhar/envoy/natsgrant"
  	"github.com/sjawhar/envoy/natslayout"
  	"github.com/sjawhar/envoy/natslayout/reviewed"
-@@ -393,7 +392,7 @@
+@@ -429,7 +428,7 @@
  // heldOperator reports whether o is an operator user of a store account, which the auth service
  // admits only while the hold row is held.
  func heldOperator(o natslayout.Occupant) bool {

@@ -3,11 +3,11 @@
 # must fail: TestTheVerifierRefuses/classification-row-dropped
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -242,11 +242,7 @@
+@@ -243,11 +243,7 @@
  			if !ok {
  				continue
  			}
--			if g, ok := natsgrant.SubjectsMeet(m, governed); ok {
+-			if g, ok := governedPart(m); ok {
 -				if _, ok := covered(j.rows.families, g); !ok {
 -					j.refuse(RuleClassification, x.Account, g, "the crossing %s from %s reaches %s, which no family row covers, so it never joins", x.Subject, x.From, g)
 -				}
