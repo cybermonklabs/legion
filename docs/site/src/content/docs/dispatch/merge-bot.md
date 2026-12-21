@@ -724,15 +724,17 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
-  `pr-title` and `merge-bot`, with `Legion verification` once it is required),
-  each check pinned to the App that posts it, a bypass list that lets only the repository Admin
-  role bypass, through a pull request, that the ruleset has no merge queue, no strict
-  up-to-date policy, a linear-history rule, squash as its one merge method and an approving
-  review until `Legion verification` is required, that no `merge_queue` or `workflows` rule or
-  classic branch protection applies to `main` beside it, and
-  that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
-  rollback needs.
+- `required-set` checks that ruleset 12331919 requires `ci-ok` and `pr-title`
+  from App 15368 and `merge-bot` from App 5341240. It accepts `Dispatch verification`
+  from App 5341305. The ruleset must require one approving review with or without
+  `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
+  With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
+  must require the check from App 5341305.
+  The check also requires that only the repository Admin role can bypass the ruleset, through a
+  pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
+  no `merge_queue` or `workflows` rule, and no required status checks from classic branch
+  protection. It verifies `ci.yaml` on `main` by its git blob hash and checks that it still has
+  the `merge_group` trigger for rollback.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `writer` checks that every commit that landed on `main` on a UTC day (by its pull request's
   `merged_at`, not its committer date) is the squash commit of a layer of a journal row the bot
