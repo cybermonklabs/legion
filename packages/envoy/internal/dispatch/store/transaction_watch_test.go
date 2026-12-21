@@ -524,10 +524,11 @@ func unwatchedFaults(lines []longtx.Line) []string {
 
 // observerReadPastLimit is whether line is the failed coverage record of a read for the
 // observer's own connection that ran past observerReadTimeout: the observer's application, and the
-// read's deadline error.
+// read's deadline error, bare or as pgconn words it where the deadline ended the read's dial
+// ("timeout: context deadline exceeded").
 func observerReadPastLimit(line longtx.Line) bool {
 	return line.Kind == longtx.CoverageLine && line.Reason == longtx.ReasonFailed &&
-		line.Application == observerApplicationName && line.Error == context.DeadlineExceeded.Error()
+		line.Application == observerApplicationName && strings.HasSuffix(line.Error, context.DeadlineExceeded.Error())
 }
 
 // A read for the observer's own connection that runs past observerReadTimeout writes a failed
@@ -536,19 +537,23 @@ func observerReadPastLimit(line longtx.Line) bool {
 // of another reason, any record of a transaction, and that record beside another, each fail. The
 // test opens a transaction on the observer's connection and closes the connection, which retires its
 // candidate and asks for a read of its backend, and the observer's reader then waits for its
-// context, so that read ends at the observer's own deadline.
+// context, so that read ends at the observer's own deadline. The test takes the connection only once
+// the observer's start-up read has returned, and judges the records of that connection's backend
+// alone: a loaded runner can hold the start-up read past its limit too, which leaves a record of
+// another backend.
 func TestAWayTheLogLeavesOutTakesOnlyTheObserversOwnReadPastItsLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	text := &logtest.Buffer{}
 	watch := newTransactionWatch(slog.New(slog.NewTextHandler(text, nil)), 0)
-	var stalled atomic.Bool
+	var stalled, warmed atomic.Bool
 	read := watch.observer.read
 	watch.observer.readBackends = func(ctx context.Context, pids []int32) (map[uint32]backendView, error) {
 		if stalled.Load() {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
+		defer warmed.Store(true)
 		return read(ctx, pids)
 	}
 	store, err := openWith(ctx, watchedDatabase(t), nil, watch)
@@ -558,10 +563,14 @@ func TestAWayTheLogLeavesOutTakesOnlyTheObserversOwnReadPastItsLimit(t *testing.
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the store's pools to come back, so they close", store.Pool.Close)
 	})
+	testwait.Until(t, "the observer's start-up read to return", func() (bool, bool) {
+		return warmed.Load(), warmed.Load()
+	})
 	conn, err := store.Pool.observer.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pid := int(conn.Conn().PgConn().PID())
 	own, _ := conn.Conn().PgConn().CustomData()[transactionWatchKey].(*watchedConn)
 	if own == nil || !own.own {
 		conn.Release()
@@ -578,8 +587,13 @@ func TestAWayTheLogLeavesOutTakesOnlyTheObserversOwnReadPastItsLimit(t *testing.
 		t.Fatalf("close the observer's connection: %v", closeErr)
 	}
 	lines := testwait.Until(t, "the read for the observer's retired connection to fail", func() ([]longtx.Line, bool) {
-		lines := readLines(t, text.String(), time.Time{}, endOfTime)
-		return lines, len(lines) > 0
+		var records []longtx.Line
+		for _, line := range readLines(t, text.String(), time.Time{}, endOfTime) {
+			if line.PID == pid {
+				records = append(records, line)
+			}
+		}
+		return records, len(records) > 0
 	})
 	stalled.Store(false)
 	if len(lines) != 1 || lines[0].Kind != longtx.CoverageLine || lines[0].Reason != longtx.ReasonFailed ||
@@ -588,6 +602,9 @@ func TestAWayTheLogLeavesOutTakesOnlyTheObserversOwnReadPastItsLimit(t *testing.
 	}
 	reportFaults(t, unwatchedFaults(lines))
 	pastLimit := lines[0]
+	dialPastLimit := pastLimit
+	dialPastLimit.Error = "timeout: " + context.DeadlineExceeded.Error()
+	reportFaults(t, unwatchedFaults([]longtx.Line{dialPastLimit}))
 	otherError, otherConnection, otherReason := pastLimit, pastLimit, pastLimit
 	otherError.Error = "read tcp: connection reset by peer"
 	otherConnection.Application = dedicatedApplicationName
