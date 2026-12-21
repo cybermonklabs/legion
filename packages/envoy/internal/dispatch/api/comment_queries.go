@@ -213,7 +213,7 @@ func (b commentListBasis) keeps() bool {
 // bound at $1: the list's stamp (commentListStampSQL), the issue's last_seq and created_at, and
 // whether a row holds the issue. artifactCommentListBasisQuery is the same for a document's list,
 // the document's id bound at $1. Neither reads a comment.
-const (
+var (
 	issueCommentListBasisQuery = `
 			select ` + commentListStampSQL + `,
 			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
