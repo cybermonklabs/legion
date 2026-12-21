@@ -51,6 +51,7 @@ import {
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
@@ -89,6 +90,7 @@ import {
   type InboxFilterField,
 } from "../refs/page-routes";
 import {
+  buildDispatchReference,
   buildReferencePath,
   INBOX_ANSWERED_BY,
   INBOX_FILTER_VOCABULARY,
@@ -190,6 +192,7 @@ import {
   rowId,
   rowType,
   threadOwner,
+  threadReferenceRoute,
 } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
@@ -2494,6 +2497,11 @@ function InboxBody({
   /** The control `selector` names in whichever of the two that is, or null for none: every
    *  `when` below tests this against `null`, so the accessor never answers `undefined`. */
   const inHand = (selector: string) => hand()?.querySelector<HTMLElement>(selector) ?? null;
+  const keyboardCopy = useCopyFeedback();
+  const threadReferenceInHand = () => {
+    const row = mode === "list" ? handRow() : undefined;
+    return row?.kind === "thread" ? threadReferenceRoute(row.thread) : undefined;
+  };
   /** Where a hand-off puts a focus that went with what held it. `undefined` when all four hold:
    *  the commit draws no column focus stop (`paneScroller` answers null), the focus is lost
    *  (`focusLost`), the layout is `columns`, and the list holds a row (`presented`); the caller
@@ -2928,9 +2936,11 @@ function InboxBody({
         (mode === "list" && handRow()?.kind === "thread"),
     },
     {
-      // A short row has no copy button. On a phone, open its own control before pressing it.
+      // An unopened thread can copy its reference without drawing a row control or opening it.
       get effect(): ShortcutEffect {
-        return mode === "list" && inHand(COPY_REF_SELECTOR) === null
+        return mode === "list" &&
+          inHand(COPY_REF_SELECTOR) === null &&
+          threadReferenceInHand() === undefined
           ? "moves the reader"
           : "moves nothing";
       },
@@ -2941,6 +2951,12 @@ function InboxBody({
       label: `Copy the ${acted} row's reference`,
       run: (event) => {
         if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) {
+          const reference = threadReferenceInHand();
+          if (reference !== undefined) {
+            keyboardCopy.reset();
+            keyboardCopy.copy(buildDispatchReference(reference));
+            return;
+          }
           openFocused({ kind: "copy-ref" }, event);
           return;
         }
@@ -2954,7 +2970,7 @@ function InboxBody({
           mode === "list" &&
           (row?.kind === "ask" ||
             (row?.kind === "answered" && answeredReferenceRoute(row.answered) !== undefined) ||
-            (row?.kind === "thread" && row.thread.kind !== "agent"))
+            threadReferenceInHand() !== undefined)
         );
       },
     },
@@ -4382,6 +4398,17 @@ function InboxBody({
           <DoneViewContext value={doneView}>
             <BulkSnoozingContext value={bulkSnoozing}>
               {selectionStatus}
+              <p
+                className={typeof keyboardCopy.status === "object" ? "break-all text-xs" : "sr-only"}
+                role="status"
+              >
+                {keyboardCopy.status === "copied" ? "Copied" : null}
+                {typeof keyboardCopy.status === "object" ? (
+                  <>
+                    Copy failed — select the reference: <code>{keyboardCopy.status.failed}</code>
+                  </>
+                ) : null}
+              </p>
               <div
                 className={
                   mode === "columns" || readingView

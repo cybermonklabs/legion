@@ -137,7 +137,7 @@ import {
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import {
   DISMISSED_BOX_PX,
-  DISMISSED_GAP_PX,
+  DISMISSED_CARD_STRIDE_PX,
   DISMISSED_STRIDE_PX,
   layDismissedRows,
 } from "./inbox-window-fixture";
@@ -364,7 +364,7 @@ test("Inbox labels an artifact-owned ask with its project and document page link
   try {
     // The list's own row: from the split width the column beside it draws the row it shows too.
     const list = await screen.findByTestId("inbox-list");
-    await within(list).findByText("CORE · Design notes");
+    await within(list).findByText("Design notes", { exact: true });
     expect(within(list).getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-1"
@@ -709,12 +709,10 @@ test("k enters a band at its last row instead of its heading", async () => {
   }
 });
 
-// The table of the reader's inputs reads a key by what its binding declares (`effectOf`, which
-// runs nothing). Below the split width with no row open, `y` on a thread row presses the row's
-// own copy control and moves nobody; an ask's short row draws no copy control, and on it the key
-// opens the row's reading view, which moves the reader.
+// Below the split width, `y` copies a focused thread directly and opens an ask to its Copy action.
 test("below the split width with no row open, `y` reads as moving nobody on a thread row and as moving the reader on an ask's short row", async () => {
   const restoreViewport = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+  const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
@@ -731,6 +729,12 @@ test("below the split width with no row open, `y` reads as moving nobody on a th
       shortRow("reply:c1").focus();
     });
     expect(effectOfY()).toBe("moves nothing");
+    await user.keyboard("y");
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe("dispatch://CORE-1/comment/c1")
+    );
+    expect(shortRow("reply:c1")).toHaveFocus();
+    expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     act(() => {
       shortRow("ask-a").focus();
     });
@@ -9497,13 +9501,18 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?group=priority&item=own-p0");
+  let { unmount } = renderInbox("/?group=priority&item=own-p0");
   try {
     await threads.land([inheritedReply]);
     await screen.findByText("Root", { exact: true });
     expect(headings(), "Inbox priority band for the own P0, inherited ask and Reply").toContain(
       "P0 (3)"
     );
+    expect(shortRow("child").querySelector("[data-inbox-priority]")).toBeNull();
+    expect(shortRow("reply:child-thread").querySelector("[data-inbox-priority]")).toBeNull();
+    unmount();
+    ({ unmount } = renderInbox("/?group=none&item=own-p0"));
+    await waitFor(() => expect(rowIds()).toContain("reply:child-thread"));
     for (const id of ["child", "reply:child-thread"]) {
       const tag = within(shortRow(id)).getByTitle("P0, from ACME-1");
       expect(tag, `Inbox ${id} priority tag text`).toHaveTextContent(/^P0$/);
@@ -16595,7 +16604,7 @@ function openDismissed(
   const pageTop = window.scrollY;
   if (pageScroll) window.scrollTo({ top: 0 });
   const boxId = where === "drawer" ? "inbox-drawer" : "inbox-list";
-  const restoreLayout = layDismissedRows(boxId, pageScroll);
+  const restoreLayout = layDismissedRows(boxId, pageScroll, where === "drawer");
   const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
     if (state !== "dismissed") return threadsAnswer([]);
     const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
@@ -16628,6 +16637,7 @@ function openDismissed(
       listReplies.mock.calls.flatMap(([query]) =>
         query?.state === "dismissed" && query.cursor !== undefined ? [query.cursor] : []
       ),
+    stride: where === "drawer" ? DISMISSED_CARD_STRIDE_PX : DISMISSED_STRIDE_PX,
     close: () => {
       view.unmount();
       client.clear();
@@ -16656,9 +16666,9 @@ describe("the Dismissed window", () => {
         // Measure each screen passed on the way down, so the redraw lands against measured rows
         // rather than the window's estimates for rows it has never drawn.
         for (const passed of [8, 16, 24, 32]) {
-          await scrollDismissed(scroller, passed * DISMISSED_STRIDE_PX);
+          await scrollDismissed(scroller, passed * view.stride);
         }
-        await scrollDismissed(scroller, 40 * DISMISSED_STRIDE_PX - 400);
+        await scrollDismissed(scroller, 40 * view.stride - 400);
         await user.click(markOf(marked));
         await screen.findByText("1 selected");
         expect(markOf(marked)).toBeChecked();
@@ -16712,7 +16722,7 @@ describe("the Dismissed window", () => {
       act(() => markOf(dismissedId(5)).focus());
       const moves = watchMoves();
       try {
-        const top = 40 * DISMISSED_STRIDE_PX;
+        const top = 40 * view.stride;
         await scrollDismissed(box, top);
         await afterFrameAndTasks();
         expect(rowIds()).not.toContain(dismissedId(5));
@@ -16737,7 +16747,7 @@ describe("the Dismissed window", () => {
       act(() => markOf(dismissedId(5)).focus());
       const moves = watchMoves();
       try {
-        const top = 40 * DISMISSED_STRIDE_PX;
+        const top = 40 * view.stride;
         await scrollDismissed(box, top);
         await afterFrameAndTasks();
         expect(rowIds()).not.toContain(dismissedId(5));
@@ -16766,12 +16776,12 @@ describe("the Dismissed window", () => {
       const scroller = where === "drawer" ? box : window;
       const origin = dismissedId(25);
       const target = dismissedId(25 + delta);
-      await scrollDismissed(scroller, 22 * DISMISSED_STRIDE_PX);
+      await scrollDismissed(scroller, 22 * view.stride);
       const mark = markOf(origin);
       act(() => mark.focus());
       expect(mark).toHaveFocus();
 
-      const away = 68 * DISMISSED_STRIDE_PX;
+      const away = 68 * view.stride;
       await scrollDismissed(scroller, away);
       expect(rowIds()).not.toContain(origin);
       expect(rowIds()).not.toContain(target);
@@ -16801,7 +16811,7 @@ describe("the Dismissed window", () => {
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
-      await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
+      await scrollDismissed(window, 22 * view.stride);
       const mark = markOf(dismissedId(25));
       act(() => mark.focus());
       expect(mark).toHaveFocus();
@@ -16810,7 +16820,7 @@ describe("the Dismissed window", () => {
         expect(document.activeElement).toBe(document.body);
       }
 
-      const away = 68 * DISMISSED_STRIDE_PX;
+      const away = 68 * view.stride;
       await scrollDismissed(window, away);
       expect(rowIds()).not.toContain(dismissedId(25));
       expect(document.activeElement).toBe(document.body);
@@ -16850,7 +16860,7 @@ describe("the Dismissed window", () => {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
       const first = rowIds();
       const box = view.box();
-      await scrollDismissed(box, 40 * DISMISSED_STRIDE_PX);
+      await scrollDismissed(box, 40 * view.stride);
       expect(rowIds()).not.toContain(dismissedId(5));
       await scrollDismissed(box, 0);
       expect(rowIds()).toEqual(first);
@@ -16969,7 +16979,7 @@ describe("the Dismissed window", () => {
         await endWindowScroll();
         if (blurred) {
           // The first row must need a draw, not only focus on a row left in the old window.
-          await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
+          await scrollDismissed(window, 22 * view.stride);
           expect(rowIds()).not.toContain(dismissedId(1));
         }
         const origin = rowIds().at(-1) ?? "";
@@ -17056,7 +17066,7 @@ describe("the Dismissed window", () => {
       const scroller = screen.getByTestId("inbox-pane-scroller");
       expect(scroller).toHaveFocus();
       const box = view.box();
-      await scrollDismissed(box, 60 * DISMISSED_STRIDE_PX);
+      await scrollDismissed(box, 60 * view.stride);
       expect(rowIds()).not.toContain(origin);
       expect(rowIds()).not.toContain(next);
       expect(scroller).toHaveFocus();
@@ -17219,7 +17229,7 @@ describe("the Dismissed window", () => {
       await endWindowScroll();
       expect(view.cursors()).toEqual([]);
       const box = view.box();
-      const loadedEnd = 40 * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX;
+      const loadedEnd = 40 * view.stride;
       await scrollDismissed(box, loadedEnd - DISMISSED_BOX_PX);
       await afterFrameAndTasks();
       expect(view.cursors()).toEqual(["page-1"]);
@@ -17244,7 +17254,7 @@ describe("the Dismissed window", () => {
       await user.click(markOf(marked));
       await screen.findByText("1 selected");
       const box = view.box();
-      const away = 40 * DISMISSED_STRIDE_PX;
+      const away = 40 * view.stride;
       await scrollDismissed(box, away);
       expect(rowIds()).not.toContain(marked);
 
@@ -17289,7 +17299,7 @@ describe("the Dismissed window", () => {
       await user.click(markOf(lastUnticked));
       await screen.findByText("1 selected");
       const box = view.box();
-      const away = 40 * DISMISSED_STRIDE_PX;
+      const away = 40 * view.stride;
       await scrollDismissed(box, away);
       expect(rowIds()).not.toContain(marked);
       expect(rowIds()).not.toContain(destination);

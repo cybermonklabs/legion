@@ -2,14 +2,18 @@ import { spyOn } from "bun:test";
 
 import { whereTheReaderIs } from "../doc/readers-place";
 
-// happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
-// list's 12 px gap, without importing any of the window's implementation to set it up.
-const DISMISSED_ROW_PX = 50;
-export const DISMISSED_GAP_PX = 12;
-export const DISMISSED_STRIDE_PX = DISMISSED_ROW_PX + DISMISSED_GAP_PX;
+// happy-dom does not lay out or scroll. Model each form's geometry independently of the
+// virtualizer: a compact block is 56 px with no gap; a card keeps its synthetic 50 px and 12 px gap.
+const CARD_ROW_PX = 50;
+const CARD_GAP_PX = 12;
+export const DISMISSED_STRIDE_PX = 56;
+export const DISMISSED_CARD_STRIDE_PX = CARD_ROW_PX + CARD_GAP_PX;
 export const DISMISSED_BOX_PX = 600;
 
-export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => void {
+export function layDismissedRows(boxTestId: string, pageScroll: boolean, cards = false): () => void {
+  const stride = cards ? DISMISSED_CARD_STRIDE_PX : DISMISSED_STRIDE_PX;
+  const gap = cards ? CARD_GAP_PX : 0;
+  const height = stride - gap;
   const realRect = Element.prototype.getBoundingClientRect;
   const boxSelector = `[data-testid="${boxTestId}"]`;
   const isBox = (element: Element) => element.getAttribute("data-testid") === boxTestId;
@@ -24,8 +28,8 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
     const scrollTop = whereTheReaderIs(pageScroll ? null : box);
     const row = this.closest("[data-inbox-row][data-index]");
     if (row !== null) {
-      const top = Number(row.getAttribute("data-index")) * DISMISSED_STRIDE_PX;
-      return new DOMRect(0, top - scrollTop, 800, DISMISSED_ROW_PX);
+      const top = Number(row.getAttribute("data-index")) * stride;
+      return new DOMRect(0, top - scrollTop, 800, height);
     }
     if (this === listIn(box)) return new DOMRect(0, -scrollTop, 800, 0);
     return realRect.call(this);
@@ -36,7 +40,7 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
       isBox(element)
         ? DISMISSED_BOX_PX
         : element.matches("[data-inbox-row][data-index]")
-          ? DISMISSED_ROW_PX
+          ? height
           : undefined,
     offsetWidth: (element) => (isBox(element) ? 800 : undefined),
     scrollHeight: (element) => {
@@ -52,7 +56,7 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
       const padding =
         (Number.parseFloat(list.style.paddingTop) || 0) +
         (Number.parseFloat(list.style.paddingBottom) || 0);
-      return padding + Math.max(0, drawn * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX);
+      return padding + Math.max(0, drawn * stride - gap);
     },
   };
   const descriptors = Object.entries(sizes).map(([name, measure]) => {

@@ -128,6 +128,7 @@ export function RowKey({
           data-inbox-owner=""
           to={to}
           {...referenceTriggerProps(reference)}
+          aria-label={doc === undefined ? undefined : `${doc.project} · ${doc.name}`}
         >
           {words}
         </Link>
@@ -159,7 +160,9 @@ export function PriorityAndUrgency({
           <span
             className="inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap"
             data-inbox-priority={`P${level}`}
-            title={provenance}
+            {...(provenance === undefined
+              ? {}
+              : { "aria-label": provenance, role: "img", title: provenance })}
           >
             <PriorityBars priority={level} />
             <span>{`P${level}`}</span>
