@@ -241,8 +241,8 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	target := copyOf(t, servers, stream, predecessor, where.replicas)
 	held := hooks.Hold(order.predecessor, testnatsinprocess.OnServer(target), testnatsinprocess.Consumer(predecessor), ackFloorOf(21))
 	ackThrough(t, stream, predecessor, 21)
-	parked := held.Reached(t)
-	t.Logf("held %s", parked)
+	reached := held.Reached(t)
+	t.Logf("held %s", reached)
 	if err := stream.DeleteConsumer(ctx, predecessor); err != nil {
 		t.Fatalf("delete %s outside the daemon: %v", predecessor, err)
 	}
@@ -250,7 +250,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if order.replacement != "" {
 		replacement = hooks.Hold(order.replacement, testnatsinprocess.OnServer(target),
 			testnatsinprocess.Where("a later store of "+wake, func(e testnatsinprocess.Event) bool {
-				return consumernames.LogicalOf(e.Consumer) == wake && e.Gen > parked.Gen
+				return consumernames.LogicalOf(e.Consumer) == wake && e.Gen > reached.Gen
 			}))
 	}
 	mark := hooks.Mark()
@@ -266,13 +266,13 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if replacement != nil {
 		t.Logf("held %s", replacement.Reached(t))
 		held.Release()
-		t.Logf("finished %s", hooks.Await(t, writeDone, testnatsinprocess.Consumer(predecessor), storeGeneration(parked.Gen), testnatsinprocess.After(mark)))
+		t.Logf("finished %s", hooks.Await(t, writeDone, testnatsinprocess.Consumer(predecessor), storeGeneration(reached.Gen), testnatsinprocess.After(mark)))
 		replacement.Release()
 		result.boot = <-booted
 	} else {
 		result.boot = <-booted
 		held.Release()
-		t.Logf("finished %s", hooks.Await(t, writeDone, testnatsinprocess.Consumer(predecessor), storeGeneration(parked.Gen), testnatsinprocess.After(mark)))
+		t.Logf("finished %s", hooks.Await(t, writeDone, testnatsinprocess.Consumer(predecessor), storeGeneration(reached.Gen), testnatsinprocess.After(mark)))
 	}
 	if result.boot != nil {
 		return result
@@ -519,22 +519,22 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 		_, err := OpenConsumers(paused, js, countedFixturePool(pool), spec)
 		stopped <- err
 	}()
-	parked := held.Reached(t)
+	reached := held.Reached(t)
 	cancel()
 	if err := <-stopped; err == nil {
 		t.Fatal("the boot whose create was held opened, want it stopped with no answer")
 	} else {
 		t.Logf("the paused boot stopped: %v", err)
 	}
-	candidate := strings.Split(strings.TrimPrefix(parked.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
+	candidate := strings.Split(strings.TrimPrefix(reached.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
 	if op := selectionOf(t, pool, wake).Op; op == nil || op.Kind != consumernames.OpCreate || op.Candidate != candidate {
 		t.Fatalf("the stopped boot left %+v, want the create of %s open", op, candidate)
 	}
 	// The create was published on the candidate's own connection, named for its generation, which a
 	// grant held to the daemon's projects admits that one consumer on.
-	published := hooks.Events(testnatsinprocess.ClientPublish, testnatsinprocess.Subject(parked.Subject))
+	published := hooks.Events(testnatsinprocess.ClientPublish, testnatsinprocess.Subject(reached.Subject))
 	if len(published) == 0 {
-		t.Fatalf("no publish of %s was reported", parked.Subject)
+		t.Fatalf("no publish of %s was reported", reached.Subject)
 	}
 	for _, event := range published {
 		if event.Client != GenerationConnection(candidate) {

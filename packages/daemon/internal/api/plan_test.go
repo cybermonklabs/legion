@@ -1095,7 +1095,8 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 // first architect's next give reaches the workflow at generation 0, naming LEGION-208 as the tree
 // whose release would have to take the issue (intake.PlanGiven.Adopting). The workflow refuses it
 // for a root handed over as a root of its own (workflow's releasedToFirstStep, AdoptionRefusal),
-// which TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns holds on the engine.
+// which TestAPlanGivenBeforeTheReleaseOfAMemberOfATreeInBacklogIsTheOneItsFirstStepRuns holds on
+// the engine.
 //
 // This is the route's half: that the first step of the re-admitted root
 // takes no plan of an earlier owner — the default steps or its own owner's plan, the log line and

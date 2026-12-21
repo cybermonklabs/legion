@@ -75,7 +75,7 @@ func TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer(t *testing
 	ackAndFlush(t, conn, msg, "the unheld acknowledgement")
 	awaitAcknowledged(t, js, seq)
 
-	// Held: the acknowledgement of the second message parked before the consumer applies it.
+	// Held: the acknowledgement of the second message paused before the consumer applies it.
 	msg, seq = publishAndDeliver(t, js, sub, "the message whose acknowledgement is held")
 	hold := hooks.Hold(ackProcess, testnats.OnServer(srv), testnats.Stream(ackStream), testnats.Subject(msg.Reply))
 	// The flush returns with the hold unreleased: the server reads the acknowledgement in the
@@ -150,7 +150,7 @@ func TestForcedOrderANakIsAppliedWhenTheServerReportsItProcessed(t *testing.T) {
 	ackAndFlush(t, conn, redelivered(t, sub, seq, "the unheld message"), "the acknowledgement of the unheld redelivery")
 	awaitAcknowledged(t, js, seq)
 
-	// Held: the report of the second message's nak, parked once the consumer has applied the nak.
+	// Held: the report of the second message's nak, paused once the consumer has applied the nak.
 	msg, seq = publishAndDeliver(t, js, sub, "the message whose nak's report is held")
 	hold := hooks.Hold(ackProcessed, testnats.OnServer(srv), testnats.Stream(ackStream), testnats.Subject(msg.Reply))
 	nak(t, msg, "the nak whose report is held")

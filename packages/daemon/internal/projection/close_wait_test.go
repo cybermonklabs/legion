@@ -189,23 +189,23 @@ func TestCloseWaitReasonReadsWholeWithEmptyFields(t *testing.T) {
 	}
 }
 
-// A verifying issue under a parked tree reads its tree's held word, not what its close waits for:
-// the park holds every member of the tree, so that nothing of it will move is what a reader of
-// such an issue asks about, and the verifying arm of `why` that names the close stands after the
-// held and blocked arms, so a tree or link word wins over it (why.go).
-func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
+// A verifying issue under a tree whose root is in backlog reads its tree's held word, not what its
+// close waits for: the move holds every member of the tree, so that nothing of it will move is what
+// a reader of such an issue asks about, and the verifying arm of `why` that names the close stands
+// after the held and blocked arms, so a tree or link word wins over it (why.go).
+func TestAVerifyingIssueUnderATreeInBacklogReadsItsHeldWord(t *testing.T) {
 	expired := projectedAt.Add(-time.Hour)
-	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
-	parkedRoot.LingerUntil = &expired
+	rootInBacklog := treeRoot("LEGION-100", "backlog", phase.Admitted)
+	rootInBacklog.LingerUntil = &expired
 	child := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "testing", phase.Verifying)
-	store := projectionStore{issues: []record.Issue{parkedRoot, child}}
+	store := projectionStore{issues: []record.Issue{rootInBacklog, child}}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
 	want := &api.WhyView{State: api.WhyUnlisted,
-		Reason: "Its tree is parked: LEGION-100 stands in backlog or icebox, and the daemon starts no issue of that tree until that root is put back at todo."}
+		Reason: "Its tree's root LEGION-100 stands in backlog or icebox, and the daemon starts no issue of that tree until that root is put back at todo."}
 	if why := got.Issues["LEGION-101"].Why; why == nil || *why != *want {
 		t.Errorf("LEGION-101's why = %+v, want %+v", got.Issues["LEGION-101"].Why, want)
 	}

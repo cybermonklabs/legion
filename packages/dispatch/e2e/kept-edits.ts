@@ -104,7 +104,7 @@ export async function seedRows(page: Page, rows: readonly StoredEditRow[]): Prom
 /** A row of the browser's store of unsent document edits (`dispatch-pending-edits`,
  *  `packages/proof-editor/src/pending-edits.ts`), as a row reads it: its key, in whichever key
  *  form it is stored, the Yjs update it holds, when it was recorded, `kind` for a recovery row and
- *  `parked` for a row that parks, which no page sends. */
+ *  `parked` for a row kept unsent, which no page sends. */
 export interface PendingEditRow {
   readonly key: readonly [artifactId: string, clientId: number, seq: number];
   readonly update: Uint8Array;

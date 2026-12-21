@@ -13,7 +13,7 @@ const (
 	lockSiteLane
 	// lockSiteRefresh is a function only the refresh calls (keepClaims), the same.
 	lockSiteRefresh
-	// lockSiteModel is a function only the model's own calls make (enqueue, unpark, wait), which
+	// lockSiteModel is a function only the model's own calls make (enqueue, retryLane, wait), which
 	// take the lock as they come.
 	lockSiteModel
 	// lockSiteOutsideTheModel is a function the model never calls: the held gauges' read, which no
@@ -23,17 +23,17 @@ const (
 
 // mentionSenderLockSites is every function of the package that takes the mention sender's lock,
 // by whose goroutine calls it. The claim model reads a lock's caller off the stack by its
-// function's name (cmCaller) and parkGate reads park's the same way (lockCaller, parkLockSite),
+// function's name (cmCaller) and retryGate reads scheduleRetry's the same way (lockCaller, retryLockSite),
 // so this list must name those functions as their frames name them: the code-rule analyzer
 // senderlocks (internal/lint/senderlocks) holds it to the package's source in every vet run,
 // where the model itself runs only in a target of its own (api_claim_model_test).
 var mentionSenderLockSites = map[string]lockSite{
 	"next": lockSiteLane, "claimKnown": lockSiteLane, "markTrying": lockSiteLane, "claimedDuring": lockSiteLane,
-	"park": lockSiteLane, "reportLate": lockSiteLane,
+	"scheduleRetry": lockSiteLane, "reportLate": lockSiteLane,
 	"refreshHeldClaims": lockSiteRefresh, "rereadUnsure": lockSiteRefresh,
-	"enqueue": lockSiteModel, "unpark": lockSiteModel, "wait": lockSiteModel,
+	"enqueue": lockSiteModel, "retryLane": lockSiteModel, "wait": lockSiteModel,
 	"heldSamples": lockSiteOutsideTheModel,
 }
 
-// parkLockSite is the function whose Lock parkGate holds at its gate: park, a lane's.
-const parkLockSite = "park"
+// retryLockSite is the function whose Lock retryGate holds at its gate: scheduleRetry, a lane's.
+const retryLockSite = "scheduleRetry"

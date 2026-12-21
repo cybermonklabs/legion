@@ -389,7 +389,7 @@ func waitForWindowChecksBackend(t *testing.T, pool *store.Pool, pid, blocker uin
 
 // Pause after the reason write so the clearing trigger must wait for a reason invisible to its
 // first snapshot, rather than encounter a reason that was already committed.
-func parkWindowChecksReason(t *testing.T, pool *store.Pool) (unpark func(), pid uint32) {
+func pauseWindowChecksReason(t *testing.T, pool *store.Pool) (letGo func(), pid uint32) {
 	t.Helper()
 	conn, err := pool.Acquire(t.Context())
 	if err != nil {
@@ -399,28 +399,28 @@ func parkWindowChecksReason(t *testing.T, pool *store.Pool) (unpark func(), pid 
 	if _, err := conn.Exec(t.Context(), `select pg_advisory_lock(9102)`); err != nil {
 		t.Fatal(err)
 	}
-	unpark = sync.OnceFunc(func() {
+	letGo = sync.OnceFunc(func() {
 		if _, err := conn.Exec(context.Background(), `select pg_advisory_unlock(9102)`); err != nil {
 			t.Error(err)
 		}
 	})
-	t.Cleanup(unpark)
+	t.Cleanup(letGo)
 	for _, statement := range []string{
-		`create function park_window_checks_reason() returns trigger language plpgsql as $$
+		`create function pause_window_checks_reason() returns trigger language plpgsql as $$
 		begin
 			perform pg_advisory_xact_lock(9102);
 			return null;
 		end;
 		$$`,
-		`create trigger park_window_checks_reason after update of unread_causes on pull_request_window_facts
+		`create trigger pause_window_checks_reason after update of unread_causes on pull_request_window_facts
 			for each row when (new.unread_causes ? 'checks@head-7' and not coalesce(old.unread_causes ? 'checks@head-7', false))
-			execute function park_window_checks_reason()`,
+			execute function pause_window_checks_reason()`,
 	} {
 		if _, err := pool.Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return unpark, conn.Conn().PgConn().PID()
+	return letGo, conn.Conn().PgConn().PID()
 }
 
 func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAnswer, o windowChecksOrder) {
@@ -430,10 +430,10 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 	delayWrite := !w.preceding && o.end == windowAfterRead &&
 		(o.begin == windowBeforeCapture || o.begin == windowDuringCIRead) && (a.before != "" || w.ask)
 	s := newWindowChecksSettlement(t, r.pool, w, a, delayWrite)
-	var unpark func()
-	var parkPID uint32
+	var letGo func()
+	var pausePID uint32
 	if o.begin == windowWhileReadHolds || o.end == windowWhileReadHolds {
-		unpark, parkPID = parkWindowChecksReason(t, r.pool)
+		letGo, pausePID = pauseWindowChecksReason(t, r.pool)
 	}
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	inCI, leaveCI, readDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -441,8 +441,8 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 	var readErr error
 	reading := false
 	defer func() {
-		if unpark != nil {
-			unpark()
+		if letGo != nil {
+			letGo()
 		}
 		leave()
 		cancel()
@@ -515,7 +515,7 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 		s.endAsync(o.rollback)
 		s.ended(o.rollback)
 	case o.end == windowWhileReadHolds || o.begin == windowWhileReadHolds:
-		wait := waitForWindowChecksBackend(t, r.pool, readPID, parkPID, readDone, nil)
+		wait := waitForWindowChecksBackend(t, r.pool, readPID, pausePID, readDone, nil)
 		if wait.Finished {
 			t.Fatalf("the read ended without holding its reason uncommitted: %v", readErr)
 		}
@@ -537,7 +537,7 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 				t.Errorf("the settlement %+v, want it waiting on the checks row the read holds", wait)
 			}
 		}
-		unpark()
+		letGo()
 	}
 	testwait.Receive(t, "the failed read's commit", readDone)
 	if readErr != nil {

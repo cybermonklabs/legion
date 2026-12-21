@@ -124,7 +124,7 @@ A data dependency inside the existing credential authority boundary orders the t
   Report missing initialization as a defect of the deployment workflow, and add no hold: the red preview is its symptom.
 
 - A real scoped read whose preview fails because the resource is absent keeps the read and its failure.
-  Add no unknown value, read skip, omitted resource, broader access, CI waiver, link, park, scheduled wait, merge or acceptance hold, or defect-closure gate.
+  Add no unknown value, read skip, omitted resource, broader access, CI waiver, link, move to backlog, scheduled wait, merge or acceptance hold, or defect-closure gate.
   Record and investigate the actual program or workflow defect.
   Ordinary CI and merge rules decide the dependent's merge: a preview that turns green once the producer deploys can let it merge, but proves no preview independence and closes no defect.
   Only an authorized repair whose real preview passes while the resource is still absent closes it.

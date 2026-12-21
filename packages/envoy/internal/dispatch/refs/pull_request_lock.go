@@ -1,8 +1,8 @@
 package refs
 
-// PullRequestHeadLockKeyOf is the head publication and parking namespace's key over a repository
+// PullRequestHeadLockKeyOf is the head publication and backlog-move namespace's key over a repository
 // expression, beside a column named number: the transaction advisory lock the head write, the
-// park and the walk of the stored merged pull requests (delivery.AttributePullRequests) all take
+// move to backlog and the walk of the stored merged pull requests (delivery.AttributePullRequests) all take
 // for one pull request, so no two of them move it at once. Hash the lowercased repository and
 // number, as the deploy program's lock hashes its own. Read in a statement after taking it.
 func PullRequestHeadLockKeyOf(repo string) string {

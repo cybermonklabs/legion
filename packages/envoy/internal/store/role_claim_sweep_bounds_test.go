@@ -197,7 +197,7 @@ func TestTheDeregistrationFallbackAnswersItsRequestWhileItsListingIsStillStalled
 // of the bucket the listing scanned, and the first, less the second, is what its retirement
 // dropped. The forwarding stops the moment the watcher is stopped, and the stop is read before
 // each step of an entry's forwarding. Entries nats.go has already buffered are then read off the
-// real watcher without forwarding them - leaving them unread would park nats.go's delivery
+// real watcher without forwarding them - leaving them unread would block nats.go's delivery
 // goroutine for good on a full buffer - and ended closes once the forwarding has returned, after
 // which both counts stand still: a read count that climbed until then is a listing that went on
 // reading the bucket.

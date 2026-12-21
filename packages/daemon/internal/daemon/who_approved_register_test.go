@@ -126,12 +126,12 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 	ancestor, sibling := r.key(1), r.key(2)
 	// The ancestor every basis names: a root handed to Legion at work, whose spec a person approved
 	// at its latest version 1 (spec-ok); and a sibling that is on no root's chain.
-	r.board.placeParked(ancestor, "in_progress", docID("spec-ok"))
+	r.board.placeInBacklog(ancestor, "in_progress", docID("spec-ok"))
 	r.board.approvals.showBody(docID("spec-ok"), artifactShown(ancestor, person.shown("approved", 1, 1)))
 	verification := docID("verification")
 	r.board.texts = map[string]string{verification: checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(ancestor, "r1")}})}
 	r.board.documents = fmt.Sprintf(`[{"id":%q,"slug":"verification-md","kind":"doc","primary":false,"role":"verification","versions":[{"number":1}]}]`, verification)
-	r.board.placeParked(sibling, "in_progress", docID("spec-sibling"))
+	r.board.placeInBacklog(sibling, "in_progress", docID("spec-sibling"))
 	var roots []string
 	root := func(key, parent string) string {
 		r.seedRoot(r.rootAt(key, phase.Admitted))
@@ -174,7 +174,7 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		refused, onOwn, awaiting, named := root(r.key(100+10*i+1), ancestor), root(r.key(100+10*i+2), ancestor), root(r.key(100+10*i+3), ancestor),
 			root(r.key(100+10*i+4), ancestor)
 		nearer := r.key(100 + 10*i + 6)
-		r.board.placeParked(nearer, "in_progress", docID("near-"+n))
+		r.board.placeInBacklog(nearer, "in_progress", docID("near-"+n))
 		r.board.place(nearer, "in_progress", ancestor, true)
 		throughNearer := root(r.key(100+10*i+5), nearer)
 		actor := m.actor.Name()

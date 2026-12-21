@@ -563,7 +563,7 @@ var holdRolesOnlySince = builtSQL(`case when h.ended_at is null and p.ended_at i
 // in the wake pacing or that the gate holds, runs nothing. The resume ends the holds after its
 // commit has made the held rows claimable and after it has posted the resume by rule of each
 // operator's spawn owed a launch (internal/daemon's projectPause.Resumed), so a held start the
-// outbox runs in between, or such a spawn's machine, can park a launch so while no role of the
+// outbox runs in between, or such a spawn's machine, can leave a launch waiting so while no role of the
 // pod runs. It takes the issue's lock (LockIssueForPause) and then ends the hold in one statement
 // that reads the live role itself, so a stop transaction of a role of the same pod commits first
 // and the statement sees it: a hold that stop opened stays, since no role of the pod runs then.

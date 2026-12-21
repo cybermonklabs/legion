@@ -157,7 +157,7 @@ func MergeReadsOf(ctx context.Context, store Store, tx pgx.Tx, issue string) (*P
 
 // ClosedHistory says whether issue, at done, closed: its record's own status is done, or its
 // request already waits for a merge read (pending), which only a closed issue's request queues.
-// A park leaves an issue at done with the status it was parked at, and a non-person's move of a
+// A move to backlog leaves an issue at done with the status it was moved at, and a non-person's move of a
 // closed issue out of the workflow keeps the status done (workflow's closedHistoryMove), so a
 // closed issue stays closed for every request but a person's confirmed one.
 func ClosedHistory(issue Issue, pending *PendingMergeRead) bool {
@@ -182,7 +182,7 @@ func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 	return !ClosedHistory(issue, pending), nil
 }
 
-// ReentersAtFirstStep says, writing nothing, whether issue, a child of its tree parked at done
+// ReentersAtFirstStep says, writing nothing, whether issue, a child of its tree out of the workflow at done
 // (StandsAt phase.Done) and no next change of its own, runs again at a first step at the next
 // request for new work on it: that request runs as today (RequestRunsToday), so its todo, from a
 // person, rerun_child or release_children, re-enters it at a new generation (workflow's

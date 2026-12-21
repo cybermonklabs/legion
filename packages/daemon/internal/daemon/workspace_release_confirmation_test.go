@@ -103,13 +103,13 @@ func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsNoReader)
 	wantNoReaderKept(t, out, readerPod, store.PodReleaseLeftPodClose)
-	parked := suspendedPods(rig)
+	suspendedBefore := suspendedPods(rig)
 	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 
 	idlePasses(rig)
 	rig.drain(t)
-	if suspended := suspendedPods(rig); suspended != parked+1 {
-		t.Fatalf("Sandbox suspensions = %d after the confirmation, want the park's and the close's (%d)", suspended, parked+1)
+	if suspended := suspendedPods(rig); suspended != suspendedBefore+1 {
+		t.Fatalf("Sandbox suspensions = %d after the confirmation, want one for the move to backlog and one for the close (%d)", suspended, suspendedBefore+1)
 	}
 	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
 		t.Fatalf("the planner = %s, want it stopped by the close", got.State)
@@ -372,22 +372,22 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 	t.Run("left_pod_close_after_a_clean_fallback_read", func(t *testing.T) {
 		t.Parallel()
 		rig := leftPodCloseRig(t)
-		parked := suspendedPods(rig)
+		suspendedBefore := suspendedPods(rig)
 		readsClean(rig.rt.Runtime, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
 		idlePasses(rig)
 		rig.drain(t)
-		wantPodSwapSpared(t, rig, parked)
+		wantPodSwapSpared(t, rig, suspendedBefore)
 	})
 	t.Run("left_pod_close_by_a_confirmation", func(t *testing.T) {
 		t.Parallel()
 		rig, _ := leftPodCloseOverRead(t, readsNoReader)
-		parked := suspendedPods(rig)
+		suspendedBefore := suspendedPods(rig)
 		confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
 		idlePasses(rig)
 		rig.drain(t)
-		wantPodSwapSpared(t, rig, parked)
+		wantPodSwapSpared(t, rig, suspendedBefore)
 	})
 	t.Run("nonbreaking_replacement_after_a_clean_read", func(t *testing.T) {
 		t.Parallel()

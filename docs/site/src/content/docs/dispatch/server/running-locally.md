@@ -73,10 +73,10 @@ curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 - `preloads`: the cold sockets' loaded states waiting for their room's load.
 
 - `resident_bytes`: the encoded bytes the resident rooms took, each load and every update since: loaded state only.
-  It leaves out the updates a room parks after it loaded, while they wait for an edit it has not received;
-  parked rows already stored are part of the history a load decodes, so they count.
+  It leaves out the updates a room leaves pending after it loaded, while they wait for an edit it has not received;
+  pending rows already stored are part of the history a load decodes, so they count.
   ygo bounds those per room by `MaxPendingItems`, which Dispatch sets to `maxUpdateItems` (1<<20, defined in `internal/dispatch/docs/persistence.go` and set by `New` in `internal/dispatch/docs/service.go`):
-  a count of parked items and, separately, of parked delete ranges, not bytes.
+  a count of pending items and, separately, of pending delete ranges, not bytes.
 
 - `settlement_wakeups`: the wakes of the waits for a room's appends.
 

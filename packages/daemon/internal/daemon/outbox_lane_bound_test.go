@@ -237,7 +237,7 @@ func TestLanePermitCancellationHandsOffTheGrant(t *testing.T) {
 	}
 }
 
-func TestParkedLanesQueueInWakeOrder(t *testing.T) {
+func TestRetryWaitingLanesQueueInWakeOrder(t *testing.T) {
 	t.Parallel()
 	permits := newLanePermits(1)
 	first := permits.ask()
@@ -256,12 +256,12 @@ func TestParkedLanesQueueInWakeOrder(t *testing.T) {
 		select {
 		case <-lane.permit:
 		default:
-			t.Fatalf("parked lane %d was not granted in wake order", i)
+			t.Fatalf("waiting lane %d was not granted in wake order", i)
 		}
 		if i+1 < len(lanes) {
 			select {
 			case <-lanes[i+1].permit:
-				t.Fatalf("parked lane %d was granted early", i+1)
+				t.Fatalf("waiting lane %d was granted early", i+1)
 			default:
 			}
 		}

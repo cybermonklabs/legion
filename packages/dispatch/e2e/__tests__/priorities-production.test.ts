@@ -136,7 +136,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
     ? ['echo "$FUNCNAME: this look was to test no commit of the fleet" >&2', "return 7"]
     : [];
   const count = production.countsAsText ? '"3"' : "3";
-  const summary = `{"priorities":[],"work_under_no_priority":{"count":${count}},"priority_work_parked":{"count":1}}`;
+  const summary = `{"priorities":[],"work_under_no_priority":{"count":${count}},"priority_work_in_backlog_or_icebox":{"count":1}}`;
   const time = production.slowProbe ? "1.500000" : "0.040000";
   const curl = [
     ...curlArguments,
@@ -1158,7 +1158,7 @@ test(
       {
         code: run.code,
         reason: run.stderr.includes(
-          "the summary: the first answer of GET /api/v1/priorities?summary=true holds no work_under_no_priority.count and priority_work_parked.count as numbers"
+          "the summary: the first answer of GET /api/v1/priorities?summary=true holds no work_under_no_priority.count and priority_work_in_backlog_or_icebox.count as numbers"
         ),
         reads: summaryReads(run),
         logReads: run.gcloud.length,

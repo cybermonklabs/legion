@@ -72,7 +72,7 @@ func MessageMarker(id int64) string {
 const outboxKeyPrefix = "legion-outbox:"
 
 // OutboxKey is the key of outbox row id within its own store, which the daemon keeps its own marks
-// of the row's publish under (processed_events: a told catch-up, a parked decision, a disk notice
+// of the row's publish under (processed_events: a told catch-up, a kept decision, a disk notice
 // handed to the controller, a re-hold).
 func OutboxKey(id int64) string {
 	return outboxKeyPrefix + strconv.FormatInt(id, 10)

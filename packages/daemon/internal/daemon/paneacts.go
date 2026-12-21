@@ -362,7 +362,7 @@ func (a paneUserActs) RemoveIssue(ctx context.Context, working workspace.Workspa
 // CloneLockAcross is nil: the daemon takes no lock across processes of a shared clone under a
 // pane user. The clone's git directory, whose flock that lock is (workspace.CloneLock), is the
 // pane user's, and a pane can hold that flock as long as it likes: a wait for it in this process
-// parks one of the daemon's threads in flock(2), which has no deadline, past the end of the act
+// blocks one of the daemon's threads in flock(2), which has no deadline, past the end of the act
 // that waited, one more thread at each act, until the daemon has no thread left. So the helper
 // takes that lock as the clone's owner, after the daemon's store lock, and waits for it no longer
 // than the act may run (cmd/legion's workspace act): the act then fails at its bound, naming the

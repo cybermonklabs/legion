@@ -135,7 +135,7 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 //   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
 //     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
 //     as the issue's, as the boot's sweep does.
-//   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
+//   - unfinishedHandOvers: under a root a person moved to backlog, the issue is handed over as one holding an
 //     open pull request, and is not once #45 merges.
 //   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45
 //     merges.
@@ -249,12 +249,12 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			reader: "unfinishedHandOvers",
 			open: func(t *testing.T, m mergingIssue) {
 				if handed := handedOver(t, m); !slices.Equal(handed, []string{"LEGION-209"}) {
-					t.Fatalf("a parked LEGION-208 hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
+					t.Fatalf("a LEGION-208 in backlog hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
 				}
 			},
 			merged: func(t *testing.T, m mergingIssue) {
 				if handed := handedOver(t, m); len(handed) != 0 {
-					t.Fatalf("a parked LEGION-208 hands over %v once #45 merged, want none", handed)
+					t.Fatalf("a LEGION-208 in backlog hands over %v once #45 merged, want none", handed)
 				}
 			},
 		},
@@ -361,7 +361,7 @@ func cutoverStopped(t *testing.T, m mergingIssue) bool {
 }
 
 // handedOver is the keys of the members of LEGION-208's tree that the close of its linger hands
-// over (unfinishedHandOvers) under the root parked in the backlog.
+// over (unfinishedHandOvers) under the root moved to backlog.
 func handedOver(t *testing.T, m mergingIssue) []string {
 	t.Helper()
 	var keys []string

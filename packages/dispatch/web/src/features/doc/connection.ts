@@ -86,7 +86,7 @@ function refusedNotice(pending: ShownPending): string | undefined {
 
 /** Whether the document is connected and the edits this browser keeps for it wait on nothing but
  *  the room's acknowledgement: kept (`stored`), sendable, and some held. A row the page keeps but
- *  cannot send, one that parks or one stamped below the document's count of deletes, is no such
+ *  cannot send, one that is left pending or one stamped below the document's count of deletes, is no such
  *  edit, and `PendingState.count` leaves it out. The notice says so of them only once that wait
  *  is late (`pendingNotice`'s `acknowledgementLate`), which its host times, `SEND_DEADLINE_MS`,
  *  from when the oldest edit still unacknowledged was recorded (`PendingState.oldestAt`,

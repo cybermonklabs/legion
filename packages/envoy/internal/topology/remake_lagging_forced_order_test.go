@@ -32,7 +32,7 @@ const (
 // group knows no leader and its JetStream has run 10 s, it answers every read of the durable at
 // once with the 503 of error code 10008 (nats-server v2.15.1 jsConsumerInfoRequest,
 // isGroupLeaderless). The old durable is led by member 0 before the hold, so a member the hold
-// does not park applies the removal and answers the delete. The topology reads through member 0,
+// does not block applies the removal and answers the delete. The topology reads through member 0,
 // so once the create is answered the new durable's leadership moves to the third member, whose
 // answer would otherwise come first on member 0's connection. While the member is held, a read
 // through member 0 must draw that 503 (the window is forced) and the remake must not have

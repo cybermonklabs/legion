@@ -251,9 +251,9 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 // own — is open, because it is work of the parent that has still to happen: the parent's wait
 // therefore begins at its gate's opening, before the design-approved turn releases the wave. The
 // same two statuses on a child some tree of the daemon records are the opposite case, a child a
-// tree ran and parked or finished, which holds nothing. Which tree recorded it does not come into
-// it: a parked child holds nothing wherever it was parked, and reading it as open because another
-// tree parked it would hold its parent on work no tree will do.
+// tree ran and moved to backlog or finished, which holds nothing. Which tree recorded it does not
+// come into it: a child out of the workflow holds nothing wherever it left, and reading it as
+// open because another tree took it out would hold its parent on work no tree will do.
 //
 // A descendant that has become a tree of its own — handed over, or recorded under its own key as
 // its tree's root — is read by its own record whatever Dispatch shows: its run belongs to that
@@ -284,7 +284,7 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //
 // After the close echo, a mirror row past the record's sequence (Issue.Behind) at a status in the
 // workflow reopens the child. It holds the parent before its event reaches the record. A newer
-// backlog or triage parks the child, as these statuses park a recorded child that left the
+// backlog or triage takes the child out of the workflow, as these statuses do for a recorded child that left the
 // workflow, so it holds nothing. An unsequenced close-read child list cannot show that an open
 // status is stale, so it keeps the status rules below.
 //
@@ -324,7 +324,7 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 
 // closedByRecord says whether the daemon's own record of a child closes it before ChildOpen reads
 // the status that the mirror shows (childWaits). The record closes a child whose own status is out
-// of the workflow (OutOfWorkflow): the daemon's own close writes done, and a park writes backlog.
+// of the workflow (OutOfWorkflow): the daemon's own close writes done, and a move to backlog writes backlog.
 // The record's phase alone does not close the child. Once the record applies a person's move of a
 // closed child back to a status in the workflow, the record can still stand at phase done, and
 // that child is reopened. So the record does not close that child, and ChildOpen judges it.

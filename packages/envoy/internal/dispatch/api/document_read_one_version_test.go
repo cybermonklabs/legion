@@ -614,12 +614,12 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
-				if err := f.documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
-					t.Fatalf("bob's edit never parked between its commit and its publish: %v", err)
+				if err := f.documents.AwaitLiveWritePaused(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
+					t.Fatalf("bob's edit never paused between its commit and its publish: %v", err)
 				}
 				answer := f.read(t, read, artifactID)
 				if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
-					t.Fatalf("release bob's parked edit = %t, %v", released, err)
+					t.Fatalf("release bob's paused edit = %t, %v", released, err)
 				}
 				response := testwait.Receive(t, "bob's edit to finish once released", edited)
 				if response.Code != http.StatusOK {

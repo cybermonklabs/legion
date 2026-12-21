@@ -2093,8 +2093,8 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
 }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
-  const bulk = await createIssue({ project: "CORE", title: "Parked window focus" });
-  await seedDismissedThreads({ count: 60, issueKey: bulk.key, prefix: "Parked" });
+  const bulk = await createIssue({ project: "CORE", title: "Resting window focus" });
+  await seedDismissedThreads({ count: 60, issueKey: bulk.key, prefix: "Resting" });
   const quote = "one window before the lease ends";
   const issue = await createIssue({
     project: "CORE",

@@ -63,7 +63,7 @@ func TestForcedOrderARestartReturnsWithEveryCopyHeardByItsLeader(t *testing.T) {
 	}
 	done := make(chan struct{})
 	t.Cleanup(func() { close(done) })
-	// The hold parks the member's Start, and so the test's goroutine, which Restart starts it on:
+	// The hold pauses the member's Start, and so the test's goroutine, which Restart starts it on:
 	// the release comes from here, once the send queue's goroutine has registered.
 	go func() {
 		for len(registered()) == 0 {

@@ -14,11 +14,11 @@ body: |-
   undo and redo, and format cleanup skip it as Yjs does, so a Yjs peer no longer reads a character
   ygo inserts next to an attribute as that attribute's new value. An observer delta now ends a
   retain at an unchanged format marker that closes a change, so the change keeps its attributes as
-  in Yjs. The release also brings the judged applies and guarded parking with which a room checks
+  in Yjs. The release also brings the judged applies and guarded pending holds with which a room checks
   a page's update before it applies: an apply of a page runs through a rollback journal and the
   room's check, a part of it that waits for a missing predecessor is kept out of every state
   encode until a later commit supplies it, and that part's landing is judged in its own commit,
-  reaches every peer once and drains the ordinary parked work it unblocked. A judged drain that
+  reaches every peer once and drains the ordinary pending work it unblocked. A judged drain that
   is taken back now also takes back the moves and subdocuments it landed. The fork's
   RELEASE_NOTES.md lists the other opt-in APIs. No other module version changes because
   `v1.55.1-legion.18` requires the same modules as `v1.55.1-legion.8`.

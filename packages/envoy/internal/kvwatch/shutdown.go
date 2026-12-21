@@ -242,7 +242,7 @@ func (w *Watcher) watchDone() {
 
 // subscription is one watcher of the bucket (bus.KeyValue.WatchKeys) and the cancel of the context
 // its subscription lives in (watch). Whoever stops it, or reads it to its end, cancels that
-// context, which releases the goroutine nats.go parks on it.
+// context, which releases the goroutine nats.go leaves waiting on it.
 type subscription struct {
 	watcher *bus.KeyWatcher
 	cancel  context.CancelFunc
@@ -263,7 +263,7 @@ func (s *subscription) stop() error {
 }
 
 // discard reads and drops the watcher's entries until nats.go closes them, then cancels its
-// context. A watcher nothing reads keeps its subscription's goroutine parked on a full buffer for
+// context. A watcher nothing reads keeps its subscription's goroutine blocked on a full buffer for
 // the life of the process.
 func (s *subscription) discard() {
 	bus.DrainWatcher(s.watcher)
@@ -288,7 +288,7 @@ func (s *subscription) retireWithin(run context.Context, after AfterFunc) {
 }
 
 // drainWithin stops the watcher (stop, which unsubscribes it, deleting its consumer, then cancels
-// its context, releasing the goroutine nats.go parks on it) and closes stopped when that returns.
+// its context, releasing the goroutine nats.go leaves waiting on it) and closes stopped when that returns.
 // It reads and drops the watcher's entries while the stop runs, as discard does, and after it until
 // nats.go closes them or bus.AbandonedWatcherDrain passes, whichever comes first. So nothing of the
 // watcher outlives the stop by more than that bound. The wait is armed through after once the stop

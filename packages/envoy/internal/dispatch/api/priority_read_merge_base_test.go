@@ -239,7 +239,7 @@ var mergeBasePriorityReadQuery = `with recursive ` + mergeBasePriorityMemberTerm
 			           'advances', jsonb_build_array(` + mergeBaseIssueAdvancesColumns + `),
 			           'moved_at', i.moved_at, 'moved_by', i.moved_by)), '[]'::jsonb)
 			         from backlog_listed i
-			         ` + mergeBaseIssueAdvancesJoin + `)) as parked`
+			         ` + mergeBaseIssueAdvancesJoin + `)) as in_backlog`
 
 // mergeBasePrioritySummaryQuery is prioritySummaryQuery at the merge base: the two fault counts,
 // after the one walk.
@@ -307,7 +307,9 @@ func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string,
 	body := displaymodel.Priorities{
 		Priorities:          make([]displaymodel.PriorityRow, 0, len(nodes)),
 		WorkUnderNoPriority: model.WorkUnderNoPriority{ByProject: map[string]int{}, Issues: []model.PriorityIssue{}},
-		PriorityWorkParked:  model.PriorityWorkParked{ByPriority: map[string]int{}, Issues: []model.PriorityIssue{}},
+		PriorityWorkInBacklogOrIcebox: model.PriorityWorkInBacklogOrIcebox{
+			ByPriority: map[string]int{}, Issues: []model.PriorityIssue{},
+		},
 	}
 	if len(nodes) == 0 {
 		body.Empty = mergeBasePriorityNoneWritten
@@ -319,7 +321,7 @@ func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string,
 
 	if summary {
 		if err := s.deps.Store.Pool.QueryRow(ctx, mergeBasePrioritySummaryQuery, ids, projects).
-			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
+			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkInBacklogOrIcebox.Count); err != nil {
 			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
 		return body, len(nodes), nil
@@ -403,14 +405,14 @@ func mergeBaseZeroPriorityStatusCounts() map[string]int {
 // mergeBasePriorityReadAnswer is priorityReadAnswer at the merge base: the statement's four jsonb
 // columns, each decoded as the statement wrote it.
 type mergeBasePriorityReadAnswer struct {
-	counts   []mergeBasePriorityStatusCount
-	newest   []mergeBasePriorityNewestEvent
-	unplaced mergeBasePriorityFault
-	parked   mergeBasePriorityFault
+	counts    []mergeBasePriorityStatusCount
+	newest    []mergeBasePriorityNewestEvent
+	unplaced  mergeBasePriorityFault
+	inBacklog mergeBasePriorityFault
 }
 
 func (a *mergeBasePriorityReadAnswer) targets() []any {
-	return []any{&a.counts, &a.newest, &a.unplaced, &a.parked}
+	return []any{&a.counts, &a.newest, &a.unplaced, &a.inBacklog}
 }
 
 type mergeBasePriorityStatusCount struct {
@@ -446,8 +448,8 @@ func (a mergeBasePriorityReadAnswer) fill(body *displaymodel.Priorities, at map[
 	}
 	count, counts, issues := a.unplaced.resolve(false)
 	body.WorkUnderNoPriority = model.WorkUnderNoPriority{Count: count, ByProject: counts, Issues: issues}
-	count, counts, issues = a.parked.resolve(true)
-	body.PriorityWorkParked = model.PriorityWorkParked{Count: count, ByPriority: counts, Issues: issues}
+	count, counts, issues = a.inBacklog.resolve(true)
+	body.PriorityWorkInBacklogOrIcebox = model.PriorityWorkInBacklogOrIcebox{Count: count, ByPriority: counts, Issues: issues}
 }
 
 func mergeBaseInUTC(t *time.Time) *time.Time {
@@ -515,13 +517,13 @@ func (r mergeBasePriorityFaultRow) resolve() model.PriorityIssue {
 	return issue
 }
 
-func (f mergeBasePriorityFault) resolve(parked bool) (int, map[string]int, []model.PriorityIssue) {
+func (f mergeBasePriorityFault) resolve(inBacklog bool) (int, map[string]int, []model.PriorityIssue) {
 	issues := make([]model.PriorityIssue, 0, len(f.Rows))
 	for _, row := range f.Rows {
 		issues = append(issues, row.resolve())
 	}
 	slices.SortFunc(issues, func(a, b model.PriorityIssue) int {
-		if parked {
+		if inBacklog {
 			if order := mergeBaseComparePriorityTimes(a.MovedAt, b.MovedAt); order != 0 {
 				return order
 			}
@@ -608,8 +610,8 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 				switch {
 				case len(projects) == 0:
 					holdReadCorpusAnswer(t, want, form, "the read below this change")
-				case want.PriorityWorkParked.Count == 0:
-					t.Errorf("%s with %s answers no parked work in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
+				case want.PriorityWorkInBacklogOrIcebox.Count == 0:
+					t.Errorf("%s with %s answers no work in backlog or icebox in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
 				}
 			})
 		})
@@ -845,8 +847,12 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 			if err != nil {
 				t.Fatalf("read %s with the read below this change over %s: %v", target, over, err)
 			}
+			// The handler also sends the transition field an older build reads
+			// (displaymodel.Priorities.PriorityWorkParked), which the read itself does not fill.
+			sent := want
+			sent.PriorityWorkParked = &sent.PriorityWorkInBacklogOrIcebox
 			encoded := httptest.NewRecorder()
-			WriteJSON(encoded, http.StatusOK, want)
+			WriteJSON(encoded, http.StatusOK, sent)
 			wanted := encoded.Body.Bytes()
 			for _, path := range paths {
 				response := dispatchRequest(t, path.handler, http.MethodGet, target, nil, "alice")
@@ -945,8 +951,8 @@ func jsonDifference(path string, a, b any) (string, any, any) {
 }
 
 // noLivePriority is a deployment that holds no live priority: two projects, work in flight and
-// parked in each, and one priority that is gone with relations to it still asserted, so the work
-// under it advances none.
+// in backlog or icebox in each, and one priority that is gone with relations to it still
+// asserted, so the work under it advances none.
 type noLivePriority struct {
 	database *store.Store
 	projects []string

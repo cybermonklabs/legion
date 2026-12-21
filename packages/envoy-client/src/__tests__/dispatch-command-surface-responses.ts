@@ -471,7 +471,7 @@ export function premortemReportBody() {
     number,
     address: null,
     heading,
-    early_warning: "A third issue parked until the graph lands.",
+    early_warning: "A third issue waits in the backlog until the graph lands.",
     prevention: "Every slice ships one visible change.",
     prevented_by: preventedBy,
     reason,
@@ -775,7 +775,7 @@ export function prioritiesBody() {
         },
       ],
     },
-    priority_work_parked: {
+    priority_work_in_backlog_or_icebox: {
       count: 1,
       by_priority: { "ship-the-daemon": 1 },
       issues: [

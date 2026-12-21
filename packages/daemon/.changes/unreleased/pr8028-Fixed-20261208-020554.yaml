@@ -21,7 +21,7 @@ body: >-
   Every reason, including a withdrawn report, requires a counted results read of the active
   change's generation. A read queued earlier can provide it if it starts after the change begins.
   A read started before the change keeps its earlier generation and cannot end the change.
-  Active withdrawals request that read immediately. Parked changes get no new read or work and
+  Active withdrawals request that read immediately. Held changes get no new read or work and
   cannot restart on a queued read.
 time: 2026-12-08T02:05:54Z
 custom:

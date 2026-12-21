@@ -28,7 +28,7 @@ const oversizedArray = "oversized"
 // oversizedHistory is eleven updates one client made in turn, each prepending rebuildUpdateItems
 // items of one integer each to the array oversizedArray. Each update is accepted on its own:
 // AppendUpdate decodes it into an empty document (validateUpdate), where the first integrates and
-// each later one parks whole behind the clock gap the earlier ones leave, within the pending cap
+// each later one stays pending whole behind the clock gap the earlier ones leave, within the pending cap
 // that decode runs under (PgVersioned.maxPendingItems, maxUpdateItems). Merged, they are one
 // client's 1.1 million items, which ygo refuses from that client's header before it integrates
 // any (ygo's crdt/update.go decodeStructs, against maxV2Items), so the history cannot load and no

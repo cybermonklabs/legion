@@ -43,7 +43,7 @@
 // nothing; one that came with a decision is answered and posted first, and the decision's row
 // then says where. A row that carries a decision and finds the claim failed or retired before it
 // can wake it passes that decision on as an unreleased agent's decision goes (Wake.Decision), by
-// whether the parked-decision relay carries the decision as Receive read it, once, at the hand-off
+// whether the kept-decision relay carries the decision as Receive read it, once, at the hand-off
 // (Decisions.Relayed and Pass), and never reads the relay again.
 //
 // While the project is paused (Config.Paused) the loop answers, posts and passes on as it does
@@ -214,12 +214,12 @@ type PassOn interface {
 // thread — and AskKind is that ask's kind as the answer's event names it
 // (intake.DispatchPayload.Kind: `question`, or one the daemon does not know, a legacy `action`
 // ask's among them); a reply's event names none, so a reply carries "". The two together say
-// whether the parked-decision relay sends a decision of that kind at all (record.RelaysAskAnswer).
+// whether the kept-decision relay sends a decision of that kind at all (record.RelaysAskAnswer).
 //
 // AskIssue is the issue the ask stands on, which the event names and Ref is built from. It is the
 // agent's own issue for an ordinary ask and another issue when the agent opened its ask
 // elsewhere — a phase worker's finding on the controller's report issue
-// (skill://legion-worker/references/findings.md) — and it is the issue the parked-decision relay
+// (skill://legion-worker/references/findings.md) — and it is the issue the kept-decision relay
 // reads, so it, and not the agent's conversation issue, says whether that relay carries this
 // decision (workflow.RelaysDecision). A decision made where no
 // issue is named carries "".
@@ -233,8 +233,8 @@ type Decision struct {
 }
 
 // Decisions passes on the decisions the hand-offs carry: to the architect that owns the agent's
-// issue while it holds its role, else to the controller, unless the parked-decision relay
-// (record.RelayParkedDecision) carries the decision itself. Receive calls Decide for every hand-off
+// issue while it holds its role, else to the controller, unless the kept-decision relay
+// (record.RelayKeptDecision) carries the decision itself. Receive calls Decide for every hand-off
 // carrying one, a redelivery and a restart's included, so an implementation passes a decision once
 // by its ID, and Decide reads then whether the relay carries it. A decision for an agent whose
 // claim is released goes to the agent itself through Wakes instead, and the architect and the
@@ -560,7 +560,7 @@ func (l *Loop) work(ctx context.Context, session string) {
 // the agent follows and did not open is told as made on an ask it follows (wakesFollower), never
 // on its own. A decision that also asks is held on its question (store.AnswerQuestion.Wake and
 // HoldsDecision) and given once the answer is posted, so the woken agent finds the answer in its
-// conversation. Either way Receive reads here, once, whether the parked-decision relay carries
+// conversation. Either way Receive reads here, once, whether the kept-decision relay carries
 // the decision (Decisions.Relayed), since that relay acts when the person decides,
 // and the wake and the held question keep that answer for the pass that may come later
 // (Decision.Relayed, store.AnswerQuestion.DecisionRelayed, Decisions.Pass). The daemon's own
@@ -599,7 +599,7 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 	if released && verdict.Decision != nil {
 		relayed, err := l.cfg.Decisions.Relayed(ctx, *verdict.Decision)
 		if err != nil {
-			return false, fmt.Errorf("read whether the parked-decision relay carries the decision %s of %s: %w", verdict.Decision.ID, h.Envelope.EventID, err)
+			return false, fmt.Errorf("read whether the kept-decision relay carries the decision %s of %s: %w", verdict.Decision.ID, h.Envelope.EventID, err)
 		}
 		verdict.Decision.Relayed = relayed
 		held = &verdict.Decision.AgentMessageDecision

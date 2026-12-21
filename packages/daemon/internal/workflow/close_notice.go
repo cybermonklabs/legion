@@ -71,7 +71,7 @@ func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 // the claim's own role topic (the outbox's roleMessage publishes it under record.OutboxKey of its
 // row, so a replay is one message), which names who moved the issue (by). The kept claims are
 // retro, the agents of retros the close keeps (keptRetroAgents), each told that the retro follows,
-// and checking, the checking role's worker that a merged child's close keeps, or its park while a
+// and checking, the checking role's worker that a merged child's close keeps, or its move to backlog while a
 // check of it stands open (leave), or "". running, the agent of a retro running at the close
 // (retroClosePlan.runningAgent), is told nothing: its turn is the retro. It reads nothing where no
 // other claim is kept.

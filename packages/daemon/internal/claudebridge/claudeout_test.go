@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// pausedPipeRead lets the first empty-pipe read park normally, then holds the next read before
+// pausedPipeRead lets the first empty-pipe read block normally, then holds the next read before
 // its callback starts. A write is now in the kernel pipe but the reader has not been scheduled
-// to consume it: the exact gap that a channel receive or the parked flag alone cannot observe.
+// to consume it: the exact gap that a channel receive or the blocked flag alone cannot observe.
 type pausedPipeRead struct {
 	syscall.RawConn
 	entered, release chan struct{}
@@ -56,7 +56,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 			t.Fatal("waited for " + what)
 		}
 	}
-	wait(out.settled, "the reader to park on the empty pipe")
+	wait(out.settled, "the reader to settle on the empty pipe")
 	if unread, err := out.unread(); unread || err != nil {
 		t.Fatalf("empty pipe: unread=%t, err=%v", unread, err)
 	}
@@ -77,7 +77,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 	case <-time.After(deadlineWait(t)):
 		t.Fatal("the reader did not hand over the result")
 	}
-	wait(out.settled, "the reader to park after handing over the result")
+	wait(out.settled, "the reader to settle after handing over the result")
 	if unread, err := out.unread(); unread || err != nil {
 		t.Fatalf("result handed over: unread=%t, err=%v", unread, err)
 	}
@@ -107,7 +107,7 @@ func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out.parked = true
+			out.blockedRead = true
 			if tc.closed {
 				if err := read.Close(); err != nil {
 					t.Fatal(err)

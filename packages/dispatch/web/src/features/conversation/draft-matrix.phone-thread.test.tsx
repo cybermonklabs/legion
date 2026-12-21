@@ -47,8 +47,8 @@
  * A refetch can omit a previously read comment when activity moves it above a cursor already
  * read. Its card and Reply remain available: omission is not deletion evidence. A typed reply
  * kept for that comment while the composer answers another stays reachable through its Reply.
- * Cancel reply over the docked composer's own draft parks the thread reply (`usePhoneThread`'s
- * `parked`); an omission keeps that same return path, its words and any refused or stopped state,
+ * Cancel reply over the docked composer's own draft puts the thread reply away (`usePhoneThread`'s
+ * `putAway`); an omission keeps that same return path, its words and any refused or stopped state,
  * without overwriting the docked draft.
  *
  * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
@@ -421,8 +421,8 @@ test(`${HOST} · the comment replied to is omitted by a refetch · typed`, async
 /** What the reader types in the docked composer before a row puts a thread reply away over it. */
 const DOCKED_DRAFT = "Docked draft of the reader's own";
 
-// Cancel reply over the docked composer's own draft parks the thread reply. A refetch omitting A
-// keeps its Reply available, and reopening it restores the parked words and send state.
+// Cancel reply over the docked composer's own draft puts the thread reply away. A refetch omitting A
+// keeps its Reply available, and reopening it restores the putAway words and send state.
 for (const held of HELD) {
   test(`${HOST} · put away, then its comment is omitted by a refetch · ${held}`, async () => {
     const page = await openPhone(held === "stopped", true);
@@ -476,7 +476,7 @@ for (const held of HELD) {
 }
 
 // Cancel reply in the thread over a docked composer that holds a draft of its own puts the reply
-// away (`usePhoneThread`'s `parked`), and the docked composer names Comment A's Reply as the way
+// away (`usePhoneThread`'s `putAway`), and the docked composer names Comment A's Reply as the way
 // back. A refetch then answers A deleted by its author: A keeps its place, but Dispatch takes no
 // reply to it, so no Reply goes on with the reply put away. The docked composer draws it itself
 // then, saying A was deleted and giving no word of A, with Discard my draft, which drops it, a

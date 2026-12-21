@@ -297,7 +297,7 @@ func TestTheLoopsMarkIsItsOwnOnlyFromASession(t *testing.T) {
 // answer, the comment's for a reply), the person, where they decided and what: an answer's selected
 // options and text, a reply's body. An answer that also asks is answered on the ask's thread. An
 // answer also names the ask's kind, the one the event carries and not a kind the daemon knows
-// alone, since that is what says whether the parked-decision relay sends it; a reply names none.
+// alone, since that is what says whether the kept-decision relay sends it; a reply names none.
 // Both name the issue the ask stands on, which is the issue that relay reads (Decision.AskIssue).
 func TestADecisionNamesItsIDThePersonWhereAndWhat(t *testing.T) {
 	asks := reads{asks: map[string]string{askID: "ses_tester"}}

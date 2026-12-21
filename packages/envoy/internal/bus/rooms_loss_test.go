@@ -91,7 +91,7 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 }
 
 // statusReportOf returns where the time comes at which nats.go reports status on conn, to a status
-// listener registered before statusReportOf returns, as a goroutine parked on it reads the report.
+// listener registered before statusReportOf returns, as a goroutine blocked on it reads the report.
 // The listener is removed at the test's end.
 func statusReportOf(t *testing.T, conn *nats.Conn, status nats.Status) <-chan time.Time {
 	t.Helper()

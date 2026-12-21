@@ -179,7 +179,7 @@ func isClosed(ch <-chan struct{}) bool {
 }
 
 // settleWithin settles room's current generation on the test's goroutine, since its hooks can
-// call t.Fatal. A watchdog waits only until the shared deadline, then records the parked
+// call t.Fatal. A watchdog waits only until the shared deadline, then records the blocked
 // persistence hand-off and calls unwind to break the cycle. The test joins the watchdog before
 // reading its result, including when settlement fails.
 func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
@@ -189,7 +189,7 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 	watched := make(chan struct{})
 	// Written by the watchdog alone, and read only once it has ended (watched).
 	fired := false
-	var parked string
+	var blocked string
 	go func() {
 		defer close(watched)
 		select {
@@ -200,7 +200,7 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		fired = true
 		for _, stack := range goroutinetest.Traces() {
 			if strings.Contains(stack, "provider/websocket.(*Server).loadRoom") && strings.Contains(stack, "settle") {
-				parked = stack
+				blocked = stack
 			}
 		}
 		unwind()
@@ -214,6 +214,6 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		settleCurrentGeneration(t, service, room)
 	}()
 	if fired {
-		t.Fatalf("the settlement did not return by the test's give-up: a commit into the room waited on its persistence worker\n%s", parked)
+		t.Fatalf("the settlement did not return by the test's give-up: a commit into the room waited on its persistence worker\n%s", blocked)
 	}
 }

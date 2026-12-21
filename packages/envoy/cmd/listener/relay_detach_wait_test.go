@@ -104,7 +104,7 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 		default:
 		}
 		state := restartStateOf(restart)
-		return judged{state: state}, state.parked && !state.underWaitConnected
+		return judged{state: state}, state.isBlocked && !state.underWaitConnected
 	})
 	link.Restore()
 	waitFor(t, "the kept pull's connection to be back", kept.Connected)
@@ -146,11 +146,11 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 // restartState is what a trace of a restart's goroutine shows.
 type restartState struct {
 	trace string
-	// parked is a goroutine blocked, not running or runnable.
-	parked bool
+	// isBlocked is a goroutine blocked, not running or runnable.
+	isBlocked bool
 	// underWaitConnected is a goroutine inside bus.SessionPull.WaitConnected.
 	underWaitConnected bool
-	// inConnectionWait is one parked in that wait itself: the select of
+	// inConnectionWait is one blocked in that wait itself: the select of
 	// bus.Client.ensureConnWithContext, which only the connection, a recheck or ctx's end wakes.
 	inConnectionWait bool
 }
@@ -164,13 +164,13 @@ func restartStateOf(id uint64) restartState {
 		}
 		header, frames, _ := strings.Cut(trace, "\n")
 		state := restartState{trace: trace}
-		state.parked = !strings.Contains(header, "[running") && !strings.Contains(header, "[runnable") && !strings.Contains(header, "[syscall")
+		state.isBlocked = !strings.Contains(header, "[running") && !strings.Contains(header, "[runnable") && !strings.Contains(header, "[syscall")
 		state.underWaitConnected = strings.Contains(frames, "bus.(*SessionPull).WaitConnected(")
 		for _, line := range strings.Split(frames, "\n") {
 			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
 				continue
 			}
-			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/bus.(*Client).ensureConnWithContext(")
+			state.inConnectionWait = state.isBlocked && state.underWaitConnected && strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/bus.(*Client).ensureConnWithContext(")
 			break
 		}
 		return state

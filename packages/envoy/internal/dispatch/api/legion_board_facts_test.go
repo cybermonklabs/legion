@@ -121,7 +121,7 @@ func TestEveryStoredColumnIsReadOrNamedAsNotRead(t *testing.T) {
 	// These columns are not fields of the board entry. Most still have a reader in the stored row.
 	offBoard := map[string]string{
 		"project_key": "Project", "issue_key": "Issue",
-		"backlog_or_icebox_hours": "ParkedHours", "queued_hours": "QueuedHours",
+		"backlog_or_icebox_hours": "BacklogOrIceboxHours", "queued_hours": "QueuedHours",
 		"started_at": "StartedAt", "merged_at": "MergedAt", "bars": "Bars",
 		"idle_by_role": "IdleByRole", "slot_wait_hours": "SlotWaitHours",
 		"sent_back": "SentBack", "implementing_after_first_review": "ImplementingHoursAfterFirstReview",

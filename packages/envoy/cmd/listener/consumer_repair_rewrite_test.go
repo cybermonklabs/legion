@@ -391,7 +391,7 @@ func repairRewriteDeadline(t *testing.T) {
 // loop, where the loop would otherwise spin until the test binary's deadline and could exhaust the
 // runner's memory before failing. The rig's rewrites wait on the real clock (wireSessionRewrites),
 // and the row moves them onto its fake, which it never moves, so the pending rewrite's own first
-// attempt, which fails on the same connection, parks in its backoff: the session then has two
+// attempt, which fails on the same connection, waits in its backoff: the session then has two
 // failed attempts' lines, the delete's one and the pending rewrite's first, and a reading taken
 // while that backoff is still armed cannot race a third. The row ends that rewrite itself with an
 // await whose context has already ended, since the cleanup's stopping would end the backoff and try
@@ -438,7 +438,7 @@ func repairRewriteClosed(t *testing.T) {
 	backoff := r.clock.Now().Add(rewriteFirstWait)
 	r.clock.AwaitArmedAt(t, "the pending rewrite's backoff after its own first attempt failed on the closed connection", backoff)
 	if n := r.deleter.logCount(sessionRewriteRetryLine, r.s.id); n != 2 {
-		t.Errorf("%d lines %q name %s once the pending rewrite parked, want 2: the delete's one attempt and the pending rewrite's first", n, sessionRewriteRetryLine, r.s.id)
+		t.Errorf("%d lines %q name %s once the pending rewrite waited, want 2: the delete's one attempt and the pending rewrite's first", n, sessionRewriteRetryLine, r.s.id)
 	}
 	if !slices.ContainsFunc(r.clock.Armed(), backoff.Equal) {
 		t.Errorf("the pending rewrite's backoff to %v left the armed timers %v though the clock stands at %v", backoff, r.clock.Armed(), r.clock.Now())

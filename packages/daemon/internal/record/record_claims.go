@@ -325,7 +325,7 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 // (workflow's checkWakeDue and checkBound, through startLook; the wake of its pod allows it after
 // a close, workflow's CheckWakeOf); a finding its agent publishes of a retro after the close wakes
 // the root's architect, suspended by a rule, or retired (workflow's retroWake, RetroWakeOf); a
-// later done on a root a park lingered opens that root's retro after its close, whose start
+// later done on a root a move out of the workflow lingered opens that root's retro after its close, whose start
 // resumes the root's agent (workflow's leave, retroAtClose); and the linger's end hands each
 // member it names over to a tree of its own (workflow's lingerExpired, through handOver).
 func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {

@@ -50,7 +50,7 @@ const (
 // loses the leader when the leader hands it the group as it steps down on applying the removal
 // (consumer.go stopWithFlags, raft.go StepDown), when its election timeout ends, or when another
 // copy's vote request of a later term reaches it (raft.go processVoteRequest). So the cycle
-// moves the durable's leadership off the meta leader, so that a member the hold does not park
+// moves the durable's leadership off the meta leader, so that a member the hold does not block
 // answers the delete, and puts every copy that does not lead the durable into observer mode
 // (testnats.Cluster.ObserveFollowers), which starts no vote, so each goes on naming the deleted
 // leader. It holds the meta leader's apply of an earlier entry, a decoy consumer's assignment
@@ -152,12 +152,12 @@ func checkRemadeConsumer(t *testing.T, previous, remade *nats.ConsumerInfo, chan
 
 // holdTheMetaLeaderBehindADecoy readies the forced cycle. While the meta leader leads Dispatch's
 // durable, it asks the durable's leader to step down for another member, until a member other than
-// the meta leader leads it with every copy current, so that a member the hold does not park applies
+// the meta leader leads it with every copy current, so that a member the hold does not block applies
 // the removal and answers the delete. It puts every other copy of the durable into observer mode
 // (testnats.Cluster.ObserveFollowers), the meta leader's among them, so that no copy elects a leader
 // or forgets the one it names once that leader has deleted its own copy. It then holds the meta
 // leader's apply of the decoy's assignment (testnats.MetaApply), sends the decoy's create through
-// setup, and returns once the hold has parked the meta leader, with the channel the create's answer
+// setup, and returns once the hold has blocked the meta leader, with the channel the create's answer
 // comes on.
 func holdTheMetaLeaderBehindADecoy(t *testing.T, h *hub, hooks *testnats.Hooks, conn *nats.Conn, setup nats.JetStreamContext, copies int) (*testnats.Hold, <-chan error) {
 	t.Helper()
@@ -197,7 +197,7 @@ func holdTheMetaLeaderBehindADecoy(t *testing.T, h *hub, hooks *testnats.Hooks, 
 	return hold, made
 }
 
-// unansweredRelease is the admin's JetStream context in the forced row. While hold parks the meta
+// unansweredRelease is the admin's JetStream context in the forced row. While hold blocks the meta
 // leader, an AddConsumer that drew no answer within its wait records the request that drew none
 // (requestTrace), releases the hold, waits until every running member has applied the meta group,
 // as the meta leader does once it has caught up, and returns that send's error, naming the request.
@@ -206,7 +206,7 @@ type unansweredRelease struct {
 	t       *testing.T
 	cluster *testnats.Cluster
 	trace   *requestTrace
-	// hold parks the meta leader's apply in the forced cycle, nil before it.
+	// hold blocks the meta leader's apply in the forced cycle, nil before it.
 	hold *testnats.Hold
 	// unanswered are the subjects of the requests that drew no answer while hold held.
 	unanswered []string

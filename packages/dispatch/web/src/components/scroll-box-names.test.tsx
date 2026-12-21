@@ -14,7 +14,7 @@ import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
-import { PARKED_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
+import { HELD_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
 beforeAll(async () => {
@@ -402,17 +402,17 @@ test("an outer watcher never touches ProseMirror DOM, while a MarkdownBody in an
 });
 
 /** Whether `element` carries the mark of a scroller held out of the tab order for its row's keys
- *  (`PARKED_SCROLLER`). */
-function isParked(element: Element | null): boolean {
+ *  (`HELD_SCROLLER`). */
+function isResting(element: Element | null): boolean {
   if (element === null) throw new Error("expected scroller element to exist");
-  return element.hasAttribute(PARKED_SCROLLER);
+  return element.hasAttribute(HELD_SCROLLER);
 }
 
 // A scroller a row holds out of the tab order while the row's keys can give it back (the row
 // passes its focus to its text, and the scroller becomes a kept stop once the row holds it) is
 // marked, so a reader of the page can tell it from a scroller nothing brings back. The mark goes
 // where the scroller is kept, and where its watcher ends.
-test("a scroller held out for a row that does not hold the focus is marked parked, until the row holds the focus or the watcher ends", async () => {
+test("a scroller held out for a row that does not hold the focus is marked resting, until the row holds the focus or the watcher ends", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
   const restore = overflowing("[data-node-words] pre, [data-node-words] table");
@@ -432,28 +432,34 @@ test("a scroller held out for a row that does not hold the focus is marked parke
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");
-    const parked = () => [isParked(pre), isParked(table)];
-    expect(parked(), "a row that holds no focus does not park its scrollers").toEqual([true, true]);
+    const restingScrollers = () => [isResting(pre), isResting(table)];
+    expect(
+      restingScrollers(),
+      "a row that holds no focus does not mark its scrollers resting"
+    ).toEqual([true, true]);
     expect(readScroller(pre).tabIndex).toBe("-1");
 
-    // The row takes the focus: both are kept, and no longer parked.
+    // The row takes the focus: both are kept, and no longer held aside.
     view.rerender(draw(true));
     expect(readScroller(pre).kept).toBe(true);
     expect(readScroller(table).kept).toBe(true);
-    expect(parked(), "a kept scroller stays parked").toEqual([false, false]);
+    expect(restingScrollers(), "a kept scroller stays marked resting").toEqual([false, false]);
 
     view.rerender(draw(false));
-    expect(parked(), "a scroller the row gave back is not parked again").toEqual([true, true]);
+    expect(restingScrollers(), "a scroller the row gave back is not marked resting again").toEqual([
+      true,
+      true,
+    ]);
 
     // The text is drawn with tab stops: the watcher that held its scrollers out ends.
     view.rerender(draw(false, true));
     await act(async () => {});
-    expect(parked(), "the watcher that ended left its mark").toEqual([false, false]);
+    expect(restingScrollers(), "the watcher that ended left its mark").toEqual([false, false]);
 
     view.rerender(draw(false));
-    expect(parked()).toEqual([true, true]);
+    expect(restingScrollers()).toEqual([true, true]);
     view.unmount();
-    expect(parked(), "the unmounted watcher left its mark").toEqual([false, false]);
+    expect(restingScrollers(), "the unmounted watcher left its mark").toEqual([false, false]);
   } finally {
     view.unmount();
     restore();
@@ -463,7 +469,7 @@ test("a scroller held out for a row that does not hold the focus is marked parke
 
 // A text drawn with no row focus wired to it has no keys that bring a scroller back: its scrollers
 // are out of the tab order and carry no mark, whether it is a `RowText` or the hook alone.
-test("a text drawn with no row focus wired to it takes its scrollers out of the tab order and parks none", async () => {
+test("a text drawn with no row focus wired to it takes its scrollers out of the tab order and marks none resting", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
   const restore = overflowing("[data-node-words] pre, [data-bare] pre");
@@ -501,7 +507,7 @@ test("a text drawn with no row focus wired to it takes its scrollers out of the 
         role: null,
         tabIndex: "-1",
       });
-      expect(isParked(pre), `${selector} is parked`).toBe(false);
+      expect(isResting(pre), `${selector} is resting`).toBe(false);
     }
   } finally {
     view.unmount();
@@ -510,8 +516,8 @@ test("a text drawn with no row focus wired to it takes its scrollers out of the 
   }
 });
 
-test("a parked scroller loses the mark where it stops scrolling", async () => {
-  function ParkedPre({ scrolls, text }: { scrolls: boolean; text: string }): ReactNode {
+test("a resting scroller loses the mark where it stops scrolling", async () => {
+  function RestingPre({ scrolls, text }: { scrolls: boolean; text: string }): ReactNode {
     const box = useRef<HTMLDivElement>(null);
     useOutOfTabOrder(box, true, { rowFocus: "elsewhere" });
     return (
@@ -523,13 +529,13 @@ test("a parked scroller loses the mark where it stops scrolling", async () => {
     );
   }
   const restore = overflowing("[data-code]");
-  const view = render(<ParkedPre scrolls text="wide code" />);
+  const view = render(<RestingPre scrolls text="wide code" />);
   try {
     const pre = view.container.querySelector("[data-code]");
-    expect(isParked(pre)).toBe(true);
+    expect(isResting(pre)).toBe(true);
     // The words change, which the watcher reads as a pass; the box no longer scrolls.
-    view.rerender(<ParkedPre scrolls={false} text="short" />);
-    await waitFor(() => expect(isParked(pre)).toBe(false));
+    view.rerender(<RestingPre scrolls={false} text="short" />);
+    await waitFor(() => expect(isResting(pre)).toBe(false));
   } finally {
     view.unmount();
     restore();

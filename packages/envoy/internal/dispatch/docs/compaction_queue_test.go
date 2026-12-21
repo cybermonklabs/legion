@@ -612,7 +612,7 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 
 // Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
 // once it has begun, and returns only once the queue's worker has. While the compaction is held
-// inside its fold, Shutdown has not returned and its goroutine is parked at a select below
+// inside its fold, Shutdown has not returned and its goroutine is blocked at a select below
 // compactionQueue.awaitStopped. The trace identifies that goroutine and wait frame, not the
 // select's cases. Nothing of the queue reports that wait, so the test reads it from the
 // goroutine's trace (goroutinetest).
@@ -650,7 +650,7 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	if queueHolds(service, later) {
 		t.Fatal("the queue took a note after Shutdown began")
 	}
-	// Shutdown's own goroutine, read by its id, so that another test's Shutdown parked in the same
+	// Shutdown's own goroutine, read by its id, so that another test's Shutdown blocked in the same
 	// wait never reads as this one's.
 	own := fmt.Sprintf("goroutine %d ", shutdownID)
 	testwait.Until(t, "Shutdown to wait for the queue's worker while the queue's compaction was inside its fold", func() (string, bool) {

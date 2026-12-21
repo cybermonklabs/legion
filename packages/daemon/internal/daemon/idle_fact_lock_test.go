@@ -266,8 +266,8 @@ func (s *sandboxGoneFor) IssueSandbox(issue string) (string, bool) {
 }
 
 // The close of a left pod passes over a candidate whose Sandbox the runtime no longer holds before
-// it reads anything of it: over the traced store, a parked child whose Sandbox is gone, beside a
-// parked child whose Sandbox stands and the fixture's history, poisoned, while another transaction
+// it reads anything of it: over the traced store, a held child whose Sandbox is gone, beside a
+// held child whose Sandbox stands and the fixture's history, poisoned, while another transaction
 // holds the fact lock, the pass ends; no statement after the candidate answer reads or names the
 // gone child (no view, no claims read), one read-only transaction is begun (the standing child's
 // snapshot) and none other, no hold of the gone child is written and no line names it, as on main;

@@ -41,21 +41,21 @@ func storedRowsOf(t *testing.T, database *store.Store, artifactID string, client
 // typed, and then that, once the refused instance's close has run, alice's socket is ended and a
 // browser that opens the document next loads the text the store holds, which holds neither of
 // her keystrokes.
-func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
+func requireNothingOfAliceStored(t *testing.T, pendingEntry pausedRefusal) {
 	t.Helper()
-	artifactID := parked.artifactID
-	if stored := storedRowsOf(t, parked.database, artifactID, parked.alice.Doc.ClientID()); stored != 0 {
+	artifactID := pendingEntry.artifactID
+	if stored := storedRowsOf(t, pendingEntry.database, artifactID, pendingEntry.alice.Doc.ClientID()); stored != 0 {
 		t.Fatalf("%d stored updates of %s hold what alice typed into the room whose first keystroke the gate refused (%s): the store holds an update of that room whose predecessor it never took",
-			stored, artifactID, parked.refusal.name)
+			stored, artifactID, pendingEntry.refusal.name)
 	}
-	parked.let()
-	parked.waitForClose(t)
-	requireEnds(t, parked.alice, "the close of the refused append left alice's browser on the room that took the edits the store refused")
-	stored := storedMarkdown(t, parked.database, artifactID)
+	pendingEntry.let()
+	pendingEntry.waitForClose(t)
+	requireEnds(t, pendingEntry.alice, "the close of the refused append left alice's browser on the room that took the edits the store refused")
+	stored := storedMarkdown(t, pendingEntry.database, artifactID)
 	if strings.Contains(stored, refusedKeystrokeText) || strings.Contains(stored, laterKeystrokeText) {
 		t.Fatalf("the store renders %q, which holds a keystroke of alice's", stored)
 	}
-	connectWithScope(t, parked.serverURL, artifactID, "bob", "read-write", stored)
+	connectWithScope(t, pendingEntry.serverURL, artifactID, "bob", "read-write", stored)
 }
 
 // A room whose browser update the gate refused, for the delete or for the closed issue, holds an
@@ -64,9 +64,9 @@ func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 // browsers' keystrokes, and each of them can build on the refused one - here alice types over the
 // very text her refused keystroke typed. Once the refusal is lifted (the restore, the reopen) the
 // gate admits such a keystroke again, so the room's persistence stored it, and the stored history
-// held an update whose predecessor it never took: a document every load of which parks the
+// held an update whose predecessor it never took: a document every load of which leaves pending the
 // keystroke, while the browsers of the room that took both saw them. Here the refused keystroke's
-// close is parked (beforeRefusedAppendClose), the refusal is lifted, alice types again and the
+// close is paused (beforeRefusedAppendClose), the refusal is lifted, alice types again and the
 // room's persistence is waited out: nothing she typed may be stored, and once the close runs, a
 // fresh load reads what the store holds.
 func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
@@ -74,18 +74,18 @@ func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
 		t.Run(refusal.name, func(t *testing.T) {
 			t.Parallel()
-			parked := parkRefusal(t, refusal)
-			parked.lift(t)
+			pendingEntry := pauseRefusal(t, refusal)
+			pendingEntry.lift(t)
 
-			typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
+			typeOver(t, pendingEntry.alice, refusedKeystrokeText, laterKeystrokeText)
 			// The room answers alice's messages in order, so its answer to the request that follows
 			// the keystroke says it has taken it and recorded its class.
-			requireRoomAnswers(t, parked.alice, "alice's room after her keystroke once the refusal was lifted")
-			if markdown := residentRoomMarkdown(t, parked.service, parked.artifactID); !strings.Contains(markdown, laterKeystrokeText) {
+			requireRoomAnswers(t, pendingEntry.alice, "alice's room after her keystroke once the refusal was lifted")
+			if markdown := residentRoomMarkdown(t, pendingEntry.service, pendingEntry.artifactID); !strings.Contains(markdown, laterKeystrokeText) {
 				t.Fatalf("the room reads %q, without alice's keystroke once the refusal was lifted, so nothing here is tested", markdown)
 			}
-			waitForLandedAppends(t, parked.service, parked.artifactID)
-			requireNothingOfAliceStored(t, parked)
+			waitForLandedAppends(t, pendingEntry.service, pendingEntry.artifactID)
+			requireNothingOfAliceStored(t, pendingEntry)
 		})
 	}
 }
@@ -103,15 +103,15 @@ func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 // once the hold has passed, nothing alice typed may be stored.
 func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T) {
 	t.Parallel()
-	parked := parkRefusal(t, deletedDocumentRefusal)
-	service, artifactID := parked.service, parked.artifactID
+	pendingEntry := pauseRefusal(t, deletedDocumentRefusal)
+	service, artifactID := pendingEntry.service, pendingEntry.artifactID
 	// Long enough for the restore below to commit while alice's append waits, which the row
 	// checks once it has.
 	const hold = 3 * time.Second
 	if err := service.HoldRoomPersistence(artifactID, hold); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
+	typeOver(t, pendingEntry.alice, refusedKeystrokeText, laterKeystrokeText)
 	testwait.Until(t, "alice's keystroke to be handed to the room's persistence and held there", func() (int, bool) {
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
 	})
@@ -132,8 +132,8 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 		t.Fatalf("alice's held append finished before the restore committed, so the restore's write met no queued keystroke and nothing here is tested")
 	}
 	waitForLandedAppends(t, service, artifactID)
-	if stored := storedMarkdown(t, parked.database, artifactID); !strings.Contains(stored, "Written by the restore.") {
+	if stored := storedMarkdown(t, pendingEntry.database, artifactID); !strings.Contains(stored, "Written by the restore.") {
 		t.Fatalf("the store renders %q, without the restore's own write", stored)
 	}
-	requireNothingOfAliceStored(t, parked)
+	requireNothingOfAliceStored(t, pendingEntry)
 }

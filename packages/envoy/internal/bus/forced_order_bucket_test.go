@@ -17,24 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// forcedMetaParked is how long the bucket row keeps the meta leader's meta layer parked after the
+// forcedMetaPaused is how long the bucket row keeps the meta leader's meta layer paused after the
 // bucket's sentinel is written: long past the rig's own steps from the create to the first read.
-const forcedMetaParked = 10 * time.Second
+const forcedMetaPaused = 10 * time.Second
 
 // The first read of a selection bucket a rig made waits until the meta leader has applied the
 // bucket (forcedRig.makeSelection). Held here, on R3, with the rig's connection on the meta leader:
-// the meta leader's meta layer is parked at a consumer assignment of the notification stream, so it
+// the meta leader's meta layer is paused at a consumer assignment of the notification stream, so it
 // applies nothing after it, the bucket's assignment among them, while the other two members apply
 // it, elect the bucket's leader and answer the create and the sentinel's write; the meta leader's
 // answer to the create's own read is held, so the create takes the bucket leader's. Until the meta
 // leader applies the bucket it answers any request for it "stream not found" (10059), and the other
 // members' API workers are held at the first message get of the bucket after the rig is made, so
 // that answer is the only one the first registration's read can take. The meta leader is released
-// forcedMetaParked after the sentinel's write is applied, and the API workers once it is.
+// forcedMetaPaused after the sentinel's write is applied, and the API workers once it is.
 // TestForcedOrderLongSessionIDsAreKeptApartAndRefusedAsToday's R3 topology failed so once at a load
 // of 702 to 862: "a 253-byte id: consumer names: the selection store is missing:
 // KV_envoy_session_consumers (... err_code=10059 stream not found)". The control in the row: the
-// meta leader still led the meta group, with its meta layer parked, when the sentinel's write was
+// meta leader still led the meta group, with its meta layer paused, when the sentinel's write was
 // applied.
 func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
@@ -48,11 +48,11 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		t.Fatal("no member of the ready cluster leads its meta group")
 	}
 	// The rig's connection is the meta leader's own, the order CI met: the bucket's create and every
-	// read the rig makes go through the member that refuses them while it is parked.
+	// read the rig makes go through the member that refuses them while it is paused.
 	r.conn = testnats.Connect(t, r.Servers.Servers[leader].URL())
 	t.Cleanup(r.conn.Close)
-	const parked = "forced-meta-parked"
-	meta := r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(r.Servers.Servers[leader]), testnats.Stream(Stream), testnats.Consumer(parked))
+	const pausedConsumer = "forced-meta-paused"
+	meta := r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(r.Servers.Servers[leader]), testnats.Stream(Stream), testnats.Consumer(pausedConsumer))
 	js, err := r.conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	// The create is answered by the consumer's leader among the other two members; the row needs
 	// only the meta leader's apply of it, held.
 	go func() {
-		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: parked, AckPolicy: natsgo.AckExplicitPolicy})
+		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: pausedConsumer, AckPolicy: natsgo.AckExplicitPolicy})
 	}()
 	t.Logf("held %s", meta.Reached(t))
 
@@ -80,19 +80,19 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		}
 	}
 	var leaderAtSentinel atomic.Int64
-	var parkedAtSentinel atomic.Bool
+	var blockedAtSentinel atomic.Bool
 	leaderAtSentinel.Store(-1)
 	sentinel := r.Hooks.Hold(testnats.StreamApply, testnats.Stream(forcedSelectionStream))
-	sentinel.Release() // reached and recorded, never parked
+	sentinel.Release() // reached and recorded, never pausedConsumer
 	// The release runs on its own after the test too, harmlessly: a Release only lets a hold go.
 	testnats.SetOnReached(sentinel, func() {
 		leaderAtSentinel.Store(int64(r.Cluster.MetaLeader()))
-		parkedAtSentinel.Store(!meta.Released())
-		time.AfterFunc(forcedMetaParked, release)
+		blockedAtSentinel.Store(!meta.Released())
+		time.AfterFunc(forcedMetaPaused, release)
 	})
-	// The create's own read of the sentinel (createBucket) goes to every member's API, and the parked
+	// The create's own read of the sentinel (createBucket) goes to every member's API, and the paused
 	// meta leader answers it "stream not found" too, racing the bucket's leader. createBucket reads
-	// again on that answer, but the meta leader stays parked until the sentinel is written, so a
+	// again on that answer, but the meta leader stays paused until the sentinel is written, so a
 	// meta leader that wins every race leaves the create waiting out its 30 s bound: CI's run
 	// 45007471119 failed so ("envoy_session_consumers did not answer after its create: ... 10059
 	// stream not found"), the rig's connection then on the meta leader. So the meta leader's API
@@ -104,9 +104,9 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	r.makeSelection(t)
 	t.Logf("held %s", createRead.Reached(t))
 	createRead.Release()
-	if got := leaderAtSentinel.Load(); got != int64(leader) || !parkedAtSentinel.Load() {
-		t.Fatalf("control: when the sentinel's write was applied the meta leader was member %d with its meta layer parked %t; want member %d, parked",
-			got, parkedAtSentinel.Load(), leader)
+	if got := leaderAtSentinel.Load(); got != int64(leader) || !blockedAtSentinel.Load() {
+		t.Fatalf("control: when the sentinel's write was applied the meta leader was member %d with its meta layer paused %t; want member %d, paused",
+			got, blockedAtSentinel.Load(), leader)
 	}
 
 	mark := r.Hooks.Mark()

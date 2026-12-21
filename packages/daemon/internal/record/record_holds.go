@@ -90,7 +90,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     awaiting_children, its task at the place of that start (workflow's awaitChildren). Every other
 //     task stands where its own row puts it, a task at the same phase among them.
 //   - A task at no act (admitted) of a root that waits on a person before its first step stands in
-//     awaiting_person, and one of an issue parked at done (OwnState done) stands in done.
+//     awaiting_person, and one of an issue resting at done (OwnState done) stands in done.
 //   - A done task whose line holds the merge stands in verifying, with no hold, while its issue's
 //     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
 //     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
@@ -380,13 +380,13 @@ func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
 	return steps[implementing+1]
 }
 
-// ParkedDecision is a person's decision on a tree nobody in it could hear, which the daemon
-// relayed to the controller (a parked-decision notice) or kept for a root that waits for its slot
-// (RelayParkedDecision). It is kept under the issue it was decided on, never under a root, so the
+// KeptDecision is a person's decision on a tree nobody in it could hear, which the daemon
+// relayed to the controller (a kept-decision notice) or kept for a root that waits for its slot
+// (RelayKeptDecision). It is kept under the issue it was decided on, never under a root, so the
 // tree it is owed to is read from the record whenever a start or a catch-up names it: an issue
 // that changes trees takes its decisions with it with nothing to move. It stands until the one
 // start task or catch-up that claimed it (ClaimedBy, the outbox row whose payload names it:
-// workflow.Engine.ParkedDecisionTask names only rows nothing counting claims or holds) has told
+// workflow.Engine.UnclaimedKeptTask names only rows nothing counting claims or holds) has told
 // an architect of its issue's tree, and is deleted then — by that catch-up's publish
 // (Store.ForgetKeptDecisions) or by the confirmation of the delivery that holds it (HeldBy). A
 // claiming row that reached no architect hands it over instead (workflow.Engine.HandOverKept): it goes
@@ -396,12 +396,12 @@ func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
 // generation, before it deletes the gate that records what took its place
 // (workflow.ForgetSuperseded, the one forget, which Store.ClearGeneration is handed): nothing of
 // it is left to tell.
-type ParkedDecision struct {
+type KeptDecision struct {
 	// Issue is where in Dispatch the decision was made: the issue of the ask, comment or spec it
 	// was made on. It is the row's key with Ref, and what says whose debt the row is: the
 	// architect of the tree this issue stands in now owes the person the answer, whatever tree it
 	// stood in when the decision was made. It is empty for no row the daemon writes, since every
-	// path that keeps one knows where it was made (RelayParkedDecision).
+	// path that keeps one knows where it was made (RelayKeptDecision).
 	Issue    string
 	Ref      string
 	Decision DecisionKind
@@ -439,7 +439,7 @@ type ParkedDecision struct {
 // Mark is the mark a task names d by (DecisionMark): the row's identity, what the task says of
 // it, and Dispatch's sequence of its review, the document reviewed and its version, which a send
 // asks the gate with.
-func (d ParkedDecision) Mark() DecisionMark {
+func (d KeptDecision) Mark() DecisionMark {
 	return DecisionMark{Ref: d.Ref, At: d.At, Issue: d.Issue, Decision: d.Decision, Actor: d.Actor, Seq: d.Seq,
 		Artifact: d.Artifact, Version: d.Version}
 }

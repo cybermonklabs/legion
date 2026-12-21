@@ -12,8 +12,11 @@
         "null"
       ]
     },
+    "priority_work_in_backlog_or_icebox": {
+      "$ref": "#/components/schemas/PriorityWorkInBacklogOrIcebox"
+    },
     "priority_work_parked": {
-      "$ref": "#/components/schemas/PriorityWorkParked"
+      "$ref": "#/components/schemas/PriorityWorkInBacklogOrIcebox"
     },
     "work_under_no_priority": {
       "$ref": "#/components/schemas/WorkUnderNoPriority"
@@ -22,7 +25,7 @@
   "required": [
     "priorities",
     "work_under_no_priority",
-    "priority_work_parked"
+    "priority_work_in_backlog_or_icebox"
   ],
   "type": "object"
 }

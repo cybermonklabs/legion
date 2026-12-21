@@ -1,6 +1,6 @@
 /**
  * The text of the rows a page keeps and cannot send, as the view of kept rows shows it: each row
- * holds one Yjs update, and a row whose document is gone, or that parks, carries none of the text
+ * holds one Yjs update, and a row whose document is gone, or that is left pending, carries none of the text
  * around its own, so its typing can only be shown as text whose place in the document is unknown.
  *
  * The rows of one client whose sequence numbers follow each other are one entry, with the time

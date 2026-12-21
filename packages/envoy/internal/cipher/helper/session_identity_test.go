@@ -221,7 +221,7 @@ func TestARestartKeepsANamedSessionsEnrollment(t *testing.T) {
 }
 
 // TestARebootGivesTheResumedSessionItsIdentityBack: the recorded process is gone — every one of
-// them is, after a reboot — so the record is parked, and the session resuming under the same id
+// them is, after a reboot — so the record is kept dormant, and the session resuming under the same id
 // registers with the same key under the same runtime id, which is what makes the broker answer
 // with the enrollment it already has. Nothing is revoked in between.
 func TestARebootGivesTheResumedSessionItsIdentityBack(t *testing.T) {
@@ -237,7 +237,7 @@ func TestARebootGivesTheResumedSessionItsIdentityBack(t *testing.T) {
 	r := startRig(t, state)
 	seedEnrollment(r.fake, "enr-before", thumbprintOf(t, key), SessionRuntimeID(testSessionID))
 	if _, ok := r.srv.Registry.Dormant(testSessionID); !ok {
-		t.Fatal("a named session whose process is gone must be parked, not revoked")
+		t.Fatal("a named session whose process is gone must be kept dormant, not revoked")
 	}
 	if got := r.revokes(t); len(got) != 0 {
 		t.Fatalf("the reboot revoked %v before the session had a chance to come back", got)
@@ -263,7 +263,7 @@ func TestARebootGivesTheResumedSessionItsIdentityBack(t *testing.T) {
 	}
 }
 
-// TestASessionThatDoesNotComeBackLosesItsGrants: the other half of the bargain. A parked
+// TestASessionThatDoesNotComeBackLosesItsGrants: the other half of the bargain. A dormant
 // identity is not kept indefinitely — DormantGrace after its process went away, the helper
 // revokes its enrollment and forgets the record, so nothing on this box can sign as that
 // session again. What the enrollment held is then the broker's to settle: a launcher's revoke
@@ -281,7 +281,7 @@ func TestASessionThatDoesNotComeBackLosesItsGrants(t *testing.T) {
 
 	r := startRig(t, state)
 	if _, ok := r.srv.Registry.Dormant(testSessionID); !ok {
-		t.Fatal("the record must be parked first")
+		t.Fatal("the record must be kept dormant first")
 	}
 	r.srv.SweepDormant(context.Background()) // inside the grace: nothing yet
 	if got := r.revokes(t); len(got) != 0 {
@@ -402,7 +402,7 @@ func TestAnUnnamedSessionIsStillRevokedWhenItEnds(t *testing.T) {
 }
 
 // TestANamedSessionThatEndsIsKeptForTheGraceThenRevoked: the same end, for a named session, is
-// parked — an omp restarted in its pane, a box move and a reboot all look exactly like this —
+// kept dormant — an omp restarted in its pane, a box move and a reboot all look exactly like this —
 // and revoked only when the grace passes without it.
 func TestANamedSessionThatEndsIsKeptForTheGraceThenRevoked(t *testing.T) {
 	t.Parallel()
@@ -523,7 +523,7 @@ func dormantRigLogging(t *testing.T, state string, start time.Time, log *slog.Lo
 }
 
 // requireTheGraceRunsOnTheServersClock moves r's server clock across the default grace of the
-// dormant record the rig holds for testSessionID, parked at goneAt, and sweeps at each step: the
+// dormant record the rig holds for testSessionID, kept dormant at goneAt, and sweeps at each step: the
 // record stays, with no DELETE, up to the grace itself (the cutoff is strictly before it), and
 // one nanosecond past it the sweep revokes enrollmentID and forgets the record, in memory and on
 // disk. Every sweep runs under a context the row's cleanup cancels, so a DELETE that fails
@@ -533,7 +533,7 @@ func requireTheGraceRunsOnTheServersClock(t *testing.T, r *rig, fake *clocktest.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if rec, ok := r.srv.Registry.Dormant(testSessionID); !ok || rec.GoneAt == nil || !rec.GoneAt.Equal(goneAt) {
-		t.Fatalf("the parked record: %+v (held %v); want it gone at %s, the server's clock when it was parked", rec, ok, goneAt)
+		t.Fatalf("the dormant record: %+v (held %v); want it gone at %s, the server's clock when it went dormant", rec, ok, goneAt)
 	}
 	for _, step := range []struct {
 		at   time.Time
@@ -613,7 +613,7 @@ func TestADormantSessionsGraceIsMeasuredOnTheServersClock(t *testing.T) {
 }
 
 // TestDormantSweepLoopRunsOnTheServersClock: SweepLoop ticks on the server's clock. The record it
-// sweeps was parked an hour before the server's clock starts, so it is past its grace on the
+// sweeps was kept dormant an hour before the server's clock starts, so it is past its grace on the
 // server's clock and, with that clock ten days behind the wall clock, on the wall clock too: the
 // only thing that holds the sweep back is a tick that never comes. The first tick is armed a
 // whole interval on, the test moves the fake there, and the next tick's arm, which the loop makes
@@ -674,7 +674,7 @@ func TestDormantSweepLoopRunsOnTheServersClock(t *testing.T) {
 }
 
 // expiredDormantRig is a dormantRig, its lines going to log (nil for stderr), holding one dormant
-// record, for testSessionID and naming enr-before, parked an hour before the server's clock starts
+// record, for testSessionID and naming enr-before, kept dormant an hour before the server's clock starts
 // and so past its grace already. It returns the rig, its server's clock and the records file.
 func expiredDormantRig(t *testing.T, log *slog.Logger) (*rig, *clocktest.Fake, string) {
 	t.Helper()
@@ -709,7 +709,7 @@ func dormantNames(reg *Registry, sessionID, id string) bool {
 // takes one record past its grace, with its key, and then holds at the save that removes the key,
 // on the registry's save lock, which the test holds until it has moved the server's clock to the
 // next tick, at which a second record is past its grace, and has stopped the loop. A trial swept
-// after its stop when the second record is no longer kept as it was parked, key included, and lost
+// after its stop when the second record is no longer kept as it was kept dormant, key included, and lost
 // the second record's enrollment when the broker had no DELETE for it and no dormant record names
 // it.
 //
@@ -732,8 +732,8 @@ func TestAStoppedSweepLoopSweepsNothing(t *testing.T) {
 			EnrollmentID: fmt.Sprintf("enr-first-%d", trial), Key: fmt.Sprintf("key-first-%d", trial), GoneAt: &firstGone}
 		second := Record{RuntimeID: fmt.Sprintf("session-second-%d", trial), SessionID: fmt.Sprintf("second-%d", trial),
 			EnrollmentID: fmt.Sprintf("enr-second-%d", trial), Key: fmt.Sprintf("key-second-%d", trial), GoneAt: &secondGone}
-		r.srv.Registry.Park(first)
-		r.srv.Registry.Park(second)
+		r.srv.Registry.KeepDormant(first)
+		r.srv.Registry.KeepDormant(second)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		r.srv.Registry.saveMu.Lock()

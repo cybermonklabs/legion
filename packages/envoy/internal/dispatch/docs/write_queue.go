@@ -45,7 +45,7 @@ const peerWriteQueueBytes = 70 << 20
 // syncFrameTargetBytes is the size the pinned fork cuts its answer to a SyncStep1 to: Update
 // frames of about 64 KiB each, then a SyncStep2 (stateFrameBytes, peer.go;
 // EncodeSyncStep2Split, sync/sync.go). A single struct longer than it goes whole, and so can the
-// last frame where the room holds parked structs, so it is a target rather than a cap; it is what
+// last frame where the room holds pending structs, so it is a target rather than a cap; it is what
 // the frames of an ordinary answer come out at, and so what sets how many a queue must hold.
 const syncFrameTargetBytes = 64 << 10
 

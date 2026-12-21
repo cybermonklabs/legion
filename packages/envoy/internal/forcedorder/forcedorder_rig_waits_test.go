@@ -61,7 +61,7 @@ func fromTheCall() <-chan struct{} {
 
 // atFirstRequest answers a channel closed when a hooked server takes the first JetStream API
 // request on subject (testnats.APIWorker) that comes after every event reported so far. A hold
-// armed there and released at once parks nothing: the hook marks it reached at that request and
+// armed there and released at once holds nothing: the hook marks it reached at that request and
 // closes the channel then (testnats.SetOnReached). A helper that sends no such request leaves the
 // hold armed and never reached, which fails the row.
 func atFirstRequest(hooks *testnats.Hooks, subject string) <-chan struct{} {

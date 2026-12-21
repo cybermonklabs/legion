@@ -271,14 +271,14 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	// runs beforeClose holding the room's close gate, before ygo's close. The release is a cleanup
 	// as well, registered after the service's shutdown and so run before it, so a row that fails
 	// while the close is held leaves no shutdown waiting on its gate.
-	parked, release := make(chan struct{}), make(chan struct{})
+	pendingEntry, release := make(chan struct{}), make(chan struct{})
 	let := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
-	var park sync.Once
+	var pausedWrite sync.Once
 	removeAwareness := service.srv.beforeClose
 	service.srv.beforeClose = func(room string) {
-		park.Do(func() {
-			close(parked)
+		pausedWrite.Do(func() {
+			close(pendingEntry)
 			<-release
 		})
 		removeAwareness(room)
@@ -287,7 +287,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	go func() {
 		closed <- service.CloseDeletedRoom(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}()
-	testwait.Receive(t, "the close for the delete to reach the room once it read the mark", parked)
+	testwait.Receive(t, "the close for the delete to reach the room once it read the mark", pendingEntry)
 
 	restored := make(chan error, 1)
 	go func() { restored <- restoreDocument(context.Background(), database, "DOC-1", artifactID) }()
@@ -378,12 +378,12 @@ var (
 )
 
 // refusedKeystrokeText is what alice's refused keystroke types over the document's text
-// (parkRefusal).
+// (pauseRefusal).
 const refusedKeystrokeText = "typed while refused"
 
-// parkedRefusal is a room whose browser append the gate refused, with the close that refusal
-// started parked (parkRefusal).
-type parkedRefusal struct {
+// pausedRefusal is a room whose browser append the gate refused, with the close that refusal
+// started paused (pauseRefusal).
+type pausedRefusal struct {
 	refusal    stateRefusal
 	database   *store.Store
 	service    *Service
@@ -393,24 +393,24 @@ type parkedRefusal struct {
 	// room instance that took it.
 	alice   *docstest.Peer
 	refused *roomInstance
-	// let lets the parked close go.
+	// let lets the paused close go.
 	let func()
 	// begun is closed once the close the refusal started has begun: its goroutine is counted
-	// in evictions and has reached beforeRefusedAppendClose. The close of parkRefusal is parked in
+	// in evictions and has reached beforeRefusedAppendClose. The close of pauseRefusal is paused in
 	// that hook, so it has; the close of holdRefusal begins only once let has let the worker's
 	// append return.
 	begun <-chan struct{}
 }
 
-// parkRefusal opens a document of issue DOC-1 in alice's browser, commits refusal's refuse and
+// pauseRefusal opens a document of issue DOC-1 in alice's browser, commits refusal's refuse and
 // types over the document's text there: the room takes the keystroke, and the gate refuses its
 // append, so the room holds an edit its stored history does not. The close that refusal starts
-// (refuseDeletedDocumentAppend, refuseClosedIssueAppend) is parked before it runs
-// (parkRefusedAppendClose) until the test calls let, which a cleanup calls too, registered after
-// the service's shutdown and so run before it, so a row that fails while the close is parked
+// (refuseDeletedDocumentAppend, refuseClosedIssueAppend) is paused before it runs
+// (pauseRefusedAppendClose) until the test calls let, which a cleanup calls too, registered after
+// the service's shutdown and so run before it, so a row that fails while the close is paused
 // leaves no shutdown waiting on it. The service runs the test hooks, so a row can hold its room's
 // appends (HoldRoomPersistence).
-func parkRefusal(t *testing.T, refusal stateRefusal) parkedRefusal {
+func pauseRefusal(t *testing.T, refusal stateRefusal) pausedRefusal {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
@@ -423,22 +423,22 @@ func parkRefusal(t *testing.T, refusal stateRefusal) parkedRefusal {
 	if refused == nil {
 		t.Fatalf("the service lists no instance for the room of %s alice is in", artifactID)
 	}
-	parked, release := parkRefusedAppendClose(service)
+	pendingEntry, release := pauseRefusedAppendClose(service)
 	let := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
 
 	refusal.refuse(t, database, artifactID)
 	typeOver(t, alice, "before", refusedKeystrokeText)
-	awaitRefusedAppendCloseParked(t, parked)
+	awaitRefusedAppendClosePaused(t, pendingEntry)
 	if !refusal.started(refused).Load() {
-		t.Fatalf("the close that parked is not the refusal's of %s: the instance alice typed into took no mark of it", refusal.name)
+		t.Fatalf("the close that paused is not the refusal's of %s: the instance alice typed into took no mark of it", refusal.name)
 	}
-	return parkedRefusal{refusal: refusal, database: database, service: service, serverURL: server.URL,
-		artifactID: artifactID, alice: alice, refused: refused, let: let, begun: parked}
+	return pausedRefusal{refusal: refusal, database: database, service: service, serverURL: server.URL,
+		artifactID: artifactID, alice: alice, refused: refused, let: let, begun: pendingEntry}
 }
 
 // lift commits what lifts the refusal (the restore, the reopen).
-func (r parkedRefusal) lift(t *testing.T) {
+func (r pausedRefusal) lift(t *testing.T) {
 	t.Helper()
 	r.refusal.lift(t, r.database, r.artifactID)
 }
@@ -448,7 +448,7 @@ func (r parkedRefusal) lift(t *testing.T) {
 // counts the close in evictions on the goroutine that took the refusal. A wait begun before that
 // admission could find the counter empty and return while the worker's append is still returning
 // from let, with the close unwaited for.
-func (r parkedRefusal) waitForClose(t *testing.T) {
+func (r pausedRefusal) waitForClose(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the close the refusal started to begin", r.begun)
 	waitForRefusedAppendClose(t, r.service)
@@ -458,7 +458,7 @@ func (r parkedRefusal) waitForClose(t *testing.T) {
 // committed, and it closes the room whose append was refused all the same. ygo applied alice's
 // keystroke to that room in memory and the append stored none of it, so the room holds an edit
 // the store does not: left open, it hands the edit to every browser that syncs from it, while a
-// process that loads the document from the store never sees it. Here the close parks before it
+// process that loads the document from the store never sees it. Here the close pauses before it
 // runs (beforeRefusedAppendClose), the restore commits, and the close is let go: the instance
 // whose append was refused must be gone and alice's socket ended, and bob's browser, which opens
 // the restored document next, loads a room of its own from the store, without the refused edit.
@@ -466,7 +466,7 @@ func (r parkedRefusal) waitForClose(t *testing.T) {
 // and bob joins it and syncs the edit the store never took: the row fails on such a close.
 func TestTheCloseOfARefusedAppendTakesItsRoomWhenTheRestoreCommitsFirst(t *testing.T) {
 	t.Parallel()
-	refusal := parkRefusal(t, deletedDocumentRefusal)
+	refusal := pauseRefusal(t, deletedDocumentRefusal)
 	service, artifactID := refusal.service, refusal.artifactID
 	refusal.lift(t)
 
@@ -484,14 +484,14 @@ func TestTheCloseOfARefusedAppendTakesItsRoomWhenTheRestoreCommitsFirst(t *testi
 
 // The control of the row above: the close of a refused append takes the instance whose append
 // was refused and no other room. Here the delete's announcement closes alice's room while the
-// refusal's close is parked (documentRemoved), the restore commits, and bob's browser loads a room
+// refusal's close is paused (documentRemoved), the restore commits, and bob's browser loads a room
 // of the restored document, a new instance under the same name (instanceOf, GetDoc). That room
 // loaded from the store after the restore and holds nothing the store does not, so when the
-// parked close is let go, bob's room stands and still answers him: the close checks, under the
+// paused close is let go, bob's room stands and still answers him: the close checks, under the
 // room's close gate, that the room still holds the refused instance (roomServer.closeOwned).
 func TestTheCloseOfARefusedAppendLeavesTheRoomLoadedAfterTheRestoreOpen(t *testing.T) {
 	t.Parallel()
-	refusal := parkRefusal(t, deletedDocumentRefusal)
+	refusal := pauseRefusal(t, deletedDocumentRefusal)
 	service, artifactID := refusal.service, refusal.artifactID
 	service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	requireEnds(t, refusal.alice, "the delete's announcement left alice's browser on the deleted document's room")

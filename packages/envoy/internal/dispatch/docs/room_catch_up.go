@@ -284,7 +284,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		instance.hold.add(version)
 		advanceRoomCursor(&instance.cursor, persistence.Version(version))
 	}
-	if parks(live) {
+	if holdsPending(live) {
 		pending := live.PendingStats()
 		s.log().Error("dispatch: a document room holds updates it cannot place after catching up to the stored head",
 			"room", room, "versions", versions, "pending_items", pending.Items, "pending_delete_ranges", pending.DeleteRanges)

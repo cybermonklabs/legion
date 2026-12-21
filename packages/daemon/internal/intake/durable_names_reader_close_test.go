@@ -129,8 +129,8 @@ func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesT
 		_, err := r.d.open(context.Background(), r.github)
 		opened <- err
 	}()
-	parked := held.Reached(t)
-	candidate := strings.Split(strings.TrimPrefix(parked.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
+	reached := held.Reached(t)
+	candidate := strings.Split(strings.TrimPrefix(reached.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
 	time.Sleep(2500 * time.Millisecond)
 	if _, err := r.d.info(context.Background(), r.logical); err == nil {
 		t.Fatalf("the first reader's info of %s, whose record selects no consumer, answered", r.logical)

@@ -980,9 +980,9 @@ func TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone(t *testing.T) {
 // records that the broker refused it in one write under stateMu. A login-status read between the
 // two would find no credential and no refusal, and report the denied re-login before it as the
 // answer, where the answer is the refused credential. The test hook reads login-status between the
-// clear and the record, on a goroutine of its own, and holds the drop until that reader is parked
-// on stateMu inside LoginStatus (its goroutine's state, read from the goroutine dump): parked
-// there, it cannot answer until the drop lets the state go. A read that answers before it parks
+// clear and the record, on a goroutine of its own, and holds the drop until that reader is blocked
+// on stateMu inside LoginStatus (its goroutine's state, read from the goroutine dump): blocked
+// there, it cannot answer until the drop lets the state go. A read that answers before it blocks
 // read the state half-written, and fails the row by name.
 func TestLoginStatusReadsARefusalWithTheClearThatCausedIt(t *testing.T) {
 	t.Parallel()

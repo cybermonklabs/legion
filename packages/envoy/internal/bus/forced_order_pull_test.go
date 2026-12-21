@@ -25,7 +25,7 @@ import (
 // which can come after the info names the leader. The $JS.API.> service-import wildcard matches the
 // pull subject on every member but serves no pull, so a pull sent before the routed subscription
 // arrives is answered "no responders". Held here on an R1 cluster, with the pull's connection on a
-// member that does not host the stream: that member's route parser is parked before it inserts the
+// member that does not host the stream: that member's route parser is paused before it inserts the
 // consumer's routed pull subscription, and the connection is held at its first pull or at its first
 // readiness read after one the server answered led, whichever comes first; only then is the
 // subscription released. A wait that let the pull go once the consumer was led sends the pull
@@ -36,7 +36,7 @@ func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T)
 	// CompareAndSwap that refuses a second test hooking the server at once, and holds the pull's
 	// connection at that hook's ClientPublish point.
 	skipOnARefusedServer(t)
-	// A route parser can be parked only on a cluster started with trace on
+	// A route parser can be paused only on a cluster started with trace on
 	// (testnats.WithholdRoutedSubscription).
 	cluster := testnats.StartClusterConfig(t, 3, "trace: true\n")
 	r := startForcedRigOn(t, &forcedorder.Servers{

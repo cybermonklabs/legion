@@ -363,7 +363,7 @@ export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, 
  * (`KEPT_SCROLLER`); it loses the mark and gets back its own name and role whenever its content
  * fits, `rowFocus` leaves `"held"`, or the hook lets it go. `"elsewhere"`: the row's keys bring
  * the focus to the words but the row does not hold it now, so each scroller is out of the tab
- * order and carries `data-parked-scroller` (`PARKED_SCROLLER`) until the row holds the focus or
+ * order and carries `data-resting-scroller` (`HELD_SCROLLER`) until the row holds the focus or
  * the hook lets it go. Left out: no row's focus is wired to `box`, so a scroller is out of the
  * tab order and carries no mark, for nothing brings it back.
  */

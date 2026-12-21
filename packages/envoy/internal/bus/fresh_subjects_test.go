@@ -530,10 +530,10 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	})
 	ending, end := context.WithCancel(ctx)
 	defer end()
-	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
+	ended := blockedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
 	bounded, cancel := context.WithTimeout(ctx, publishBound)
 	defer cancel()
-	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
+	joined := blockedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
 
 	end()
 	if testwait.Receive(t, "the transport of the publish whose context ended while the lock was held", ended) {
@@ -565,7 +565,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	}
 }
 
-func parkedInJoin(t *testing.T, what string, judge func() bool) <-chan bool {
+func blockedInJoin(t *testing.T, what string, judge func() bool) <-chan bool {
 	t.Helper()
 	ids, answer := make(chan uint64, 1), make(chan bool, 1)
 	go func() {

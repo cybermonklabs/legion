@@ -328,13 +328,13 @@ func (r *outdatedRig) controllerNoticeQueued() bool {
 }
 
 // An issue the daemon records nothing of is handed to Legion in todo at sequence 1, and a person
-// parks it in backlog at 2. The event at 1 fails its read-back and is naked, the event at 2
+// moves it to backlog at 2. The event at 1 fails its read-back and is naked, the event at 2
 // applies, recording nothing (an unrecorded backlog root), and JetStream then delivers the event
 // at 1 again. That event changes nothing: it reaches the handlers marked outdated by 2, so the
 // cues they take from it run, and the issue stays unrecorded, as the event at 2 left it; the copy
 // holds it in backlog at applied sequence 2; and the consumer counts it with one
 // OutdatedIssueFactLine. Before the fix, admission recorded the issue as a new todo root at
-// sequence 1 from the redelivered event, over the person's park. dispatch://INFRA-9098 R1, the
+// sequence 1 from the redelivered event, over the person's move to backlog. dispatch://INFRA-9098 R1, the
 // first check.
 func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesNothing(t *testing.T) {
 	t.Parallel()
@@ -358,16 +358,16 @@ func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesN
 // Check 1 in production's shape: the daemon's preparation turns an admission-bound event of an
 // unrecorded issue into Dispatch's current view, so the older event production applies as
 // delivered is one that is not admission-bound, such as a labelled triage root's. A session labels
-// the unrecorded root in triage at 1 and a person parks it in backlog at 2; the event at 1 is
+// the unrecorded root in triage at 1 and a person moves it to backlog at 2; the event at 1 is
 // naked and delivered again after the event at 2 applied. It queues no triage notice for the
-// controller over the park. Before the fix, admission queued one from the redelivered event.
+// controller over the move to backlog. Before the fix, admission queued one from the redelivered event.
 func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoTriageNotice(t *testing.T) {
 	t.Parallel()
 	r := runOutdatedPrepared(t, sessionLabelled,
 		[]outdatedEvent{issueEvent(61, 1, "issue.created", "triage").behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
 
 	if r.controllerNoticeQueued() {
-		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the park at 2", outdatedIssue)
+		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the move to backlog at 2", outdatedIssue)
 	}
 	if got := r.recordOf(); got != nil {
 		t.Errorf("%s is recorded at sequence %d, want it unrecorded", outdatedIssue, got.LastDispatchSeq)
@@ -455,7 +455,7 @@ func TestAnOlderFactOfAnUnrecordedIssueThatIsNoIssueEventStillApplies(t *testing
 // at sequence 0 records no root, and a later event at 3, at or below 4, still finds the issue
 // unrecorded and changes nothing. With the shared rule alone for views (a sequence of 0 is never
 // older), the view at 0 records a todo root at sequence 0, and the event at 3 reaches the record,
-// past its sequence, and parks it: the setback INFRA-9098 R1 forbids. Each fact goes through
+// past its sequence, and moves it to backlog: the setback INFRA-9098 R1 forbids. Each fact goes through
 // intake.ApplyFact with the daemon's handlers in its order.
 func TestAViewNoReadGaveASequenceAppliesNothingOnceAnIssueFactOfItsIssueApplied(t *testing.T) {
 	t.Parallel()
@@ -465,9 +465,9 @@ func TestAViewNoReadGaveASequenceAppliesNothingOnceAnIssueFactOfItsIssueApplied(
 		return intake.ObservedIssue(dispatch.Issue{Key: key, Status: status, Title: key, Rank: "M", Labels: []string{dispatch.LegionLabel},
 			HandedOver: true, ResolvedRepo: drainRepo, LastSeq: seq})
 	}
-	parked := intake.DispatchIssue{Key: key, Seq: 3, Type: "issue.updated", Status: "backlog", Title: key, Rank: "M",
+	movedToBacklog := intake.DispatchIssue{Key: key, Seq: 3, Type: "issue.updated", Status: "backlog", Title: key, Rank: "M",
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo}
-	answers := applyThroughTheDaemonsHandlers(t, pool, outdatedProject, view("backlog", 4), view("todo", 0), parked)
+	answers := applyThroughTheDaemonsHandlers(t, pool, outdatedProject, view("backlog", 4), view("todo", 0), movedToBacklog)
 	if issue := issueOf(t, pool, key); issue != nil {
 		t.Errorf("%s is recorded in %s at sequence %d (phase %s), want it unrecorded: the view at 0 applied after the view at 4",
 			key, issue.DispatchStatus, issue.LastDispatchSeq, issue.Phase)
@@ -479,8 +479,8 @@ func TestAViewNoReadGaveASequenceAppliesNothingOnceAnIssueFactOfItsIssueApplied(
 
 // The workflow records an unrecorded todo child under a live tree from its event, before
 // admission (workflow.Engine.recordChildUnderLiveTree), so it holds back on an outdated event too: a
-// person parks a child of a running root in backlog at 2, and its todo at 1, delivered after, records
-// no child, and the issue stays as the park left it. Without the workflow's own check of
+// person moves a child of a running root to backlog at 2, and its todo at 1, delivered after, records
+// no child, and the issue stays as the move to backlog left it. Without the workflow's own check of
 // intake.DispatchIssue.OutdatedBy, the todo at 1 records the child into the running tree.
 func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T) {
 	t.Parallel()
@@ -493,11 +493,11 @@ func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T
 	}
 	answers := applyThroughTheDaemonsHandlers(t, pool, project, event(2, "backlog"), event(1, "todo"))
 	if issue := issueOf(t, pool, child); issue != nil {
-		t.Errorf("%s is recorded in tree %s at sequence %d (phase %s), want it unrecorded: its todo at 1 applied after its park at 2",
+		t.Errorf("%s is recorded in tree %s at sequence %d (phase %s), want it unrecorded: its todo at 1 applied after its move to backlog at 2",
 			child, issue.Tree, issue.LastDispatchSeq, issue.Phase)
 	}
 	if want := []int64{0, 2}; !slices.Equal(answers, want) {
-		t.Errorf("ApplyFact answered OutdatedBy %v for the park at 2 and the todo at 1, want %v", answers, want)
+		t.Errorf("ApplyFact answered OutdatedBy %v for the move to backlog at 2 and the todo at 1, want %v", answers, want)
 	}
 }
 

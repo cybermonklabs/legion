@@ -2,10 +2,10 @@
 // that takes the sender's lock: the keys of mentionSenderLockSites, the census of
 // internal/dispatch/api/comment_mention_lock_sites_test.go, are exactly the functions and methods
 // of package api that call Lock on mentionSender.mu (internal/dispatch/api/comment_mention_sender.go),
-// and park, whose Lock parkGate holds at its gate, is a lane's.
+// and scheduleRetry, whose Lock retryGate holds at its gate, is a lane's.
 //
 // The claim model (comment_mention_claim_model_test.go) reads a lock's caller off the stack by its
-// function's name (cmCaller), and parkGate reads park's the same way (lockCaller, parkLockSite),
+// function's name (cmCaller), and retryGate reads scheduleRetry's the same way (lockCaller, retryLockSite),
 // so the census must name those functions as their frames name them. A lock the model does not
 // know of makes it panic, and only in the claim model's own target, api_claim_model_test; this
 // rule refuses the miss in every vet run instead. It reads each lock through any value of the
@@ -20,7 +20,8 @@
 //   - the mutex used anywhere the rule cannot follow it: handed to a call, its method taken as a
 //     value, or any use but a Lock, an Unlock, a write of it, an assignment of it to _, or a copy
 //     into a local variable;
-//   - a census whose park is not a lane's; a census that names park as a lane's passes.
+//   - a census whose scheduleRetry is not a lane's; a census that names scheduleRetry as a lane's
+//     passes.
 //
 // The census is a test file's, so the rule is judged in the pass of package api whose files hold
 // its test files, and reads the package's non-test files as the source; the package's plain pass
@@ -46,10 +47,10 @@ import (
 // Analyzer reports each function of package api that takes the mention sender's lock and
 // mentionSenderLockSites does not name, each name it holds that no such function has, each lock
 // whose frame the claim model cannot name, each use of the mutex the rule cannot follow, and a
-// park that is not a lane's.
+// scheduleRetry that is not a lane's.
 var Analyzer = &analysis.Analyzer{
 	Name: "senderlocks",
-	Doc:  "reports a function of a non-test file of internal/dispatch/api that takes mentionSender.mu and mentionSenderLockSites does not name, a name of that census no such function has, a lock whose frame the claim model reads under no function's name, a use of the mutex the rule cannot follow, and a park that is not a lane's",
+	Doc:  "reports a function of a non-test file of internal/dispatch/api that takes mentionSender.mu and mentionSenderLockSites does not name, a name of that census no such function has, a lock whose frame the claim model reads under no function's name, a use of the mutex the rule cannot follow, and a scheduleRetry that is not a lane's",
 	Run:  run,
 }
 
@@ -61,10 +62,10 @@ const (
 	// sender is the type whose mutex field, mutex, the census is of.
 	sender = "mentionSender"
 	mutex  = "mu"
-	// parkSite is the test files' constant that names park's lock site, and laneSite the constant
-	// of a lock site that only a lane goroutine calls.
-	parkSite = "parkLockSite"
-	laneSite = "lockSiteLane"
+	// retrySite is the test files' constant that names scheduleRetry's lock site, and laneSite the
+	// constant of a lock site that only a lane goroutine calls.
+	retrySite = "retryLockSite"
+	laneSite  = "lockSiteLane"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -96,7 +97,7 @@ func run(pass *analysis.Pass) (any, error) {
 		report.Absence(pass, token.NoPos, "package api declares no %s with a %s field, so %s names the lock sites of no lock", sender, mutex, census)
 		return nil, nil
 	}
-	judgeLaneOfPark(pass, rows, listed)
+	judgeLaneOfRetry(pass, rows, listed)
 
 	reading := newSource(pass, files, senderMutex)
 	sites := map[string]token.Pos{}
@@ -161,27 +162,27 @@ func censusEntries(pass *analysis.Pass, rows ast.Expr) (listed []listedSite, ok 
 	return listed, true
 }
 
-// judgeLaneOfPark reports a census whose entry for park, the function parkLockSite names, is not
-// lockSiteLane: parkGate holds park's Lock as a lane goroutine's.
-func judgeLaneOfPark(pass *analysis.Pass, rows ast.Expr, listed []listedSite) {
-	park, parkOK := pass.Pkg.Scope().Lookup(parkSite).(*types.Const)
+// judgeLaneOfRetry reports a census whose entry for scheduleRetry, the function retryLockSite
+// names, is not lockSiteLane: retryGate holds scheduleRetry's Lock as a lane goroutine's.
+func judgeLaneOfRetry(pass *analysis.Pass, rows ast.Expr, listed []listedSite) {
+	retry, retryOK := pass.Pkg.Scope().Lookup(retrySite).(*types.Const)
 	lane, laneOK := pass.Pkg.Scope().Lookup(laneSite).(*types.Const)
-	if !parkOK || !laneOK || park.Val().Kind() != constant.String {
-		report.Reportf(pass, rows.Pos(), "the test files of package api declare no string constant %s and constant %s, so the rule cannot read whose lock parkGate holds", parkSite, laneSite)
+	if !retryOK || !laneOK || retry.Val().Kind() != constant.String {
+		report.Reportf(pass, rows.Pos(), "the test files of package api declare no string constant %s and constant %s, so the rule cannot read whose lock retryGate holds", retrySite, laneSite)
 		return
 	}
-	name := constant.StringVal(park.Val())
+	name := constant.StringVal(retry.Val())
 	for _, entry := range listed {
 		if entry.name != name {
 			continue
 		}
 		value := pass.TypesInfo.Types[entry.value].Value
 		if value == nil || value.Kind() != lane.Val().Kind() || !constant.Compare(value, token.EQL, lane.Val()) {
-			report.Reportf(pass, entry.at, "parkGate holds the Lock of %q, which %s does not name as %s, a lane goroutine's", name, census, laneSite)
+			report.Reportf(pass, entry.at, "retryGate holds the Lock of %q, which %s does not name as %s, a lane goroutine's", name, census, laneSite)
 		}
 		return
 	}
-	report.Reportf(pass, rows.Pos(), "parkGate holds the Lock of %q, which %s does not name as %s, a lane goroutine's", name, census, laneSite)
+	report.Reportf(pass, rows.Pos(), "retryGate holds the Lock of %q, which %s does not name as %s, a lane goroutine's", name, census, laneSite)
 }
 
 // senderMutexOf is the mu field of pkg's mentionSender, or nil.

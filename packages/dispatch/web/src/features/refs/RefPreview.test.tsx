@@ -193,7 +193,7 @@ test("the card opens only after the hover delay, loads populated, and closes whe
 test("the card shows a status the client does not know as the server wrote it", async () => {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue({
     ...issue("CORE-1", "Design decision"),
-    status: "parked",
+    status: "snoozed",
   });
   jest.useFakeTimers();
   const view = render(<Harness />);
@@ -206,7 +206,7 @@ test("the card shows a status the client does not know as the server wrote it", 
     });
     const card = screen.getByRole("tooltip");
     await act(async () => {});
-    expect(card.textContent).toContain("parked");
+    expect(card.textContent).toContain("snoozed");
   } finally {
     view.unmount();
     getIssue.mockRestore();

@@ -18,9 +18,9 @@ type IssueStatusRequest struct {
 
 // IssueStatusResponse confirms Dispatch took the status write at the sequence of the caller's
 // reading (expectedSequence) and the record took it (applyOwnStatusWrite): an issue the controller
-// parks stops before the answer, not when the move's event comes back through the Dispatch
-// consumer. A change Dispatch recorded after that reading refuses the write 409 ISSUE_CHANGED
-// instead, and nothing is written.
+// moves to backlog stops before the answer, not when the move's event comes back through the
+// Dispatch consumer. A change Dispatch recorded after that reading refuses the write 409
+// ISSUE_CHANGED instead, and nothing is written.
 type IssueStatusResponse struct{}
 
 // issueStatus is the controller's set_status, and the operator's `legion issue status`. It answers

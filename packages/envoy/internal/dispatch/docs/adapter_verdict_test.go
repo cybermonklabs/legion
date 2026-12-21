@@ -24,7 +24,7 @@ import (
 // The room's persistence reports, for each update ygo's persistence worker hands it, whether a
 // committed transaction holds the update (StoreUpdateStored), and ygo answers a browser's edit as
 // saved only once what the room integrated of it is reported stored (Server.AnswerOnceStored).
-// The bytes a frame parks are outside the report: their answer stays with ygo's
+// The bytes a frame leaves pending are outside the report: their answer stays with ygo's
 // AnswerParkedNotApplied, which is off. There is one row for each case of the rule.
 // Stored: an update whose own append committed, an update whose class another writer's committed
 // transaction stored (an earlier batch, a joined flush, a settlement, a published live write, a

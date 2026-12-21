@@ -75,13 +75,13 @@ async function save(
   );
 }
 
-/** Parks every row `artifactId` holds for `login`, as a writable restore marks rows that park. */
-async function parkAll(artifactId: string, login: string): Promise<void> {
+/** Holds back every row `artifactId` holds for `login`, as a writable restore marks rows that are held back. */
+async function keepAll(artifactId: string, login: string): Promise<void> {
   const store = await openPendingEdits(artifactId, -1, 0, { document: undefined, login });
   if (store === undefined) throw new Error("fake-indexeddb refused to open");
   try {
     const held = await listKeptDocuments(login);
-    await store.park(
+    await store.holdPending(
       held.find((document) => document.artifactId === artifactId)?.rows.map((row) => row.key) ?? []
     );
   } finally {
@@ -232,14 +232,14 @@ test("the panel shows a login's own rows and rows with no login, and none of ano
 });
 
 // A live document shows the rows that wait for a reason of their own under that reason's
-// heading: rows stamped below its count of deletes and rows that park. A row that waits only
+// heading: rows stamped below its count of deletes and rows that are held back. A row that waits only
 // because the document is read-only shows only where the read-only notice asks for them.
-test("a live document's panel shows rows saved before its last delete and rows that park, under their headings", async () => {
+test("a live document's panel shows rows saved before its last delete and rows that stay pending, under their headings", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" before the delete"], 0);
-  const parked = documentId();
-  await save(parked, alice, [" no longer fits"], 1);
-  await parkAll(parked, "alice");
+  const stillPending = documentId();
+  await save(stillPending, alice, [" no longer fits"], 1);
+  await keepAll(stillPending, "alice");
   const waiting = documentId();
   await save(waiting, alice, [" waits"], 1);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
@@ -251,8 +251,8 @@ test("a live document's panel shows rows saved before its last delete and rows t
         <div data-testid="below">
           <KeptEditsPanel artifactId={artifactId} />
         </div>
-        <div data-testid="parked">
-          <KeptEditsPanel artifactId={parked} />
+        <div data-testid="still-pending">
+          <KeptEditsPanel artifactId={stillPending} />
         </div>
         <div data-testid="waiting">
           <KeptEditsPanel artifactId={waiting} />
@@ -268,7 +268,7 @@ test("a live document's panel shows rows saved before its last delete and rows t
       })
     ).not.toBeNull();
     expect(
-      await within(screen.getByTestId("parked")).findByRole("heading", {
+      await within(screen.getByTestId("still-pending")).findByRole("heading", {
         name: "Saved edits that no longer fit this document",
       })
     ).not.toBeNull();
@@ -387,11 +387,11 @@ test("keptGroups keeps every row of a removed or deleted document, and of a read
   expect(reasons({ kind: "unknown" })).toEqual([]);
   expect(reasons({ deleteCount: 2, kind: "live" })).toEqual([
     ["before-delete", 1],
-    ["parked", 1],
+    ["stillPending", 1],
   ]);
   expect(reasons({ deleteCount: 2, kind: "live" }, true)).toEqual([
     ["before-delete", 1],
-    ["parked", 1],
+    ["stillPending", 1],
     ["read-only", 1],
   ]);
 

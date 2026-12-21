@@ -508,10 +508,10 @@ function renderSelection() {
   return { id, result };
 }
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 06:2xZ): the bar's hand-off parks the
+// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 06:2xZ): the bar's hand-off puts the
 // focus in the row the reader marked last while its Dismiss is out, and the list's hand hold skips
 // a row named here (`dismissedHere`). A name that ended when Dispatch took the press, while a read
-// still drew the row, let that hold keep the row for the parked focus, and in WebKit the row never
+// still drew the row, let that hold keep the row for the focus resting there, and in WebKit the row never
 // left the page (builds Job `infra-3135-infra-3135-r30e-d70p`). So the name stands until the page
 // no longer draws the row.
 test("a Dismiss Dispatch took names its row until the page no longer draws it", async () => {

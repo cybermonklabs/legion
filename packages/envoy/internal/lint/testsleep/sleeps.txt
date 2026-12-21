@@ -38,7 +38,7 @@ internal/dispatch/api/access_log_test.go 1
 internal/dispatch/api/approval_carry_record_test.go 1
 internal/dispatch/api/ask_blocks_test.go 2
 internal/dispatch/api/check_states_ci_test.go 1
-internal/dispatch/api/comment_mention_park_test.go 1
+internal/dispatch/api/comment_mention_retry_test.go 1
 internal/dispatch/api/deleted_document_reads_test.go 1
 internal/dispatch/api/delivery_live_outbox_test.go 1
 internal/dispatch/api/issue_closed_at_test.go 1

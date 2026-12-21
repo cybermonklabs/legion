@@ -109,7 +109,7 @@ test("colorForLogin maps each of the six slots to its exact base #rrggbb hex fro
 });
 
 // The notice speaks of the edits the page can send. Rows it keeps and cannot send - ones that
-// park, ones stamped below the document's count of deletes - have a link of their own
+// are left pending, ones stamped below the document's count of deletes - have a link of their own
 // (`KeptEditsLink`), so `kept` changes no notice and no rebuilt line is shown for them.
 test("pending document labels describe retained, read-only and unretained edits, and leave kept rows to their own link", () => {
   const retained = {
@@ -1353,7 +1353,7 @@ function payloadsOf(socket: OpenSocket, name: string): Uint8Array[] {
   return [...syncPayloads(socket, name, 1), ...syncPayloads(socket, name, 2)];
 }
 
-/** The keys of the rows a document's store would restore: every row but those that park. */
+/** The keys of the rows a document's store would restore: every row but those left pending. */
 async function sendableKeys(artifact: string): Promise<PendingKey[]> {
   return (await (await storeFor(artifact, -1)).restoreRows()).map((row) => row.key);
 }
@@ -1389,7 +1389,7 @@ async function storeRefusalRows(artifact: string, server: Y.Doc) {
   return { keys, refusedAt, updates: { a, b, c, d, r } };
 }
 
-test("a refused update stops the connection, which parks the refused row, its page's later rows and the rows built on it, keeps every other row, and the next connection sends none of them", async () => {
+test("a refused update stops the connection, which withholds the refused row, its page's later rows and the rows built on it, keeps every other row, and the next connection sends none of them", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const { keys, refusedAt, updates } = await storeRefusalRows(artifact, server);
@@ -1450,7 +1450,7 @@ test("a refused update stops the connection, which parks the refused row, its pa
   });
 });
 
-test("a refused reconnect SyncStep2 that holds every row parks what the refusal message names, as a refused Update does", async () => {
+test("a refused reconnect SyncStep2 that holds every row withholds what the refusal message names, as a refused Update does", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const { keys, refusedAt } = await storeRefusalRows(artifact, server);
@@ -1482,7 +1482,7 @@ test("a refused reconnect SyncStep2 that holds every row parks what the refusal 
   });
 });
 
-test("a close with another code, a 4413 with another reason and a refusal close whose message names nothing park no row", async () => {
+test("a close with another code, a 4413 with another reason and a refusal close whose message names nothing withhold no row", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const logged = quietConsoleError();
@@ -1519,7 +1519,7 @@ test("a close with another code, a 4413 with another reason and a refusal close 
   }
 });
 
-test("a page that restores another tab's refused row sends it once, parks it at the refusal, and its next connection sends nothing of it", async () => {
+test("a page that restores another tab's refused row sends it once, withholds it at the refusal, and its next connection sends nothing of it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const refusedRow = changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
@@ -1749,7 +1749,7 @@ test("a second tab on the document receives nothing of an update the server refu
   });
 });
 
-test("a reconnect's early Update that parks on the room is cleared by its answer 1, and nothing is refused or dropped", async () => {
+test("a reconnect's early Update that the room holds pending is cleared by its answer 1, and nothing is refused or dropped", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   await withProvider(
@@ -1769,7 +1769,7 @@ test("a reconnect's early Update that parks on the room is cleared by its answer
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
       expect(syncPayloads(second, artifact, 2)).toHaveLength(1);
 
-      // The room lacks P, so U parks, and the room answers a parked update 1.
+      // The room lacks P, so U is left pending, and the room answers a pending update 1.
       second.receive(syncStatusFrame(true, artifact));
       await waitFor(async () =>
         expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
@@ -1857,13 +1857,13 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a recovery row built on a history a rebuild replaced parks when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
+test("a recovery row built on a history a rebuild replaced is withheld when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
   const artifact = artifactId();
   const recovered = browserDoc(8201, serverWith("shared", 100));
   typeInto(recovered, " recovered");
   await (await storeFor(artifact, 8201)).replace({
     add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    park: [],
+    holdPending: [],
   });
   const recoveryKey = newFormKey(artifact, 8201, 1);
   const rebuilt = serverWith("shared", 200);
@@ -1880,7 +1880,7 @@ test("a recovery row built on a history a rebuild replaced parks when the server
       first.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
 
       await waitFor(() => expect(outsideSchema()).toBe(1));
-      // The park committed and was reported before the host was told to read the document again.
+      // The pending row committed and was reported before the host was told to read the document again.
       expect(await rowsOf(artifact)).toEqual([recoveryKey]);
       expect(pending.at(-1)?.kept).toBe(1);
     }
@@ -1894,22 +1894,22 @@ test("a recovery row built on a history a rebuild replaced parks when the server
   });
 });
 
-test("an update the room parks and answers 1 is cleared, and the page hears nothing more of it", async () => {
+test("an update the room holds pending and answers 1 is cleared, and the page hears nothing more of it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   await withProvider(artifact, async ({ connection, outsideSchema, refused, socket }) => {
     const first = await socket(0);
     serveInYgoOrder(first, server, "read-write", artifact);
-    typeInto(connection.doc, " parked");
+    typeInto(connection.doc, " pending");
     await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
-    // The room parks the update and answers 1; a later landing refuses it on the server alone.
+    // The room holds the update pending and answers 1; a later landing refuses it on the server alone.
     first.receive(syncStatusFrame(true, artifact));
     await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
     await settle();
     expect(refused).toEqual([]);
     expect(outsideSchema()).toBe(0);
     expect(OpenSocket.opened).toHaveLength(1);
-    expect(paragraphText(connection.doc).toString()).toBe("shared parked");
+    expect(paragraphText(connection.doc).toString()).toBe("shared pending");
   });
 });
 

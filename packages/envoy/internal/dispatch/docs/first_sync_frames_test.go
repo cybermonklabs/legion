@@ -165,7 +165,7 @@ var pastedItem = strings.Repeat("prose a browser pasted as one item of text. ", 
 
 // A browser's first sync is answered in frames it can apply one at a time. Every frame of the
 // answer is within the cap, each but the last is an Update that integrates on its own - a receiver
-// that applies one parks nothing and waits for nothing - and the last is one SyncStep2, which a
+// that applies one leaves nothing pending and waits for nothing - and the last is one SyncStep2, which a
 // client reads as the end of its sync. What the frames leave the receiver holding is what the room
 // holds.
 //
@@ -244,7 +244,7 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 			t.Fatalf("apply frame %d of %d: %v", i+1, len(answer), err)
 		}
 		if pending := rebuilt.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
-			t.Fatalf("frame %d of %d left %d struct(s) and %d delete range(s) parked, want none: a frame of the answer integrates on its own",
+			t.Fatalf("frame %d of %d left %d struct(s) and %d delete range(s) pending, want none: a frame of the answer integrates on its own",
 				i+1, len(answer), pending.Items, pending.DeleteRanges)
 		}
 	}

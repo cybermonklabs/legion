@@ -527,7 +527,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		// read-back. A fact the live path prepares is never marked: the catch-up applies every fact
 		// unprepared, so its application is not the live one, and the live delivery must still take
 		// its read and its preparation. A person's approval is such a fact
-		// (DispatchArtifact.PersonApproval: its preparation reads the parked listing, so its live
+		// (DispatchArtifact.PersonApproval: its preparation reads the backlog/icebox listing, so its live
 		// delivery can queue a handover the catch-up cannot), and so is an issue fact
 		// (PrepareRepository), which the catch-up does not apply today; a fact that gains a live
 		// preparation later joins them here (preparedLive). The decoder answers a fact only for an

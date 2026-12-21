@@ -15,9 +15,9 @@ import (
 // adoption is a recorded issue that joins the live tree of target, that tree's root, recorded
 // under the Dispatch parent and held on the blockers of child, the release's own read of it: a
 // queued root with every record of its own tree (workflow's Engine.Adopt), or, where member
-// holds, a member of a closed or a parked tree the release named (Engine.AdoptMember). The flag
-// is read off the record once, where the wave sorts the children it was given, so the loop that
-// writes asks no question again.
+// holds, a member of a closed tree or of a tree in backlog or icebox that the release named
+// (Engine.AdoptMember). The flag is read off the record once, where the wave sorts the children
+// it was given, so the loop that writes asks no question again.
 type adoption struct {
 	issue, target record.Issue
 	child         intake.AdoptedChild
@@ -36,12 +36,13 @@ type adoption struct {
 // A released child that is a member of another tree joins by workflow's Engine.AdoptMember: a
 // member of a closed tree alone, which is C4 of dispatch://INFRA-3107 (the daemon starts no issue
 // of the tree it stood in, and the tree that takes it takes the one issue the architect released,
-// never the rest of that tree), and a member of a parked tree with every record of that tree
-// beneath it (Engine.Moving). A record of those that holds an admission slot is work the daemon
-// has already started, which the release leaves where it stands: the slot rows are read once for
-// the wave, beside the root of fact.Tree, and such a record refuses the wave by name, naming the
-// released child (intake.ChildNotAdoptable). A member the wave names beside an ancestor of it
-// whose release moves it joins with that ancestor, keeping the parent its record carries.
+// never the rest of that tree), and a member of a tree in backlog or icebox with every record of
+// that tree beneath it (Engine.Moving). A record of those that holds an admission slot is work the
+// daemon has already started, which the release leaves where it stands: the slot rows are read
+// once for the wave, beside the root of fact.Tree, and such a record refuses the wave by name,
+// naming the released child (intake.ChildNotAdoptable). A member the wave names beside an
+// ancestor of it whose release moves it joins with that ancestor, keeping the parent its record
+// carries.
 //
 // The wave is one decision: when any child cannot join (workflow's AdoptionRefusal), or the tree
 // is not live when the first child that could join is asked about, that refusal is the answer and
@@ -167,10 +168,10 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // Reconcile holds, the candidate's or its target's, is left for release to apply first, when
 // respectHolds is set.
 //
-// Only a root is a candidate here, so no member of a closed or a parked tree is moved by a pass:
-// an architect's release alone adopts such a member (adoptChildren, workflow's
-// Engine.AdoptMember), and until one releases it the member stands in admission.held with the
-// reason tree_closed or tree_parked.
+// Only a root is a candidate here, so no member of a closed tree or of a tree in backlog or icebox
+// is moved by a pass: an architect's release alone adopts such a member (adoptChildren,
+// workflow's Engine.AdoptMember), and until one releases it the member stands in admission.held
+// with the reason tree_closed or tree_in_backlog_or_icebox.
 //
 // It loops until a pass adopts nothing, and returns the read that pass took (readPass, with the
 // transaction's count of the rows a judgement reads): it wrote nothing, so the issues, slots and

@@ -275,7 +275,7 @@ Removing the adjacent `fact.StatusMoveSeq = change.Seq` assignment fails the `re
 The child incorrectly keeps status `done` instead of taking the person's `testing` at 4.
 Forcing `DaemonActor = true` is not a control for this rule: a history-proven person's `StatusMoveSeq` still identifies the move.
 An admission that takes every listing as caught up is no control: the boot's listing of a closed C reads who made the status it shows from Dispatch's event log, so the `restart-late-testing-echo` run keeps the close whether admission holds its summary or not.
-The record unit test `TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent` holds the rule that a newer backlog or triage parks a recorded child, and no run of this script does.
+The record unit test `TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent` holds the rule that a newer backlog or triage takes a recorded child out of the workflow, and no run of this script does.
 The daemon unit test `TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange` holds 16 consumer-state cases, including same-status person round trips, a different-status person move, daemon echoes, comments, ordinary edits, same-status writes, future changes and a non-daemon session round trip.
 `TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange` drives the boot through the HTTP listing and event-history routes: an old person status change at the applied sequence must not give a newer title edit authority to replace the committed close.
 `TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError` retains the listing read's failure and retry coverage.

@@ -29,11 +29,11 @@ import (
 // lands and on nothing else, and the drain's settlement starts on the wake the landing gives it.
 // The drain's budget (ShutdownDrainBudget) runs on the service's clock, a fake that is held, so no
 // timer armed on it fires by itself and what the drain arms on it is read instead: once the drain
-// is parked in its wait (the room's appendWaiters), the fake holds nothing beyond what it held
+// is blocked in its wait (the room's appendWaiters), the fake holds nothing beyond what it held
 // before Shutdown but the budget, so a wait that arms a poll on the service's clock fails, and
 // once Shutdown has returned it holds nothing beyond that at all, so a wait that left a timer
 // behind fails. Each wake of the drain's wait is counted (settlementWoke). Once the drain is
-// parked the append stays held for half a second (testwait.Span, for the reason it gives) and the
+// blocked the append stays held for half a second (testwait.Span, for the reason it gives) and the
 // count must not move across it, so a wait that wakes on anything but the landing, on any clock,
 // more often than once in half a second fails. The count is also read at the append's commit
 // (afterAppendCommit) and at the settlement's start (beforeSettleStart), a start counted only once
@@ -85,24 +85,24 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	before := serviceClock.Armed()
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
-	testwait.Until(t, "the drain parked in its wait for the room's held append", func() (int, bool) {
+	testwait.Until(t, "the drain blocked in its wait for the room's held append", func() (int, bool) {
 		select {
 		case err := <-shutdown:
-			t.Fatalf("Shutdown returned (%v) before its drain parked in a wait for the room's held append", err)
+			t.Fatalf("Shutdown returned (%v) before its drain blocked in a wait for the room's held append", err)
 		default:
 		}
 		waiters := appendWaiters(service, artifactID)
 		return waiters, waiters == 1
 	})
-	parked := wakes.Load()
+	blocked := wakes.Load()
 	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 1 {
-		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want the drain's budget alone: a wait that polls arms a timer for each poll", extra)
+		t.Errorf("with the drain blocked in its wait the service's clock holds %v beyond what it held before Shutdown, want the drain's budget alone: a wait that polls arms a timer for each poll", extra)
 	}
 	testwait.Span(t, held, "a poll in the drain's wait would run on a timer of no clock the test hands the service, "+
 		"so the service's fake does not see it, and nothing in the test's state records a wake that a correct wait never makes; "+
 		"synctest.Wait does not reach a service that waits on Postgres, and no later action's effect shows wakes that did not come, "+
 		"so the append is held for half a second and the drain's wakes are counted across it")
-	if woke := wakes.Load() - parked; woke != 0 {
+	if woke := wakes.Load() - blocked; woke != 0 {
 		t.Errorf("the drain woke %d times while its room's append was held for %s, want none: its wait woke on something other than the append landing", woke, held)
 	}
 	appends.let()

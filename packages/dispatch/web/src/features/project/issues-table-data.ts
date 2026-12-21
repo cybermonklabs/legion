@@ -75,7 +75,7 @@ export function listsQueued(listing: IssueListing): boolean {
  *   is over the same bound.
  *
  * A project's listing is read whole alone, and so is the second fault list, the priority work
- * parked in backlog or icebox, whose whole read answers within the bound.
+ * sitting in backlog or icebox, whose whole read answers within the bound.
  */
 export function readsInPages(listing: IssueListing): listing is AdvancesListing {
   return "advances" in listing && (listing.statuses === undefined || listing.advances === "none");

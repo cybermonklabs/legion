@@ -130,7 +130,7 @@
 # an owed issue once it leaves the workflow, must fail retry-after-close-person, run alone, at
 # its person-move assertion after the 503, the real close and the first retry pass.
 # The record unit test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent,
-# not this script, holds the rule that a newer backlog or triage parks a recorded child.
+# not this script, holds the rule that a newer backlog or triage takes a recorded child out of the workflow.
 # The run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 

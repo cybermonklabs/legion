@@ -22,8 +22,8 @@ import (
 // (startMentionSender hands it that logger), to the default logger as it is at that line.
 // sendCommentMention, the sender's send, writes its two lines through the same log. The first row
 // builds a sender through newMentionSender with a logger of its own and drives each of the ten
-// lines in turn: the stand-ins for its three statements fail, its one send waits and parks, and the
-// park's timer never runs, so no try is in flight while the test drives the rest; keepClaims first
+// lines in turn: the stand-ins for its three statements fail, its one send waits and schedules its retry, and the
+// retry's timer never runs, so no try is in flight while the test drives the rest; keepClaims first
 // ticks an hour after the sender starts, so it refreshes nothing of its own before the row stops
 // the sender; the send's two lines run on a server whose pool is closed, so each of its statements
 // fails before it reaches a database. The second row builds the sender of a server with no logger
@@ -65,12 +65,12 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 			func(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, errDatabaseUnreachable },
 			func(context.Context, []mentionClaim) error { return errDatabaseUnreachable },
 		)
-		// The queue holds one send, so a second one is refused. The park's timer signals parked and
-		// never runs, so the parked lane gets no goroutine again.
-		parked := make(chan struct{}, 1)
+		// The queue holds one send, so a second one is refused. The retry's timer signals deferred and
+		// never runs, so the lane waiting for its retry gets no goroutine again.
+		scheduledRetry := make(chan struct{}, 1)
 		sender.mu.Lock()
 		sender.capacity = 1
-		sender.after = func(time.Duration, func()) { parked <- struct{}{} }
+		sender.after = func(time.Duration, func()) { scheduledRetry <- struct{}{} }
 		sender.mu.Unlock()
 		testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 		c1 := mentionSend{
@@ -81,10 +81,10 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		c2.comment = model.Comment{ID: "c2", IssueKey: new("T-1")}
 		c3.comment = model.Comment{ID: "c3", IssueKey: new("T-1")}
 
-		// c1's lane sends it, the send waits, and the lane parks it: once the park's timer is asked
+		// c1's lane sends it, the send waits, and the lane schedules its retry: once the retry's timer is asked
 		// for, no try of c1 is in flight, and c1 holds the queue's one place.
 		sender.enqueue(ctx, c1)
-		testwait.Receive(t, "the timer of c1's park, its send having waited", parked)
+		testwait.Receive(t, "the timer of c1's retry, its send having waited", scheduledRetry)
 		// c2 finds the queue full, and the claim it gives back fails.
 		sender.enqueue(ctx, c2)
 		// The refresh of c1's claim fails, which leaves the claim unsure, and its re-read fails too.

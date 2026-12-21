@@ -19,10 +19,10 @@ func TestHolderClaimSlotsReadingUsesProcessLifetimeAndTheActualQueuedStart(t *te
 		want        HolderState
 		since       time.Time
 	}{
-		{"live open turn beats its parked replacement", supervise.StateWorking, false, true, HolderWorking, old},
+		{"live open turn beats its queued replacement", supervise.StateWorking, false, true, HolderWorking, old},
 		{"dead open turn reads its queued replacement", supervise.StateWorking, true, true, HolderWorking, queued},
 		{"dead open turn with no queued start is not work", supervise.StateWorking, true, false, HolderIdle, holderAt.Add(-30 * time.Minute)},
-		{"live idle process with a parked replacement is idle", supervise.StateIdle, false, true, HolderIdle, holderAt.Add(-3 * time.Hour)},
+		{"live idle process with a queued replacement is idle", supervise.StateIdle, false, true, HolderIdle, holderAt.Add(-3 * time.Hour)},
 		{"dead idle process with a queued replacement is working", supervise.StateIdle, true, true, HolderWorking, queued},
 		{"a queued start survives launching", supervise.StateLaunching, false, true, HolderWorking, queued},
 		{"a queued start survives registration", supervise.StateRegistered, false, true, HolderWorking, queued},

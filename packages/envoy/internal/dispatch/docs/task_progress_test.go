@@ -632,7 +632,7 @@ func TestTaskProgressLockedThroughTheBootPassIsCountedByARetry(t *testing.T) {
 	loop.stop(t)
 }
 
-// A batch's count phase holds nothing: while it counts - parked there, as a parse that takes long
+// A batch's count phase holds nothing: while it counts - paused there, as a parse that takes long
 // would hold it - its backends hold no transaction and no advisory lock. A version written in the
 // meanwhile makes the count it took stale, and the publish discards it: the issue's count stays
 // drift, and the pass counts the new version.
@@ -642,20 +642,20 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	moved, kept := keys[0], keys[1]
 	rig := newLifetimeRig(t, database)
-	count, nextCount := newParkOnce(t), newParkOnce(t)
+	count, nextCount := newPauseOnce(t), newPauseOnce(t)
 	calls := 0
 	rig.test.inCount = func(context.Context, []string) {
 		calls++
 		switch calls {
 		case 1:
-			count.park(0)
+			count.pausedWrite(0)
 		case 2:
-			nextCount.park(0)
+			nextCount.pausedWrite(0)
 		}
 	}
 
 	returned := reconcileInTheBackground(t, rig.service)
-	testwait.Receive(t, "the batch to park in its count phase", count.parked)
+	testwait.Receive(t, "the batch to pause in its count phase", count.pendingEntry)
 	var open, advisory int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from pg_stat_activity
@@ -671,7 +671,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	}
 	appendSpecVersion(t, database, moved, 2, threeOfAll)
 	count.free()
-	testwait.Receive(t, "the next batch to park after the first publish", nextCount.parked)
+	testwait.Receive(t, "the next batch to pause after the first publish", nextCount.pendingEntry)
 	requireUncounted(t, database, moved)
 	requireCounted(t, database, kept, 2, 3, 1)
 	nextCount.free()
@@ -679,7 +679,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 		t.Fatal("the pass left drift once nothing was held")
 	}
 
-	rig.requireEndedInTime(t, "a parked count")
+	rig.requireEndedInTime(t, "a paused count")
 	requireCounted(t, database, moved, 3, 3, 2)
 	requireCounted(t, database, kept, 2, 3, 1)
 }
@@ -694,11 +694,11 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	moved, recounted := keys[0], keys[1]
 	service, _ := taskProgressService(t, database)
-	count := newParkOnce(t)
+	count := newPauseOnce(t)
 	var mu sync.Mutex
 	var publishes []taskProgressTransaction
 	service.taskProgressTest = &taskProgressTest{
-		inCount: func(context.Context, []string) { count.park(0) },
+		inCount: func(context.Context, []string) { count.pausedWrite(0) },
 		afterTransaction: func(record taskProgressTransaction) {
 			if record.phase == "publish" {
 				mu.Lock()
@@ -734,7 +734,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	}
 
 	returned := reconcileInTheBackground(t, service)
-	testwait.Receive(t, "the batch to park in its count phase", count.parked)
+	testwait.Receive(t, "the batch to pause in its count phase", count.pendingEntry)
 	write(moved, 2, threeOfAll)
 	write(recounted, 1, twoOfThree)
 	writers := map[string][2]string{}

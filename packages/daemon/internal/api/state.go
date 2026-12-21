@@ -707,7 +707,7 @@ type Admission struct {
 	// one.
 	// An issue released to wait on another issue holds no slot while it waits
 	// (record.Issue.ReleasedForWaitAt, admit.releaseSlotsForWaits). It stands in `waiting` and
-	// `blocked`, unlike a parked issue, which stands in none of the three lists. Not every wait
+	// `blocked`, unlike a moved to backlog issue, which stands in none of the three lists. Not every wait
 	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
 	// merging gives no slot back (blockers.waitsOf).
 	Active []string `json:"active"`

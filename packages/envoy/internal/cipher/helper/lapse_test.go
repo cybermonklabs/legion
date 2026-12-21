@@ -418,8 +418,8 @@ func startRegister(t *testing.T, r *rig, sessionID *string) <-chan callAnswer {
 // the session.
 //
 // It knows the call is blocked from the rig's own Server (registerWaiting), never from the
-// process: other tests' Servers park registers in registerReply too while the package runs in
-// parallel.
+// process: other tests' Servers hold registers waiting in registerReply too while the package
+// runs in parallel.
 func registerWaitBlocked(t *testing.T, r *rig, sessionID *string) <-chan callAnswer {
 	t.Helper()
 	waiting := registerWaiting(t, r.srv)

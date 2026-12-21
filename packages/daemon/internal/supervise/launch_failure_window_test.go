@@ -243,7 +243,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	// nothing: the failures counted after the reset stand, so the row launches the claim once, not
 	// once an attempt. A later re-admission starts the hour over again, and so it does for a claim
 	// whose launch already waits out the hour, which a re-admission meets where it fenced off the
-	// old generation's suspends of its park.
+	// old generation's suspends from its move to backlog.
 	readmitted := Readmission{Issue: "LEGION-209", Seq: 12}
 	took := func(rs ...Readmission) Readmissions {
 		taken := Readmissions{}
@@ -408,23 +408,23 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantStarts(h.token, 1)
 	})
 
-	// parkedWhileHeld is a claim whose launch waits out the hour of its failed launches, suspended
-	// by its tree's park, as the park's suspend of a held claim decides it at once, and which took
+	// delayedWhileHeld is a claim whose launch waits out the hour of its failed launches, suspended
+	// by its tree's move to backlog, as that move's suspend of a held claim decides it at once, and which took
 	// taken before the re-admission.
-	parkedWhileHeld := func(t *testing.T, taken Readmissions) *harness {
+	delayedWhileHeld := func(t *testing.T, taken Readmissions) *harness {
 		t.Helper()
 		held := failedWithinTheHour(failureLimit)
 		held.Readmissions = taken
 		h := windowHarnessOf(t, held, true)
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked", By: SuspendedByDaemon})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is in the backlog", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
 		return h
 	}
 
-	t.Run("a re-admission's resume of a claim its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
-		h := parkedWhileHeld(t, nil)
+	t.Run("a re-admission's resume of a claim its tree's move to the backlog suspended while it waited out the hour launches it at once", func(t *testing.T) {
+		h := delayedWhileHeld(t, nil)
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start", Readmission: readmitted})
 
@@ -436,12 +436,12 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	})
 
 	t.Run("a resume by rule of a re-admission the claim took waits out the hour, and a later one launches it", func(t *testing.T) {
-		h := parkedWhileHeld(t, took(readmitted))
+		h := delayedWhileHeld(t, took(readmitted))
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start again", Readmission: readmitted})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked again", By: SuspendedByDaemon})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is in the backlog again", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
 		later := Readmission{Issue: "LEGION-209", Seq: 15}
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the later re-admission's start", Readmission: later})
@@ -454,7 +454,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	})
 
 	t.Run("a resume by rule no re-admission wrote waits out the hour", func(t *testing.T) {
-		h := parkedWhileHeld(t, nil)
+		h := delayedWhileHeld(t, nil)
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "a phase start"})
 
@@ -462,7 +462,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	})
 
 	// A death's launch-failure charge is written with its moment and died pending before its
-	// relaunch parks in the pacing, which writes nothing over the process the claim records: so a
+	// relaunch is delayed in the pacing, which writes nothing over the process the claim records: so a
 	// restart's replay of the death finds it charged, charges nothing, and keeps its moment.
 	t.Run("a death whose relaunch waits in the pacing keeps its charge's moment across a restart", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)

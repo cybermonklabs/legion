@@ -52,39 +52,39 @@ func awaitStill(t *testing.T, what string, still time.Duration, count func() int
 	})
 }
 
-// awaitParked waits until the goroutine whose id is id (goroutinetest.ID), which what names, is
-// parked in state, the wait its trace's header names ("chan receive", "select"), inside in, a
-// function its trace names. Parked there, the goroutine moves on only once what that wait waits
+// awaitBlocked waits until the goroutine whose id is id (goroutinetest.ID), which what names, is
+// blocked in state, the wait its trace's header names ("chan receive", "select"), inside in, a
+// function its trace names. Blocked there, the goroutine moves on only once what that wait waits
 // for comes, so its state is the proof of where it stands, read rather than waited out over a
 // span. The state is read from one dump of every goroutine (goroutineTrace), by the goroutine's
-// own id, so another test's goroutine parked in the same place is never taken for this one. Each
-// ask first reads refuted, which answers why the park can no longer come (the goroutine returned,
-// or went on past where it was to park) or "": a reason fails the row at once with it, rather than
+// own id, so another test's goroutine blocked in the same place is never taken for this one. Each
+// ask first reads refuted, which answers why the block can no longer come (the goroutine returned,
+// or went on past where it was to block) or "": a reason fails the row at once with it, rather than
 // at the wait's bound. That bound is the test binary's deadline less testwait's margin
 // (testwait.Until), and its failure prints the last trace read.
-func awaitParked(t *testing.T, what string, id uint64, state, in string, refuted func() string) {
+func awaitBlocked(t *testing.T, what string, id uint64, state, in string, refuted func() string) {
 	t.Helper()
-	parked := fmt.Sprintf("goroutine %d [%s", id, state)
-	testwait.Until(t, what+" parked in "+state+" inside "+in+" (its goroutine's trace)", func() (string, bool) {
+	blocked := fmt.Sprintf("goroutine %d [%s", id, state)
+	testwait.Until(t, what+" blocked in "+state+" inside "+in+" (its goroutine's trace)", func() (string, bool) {
 		if reason := refuted(); reason != "" {
 			t.Fatal(reason)
 		}
 		trace := goroutineTrace(id)
-		return trace, strings.HasPrefix(trace, parked) && strings.Contains(trace, in+"(")
+		return trace, strings.HasPrefix(trace, blocked) && strings.Contains(trace, in+"(")
 	})
 }
 
-// workWaitState is the state a goroutine parks in inside duty.(*Work).Wait while work runs, as its
+// workWaitState is the state a goroutine blocks in inside duty.(*Work).Wait while work runs, as its
 // trace's header names it: a receive from the counter's idle channel.
 const workWaitState = "chan receive"
 
-// waitParkedIn starts wait, which what names, on a goroutine of its own and answers the channel
-// its return closes, once that goroutine is parked in duty.(*Work).Wait (workWaitState) inside in,
-// a function its trace names (awaitParked). Parked there, the wait returns only once the counter
+// waitBlockedIn starts wait, which what names, on a goroutine of its own and answers the channel
+// its return closes, once that goroutine is blocked in duty.(*Work).Wait (workWaitState) inside in,
+// a function its trace names (awaitBlocked). Blocked there, the wait returns only once the counter
 // it waits on counts nothing, so the goroutine's state is the proof that it holds, read rather
-// than waited out over a span. A wait that returns without parking fails the row at once, saying
+// than waited out over a span. A wait that returns without blocking fails the row at once, saying
 // what still ran (still).
-func waitParkedIn(t *testing.T, what string, wait func(), in, still string) <-chan struct{} {
+func waitBlockedIn(t *testing.T, what string, wait func(), in, still string) <-chan struct{} {
 	t.Helper()
 	ids, waited := make(chan uint64, 1), make(chan struct{})
 	go func() {
@@ -93,7 +93,7 @@ func waitParkedIn(t *testing.T, what string, wait func(), in, still string) <-ch
 		wait()
 	}()
 	id := testwait.Receive(t, what+"'s goroutine to start", ids)
-	awaitParked(t, what, id, workWaitState, in, func() string {
+	awaitBlocked(t, what, id, workWaitState, in, func() string {
 		select {
 		case <-waited:
 			return what + " returned while " + still

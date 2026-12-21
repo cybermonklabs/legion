@@ -24,7 +24,7 @@ func TestLiveFollowsAGoroutineUntilItReturns(t *testing.T) {
 	}()
 	id := <-ids
 	if !goroutinetest.Live(id) {
-		t.Fatalf("goroutine %d is parked on a channel, and Live reports it returned", id)
+		t.Fatalf("goroutine %d is blocked on a channel, and Live reports it returned", id)
 	}
 	header := fmt.Sprintf("goroutine %d [", id)
 	if trace, live := goroutinetest.Trace(id); !live || !strings.HasPrefix(trace, header) || !strings.Contains(trace, parkUntilFrame) {

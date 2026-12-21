@@ -5,9 +5,9 @@ title: Stored-order check
 
 `envoy-dispatch stored-order [--artifact <uuid>]... [--since <RFC 3339 time>]` reads, and never writes, whether each document's stored history replays:
 folding its `doc_updates` rows in version order must give every row's `content_changed` (measured against the render the rows before it fold to, true when either side does not render) and every version's markdown at its `doc_update_version`, and no row may be stored ahead of one it depends on.
-A row after which the fold parks structs is that only when no later row carries what it parked again:
+A row after which the fold holds structs pending is that only when no later row carries what it left pending again:
 the room stores a peer's edit that arrives ahead of the edit it builds on at once, so a restart keeps it, and the commit that integrates it once that edit arrives stores it again, so the check folds the history a second time without such rows and reports them as `pending` only when that fold differs.
-A row still parked when the history ends is counted as `awaiting`, not a mismatch:
+A row still pending when the history ends is counted as `awaiting`, not a mismatch:
 the store alone cannot tell an edit whose predecessor has not arrived from a dependency never stored, and a dependency the room held and the store lost also leaves every later version rendering text the fold lacks.
 It reads `DATABASE_URL` as the other subcommands do and runs no migration; with no `--artifact` it checks every document.
 Each document is read in one repeatable-read transaction, which stays open while the check renders the document at every checked update:
@@ -30,8 +30,8 @@ A version another renderer version wrote, or none stamped (`renderer_version`), 
 a change to `pmdoc`'s Markdown output leaves every version stored before it in its renderer's spelling of the same tree, which is no mismatch.
 
 Every output line starts with `stored-order: `.
-A document's line reads `<uuid> base=… updates_checked=… updates_skipped=… versions_checked=… versions_skipped=… versions_compacted=… mismatches=…`, with `compacted="<reason>"` for a document whose versions record updates below its base, `awaiting="<reason>"` for one holding rows still parked, and `refused="<reason>"` for a refused document.
-Each mismatch has a line of its own, the document's `<uuid>` and then `class update=… stored=… expected=…`, `pending update=… parked_items=… parked_delete_ranges=…`, or `version number=… doc_update_version=… stored_md5=… stored_length=… fold_md5=… fold_length=…`, where `fold_renders=false` replaces the two fold fields when the fold does not render.
+A document's line reads `<uuid> base=… updates_checked=… updates_skipped=… versions_checked=… versions_skipped=… versions_compacted=… mismatches=…`, with `compacted="<reason>"` for a document whose versions record updates below its base, `awaiting="<reason>"` for one holding rows still pending, and `refused="<reason>"` for a refused document.
+Each mismatch has a line of its own, the document's `<uuid>` and then `class update=… stored=… expected=…`, `pending update=… pending_items=… pending_delete_ranges=…`, or `version number=… doc_update_version=… stored_md5=… stored_length=… fold_md5=… fold_length=…`, where `fold_renders=false` replaces the two fold fields when the fold does not render.
 A document the check cannot read gets the line `<uuid> error (<cause>)` in place of its own.
 The last line is a summary (`documents=… clean=… mismatched=… refused=… failed=… unchecked=…`).
 It prints no document text.

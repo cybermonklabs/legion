@@ -55,7 +55,7 @@ func TestALiveRecoveryReadClearsAnUnchargedEndAfterItsReplacementIsRefused(t *te
 	before := h.m.Claim()
 	h.handle(supervise.StallBackstop{Claim: before.Token, Bound: time.Minute,
 		Deadline: before.Step.LastStep().Add(time.Minute), Step: before.Step})
-	h.parked()
+	h.loopBlocked()
 	h.observe(runtime.Gone, nil)
 	dead := h.m.Claim()
 	if dead.ProcessEndedAt().IsZero() || dead.DeathCharged || dead.EndedWork.Died {

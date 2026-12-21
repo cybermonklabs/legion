@@ -19,7 +19,7 @@ import (
 // then sets it done: no check opens, as on main, where the clear deleted the merge for good.
 //
 // The fault it catches: a read the clear queued that records the merged pull request again, under
-// which the done after the park opens the check of the run before's merge, since the record holds
+// which the done after the move to backlog opens the check of the run before's merge, since the record holds
 // no start of the new run and the issue stands past admitted (madeInRun).
 func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirstPhase(t *testing.T) {
 	t.Parallel()
@@ -51,12 +51,12 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 	r.at(5 * time.Hour)
 	r.person(t, child, "backlog")
 	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {
-		t.Fatalf("premise: after the park before its first phase %s stands in %s, want done", child, issue.Phase)
+		t.Fatalf("premise: after the move to backlog before its first phase %s stands in %s, want done", child, issue.Phase)
 	}
 	r.at(6 * time.Hour)
 	r.person(t, child, "done")
 	if check := productionCheck(t, r.pool, child); check != nil {
-		t.Fatalf("after a person's done on %s's next run, parked before its first phase and merging nothing, its check = %+v, want none: GitHub merged %s at %s, in the run before",
+		t.Fatalf("after a person's done on %s's next run, moved to backlog before its first phase and merging nothing, its check = %+v, want none: GitHub merged %s at %s, in the run before",
 			child, check, linkedPR, merge.Format(time.RFC3339))
 	}
 }

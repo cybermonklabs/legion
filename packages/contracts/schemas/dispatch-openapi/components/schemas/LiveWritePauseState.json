@@ -1,11 +1,11 @@
 {
   "properties": {
-    "parked": {
+    "paused": {
       "type": "boolean"
     }
   },
   "required": [
-    "parked"
+    "paused"
   ],
   "type": "object"
 }

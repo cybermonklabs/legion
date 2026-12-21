@@ -146,7 +146,7 @@ func leaveAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status strin
 // child with the plan `implementer reviewer` each walk it from admitted to their merge, which the
 // review's approval, the pass of the last step, moves them into with the retro beside it, and then
 // leave as done: the root through its linger (beginLinger), the child through its own write
-// (leave). A root and a child parked at backlog in the middle of their first step leave before
+// (leave). A root and a child moved to backlog in the middle of their first step leave before
 // their task is done: the task is left at that step, and the phase it derives is done, the phase of
 // an issue out of the workflow. The control writes issues.phase done and leaves the task's row
 // running at its merge, and the check fails.
@@ -214,7 +214,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 	// A leave at a status that is not done takes the issue out before its work is done: its task is
 	// left where it stands, not done, and a todo opens a new run with rows of its own.
 	stepOne := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	t.Run("a child parked at backlog in the middle of its first step", func(t *testing.T) {
+	t.Run("a child moved to backlog in the middle of its first step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		issue := child(t, pool)
@@ -226,7 +226,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		}
 	})
 
-	t.Run("a root parked at backlog in the middle of its first step, through its linger", func(t *testing.T) {
+	t.Run("a root moved to backlog in the middle of its first step, through its linger", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)

@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"open_asks, closed_last_7_days and newest_event_at. The work under a priority is the issues that state the "+
 			"relation and every issue below one of them. Beside the envelope it answers the faults: "+
 			"work_under_no_priority, the open issues in flight (in_progress, testing, needs_review, "+
-			"retro) that advance no live priority, and priority_work_parked, the open issues in "+
+			"retro) that advance no live priority, and priority_work_in_backlog_or_icebox, the open issues in "+
 			"backlog or icebox whose own row names a live priority no issue above them carries (a child that only "+
 			"inherits a priority, or restates one an issue above it carries, is no such fault), by_priority counting "+
 			"each under every priority it so names; include=fault_issues adds to each its issues, the newest %d rows, each "+

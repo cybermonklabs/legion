@@ -182,7 +182,7 @@ func loadedRoomKeepsNoLogBase(t *testing.T, preload bool, idle logBaseIdle) {
 		})
 	}
 	if live := room.live(t); live.PendingStats().Items != 0 || live.PendingStats().DeleteRanges != 0 {
-		t.Errorf("the idle room parks %+v, want nothing", live.PendingStats())
+		t.Errorf("the idle room holds %+v pending, want nothing", live.PendingStats())
 	}
 
 	holdsBase, holdsBaseErr := roomLogHoldsBase(room.service, room.artifactID)

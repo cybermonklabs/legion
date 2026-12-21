@@ -70,7 +70,7 @@ func TestAWakeOfANumberedAgentIsStampedAndAwaitedOnItsOwnResume(t *testing.T) {
 		recordPodWake(t, st, store.PodResume{Project: "legion", Issue: "LEGION-208",
 			Role: string(claim.RoleImplementer), Claim: string(own), Kind: pods.WakeRoleMessage, At: at})
 
-		// The numbered claim is launching with no resume parked and not released, as claimWakeOf
+		// The numbered claim is launching with no resume delayed and not released, as claimWakeOf
 		// reads it; the resume read alone decides whether a wake is coming.
 		wake := claimWake{view: supervise.ClaimView{Claim: supervise.Claim{Token: numbered,
 			Role: claim.RoleImplementer, State: supervise.StateLaunching}}}

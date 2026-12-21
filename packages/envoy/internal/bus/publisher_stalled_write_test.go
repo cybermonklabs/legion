@@ -136,7 +136,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 }
 
 // requestWaiting reports whether trace, one goroutine's stack (goroutinetest.Traces), is a request
-// that caller made, parked in nats.go's request after its check of the request's context
+// that caller made, blocked in nats.go's request after its check of the request's context
 // (nats.go@v1.55.0 context.go:49). Past that check the request waits in one of three places, each
 // inside requestWithContext: the read lock of the request style (useOldRequestStyle, :57), the
 // connection lock its send takes (createNewRequestAndSend, :60), and its reply or its context's

@@ -68,7 +68,7 @@ type RoutedSubscriptionHold struct {
 	once    sync.Once
 }
 
-// WithholdRoutedSubscription parks the parser before it inserts the exact pooled-route RS+.
+// WithholdRoutedSubscription pauses the parser before it inserts the exact pooled-route RS+.
 // The cluster must start with trace enabled: changing the logger does not enable existing routes'
 // trace flags. The system account's separate routes keep consumer-info requests answering.
 func WithholdRoutedSubscription(t testing.TB, conn *natsgo.Conn, subject string) *RoutedSubscriptionHold {
@@ -81,7 +81,7 @@ func WithholdRoutedSubscription(t testing.TB, conn *natsgo.Conn, subject string)
 	srv.SetLoggerV2(hold, true, true, false)
 	t.Cleanup(func() {
 		hold.Release()
-		// SetLogger takes the logging write lock; the parked Tracef holds its read lock.
+		// SetLogger takes the logging write lock; the paused Tracef holds its read lock.
 		srv.SetLoggerV2(server.log, false, true, false)
 	})
 	return hold
@@ -108,7 +108,7 @@ func (h *RoutedSubscriptionHold) Release() {
 	h.once.Do(func() { close(h.release) })
 }
 
-// ReleaseAndAwait keeps a held pull publish parked until the parser has installed the released
+// ReleaseAndAwait keeps a held pull publish paused until the parser has installed the released
 // subscription, so a premature pull is judged by its order, not by a race with the release.
 func (h *RoutedSubscriptionHold) ReleaseAndAwait() error {
 	h.Release()

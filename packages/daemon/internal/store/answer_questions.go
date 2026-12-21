@@ -50,7 +50,7 @@ const (
 // asks nothing; the hand-off as received; its state; the reply decided for it (its kind, its text,
 // why it is passed on); whether a forward reached the running agent; whether its agent is given
 // its message through the daemon's wake row (Wake); whether it holds a person's decision for that
-// row (HoldsDecision), and whether the parked-decision relay carries that decision
+// row (HoldsDecision), and whether the kept-decision relay carries that decision
 // (DecisionRelayed); how many hand-offs carried it; and when it was first and last handed off and
 // last changed.
 //
@@ -66,7 +66,7 @@ const (
 // the decision (record.AgentMessage's Decision), which goes to the architect or the controller if
 // the claim fails or retires before the row wakes it.
 //
-// DecisionRelayed is set with HoldsDecision and never changed either: whether the parked-decision
+// DecisionRelayed is set with HoldsDecision and never changed either: whether the kept-decision
 // relay carries the held decision itself, as the loop read it where it recorded the question
 // (workflow.RelaysDecision), since that relay acts when the person decides. The wake row carries
 // it with the decision (record.AgentMessageDecision.Relayed), and the row's pass of the decision

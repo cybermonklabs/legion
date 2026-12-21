@@ -231,7 +231,7 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	// holds the document's lock until the hook returns.
 	var once sync.Once
 	started := false
-	var parkErr error
+	var blockedErr error
 	deleted := make(chan error, 1)
 	installRoomHook(t, service, "OnForkPointPositionForTest", func(room string) {
 		if room != artifactID {
@@ -241,7 +241,7 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 			started = true
 			writer := make(chan uint64, 1)
 			go commitAsWaitingWriter(live, deletion, writer, deleted)
-			parkErr = awaitParkedInDocumentWrite(t, <-writer, deleted)
+			blockedErr = awaitBlockedInDocumentWrite(t, <-writer, deleted)
 		})
 	})
 
@@ -265,8 +265,8 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	if !started {
 		t.Fatal("the joined edit's fork read never called OnForkPointPositionForTest for the room, so the browser's delete never started")
 	}
-	if parkErr != nil {
-		t.Fatal(parkErr)
+	if blockedErr != nil {
+		t.Fatal(blockedErr)
 	}
 	if err := testwait.Receive(t, "the browser's delete to land in the room", deleted); err != nil {
 		t.Fatalf("the browser's delete: %v", err)

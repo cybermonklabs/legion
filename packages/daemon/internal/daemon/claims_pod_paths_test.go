@@ -215,7 +215,7 @@ var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/s
 // statement, on the fixture's history of other issues and trees, poisoned, one tick (idlePasses)
 // runs over each kind of quiet pod whose Sandbox the runtime holds: a live implementer's, which
 // the idle release releases; one whose one claim failed, which the release of a pod no claim owns
-// releases; and a parked child's, whose close queues its workspace check. Each tick queues what
+// releases; and the pod of a child whose tree's root is in backlog or icebox, whose close queues its workspace check. Each tick queues what
 // main queues, reads each candidate list once, and reads no other claims than the pod's issue's
 // (requireOneIssueReads): no read of every claim of the project, of its live claims or of a page of
 // its claims. store.IdlePods reads the live claims, and the idle release may read them for its
@@ -236,7 +236,7 @@ func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 			rig.stoppedImplementer(t, false)
 			return rig
 		}, queued: []string{"issue_bundle", "issue_release"}},
-		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
+		{name: "the close of a backlog child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
 			queued: []string{"issue_bundle"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

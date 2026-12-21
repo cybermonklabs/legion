@@ -156,7 +156,7 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 }
 
 // dropReportedAt is when nats.go reports conn's drop (reconnecting, disconnected or closed) to a
-// status listener registered now, as a goroutine parked on that listener reads it, removed at the
+// status listener registered now, as a goroutine blocked on that listener reads it, removed at the
 // test's end.
 func dropReportedAt(t *testing.T, conn *natsgo.Conn) <-chan time.Time {
 	t.Helper()

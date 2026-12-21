@@ -247,7 +247,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if issue != nil {
 		// A plan waiting for a release runs in the giver's tree, so that tree's linger is the one
-		// that refuses it, and the one the refusal names, not the linger a parked tree's close armed.
+		// that refuses it, and the one the refusal names, not the linger the close of a tree in backlog or icebox armed.
 		judged := *issue
 		if given.released {
 			judged.Tree = fact.Adopting
@@ -859,10 +859,10 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 // (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
 // too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
 // one its run walks, the default steps the step wrote or a plan of its owner's, the run went on
-// without the one given at generation 0. A child parked at done waits for the run its next todo
+// without the one given at generation 0. A child out of the workflow at done waits for the run its next todo
 // starts where that todo runs it again at a first step (record.ReentersAtFirstStep): that run is
-// a new generation, whose first step takes the newest plan its owner gave, whatever the parked
-// generation holds.
+// a new generation, whose first step takes the newest plan its owner gave, whatever the
+// generation it left the workflow at holds.
 // versionRefusal reads the group only after this judgement, so a plan given at generation 0 for an
 // issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
 // PLAN_NOT_TAKEN while it still waits.

@@ -425,7 +425,7 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 		event := hold.Reached(t)
 		t.Logf("held %s", event)
 		if held != "" && event.Consumer != held {
-			t.Fatalf("the holds parked the applies of %s and %s, want one candidate's on every member", held, event.Consumer)
+			t.Fatalf("the holds paused the applies of %s and %s, want one candidate's on every member", held, event.Consumer)
 		}
 		held = event.Consumer
 	}

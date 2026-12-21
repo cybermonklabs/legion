@@ -25,7 +25,7 @@ import (
 // its first phase starts only from the waiting line (record.Waiting's LineFirstPhase), which offers
 // it only in a tree that runs, on a slot, and can hold it longer, at the design gate for one. While
 // the tree is not live, this test finds no start of any agent on the tree. The tree reaches that
-// state as a parked tree does: the root parks and lingers, the linger ends with the tree's cleanup,
+// state as a tree in backlog does: the root moves to backlog and lingers, the linger ends with the tree's cleanup,
 // a person's todo on the root starts the root's next change (admit's continueChange, which ends the
 // linger), and the person takes the root's label off while it waits for a slot, so its tree is not
 // live and its root does not linger.
@@ -34,17 +34,17 @@ import (
 // root waits in the line rather than being promoted at once.
 var ksBlockers = []string{"LEGION-750", "LEGION-751"}
 
-// ksParkedTree records mnwRoot parked at generation 1 with mnwMerged as its merge and its approved
+// ksTreeInBacklog records mnwRoot moved to backlog at generation 1 with mnwMerged as its merge and its approved
 // gate, its linger's deadline past and its tree's cleanup confirmed, and mnwChild under it,
 // unlabelled, in verifying at generation 1 with mnwMerged as its merge. The tree's close retired
 // its claims and kept their rows (a cleanup confirms only once no claim of the tree is unretired),
 // so the root's architect and the child's architect and reviewer stand retired. The child's plan
 // is the owner's version 1 of one task a, done, and its checks are read once after its entry:
 // check c-after has no result, so the close waits, a read counts, and no read again is due. A
-// parked root's linger hands over only a member in merging (workflow's unfinishedHandOvers), so the
+// root's linger in backlog hands over only a member in merging (workflow's unfinishedHandOvers), so the
 // child stays in the tree, and the root lingers (record.Issue.Lingers) until a re-admission or a
 // request on it clears the linger: here a request whose merge the record knows, so at once.
-func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+func ksTreeInBacklog(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
 	root.LingerUntil = new(fixedNow.Add(-time.Hour))
@@ -216,9 +216,9 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	for _, blocker := range ksBlockers {
 		seedSlotted(t, pool, blocker, "A")
 	}
-	ksParkedTree(t, pool, admission)
+	ksTreeInBacklog(t, pool, admission)
 	if live, lingers := ksTree(t, pool, admission); live || !lingers {
-		t.Fatalf("the parked tree of %s is live %t, lingers %t; want it lingering and not live", mnwRoot, live, lingers)
+		t.Fatalf("the tree in backlog of %s is live %t, lingers %t; want it lingering and not live", mnwRoot, live, lingers)
 	}
 	mark := ksOutboxMark(t, pool)
 

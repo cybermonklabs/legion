@@ -27,28 +27,28 @@ func (m *mentionSender) claimKnownRenamed() {
 	m.mu.Unlock()
 }
 
-func (m *mentionSender) park(lane laneKey) {
+func (m *mentionSender) scheduleRetry(lane laneKey) {
 	mu := m.mu // allowed: a local variable that holds the mutex
 	held := mu
 	held.Lock() // allowed: a copy of the alias, followed to its Lock in a listed method
 	held.Unlock()
 }
 
-func (m *mentionSender) unpark(lane laneKey) {
+func (m *mentionSender) retryLane(lane laneKey) {
 	var mu = m.mu // allowed: a declaration of a local variable that holds the mutex
 	mu.Lock()
 	mu.Unlock()
 	func() {
-		m.mu.Lock() // want `^senderlocks: a function literal in unpark takes the sender's lock: the claim model reads its frame as func1 \(cmCaller\), which names no function, and panics; take the lock in a named function$`
+		m.mu.Lock() // want `^senderlocks: a function literal in retryLane takes the sender's lock: the claim model reads its frame as func1 \(cmCaller\), which names no function, and panics; take the lock in a named function$`
 		m.mu.Unlock()
 	}()
 	func() {
 		func() {
-			(m.mu).Lock() // want `^senderlocks: a function literal in unpark takes the sender's lock: the claim model reads its frame as 1 \(cmCaller\)`
+			(m.mu).Lock() // want `^senderlocks: a function literal in retryLane takes the sender's lock: the claim model reads its frame as 1 \(cmCaller\)`
 		}()
 	}()
 	for range m.lanes {
-		m.mu.Lock() // allowed: a range over a map runs its body in unpark's own frame
+		m.mu.Lock() // allowed: a range over a map runs its body in retryLane's own frame
 		m.mu.Unlock()
 	}
 	_ = m.mu             // allowed: a blank assignment

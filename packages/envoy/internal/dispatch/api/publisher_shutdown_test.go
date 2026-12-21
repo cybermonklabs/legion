@@ -81,7 +81,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				go run()
 			}
 			id := testwait.Receive(t, "the queued publish to start", publishing)
-			awaitParked(t, "the queued publish", id, "select", "(*server).publishQueuedMessage", func() string {
+			awaitBlocked(t, "the queued publish", id, "select", "(*server).publishQueuedMessage", func() string {
 				select {
 				case got := <-published:
 					return fmt.Sprintf("the queued publish finished before shutdown: %+v, cutoff %v", got.outcome, got.cutoff)
@@ -101,7 +101,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}()
 			if row.detached {
 				id := testwait.Receive(t, "the shutdown wait to start", waiting)
-				awaitParked(t, "the shutdown wait", id, workWaitState, "duty.(*Work).Wait", func() string {
+				awaitBlocked(t, "the shutdown wait", id, workWaitState, "duty.(*Work).Wait", func() string {
 					select {
 					case <-continued:
 						return "shutdown skipped the detached delivery"

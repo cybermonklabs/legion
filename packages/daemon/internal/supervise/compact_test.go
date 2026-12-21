@@ -539,9 +539,9 @@ func TestACompactionWhoseClaimLosesItsProcessLeavesTheOwedTaskToTheRelaunch(t *t
 	}
 }
 
-// A death the wake pacing parks the relaunch of leaves the claim exactly as the park found it:
+// A death the wake pacing delays the relaunch of leaves the claim exactly as the delay found it:
 // working, over the dead process it still records, at the generation the compaction was taken
-// at. The park writes nothing of the claim at all, so the compaction is dropped where the death
+// at. The delay writes nothing of the claim at all, so the compaction is dropped where the death
 // is read (compactionLostProcess) and the end of the compaction finds none to give back
 // (ownsCompaction). Taken for a compaction that ran, the end would give the claim back idle and
 // prompt a process that is gone, and the answer would promise its caller both.
@@ -569,7 +569,7 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 	h.m.Wait()
 	h.wantState(StateWorking)
 	if got := h.claim().Locator; got == nil || *got != dead {
-		t.Fatalf("the claim records %+v, want the dead process the park kept, %+v", got, dead)
+		t.Fatalf("the claim records %+v, want the dead process the delay kept, %+v", got, dead)
 	}
 	h.wantWakeDueAt(waiting)
 	h.wantPrompts(ladderSends)
@@ -603,10 +603,10 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 // refuseWorkingClaim). What ends this window is a launch, raised by the next report of that
 // process or by the fresh session that stops the claim and starts it again.
 //
-// This case was TestAParkedRelaunchRefusedAtItsTurnRecordsNothingThatTellsItFromATurn, which
+// This case was TestADelayedRelaunchRefusedAtItsTurnRecordsNothingThatTellsItFromATurn, which
 // held that nothing of the claim told the two apart: that is the gap this round closes, so the
 // case is rewritten to read the fact that closes it rather than kept beside it.
-func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T) {
+func TestADelayedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T) {
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
@@ -649,7 +649,7 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 // a claim no death touched: the claim back as the compaction found it, over the same process at
 // the same generation, and the task it owes sent once. The gone verdict drops the compaction with
 // the process it ran over and keeps it on the machine (judge, compactionLostProcess,
-// Machine.lostCompaction), and the pacing parks the death's relaunch, so the claim stands working
+// Machine.lostCompaction), and the pacing delays the death's relaunch, so the claim stands working
 // over its process with no turn running. A running verdict then ends the death, recorded in one
 // place (reportedProcess) and given back in one place (returnDroppedCompaction) whichever way it
 // comes: the runtime's report while the relaunch still waits, which drops that relaunch (judge,
@@ -680,7 +680,7 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 			}
 		}},
 		{"a door's read after a refused relaunch", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
-			refuseParkedRelaunch(t, h, waiting, kept)
+			refuseDelayedRelaunch(t, h, waiting, kept)
 			readRunning(t, h)
 		}},
 	}
@@ -705,7 +705,7 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 				h.observe(runtime.Gone)
 				waiting := h.wantWaitingWake(WakeLaunch)
 				if got := h.claim(); got.State != StateWorking || got.Locator == nil || *got.Locator != kept {
-					t.Fatalf("premise: after the gone report the claim is %s over %+v, want it working over the process the park kept, %+v",
+					t.Fatalf("premise: after the gone report the claim is %s over %+v, want it working over the process the delayed relaunch kept, %+v",
 						got.State, got.Locator, kept)
 				}
 				h.wantPrompts(ladderSends)
@@ -751,15 +751,15 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 // A kept end is given back at a verdict of alive alone: a process alive at a stale address is one
 // repoint relaunches, and the task the compaction's end owes waits for that relaunch rather than
 // going to the process it replaces (returnDroppedCompaction, judge, repoint). The false death
-// drops the compaction and the pacing parks its relaunch, the compaction's end comes while the
+// drops the compaction and the pacing delays its relaunch, the compaction's end comes while the
 // compaction is dropped and is kept on it, and the runtime's next report finds the process alive
 // at a stale address: that report drops the death's relaunch and raises repoint's, which the
-// pacing parks too, and the claim is sent nothing. The kept end stays until that relaunch lets the
+// pacing delays too, and the claim is sent nothing. The kept end stays until that relaunch lets the
 // process go (letGo), and the relaunched agent's ready sends the owed task once.
 //
 // The negative control is the give-back made at every running verdict (returnDroppedCompaction
 // without its runtime.Alive guard on a kept end): the stale address report gives the claim back
-// and prompts the process the parked relaunch replaces, so the claim is sent the task before the
+// and prompts the process the delayed relaunch replaces, so the claim is sent the task before the
 // relaunch.
 func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing.T) {
 	t.Parallel()
@@ -806,9 +806,9 @@ func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing
 // runtime's report of its process alive at a stale address, as at a report of it alive: the
 // process runs on until the relaunch that replaces it lets it go, so the compaction runs over a
 // live session and its end is the claim's own again (returnDroppedCompaction, ownsCompaction). The
-// false death drops the compaction and the pacing parks its relaunch, and the report at the stale
+// false death drops the compaction and the pacing delays its relaunch, and the report at the stale
 // address then drops the death's relaunch, puts the compaction back and raises repoint's
-// relaunch, which the pacing parks too (judge, repoint). The compaction's end then answers nil and
+// relaunch, which the pacing delays too (judge, repoint). The compaction's end then answers nil and
 // gives the claim back idle, as the compaction found it (compactEnded), and the task that end owes
 // waits for the relaunch rather than going to the process at the stale address (sendPending's
 // launchWaits): the relaunched agent's ready sends it once.
@@ -864,7 +864,7 @@ func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHold
 // dropped where it is, though its end is still to come: the read makes no repoint, so no relaunch
 // follows it, and a compaction put back there would give the claim back at its end and prompt the
 // process at the stale address, whose addresses may never reach the daemon again (repoint). The
-// false death drops the compaction and the pacing parks its relaunch, whose turn the lifecycle
+// false death drops the compaction and the pacing delays its relaunch, whose turn the lifecycle
 // recheck refuses, so the claim stands working over its process with no wake left (runWake,
 // relaunchRefused), and a door's read then finds the process at a stale address (ReadProcess). The
 // compaction's end, which comes after that read, is no longer the claim's own: it answers
@@ -888,7 +888,7 @@ func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRela
 	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
-	refuseParkedRelaunch(t, h, h.wantWaitingWake(WakeLaunch), kept)
+	refuseDelayedRelaunch(t, h, h.wantWaitingWake(WakeLaunch), kept)
 
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.StaleAddress})
 	if got := h.m.ReadProcess(h.ctx); got != ProcessRuns {
@@ -923,10 +923,10 @@ func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRela
 	}
 }
 
-// refuseParkedRelaunch runs the turn of the parked relaunch waiting with the store unable to
+// refuseDelayedRelaunch runs the turn of the delayed relaunch waiting with the store unable to
 // answer its lifecycle recheck, so the relaunch is refused and the claim keeps kept, its process,
 // stored working with no wake left (runWake, relaunchRefused).
-func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
+func refuseDelayedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
 	t.Helper()
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
@@ -942,7 +942,7 @@ func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept ru
 // so it clears the compaction the false death dropped (turnEnded, Machine.lostCompaction): that
 // compaction no longer explains any working, and the turn's end has given the claim back itself.
 // A turn starts under the held compaction and is marked on it (turnStartedWhileBusy,
-// compacting.inTurn), the gone report drops the compaction with that mark and the pacing parks the
+// compacting.inTurn), the gone report drops the compaction with that mark and the pacing delays the
 // death's relaunch, and the turn's end idles the claim. The runtime's report that the process runs
 // then drops the relaunch and finds no compaction to give back (judge, returnDroppedCompaction),
 // so the idle claim reports no compaction, and the compaction's end is no longer the claim's own
@@ -1009,12 +1009,12 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 			return h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: kept, Kind: runtime.Alive, At: h.clock.Now()}})
 		}},
 		{"a closed connection's probe", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) error {
-			refuseParkedRelaunch(t, h, waiting, kept)
+			refuseDelayedRelaunch(t, h, waiting, kept)
 			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
 			return h.handle(StreamClosed{Claim: h.token})
 		}},
 		{"an uncertain probe's retry", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) error {
-			refuseParkedRelaunch(t, h, waiting, kept)
+			refuseDelayedRelaunch(t, h, waiting, kept)
 			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain}, fake.ProbeResult{Kind: runtime.Alive})
 			if err := h.handle(StreamClosed{Claim: h.token}); err != nil {
 				t.Fatalf("premise: the closed connection's uncertain probe answered %v", err)
@@ -1068,7 +1068,7 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 	}
 }
 
-// A displacement the pacing parks the relaunch of is the same loss: the process the compaction
+// A displacement the pacing delays the relaunch of is the same loss: the process the compaction
 // ran over is gone, however the daemon recovers the claim, so its end gives the claim back
 // nothing and the owed task waits for the wake's turn. The drop is made where the runtime's
 // verdict is read, before a death is told from a displacement (judge), so both judgements carry
@@ -1115,17 +1115,17 @@ func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTur
 }
 
 // A process found alive at a stale address is replaced rather than lost (repoint), and the wake
-// pacing can park that replacement over a session being compacted. The compaction ran on a
+// pacing can delay that replacement over a session being compacted. The compaction ran on a
 // process that is still running, so it is the claim's own to the end: the claim is given back,
 // its run of provider-error turns starts again, and the answer is the compaction's own. What
-// waits is the owed task, which goes at the turn of the launch parked over the process a send
+// waits is the owed task, which goes at the turn of the launch delayed over the process a send
 // would reach (sendPending), not into a process that turn is about to replace.
 //
-// Read as a lost process — which a parked launch alone says nothing about — the caller would be
+// Read as a lost process — which a delayed launch alone says nothing about — the caller would be
 // told its compaction failed for a compaction that ran, the claim would be left working with
 // its run of provider errors still at providerErrorRunTold, and the notice, which goes only as the
 // run reaches that count, could never go a second time.
-func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTurn(t *testing.T) {
+func TestACompactionUnderADelayedRepointGivesTheClaimBackAndLeavesTheTaskToThatTurn(t *testing.T) {
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
@@ -1143,7 +1143,7 @@ func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTu
 	release()
 
 	if err := <-compacted; err != nil {
-		t.Fatalf("a compaction under a parked repoint answered %v, want the claim given back", err)
+		t.Fatalf("a compaction under a delayed repoint answered %v, want the claim given back", err)
 	}
 	h.m.Wait()
 	h.wantState(StateIdle)
@@ -1201,7 +1201,7 @@ func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
 		t.Fatal("the claim reports itself being compacted, want no compaction: the take did not happen")
 	}
 	if got := h.claim().Locator; got == nil || *got != stale {
-		t.Fatalf("the claim records %+v, want the process the parked launch replaces, %+v", got, stale)
+		t.Fatalf("the claim records %+v, want the process the delayed launch replaces, %+v", got, stale)
 	}
 	h.wantWakeDueAt(waiting)
 	h.wantPrompts(ladderSends)
@@ -1520,7 +1520,7 @@ func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNo
 
 // The same restart, and the agent does not answer the question: its get_state fails, so the
 // restored claim stays working with the question armed. Then a turn starts that names no delivery
-// — an Envoy follow-up, or the turn of the task's prompt that Oh My Pi parked, which start alike —
+// — an Envoy follow-up, or the turn of the task's prompt that Oh My Pi held, which start alike —
 // and ends. The task stays pending and unconfirmed through the turn, and the turn's end sends it.
 // The row guards `m.askFirst = false` in turnStartedWhileBusy: without it the start confirms the
 // task, the end retires it as served, and no prompt after the restart carries it.

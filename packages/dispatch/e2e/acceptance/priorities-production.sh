@@ -120,9 +120,9 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 # holds its two counts as numbers (displaymodel.Priorities), else the look cannot measure: an answer that
 # is not the summary times nothing the check measures.
 probe_first_answer() {
-  jq -e '(.work_under_no_priority.count | type) == "number" and (.priority_work_parked.count | type) == "number"' \
+  jq -e '(.work_under_no_priority.count | type) == "number" and (.priority_work_in_backlog_or_icebox.count | type) == "number"' \
     "$work/body" >/dev/null 2>&1 ||
-    cannot_measure "${title[$1]}: the first answer of GET ${probe_path[$1]} holds no work_under_no_priority.count and priority_work_parked.count as numbers: $(head -c 300 "$work/body" 2>/dev/null)"
+    cannot_measure "${title[$1]}: the first answer of GET ${probe_path[$1]} holds no work_under_no_priority.count and priority_work_in_backlog_or_icebox.count as numbers: $(head -c 300 "$work/body" 2>/dev/null)"
 }
 
 probe_numbers

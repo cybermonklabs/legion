@@ -99,7 +99,7 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 
 			got := issueOf(t, pool, engine, root.Key)
 			if got.Phase != phase.Done || got.Status != record.DoneStatus || got.LingerUntil == nil {
-				t.Fatalf("%s after the close stands in %s, status %s, linger %v; want done, parked in done, lingering", root.Key, got.Phase, got.Status, got.LingerUntil)
+				t.Fatalf("%s after the close stands in %s, status %s, linger %v; want done, out of the workflow at done, lingering", root.Key, got.Phase, got.Status, got.LingerUntil)
 			}
 			var write record.StatusWrite
 			if err := pool.QueryRow(t.Context(), `select payload->>'kind', payload->>'status', payload->>'observedStatus', payload->>'reason',

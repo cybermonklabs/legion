@@ -242,7 +242,7 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 // A check's reason that a re-admission left carried is no reason again, and a fail of its check
 // after the re-run's merge, by a new deciding result, is one new reason. The child of a running
 // root merges and its check fails, which starts the child's next change carrying that fail. A
-// person then parks and closes the root, and the end of the root's linger hands the child, its
+// person then moves the root to backlog and closes it, and the end of the root's linger hands the child, its
 // change still open, to Legion as a root of its own: the hand-over's todo re-admits it at the next
 // generation. The re-run merges and the check fails again: the fail is recorded once, and the next
 // change carries it alone, while the old reason stays with the change that carried it. Read as a
