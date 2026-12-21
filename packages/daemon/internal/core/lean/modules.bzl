@@ -1284,6 +1284,7 @@ MODULES = {
         "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.ProgressCloseSettle": [
+        "Cores.Workflow.GateRepair",
         "Cores.Workflow.ProgressCloseRead",
         "Cores.Workflow.ProgressPassHead",
     ],

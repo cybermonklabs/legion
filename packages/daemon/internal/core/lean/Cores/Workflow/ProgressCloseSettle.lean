@@ -1,3 +1,4 @@
+import Cores.Workflow.GateRepair
 import Cores.Workflow.ProgressCloseRead
 import Cores.Workflow.ProgressPassHead
 
@@ -618,6 +619,23 @@ theorem staleGateOrdinal_at_missing {s : State} {t a b : Task} {i : Nat}
   unfold staleGateOrdinal
   exact Bool.and_eq_true.mpr ⟨miss.2.1,
     List.any_eq_true.mpr ⟨b.id, miss.2.2.1, by rw [read]; rfl⟩⟩
+
+/-- The real settle repair moves a done off-main attester to a fresh join when a
+waiting gate finds stale evidence on a done input with a current head. -/
+theorem staleGate_rejoins_off_main {st : Stepping} {t b : Task} {i j : Nat}
+    (hN : (st.s.tasks.map (·.id)).Nodup) (ht : t ∈ st.s.tasks) (hb : b ∈ st.s.tasks)
+    (hi : i < st.s.tasks.length)
+    (ha : st.s.attests = true) (hl : st.s.lingers = false)
+    (unfinal : st.s.tasks.any (·.state == TaskVerifying) = false)
+    (hg : AtMergeGate t) (hoff : onMain t = false) (hDone : b.state = TaskDone)
+    (hMerge : merges b = false) (hHead : b.passedHead ≠ "")
+    (eligible : finishedRejoinAllowed (st.s.tasks.getD i default) = true)
+    (miss : GateMissingAt st.s t (st.s.tasks.getD i default) j b.id)
+    (first : (stepAt (st.s.tasks.getD i default) (firstAttesting (st.s.tasks.getD i default))).2 = true) :
+    (rejoinStaleFinishedAttesters st).s.tasks.getD i default = Rejoined (st.s.tasks.getD i default) := by
+  have exactStale := staleGateOrdinal_at_missing hN ht hb hg hoff hDone hMerge hHead miss
+  have selected := GateRepair.rejoin_selected hi (List.mem_range.mp miss.1) ha hl unfinal eligible exactStale
+  exact GateRepair.selected_rejoins selected eligible first
 
 /-- An attester `Z` holds uncovered is uncovered on `S`, at its index. -/
 theorem covered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {j : Nat} (hj : j < S.tasks.length)

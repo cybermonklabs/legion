@@ -1168,7 +1168,8 @@ theorem staleAttesterMovesAt_rejoins {s : State} {i j : Nat}
   have someStale : (List.range (s.tasks.getD i default).line.length).any
       (staleGateOrdinal s (s.tasks.getD i default)) = true :=
     List.any_eq_true.mpr ⟨j, List.mem_range.mpr hj, stale⟩
-  simp [staleAttesterMovesAt, done, attestsOnly, offMain, someStale]
+  simp only [staleAttesterMovesAt, done, bne_self_eq_false, attestsOnly, Bool.or_false,
+    Bool.false_eq_true, offMain, someStale, ↓reduceIte]
 
 /-- An on-main attester gets the affected ordinal, its immutable tested head and the
 collected gate inputs. The ordinary join is not available for this task. -/
@@ -1181,7 +1182,7 @@ theorem staleAttesterMovesAt_auxiliary {s : State} {i j : Nat}
   unfold staleAttesterMovesAt
   simp only [done, attestsOnly, main, bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   apply List.mem_filterMap.mpr
-  exact ⟨j, List.mem_range.mpr hj, by simp [needed]⟩
+  exact ⟨j, List.mem_range.mpr hj, by simp only [needed, Bool.false_eq_true, ↓reduceIte]⟩
 
 def staleAttesterMoves (s : State) : List StaleAttesterMove :=
   if !s.attests || s.lingers || s.tasks.any (·.state == TaskVerifying) then []
