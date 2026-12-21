@@ -48,11 +48,12 @@ type planWorld struct {
 
 // newPlanWorld is the world of these tests, with LEGION-211 and LEGION-212 members of the tree
 // LEGION-208 at generation 1, and LEGION-209 too where recorded, before the architects' claims are
-// made (seedMember); LEGION-209 not recorded is a backlog child of LEGION-208 in Dispatch.
-func newPlanWorld(t *testing.T, recorded bool) planWorld {
+// made (seedMember); LEGION-209 not recorded is a backlog child of LEGION-208 in Dispatch. Each
+// adjust changes the server's options (newWorkflowHarness).
+func newPlanWorld(t *testing.T, recorded bool, adjust ...func(*Options)) planWorld {
 	t.Helper()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()})
+		Steps: config.DesignGateRootIssues.Steps()}, adjust...)
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	h.handoffs.documents = map[string]string{childDoc: "LEGION-209"}
 	h.handoffs.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 3}}
@@ -767,16 +768,27 @@ func (c *countedPlans) Plan(ctx context.Context, tx pgx.Tx, issue string, genera
 }
 
 // A refused plan can hold many merging tasks without the acceptance, and the check asks carried of
-// each: the route reads the plan in force once for all of them.
-func TestTheRouteReadsThePlanInForceOnceForEveryMergingTaskItJudges(t *testing.T) {
-	w := newPlanWorld(t, true)
+// each. Version 2 gives four tasks no task needs, so each merges and the plan is refused for its
+// sinks and merges; register_plan reads the plan in force once for the four, leaves out the
+// acceptance reason of a, which that plan carries running, and names it for b, c and d.
+func TestARefusedPlanOfManyMergingTasksReadsThePlanInForceOnce(t *testing.T) {
+	counted := &countedPlans{}
+	w := newPlanWorld(t, true, func(o *Options) { counted.Store, o.Record = o.Record, counted })
 	w.seedMergeWithoutAcceptance(t, record.TaskRunning)
-	counted := &countedPlans{Store: record.NewStore()}
-	s := &server{pool: w.h.store.Pool(), records: counted}
-	carried := s.carriedInForce(t.Context(), "LEGION-209", 1)
-	got := []bool{carried("a"), carried("b"), carried("c"), carried("a")}
-	if want := []bool{true, false, false, true}; !slices.Equal(got, want) || counted.reads != 1 {
-		t.Fatalf("carried = %v after %d reads of the plan in force, want %v after one", got, counted.reads, want)
+	const legacy = "implementer reviewer"
+	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", legacy), taskBlock("b", legacy), taskBlock("c", legacy), taskBlock("d", legacy))
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	var named []string
+	for _, reason := range refusal.Reasons {
+		if strings.HasSuffix(reason.Reason, "merges, so its last step must be acceptance:owner.") {
+			named = append(named, reason.Task)
+		}
+	}
+	if answer.Code != http.StatusConflict || !slices.Equal(named, []string{"b", "c", "d"}) || counted.reads != 1 {
+		t.Fatalf("register_plan = %d %s after %d reads of the plan in force, want 409 naming the acceptance of b, c and d after one",
+			answer.Code, answer.Body, counted.reads)
 	}
 }
 

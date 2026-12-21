@@ -606,18 +606,20 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 	return "", false
 }
 
-// CarriesMergingTask says whether p holds task as the task that merges (MergingTask) with steps no
-// later version may change (TaskState.CanChangeSteps). A nil plan carries none.
-func (p *StoredPlan) CarriesMergingTask(task string) bool {
+// CarriedMergingTask is the task that merges in p (MergingTask) where its steps can no longer change
+// in a later version (TaskState.CanChangeSteps), and "" where p holds no such task or is nil.
+func (p *StoredPlan) CarriedMergingTask() string {
 	if p == nil {
-		return false
+		return ""
 	}
 	merging, ok := p.MergingTask()
-	if !ok || merging != task {
-		return false
+	if !ok {
+		return ""
 	}
-	held, _ := p.TaskOf(merging)
-	return !held.State.CanChangeSteps()
+	if held, _ := p.TaskOf(merging); held.State.CanChangeSteps() {
+		return ""
+	}
+	return merging
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,

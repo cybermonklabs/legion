@@ -276,18 +276,22 @@ func (s *server) versionInForce(ctx context.Context, issue string, generation ui
 }
 
 // carriedInForce is plan.RegistrationRefusals' carried for a give to issue at generation: whether
-// the plan in force carries a task as its merging task (record.StoredPlan.CarriesMergingTask). It
-// reads that plan at most once, at its first call, since the check calls it for each merging task
-// that lacks the acceptance, and a read that fails carries no task, so the reason is listed.
+// task is the merging task the plan in force carries (record.StoredPlan.CarriedMergingTask). It
+// reads that plan and finds that task at most once, at its first call, since the check calls it
+// for each merging task that lacks the acceptance; a read that fails carries no task, so the
+// reason is listed.
 func (s *server) carriedInForce(ctx context.Context, issue string, generation uint64) func(task string) bool {
-	inForce := sync.OnceValue(func() *record.StoredPlan {
+	carried := sync.OnceValue(func() string {
 		stored, err := s.planInForce(ctx, issue, generation)
 		if err != nil {
-			return nil
+			return ""
 		}
-		return stored
+		return stored.CarriedMergingTask()
 	})
-	return func(task string) bool { return inForce().CarriesMergingTask(task) }
+	return func(task string) bool {
+		id := carried()
+		return id != "" && id == task
+	}
 }
 
 // planInForce is the plan in force of issue at generation (record.Store.Plan), read in one short

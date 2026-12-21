@@ -442,10 +442,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 
 // finalAcceptanceRefusal is fact's refusal of its merging task for the task's final step
 // (plan.RegistrationRefusals), or nil where stored carries that task
-// (record.StoredPlan.CarriesMergingTask): a plan registered before the rule runs to its end as
+// (record.StoredPlan.CarriedMergingTask): a plan registered before the rule runs to its end as
 // registered, while a version that can change the task must give it the step.
 func finalAcceptanceRefusal(fact intake.PlanGiven, stored *record.StoredPlan) *plan.Refusal {
-	if missing := fact.FinalAcceptanceRefusal; missing != nil && !stored.CarriesMergingTask(missing.Task) {
+	if missing := fact.FinalAcceptanceRefusal; missing != nil && stored.CarriedMergingTask() != missing.Task {
 		return missing
 	}
 	return nil
