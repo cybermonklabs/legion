@@ -1300,3 +1300,45 @@ no_second_source:
       pin, which this fetch, from the release's download address with no token, does not spend.
       An outage of release assets fails this install by name; the job is then re-run, as any job
       a GitHub outage failed is.
+
+  # gh and yq of the CI tools image (.github/ci-tools/ci-tools.Dockerfile), one entry for each
+  # architecture's address: the releases packages/daemon/docker/worker.Dockerfile pins (ARG GH_TOOL,
+  # ARG YQ_VERSION), whose amd64 digests are that file's ARG GH_SHA256 and ARG YQ_SHA256, and whose
+  # tools and toolchain stages fetch the same amd64 assets. The CI tools image builds only on a push
+  # to main that changes its recipe, in .github/workflows/ci-tools-image.yaml and never in a test
+  # job, so an outage of release assets fails that build by name and pushes nothing.
+  - url: https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz
+    digest: 3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG GH_SHA256
+    why: >-
+      cli/cli publishes this archive as a GitHub release asset and nowhere else: its apt and rpm
+      repositories serve packages, other archives with other digests. No copy is kept for this
+      image: its build runs only when its recipe changes, never in a test job, and pushes nothing
+      when a fetch fails, so a copy would be one more set of bytes to fill on each bump for a
+      fetch that a re-run of that build answers.
+  - url: https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_arm64.tar.gz
+    digest: cf689084f3a3618f7eae4a2420d335d74626d65f5e594b9828d125d69f800d86
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG GH_SHA256_ARM64
+    why: >-
+      The arm64 archive of the release the amd64 entry above declines a second source for, and
+      for the same reasons: a GitHub release asset alone, which this image's build fetches only
+      when its recipe changes, and a re-run of that build answers an outage.
+  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64
+    digest: 8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG YQ_SHA256
+    why: >-
+      mikefarah/yq publishes this binary as a GitHub release asset and nowhere else: its container
+      image is another artifact, and Ubuntu's yq package is another program. No copy is kept for
+      this image, for the reason the gh entries give: its build fetches the binary only when its
+      recipe changes, and a re-run of that build answers an outage.
+  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64
+    digest: 189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG YQ_SHA256_ARM64
+    why: >-
+      The arm64 binary of the release the amd64 entry above declines a second source for, and
+      for the same reasons: a GitHub release asset alone, which this image's build fetches only
+      when its recipe changes, and a re-run of that build answers an outage.

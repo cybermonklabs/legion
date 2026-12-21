@@ -20,6 +20,7 @@ _PYYAML = ["pyyaml"]
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
+    "//:.github/ci-tools/ci-tools.Dockerfile",
     "//:MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/dispatch:e2e/visual-run.sh",
