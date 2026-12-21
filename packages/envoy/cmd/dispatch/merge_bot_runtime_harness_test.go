@@ -224,14 +224,6 @@ func runtimeSource(t *testing.T) string {
 	return filepath.Clean(filepath.Join(dir, "../../../.."))
 }
 
-// runtimeFiles is the repository's root as the test's declared files hold it, for a row that only
-// reads files the staging proof reads or mutates: four directories up from the working directory,
-// this package's directory of the checkout under go test and of the runfiles under Bazel, so such a
-// row reads no file its target does not declare.
-func runtimeFiles() string {
-	return filepath.Join("..", "..", "..", "..")
-}
-
 func runtimeJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	b, err := json.MarshalIndent(value, "", "  ")
