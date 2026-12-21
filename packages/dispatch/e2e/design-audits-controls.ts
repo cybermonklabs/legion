@@ -2,10 +2,8 @@
  *  module writes into the browser with `page.setContent`, so they need no answer at all - no
  *  recording, no server, no seed. A clean page passes every audit, and each seeded fault fails
  *  its own audit and no other. An audit whose clean reading has never been seen to fail proves
- *  nothing, and these are the failures it is seen to report. The rows of
- *  `status-marks.stub.e2e.ts` run them, before they read the app's own surfaces with the same
- *  audits, so that the pull-request lane pays one row for each pointer (its budget,
- *  `e2e/__tests__/pull-request-lane.test.ts`). */
+ *  nothing, and these are the failures it is seen to report. The rows in `status-marks.stub.e2e.ts`
+ *  run these controls before applying the same audits to the app. */
 import { expect, type Page } from "@playwright/test";
 
 import { type DesignAudit, designFindings } from "./design-audits";
