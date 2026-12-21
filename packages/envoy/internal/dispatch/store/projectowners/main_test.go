@@ -2,15 +2,12 @@ package projectowners
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -54,9 +51,4 @@ func openBeforeProjectAccess(t *testing.T) *store.Store {
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, before)
 	})
-}
-
-func isSQLState(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
 }

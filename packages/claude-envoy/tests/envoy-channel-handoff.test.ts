@@ -478,6 +478,38 @@ test("a subscription made while a handoff deregisters the old id registers under
   }
 })
 
+test("the DELETE of the id a /clear handoff leaves keeps its retry, unlike the shutdown's", async () => {
+  // The shutdown's DELETE is one attempt (`timeoutMs`), to leave inside the pane's kill grace. A
+  // handoff's DELETE has no such bound, so it keeps the call's retry: a trade still unanswered
+  // holds its first attempt back rather than send it without the credential.
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 780)
+  await writeSessionHandoff(handoff, "ses_old")
+  const deletes: { readonly sessionID: string; readonly timeoutMs: number | undefined }[] = []
+  const client = recordingClient([], {
+    unregisterSession: async ({ sessionID, timeoutMs }) => {
+      deletes.push({ sessionID, timeoutMs })
+    },
+    getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: 780 }),
+  )
+  try {
+    await writeSessionHandoff(handoff, "ses_new")
+    await waitFor(
+      async () => deletes.some((one) => one.sessionID === "ses_old"),
+      "the handoff to deregister ses_old",
+    )
+    expect(deletes.filter((one) => one.sessionID === "ses_old")).toEqual([
+      { sessionID: "ses_old", timeoutMs: undefined },
+    ])
+  } finally {
+    await session.shutdown(async () => false)
+  }
+})
+
 test("a delivery still in flight on the old subject does not hold back registration under the new id", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []

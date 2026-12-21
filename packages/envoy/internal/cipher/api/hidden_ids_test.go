@@ -256,7 +256,11 @@ func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
 	held := ts.askPrivate(t, "box-anyone", "SHARED_KEY")
-	judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
+	_, digest, err := ts.machine.RecordScope(t.Context(), *held.RecordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"}, digest)
 	if err != nil || judged.GrantID == "" {
 		t.Fatalf("the judge's approval of SHARED_KEY while PRIV is public = %+v, %v; want a grant", judged, err)
 	}

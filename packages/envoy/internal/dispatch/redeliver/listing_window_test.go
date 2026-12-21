@@ -48,13 +48,12 @@ func (h *harness) requireListingLine(listings, inWindow int) {
 	}
 }
 
-// A sweep whose cursor names no judged attempt, since GitHub listed the sweep before it nothing,
-// lists GitHub's attempts back to its cursor less cursorOverlap and no further: GitHub pages the
-// listing 100 attempts at a time, newest first. Here GitHub delivered 500 events over the 66
-// minutes Lookback names, and the cursor is one interval old, so its window holds about thirty of
-// them: the sweep sends one listing request where a listing of Lookback sends five, one for each
-// hundred attempts. Its own cursor then names the newest of them.
-func TestASweepWhoseCursorNamesNoJudgedAttemptListsBackToTheCursor(t *testing.T) {
+// A sweep with a cursor lists GitHub's attempts back to its cursor less cursorOverlap and no
+// further: GitHub pages the listing 100 attempts at a time, newest first. Here GitHub delivered
+// 500 events over the 66 minutes Lookback names, and the cursor is one interval old, so its window
+// holds about thirty of them: the sweep sends one listing request where a listing of Lookback sends
+// five, one for each hundred attempts.
+func TestASweepWithACursorListsBackOnlyToIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.sweep(redeliver.Options{})
@@ -77,20 +76,16 @@ func TestASweepWhoseCursorNamesNoJudgedAttemptListsBackToTheCursor(t *testing.T)
 		t.Fatalf("one sweep with a cursor sent %d listing requests, want 1: the %d attempts since its cursor less the overlap fit one page of 100", listings, inWindow)
 	}
 	h.requireListingLine(listings, inWindow)
-	if h.judgedAt().IsZero() {
-		t.Fatal("the sweep that listed attempts wrote a cursor that names no judged attempt")
-	}
 }
 
-// What a running sweep costs follows the deliveries since the newest attempt the sweep before it
-// judged less 30 seconds, one listing request for each hundred of them and one for the page that
-// reaches past them, and not the two minutes before that sweep's start, which a listing back to
-// its cursor less cursorOverlap reads. The App webhook delivered 23.7 events a second in the 24
+// What a sweep with a cursor costs follows the deliveries since that cursor less cursorOverlap,
+// one listing request for each hundred of them and one for the page that reaches past them, and
+// not the 66 minutes Lookback names. The App webhook delivered 23.7 events a second in the 24
 // hours to 2026-12-01T03:00Z, and workflow_job adds about 28 a second on the same webhook; here
-// GitHub delivers at each rate from 150 seconds before the first sweep to the second, one interval
-// later. GitHub names the App's budget in the X-RateLimit headers of each answer, and the pass line
+// GitHub delivered at each rate for 70 minutes, and the sweep runs one interval after its cursor.
+// GitHub names the App's budget in the X-RateLimit headers of each answer, and the pass line
 // carries what the last answer said, with the App-signed calls the sweep made.
-func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing.T) {
+func TestASweepsListingCostFollowsTheDeliveriesSinceItsCursor(t *testing.T) {
 	t.Parallel()
 	const budget = 5000
 	for _, rate := range []struct {
@@ -104,34 +99,25 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing
 		t.Run(rate.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
-			first := h.clock.Now()
-			const before = 150 * time.Second
-			h.deliverEvenly(rate.perTenSec*int(before/(10*time.Second)), "workflow_job", first.Add(-before), first)
 			h.sweep(redeliver.Options{})
-			cursor, judged := h.cursor(), h.judgedAt()
-			if judged.IsZero() {
-				t.Fatal("the first sweep's cursor names no judged attempt")
-			}
+			cursor := h.cursor()
 			h.clock.Advance(redeliver.Interval)
+			const span = 70 * time.Minute
 			now := h.clock.Now()
-			h.deliverEvenly(rate.perTenSec*int(redeliver.Interval/(10*time.Second)), "workflow_job", first, now)
+			h.deliverEvenly(rate.perTenSec*int(span/(10*time.Second)), "workflow_job", now.Add(-span), now)
 			h.webhook.SetRateBudget(budget)
 
-			sent := h.webhook.Listings()
+			before := h.webhook.Listings()
 			runningSweep(h.sweeper())
-			listings := h.webhook.Listings() - sent
+			listings := h.webhook.Listings() - before
 
-			inWindow := h.attemptsSince(judged.Add(-redeliver.ListingLookback))
-			sinceCursor := h.attemptsSince(cursor.Add(-redeliver.CursorOverlap))
-			sinceCursorRequests := sinceCursor/100 + 1
-			t.Logf("%s: %d listing requests a sweep for the %d attempts since the newest judged one less 30 seconds, %d an hour at 30 sweeps; back to the cursor less two minutes it would be %d attempts and %d requests, %d an hour; %d of a budget of %d left after the sweep",
-				rate.name, listings, inWindow, 30*listings, sinceCursor, sinceCursorRequests, 30*sinceCursorRequests, budget-listings, budget)
+			inWindow := h.attemptsSince(cursor.Add(-redeliver.CursorOverlap))
+			inLookback := h.attemptsSince(now.Add(-redeliver.Lookback))
+			t.Logf("%s: %d listing requests a sweep for the %d attempts since the cursor less the overlap, %d an hour at 30 sweeps; %d attempts lie inside Lookback; %d of a budget of %d left after the sweep",
+				rate.name, listings, inWindow, 30*listings, inLookback, budget-listings, budget)
 			if want := inWindow/100 + 1; listings != want {
-				t.Fatalf("one sweep sent %d listing requests, want %d: one for each hundred of the %d attempts since the newest judged one less 30 seconds, and one for the page that reaches past them",
+				t.Fatalf("one sweep sent %d listing requests, want %d: one for each hundred of the %d attempts since its cursor less the overlap, and one for the page that reaches past them",
 					listings, want, inWindow)
-			}
-			if listings >= sinceCursorRequests {
-				t.Fatalf("one sweep sent %d listing requests, no fewer than the %d a listing back to the cursor less two minutes sends", listings, sinceCursorRequests)
 			}
 			h.requireListingLine(listings, inWindow)
 			if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" app_calls=%d ", listings), " rate_resource=core ",
@@ -382,14 +368,11 @@ func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
 
 // A sweep given a window that a limit or a hold stops before it finishes a page owes its whole
 // window, and keeps it, so the next sweep given a window reads it after its own: a hold longer than
-// the gap between such sweeps loses no failure. It keeps the window's bound too, so the next sweep
-// reads back to that bound and no further. Here each sweep looks back 30 minutes, every 30
-// minutes, and the first meets a limit before it lists anything; one failure lies inside its
-// window and one 10 minutes before it.
+// the gap between such sweeps loses no failure. Here each sweep looks back 30 minutes, every 30
+// minutes, and the first meets a limit before it lists anything.
 func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-before-the-window", http.StatusServiceUnavailable, 40*time.Minute)
 	failed := h.fail("guid-held-over", http.StatusServiceUnavailable, 25*time.Minute)
 	if err := h.limits.Record(t.Context(), "redelivery", 10*time.Minute); err != nil {
 		t.Fatalf("record the sweep's limit: %v", err)
@@ -401,7 +384,7 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	h.clock.Advance(30 * time.Minute)
 	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
 	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
-		t.Fatalf("the sweep after the held one requested %v, want %v: the failure the held sweep's window owed, and not the one before that window", got, want)
+		t.Fatalf("the sweep after the held one requested %v, want %v: the failure the held sweep's window owed", got, want)
 	}
 	if slices.Contains(h.keys(), "since") {
 		t.Fatal("the sweep that read the owed window left the progress in the bucket")

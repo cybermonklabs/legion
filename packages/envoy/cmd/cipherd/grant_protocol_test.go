@@ -433,7 +433,9 @@ func protocolAwaitLocked(t *testing.T, ctx context.Context, tx pgx.Tx, want int)
 // protocolAppBroker starts another compiled broker over rig's database that serves APP_KEY alone,
 // an agent-tier github-app secret of rig's service whose own profile reaches the account ada, and
 // answers an earlier client's github_app field for that service and that secret, and answers
-// pods that call it. A grant of it asks GitHub nothing: only a release mints.
+// pods that call it. A grant of it asks GitHub nothing: only a release mints. Its profiles file is
+// of generation 1, above the head rig's own broker committed at generation 0: a broker of the
+// head's generation under another configuration refuses to start (policyrev.Head.Admits).
 func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 	t.Helper()
 	value, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
@@ -443,7 +445,7 @@ func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 	secrets := writeTempFile(t, "app-secrets.json", []byte(`{"secrets": [{"name": "`+testSecretsPrefix+`app-key",
 		"tags": {"owner": "`+grantService+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`", "`+policy.TagGitHubOwners+`": "ada"},
 		"value": `+string(value)+`}]}`))
-	profiles := profilesFile(t, policytest.ProfilesFile(`{"name": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}`))
+	profiles := profilesFile(t, `{"generation": 1, "profiles": [{"name": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}]}`)
 	return protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+secrets, "BROKER_PROFILES_FILE="+profiles,
 		"BROKER_GITHUB_APP_FIELD_REQUESTERS="+grantService, "BROKER_GITHUB_APP_FIELD_SECRETS=APP_KEY")
 }

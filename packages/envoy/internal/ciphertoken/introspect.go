@@ -69,6 +69,7 @@ const (
 	// ProjectScopeConsented is a Dispatch sign-in token, whose scope words were approved for the
 	// token's person and which older verifiers refuse as an unknown project scope.
 	ProjectScopeConsented = oauthwire.ProjectScopeConsented
+	ProjectScopeDelegated = oauthwire.ProjectScopeDelegated
 )
 
 // ScopeRead is the one OAuth scope every read-only token holds, in the answer's space-separated
@@ -196,6 +197,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,
+	}
+	if shape == shapeDelegated {
+		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
 	if answer.NotHeldUntil > 0 {
 		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()

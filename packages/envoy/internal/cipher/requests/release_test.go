@@ -33,15 +33,17 @@ func grantUsedDetails(t *testing.T, m *Machine, grantID string) []map[string]any
 
 // TestEachReleaseWritesOneGrantUsedRowWithItsOwnDetail: both releases of a grant run one loop and
 // write that row through one helper (release.go), so the trail an operator reads cannot gain a
-// row on one path and lose it on the other. Each row names its grant's reason, and the rest is the
-// writer's own: the session's release names every name it handed over, the command it starts
-// (none here, as a client from before the field sends) and the narrowing it applied, the proxy's
-// names the names behind the airlock alone and marks them as the airlock's.
+// row on one path and lose it on the other. Each row names its grant's reason and the committed
+// policy revision it was released under (policy_revision), and the rest is the writer's own: the
+// session's release names every name it handed over, the command it starts (none here, as a
+// client from before the field sends) and the narrowing it applied, the proxy's names the names
+// behind the airlock alone and marks them as the airlock's.
 func TestEachReleaseWritesOneGrantUsedRowWithItsOwnDetail(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	_, grantID := grantOf(t, m, enr, key, "read both", "AUTO_TOKEN", "SECOND_TOKEN")
+	revision := headOf(t, m).RevisionString()
 
 	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil {
 		t.Fatalf("Values: %v", err)
@@ -51,8 +53,8 @@ func TestEachReleaseWritesOneGrantUsedRowWithItsOwnDetail(t *testing.T) {
 	}
 
 	want := []map[string]any{
-		{"names": []any{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": "read both", "command": []any{}},
-		{"names": []any{"AUTO_TOKEN"}, "airlock": true, "reason": "read both"},
+		{"names": []any{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": "read both", "command": []any{}, "policy_revision": revision},
+		{"names": []any{"AUTO_TOKEN"}, "airlock": true, "reason": "read both", "policy_revision": revision},
 	}
 	if details := grantUsedDetails(t, m, grantID); !reflect.DeepEqual(details, want) {
 		t.Fatalf("grant.used details = %v; want %v: one row per release, each with its own detail", details, want)

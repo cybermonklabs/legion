@@ -192,6 +192,10 @@ var routeCallers = []callerRow{
 		why:   "not a client: GET /v1/enrollments/self, a proof route",
 	},
 	{
+		files: []string{"packages/cipher-client/src/signin-pass-over.ts"},
+		why:   "not a client: GET /v1/enrollments/self, a proof route (chain.go's check, in the TypeScript client)",
+	},
+	{
 		files: []string{"packages/envoy/internal/cipher/helper/broker.go"},
 		why:   "not a client of these routes: the device-code and refresh grants (oauthConfig), and enrolments and renewals of machine and session kinds under a launcher proof; its token exchange goes through cipherclient",
 	},
