@@ -1372,7 +1372,7 @@ func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T
 		}
 		superseded = true
 		state := service.lockState(room)
-		state.roomGeneration = service.nextRoomGeneration()
+		service.supersedeLocked(state)
 		service.unlockState(room, state)
 	}
 	versions := latestVersionNumber(t, service, artifactID)

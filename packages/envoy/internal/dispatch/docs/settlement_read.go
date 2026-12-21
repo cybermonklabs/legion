@@ -23,6 +23,18 @@ func (s *Service) roomSeq(live *crdt.Doc) (uint64, bool) {
 	return seq, true
 }
 
+// holdsUnstoredLocked reports whether the room's queue holds an update of point's instance at a
+// commit position through point's that no writer has stored: one a flush through point stores
+// (flushRun). Its caller holds state.mu.
+func (state *roomState) holdsUnstoredLocked(point roomPoint) bool {
+	for _, class := range state.updateClasses {
+		if class.cursor == point.cursor && class.durable && class.seq <= point.seq && !class.stored.Load() {
+			return true
+		}
+	}
+	return false
+}
+
 // documentRemovedStatement reads whether a document's artifacts row has gone or is marked deleted
 // (its row of artifact_deletions): either way the document owes no settlement this process can run.
 const documentRemovedStatement = `select not exists(select 1 from artifacts a where a.id = $1
@@ -112,10 +124,21 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	st.readHead = head
 	// The room committed after the read before this lock: its persistence may have stored those
 	// updates already, and it records no position of the room's commit each stored update came
-	// from, so the head is past what the read holds. The version then records the durable version
-	// the instance held every update through at the read, a bound below the read's own position,
-	// and leaves the document owing a settlement, which versions those updates (commitRepairs).
+	// from, so the head can stand past what the read holds. Every writer stores the instance's
+	// updates in commit order (flushRun), so while an update the read holds is unstored, none after
+	// it is, and the head this settlement's own flush leaves is the read's position. Where every
+	// update of the read was stored at the read, its position is the head stored then
+	// (storedAtRead), unless a version committed since records a later one: that version holds
+	// updates the read lacks, and this one would follow it with older text. A read with no
+	// position its version could record is read and spelled again. The version leaves the document
+	// owing a settlement, which versions the updates after the read (commitRepairs).
 	if seq, known := s.roomSeq(st.doc); !known || seq != st.first.point.seq {
+		state.mu.Lock()
+		unstored := state.holdsUnstoredLocked(st.first.point)
+		s.unlockState(room, state)
+		if !unstored && (st.storedAtRead < 0 || st.storedAtRead < latest.docUpdateVersion) {
+			return st.startAgain()
+		}
 		st.owesAfterRead = true
 	}
 	// The gate, before this settlement reads the document or writes anything. The room it holds
@@ -131,11 +154,15 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// So a room behind the head is caught up here, under the document's advisory lock this
 	// transaction holds, reading through that transaction (catchUpRoom): no append can land
 	// meanwhile, so the catch-up always brings the room to that head. The rows it applies are
-	// another process's write, which the settlement's read, made before its lock, does not hold:
-	// the settlement starts again from a read of the caught-up room (startAgain), Shutdown's too. A
-	// history replaced under the room is the one case catch-up cannot mend: the transaction rolls
-	// back, which keeps doc_settlements_pending and releases the lock the room's close needs, and
-	// the room is closed and reloaded (reloadReplacedRoom).
+	// another process's content change, which the settlement's read, made before its lock, does
+	// not hold. They re-arm the room's settlement when one is armed or running (rearmSettle) -
+	// this one is - and that supersedes this one, which writes no version, so the one it re-armed
+	// versions every update, this process's and the other's. Shutdown's settlement re-arms
+	// nothing: it starts again from a read of the caught-up room (startAgain) and versions it
+	// itself, since nothing is left for the next process. A history replaced under the room is
+	// the one case catch-up cannot mend: the transaction rolls back, which keeps
+	// doc_settlements_pending and releases the lock the room's close needs, and the room is
+	// closed and reloaded (reloadReplacedRoom).
 	//
 	// The cursor is the one this settlement marked its context with, which its repairs' appends
 	// are gated on (appendingCursor), so the two can never disagree.
@@ -167,7 +194,12 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
 				ErrRoomBehindHead, room, through, head))
 		}
-		// The rows are another process's write, which the read does not hold.
+		state.mu.Lock()
+		superseded := state.supersede != st.supersede
+		s.unlockState(room, state)
+		if superseded {
+			return settleDone, settleOutcome{}
+		}
 		return st.startAgain()
 	}
 	// The settlement reads the document up to three times, and each read has its own name: read is
