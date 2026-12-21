@@ -110,14 +110,21 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		return
 	}
 	if call.fields.Labels != nil {
-		warnOfALoneCR(r, "labels", (*call.fields.Labels)...)
+		if err := loneCRLabelsRefusal("labels", *call.fields.Labels); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if call.fields.LabelsAdd != nil {
-		warnOfALoneCR(r, "labels_add", (*call.fields.LabelsAdd)...)
+		if err := loneCRLabelsRefusal("labels_add", *call.fields.LabelsAdd); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if call.fields.ExternalLinks != nil {
-		for _, link := range *call.fields.ExternalLinks {
-			warnOfALoneCR(r, "external_links.url", link.URL)
+		if err := loneCRExternalLinkRefusal(*call.fields.ExternalLinks); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 	}
 	call.writer, call.key = writer, r.PathValue("key")

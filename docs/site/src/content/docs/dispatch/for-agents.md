@@ -44,14 +44,16 @@ Dispatch is a record for the people who decide, not a log of the agent's work. P
 the agent's own transcript and its pull request. Anything a person must read, answer, or approve
 goes through a `dispatch` command.
 
-Identifiers such as session ids, document names and labels keep their existing handling when a
-write sends a lone carriage return (a CR that no line feed follows); Dispatch does not rewrite
-stored identities.
-During this warning release, the server logs a warning naming the route and field, never the
-value or an escaped spelling, at most once per caller (address and User-Agent) every 10 minutes
-across all routes and fields.
-The warning says a later release will refuse the lone CR and tells the caller to remove it.
-Existing field validation and trims still apply; a CR LF or a line feed causes no warning.
+Write routes refuse an identifier such as a session id, document name, label, URL, job name or screenshot reference when it holds a lone carriage return (a CR that no line feed follows), answering 400 with the field's invalid-input code (or `400 ACT_SESSION_INPUT` for an acting session on a write) before storing any row, event, attachment or `Idempotency-Key`.
+The refusal names the field and tells the caller to remove the lone CR, never printing the value or an escaped spelling.
+On a keyed write, a new pre-claim lone-CR refusal echoes no `Idempotency-Key`: a first attempt stops with the field refusal, while a retry after a lost answer ends unsettled (`DispatchWriteUnsettledError` naming the key) because the server did not claim or read the key, and any partial effects already committed under an abandoned key stay as stored.
+Dispatch does not rewrite or alias stored identities: reads keep exact lookup behavior, removals and whole-set writes naming a legacy lone-CR value are refused without changing stored state, and the remedy for a set is to send it again without the legacy member.
+A refusal or log line that would print an identifier holding a lone carriage return shows it as `a value that holds a lone carriage return` (a path as `a path that holds a lone carriage return`), and so does a refusal stored under an `Idempotency-Key` when it is delivered again; members that return a record you can read, such as `claim`, stay as stored.
+An identifier without the lone CR is a distinct identifier and keeps no ownership of the old one, so a post written under the old spelling can no longer be edited under it and a follower row stored with an interior CR stays.
+Existing field validation and trims still apply, a CR LF or a line feed causes no lone-CR identifier refusal, and free-text and markdown fields keep the first stage's line-feed normalization and stored-text reader repairs.
+New GitHub read causes and reconciliation failures convert lone CR to LF after their length limits.
+New architecture display titles and failure text, CI refusal reasons, broadcast exclusion titles, fresh roster display fields and claim-holder title text use the same conversion before their new copies are stored or returned.
+Existing stored values remain unchanged; the transient freshness display keeps its existing 1,000-character cut, even if that cut splits a CR LF pair.
 
 ## Connecting an agent
 

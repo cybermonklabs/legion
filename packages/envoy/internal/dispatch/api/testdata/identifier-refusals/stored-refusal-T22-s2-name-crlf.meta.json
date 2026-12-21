@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T22-s2-name-crlf.body",
+    "sha256": "db8b4d0d9b21daacef52c758d1839736333b2376da84245755341070fef1c69f"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NOT_UNTOUCHED",
+  "fixture": "stored-refusal-T22-s2-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T22-s2-name-crlf.headers",
+    "sha256": "d1797ded929b6572fdd9d24d072e4094fc57f0bbc83c6418153e1a660efe4349"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T22-s2-name-crlf",
+  "request": {
+    "bytes": 59,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T22-s2-name-crlf.request",
+    "idempotency_key": true,
+    "method": "DELETE",
+    "path": "/api/v2/artifacts/244ed7cc-06ee-4ede-8e1c-3300306583b6",
+    "sha256": "26ad85bfb53ef2081dfc36f9a9fd49b1eacfcb924e08526afa474b719a4020c5",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "DELETE /api/v2/artifacts/{id}",
+  "seconds": 0.05573133,
+  "shape": {
+    "code": "ARTIFACT_NOT_UNTOUCHED",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %s (the stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t22-89-05d08fbeb171"
+  },
+  "template": "T22",
+  "variant": "s2-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -479,7 +480,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	`, source.refKey, key).Scan(&source.id, &kind, &primary, &document.Slug, &document.Name, &deletedAt, &deletedBy,
 		&source.retired, &source.version, &markdown)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return premortemSource{}, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("%s holds no document %q", key, slug)}
+		return premortemSource{}, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("%s holds no document %q", key, lonecr.Diagnostic(slug))}
 	}
 	if err != nil {
 		return premortemSource{}, fmt.Errorf("read the document %s: %w", source.refKey, err)
@@ -718,7 +719,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	// The issue's owner lock is held already, so taking it again returns at once.
 	_, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
+		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, lonecr.Diagnostic(slug))}
 	}
 	if err != nil {
 		return PremortemReport{}, nil, fmt.Errorf("read the issue %s: %w", key, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -571,7 +573,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				// Logged here, where the stand-in is answered, rather than where it was made:
 				// only now has it reached NATS.
 				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
-					"event_id", send.event.event.ID, "topic", send.dest.subject)
+					"event_id", send.event.event.ID, "topic", lonecr.Diagnostic(send.dest.subject))
 			}
 			send.state = reached
 		case errors.Is(err, bus.ErrRefused):
@@ -584,12 +586,12 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			// logs the refusal again on the next scan, which sends the event again.
 			if send.standIn != nil {
 				slog.Error("dispatch outbox: the stand-in was refused too",
-					"event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
+					"event_id", send.event.event.ID, "topic", lonecr.Diagnostic(send.dest.subject), "error", loggedSubjectError(send.dest.subject, err))
 				send.state = refused
 				break
 			}
 			deps.countPublishFailure("refused")
-			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
+			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", lonecr.Diagnostic(send.dest.subject), "error", loggedSubjectError(send.dest.subject, err))
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
 			// reader learns which event it is and reads the item itself. A stand-in refused in
@@ -774,4 +776,11 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	encoded, _ := json.Marshal(event)
 	item.Payload = string(encoded)
 	return item
+}
+
+func loggedSubjectError(subject string, err error) any {
+	if errors.Is(err, bus.ErrInvalidSubject) && lonecr.HoldsALoneCR(subject) {
+		return fmt.Sprintf("%s: %q", bus.ErrInvalidSubject, lonecr.LoneCRWords)
+	}
+	return err
 }

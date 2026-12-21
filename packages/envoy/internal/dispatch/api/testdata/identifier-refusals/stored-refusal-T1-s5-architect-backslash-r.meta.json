@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T1-s5-architect-backslash-r.body",
+    "sha256": "a2df3a5b569d08c81aca89e3f4157edfc483e38e9ac138bc3279f28d2610b65c"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+  "fixture": "stored-refusal-T1-s5-architect-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-T1-s5-architect-backslash-r.headers",
+    "sha256": "21cff7a1e8d63db1bca205b7b3bb6d90daef4234e22892edd90b6f53f91813a2"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T1-s5-architect-backslash-r",
+  "request": {
+    "bytes": 334,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T1-s5-architect-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAL-1/artifacts",
+    "sha256": "8d4baec2cb9376bb1f69a61aa9cc3f9148f8a987ea98886f2886ded35af3f5c2",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.06193706,
+  "seed": "direct insert into issue_role_session_holders",
+  "shape": {
+    "code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 403
+  },
+  "slot": "the architects list (`session \u003cid\u003e on \u003cissue\u003e`, stored issue_role_session_holders.session, seeded directly: role-holder publication refuses a CR)",
+  "status": 403,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t1-11-6f6be43ae507"
+  },
+  "template": "T1",
+  "variant": "s5-architect-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

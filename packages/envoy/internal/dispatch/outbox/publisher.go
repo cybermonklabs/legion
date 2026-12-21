@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -823,7 +824,7 @@ func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleFor
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
-		holders = append(holders, hold.holder)
+		holders = append(holders, lonecr.Diagnostic(hold.holder))
 		states = append(states, hold.heldState)
 	}
 	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,

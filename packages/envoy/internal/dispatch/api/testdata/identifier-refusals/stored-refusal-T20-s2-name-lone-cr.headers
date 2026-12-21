@@ -1,0 +1,11 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t20-57-3b3acbcffd2d
+Link: </api/v2/artifacts/ce3796ff-d6bb-410f-86d2-5e95f3d44299>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:15 GMT
+Content-Length: 147
+

@@ -1,0 +1,58 @@
+{
+  "body": {
+    "file": "stored-refusal-SPEC_FORM-verification-name-backslash-r.body",
+    "sha256": "341cded743cc018fef37b2ead3e5e87a2cd1c5345b26fadfefb523034d49816b"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SPEC_FORM",
+  "fixture": "stored-refusal-SPEC_FORM-verification-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-SPEC_FORM-verification-name-backslash-r.headers",
+    "sha256": "237e4c4f92ec8acfba0c4ceb6da46d08fe49b228b832b4ae4d46eeb3be3329eb"
+  },
+  "idempotency_key_echoed": true,
+  "name_by": "upload of verification.md, then a rename, which keeps its slug and role",
+  "pair": "replayed-refusal-SPEC_FORM-verification-name-backslash-r",
+  "request": {
+    "bytes": 61,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-SPEC_FORM-verification-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/436c31ff-33f9-464f-8705-2cbd638ec636/approval-requests",
+    "sha256": "b6108b9ca9ad0bf0a2c759c83673418d1d222e8917245bc93be160d01003cc60",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.083830529,
+  "shape": {
+    "code": "SPEC_FORM",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string",
+      "findings": "array",
+      "findings_total": "number",
+      "next_step": "string",
+      "refusal": "string"
+    },
+    "status": 409
+  },
+  "slot": "findings[].document, where, node and the finding lines' %s: the Verification document's stored name (T36)",
+  "spec_roots": "SPEC-1",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-spec_form-137-cdf049d5f55c"
+  },
+  "template": "SPEC_FORM",
+  "variant": "verification-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -1,7 +1,7 @@
 ---
 title: Dispatch GitHub integration
 parent: dispatch-server
-depends_on: [dispatch-lib, dispatch-platform, clock, envoy-ci-evidence]
+depends_on: [dispatch-lib, dispatch-platform, clock, envoy-ci-evidence, lone-cr-diagnostics]
 paths:
   - packages/envoy/internal/dispatch/githubapi
   - packages/envoy/internal/dispatch/githubreads

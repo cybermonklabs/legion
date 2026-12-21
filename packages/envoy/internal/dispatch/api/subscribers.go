@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -409,28 +410,13 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		return s.actingPerson(w, r)
 	}
 	sessionID := r.PathValue("session_id")
-	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
-	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
-	case caller.Credential.Holds(model.ScopePerson):
-		// actingPerson cannot refuse the scope here, which the caller has just been read to
-		// hold; it still refuses a `session` parameter naming a session other than the one a
-		// broker-issued token proved.
-		acting, ok := s.actingPerson(w, r)
-		if !ok {
-			return model.Actor{}, false
-		}
-		return actSessionFromBody(w, r, acting, named)
-	case sessionErr != nil:
-		s.writeHandlerError(w, r, sessionErr)
-		return model.Actor{}, false
-	default:
+	resolved, ok, denied := s.sessionOrPersonActor(w, r, caller, caller.Credential.Holds(model.ScopePerson), sessionID, named)
+	if denied {
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"a session may remove only its own subscription; removing session %s's needs the %s scope",
 			sessionID, model.ScopePerson))
-		return model.Actor{}, false
 	}
+	return resolved, ok
 }
 
 // subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read
@@ -639,7 +625,7 @@ func (s *server) unsubscribeSession(
 	if len(exact) == 0 {
 		writeError(
 			w, r, apicode.NotRemovable,
-			"session is subscribed only via a broader topic ("+matched[0]+"); removing it would affect every other issue and document",
+			"session is subscribed only via a broader topic ("+lonecr.Diagnostic(matched[0])+"); removing it would affect every other issue and document",
 		)
 		return
 	}

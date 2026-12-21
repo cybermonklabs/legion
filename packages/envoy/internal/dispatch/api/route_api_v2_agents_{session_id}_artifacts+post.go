@@ -24,6 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeSession, SessionPath: "session_id",
 		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
+		LoneCRs:  loneCRV2UploadRule(true),
 		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
 	}
 })

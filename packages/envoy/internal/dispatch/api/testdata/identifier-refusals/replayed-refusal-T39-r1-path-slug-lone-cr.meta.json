@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T39-r1-path-slug-lone-cr.body",
+    "sha256": "d27abade6c545125f8dee7210a7437de71ccbcfae90302fbed5a02c5d02c5d3b"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NOT_FOUND",
+  "fixture": "replayed-refusal-T39-r1-path-slug-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T39-r1-path-slug-lone-cr.headers",
+    "sha256": "b85013028a44dec5bef28cd7d2548bbccea9a61cf8dde279cf151397430b2a4f"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T39-r1-path-slug-lone-cr",
+  "request": {
+    "bytes": 79,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T39-r1-path-slug-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KADK-1/artifacts/capture-missing%0Dpremortem/premortem-convert",
+    "sha256": "44741c344eb0c69174dc9834d32a465e4b5b8749c55a3ee2e61698d0ef1dcdf6",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+  "seconds": 0.03715963,
+  "shape": {
+    "code": "ARTIFACT_NOT_FOUND",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 404
+  },
+  "slot": "%q (the request path's slug)",
+  "status": 404,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t39-113-6c9279fc4924"
+  },
+  "template": "T39",
+  "variant": "r1-path-slug-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

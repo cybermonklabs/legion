@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -366,7 +367,8 @@ type Client struct {
 	callDeadline clock.Deadline
 	// logger takes the line a call made again on the shared token writes (do); slog.Default()
 	// unless WithLogger names another.
-	logger *slog.Logger
+	logger     *slog.Logger
+	reasonView func(string) string
 	// recordsSends lists each send in the SendRecorder its context carries (WithSendRecorder);
 	// false, production's, reads no context value for it.
 	recordsSends bool
@@ -498,6 +500,21 @@ func WithGoogleIdentity(audience string) Option {
 // WithLogger names the logger the client writes its lines to, slog.Default() when none is named.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
+}
+
+// WithReasonView keeps the caller's recorded-text prefix policy out of the listener client.
+func WithReasonView(view func(string) string) Option {
+	return func(c *Client) { c.reasonView = view }
+}
+
+func (c *Client) shownReason(reason string) string {
+	if !lonecr.HoldsALoneCR(reason) {
+		return reason
+	}
+	if c.reasonView != nil {
+		return c.reasonView(reason)
+	}
+	return lonecr.LoneCRWords
 }
 
 // New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
@@ -768,7 +785,7 @@ func closeBody(response *http.Response) {
 // ended, which is the whole of dispatch://INFRA-392.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	const route = "/v1/sessions"
-	response, err := c.get(ctx, route, includeUnresponsive)
+	response, err := c.get(ctx, route, route, includeUnresponsive)
 	if err != nil {
 		return nil, err
 	}
@@ -800,7 +817,7 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 	if subject != "" {
 		query = "?subject=" + url.QueryEscape(subject)
 	}
-	response, err := c.get(ctx, route, query)
+	response, err := c.get(ctx, route, route, query)
 	if err != nil {
 		return nil, err
 	}
@@ -831,8 +848,8 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // the listener lists an interest a direct bucket write stored under such a key until an operator
 // purges it, so a removal left pending on one completes once the interest is gone.
 func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.InterestRow, error) {
-	route := "/v1/interests/" + url.PathEscape(sessionID)
-	response, err := c.get(ctx, route, "")
+	route, shown := getRoute("/v1/interests/", sessionID, "")
+	response, err := c.get(ctx, route, shown, "")
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}
@@ -842,12 +859,12 @@ func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.I
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return listenerwire.InterestRow{}, ErrNotFound
 	default:
-		return listenerwire.InterestRow{}, unavailableGetStatus(response, route)
+		return listenerwire.InterestRow{}, c.unavailableGetStatus(response, shown)
 	}
 
 	var interest listenerwire.InterestRow
 	if err := json.NewDecoder(response.Body).Decode(&interest); err != nil {
-		return listenerwire.InterestRow{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.InterestRow{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, shown, err)
 	}
 	if interest.Topics == nil {
 		interest.Topics = []string{}
@@ -910,8 +927,8 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 // record like any other, so the delivery still resolves to it and its frame is stored until it
 // answers again (lapsedRoleHolder).
 func (c *Client) Role(ctx context.Context, role string) (Session, error) {
-	route := "/v1/roles/" + url.PathEscape(role)
-	response, err := c.get(ctx, route, includeUnresponsive)
+	route, shown := getRoute("/v1/roles/", role, "")
+	response, err := c.get(ctx, route, shown, includeUnresponsive)
 	if err != nil {
 		return Session{}, err
 	}
@@ -921,7 +938,7 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 	}
 	var answer listenerwire.RoleHolder
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, shown, err)
 	}
 	// An older listener names no holder_state, which normalize reads as live.
 	holder := Session{
@@ -958,7 +975,7 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) (Session, error) {
 	var refusal listenerwire.RoleRefusal
 	if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
-		return Session{}, listenerRefusal(response, "")
+		return Session{}, c.listenerRefusal(response, "")
 	}
 	if refusal.Holder != "" && refusal.HolderState == StateUnresponsive {
 		holder, err := c.Session(ctx, refusal.Holder)
@@ -969,7 +986,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 			return Session{}, err
 		}
 	}
-	err := listenerRefusal(response, refusal.Error)
+	err := c.listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
 		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error(), answering: refusal.Answering}
 	}
@@ -989,8 +1006,8 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 // successor, an error that is not ErrUnavailable: a listener that predates the route answers its
 // GET 405 through the session delete route, and that listener copies no message to a successor.
 func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error) {
-	route := "/v1/sessions/" + url.PathEscape(sessionID) + "/successors"
-	response, err := c.get(ctx, route, "")
+	route, shown := getRoute("/v1/sessions/", sessionID, "/successors")
+	response, err := c.get(ctx, route, shown, "")
 	if err != nil {
 		return listenerwire.SessionSuccessors{}, err
 	}
@@ -998,13 +1015,13 @@ func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire
 	switch {
 	case response.StatusCode == http.StatusOK:
 	case listenerwire.Outage(response.StatusCode) || response.StatusCode >= http.StatusInternalServerError:
-		return listenerwire.SessionSuccessors{}, unavailableGetStatus(response, route)
+		return listenerwire.SessionSuccessors{}, c.unavailableGetStatus(response, shown)
 	default:
-		return listenerwire.SessionSuccessors{}, fmt.Errorf("envoy listener: GET %s returned %d: it names no successor", route, response.StatusCode)
+		return listenerwire.SessionSuccessors{}, fmt.Errorf("envoy listener: GET %s returned %d: it names no successor", shown, response.StatusCode)
 	}
 	var answer listenerwire.SessionSuccessors
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return listenerwire.SessionSuccessors{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.SessionSuccessors{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, shown, err)
 	}
 	return answer, nil
 }
@@ -1072,8 +1089,8 @@ func (c *Client) readSession(ctx context.Context, sessionID, include string) (Se
 // HandsOff), false where the body does not decode; a 400 and a 413, an id no record can be kept
 // under, are ErrNotFound alone.
 func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string) (listenerwire.SessionInfo, error) {
-	route := "/v1/registry/" + url.PathEscape(sessionID)
-	response, err := c.get(ctx, route, include)
+	route, shown := getRoute("/v1/registry/", sessionID, "")
+	response, err := c.get(ctx, route, shown, include)
 	if err != nil {
 		return listenerwire.SessionInfo{}, err
 	}
@@ -1089,29 +1106,42 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return listenerwire.SessionInfo{}, ErrNotFound
 	default:
-		return listenerwire.SessionInfo{}, unavailableGetStatus(response, route)
+		return listenerwire.SessionInfo{}, c.unavailableGetStatus(response, shown)
 	}
 
 	var info listenerwire.SessionInfo
 	if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
-		return listenerwire.SessionInfo{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.SessionInfo{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, shown, err)
 	}
 	return info, nil
 }
 
+func getRoute(prefix, value, suffix string) (route, shown string) {
+	route = prefix + url.PathEscape(value) + suffix
+	shown = route
+	if lonecr.HoldsALoneCR(value) {
+		shown = prefix + lonecr.LoneCRWords + suffix
+	}
+	return route, shown
+}
+
 // get makes one authorized GET of route+query, the one shape every read of the listener takes.
-// route names the read in each error this returns, without query's selector, so the same read
+// shown names the read in each error this returns, without query's selector, so the same read
 // reads alike however it was asked. A transport failure is ErrUnavailable and ErrUnreachable
 // both: no listener answered it (unreachable).
-func (c *Client) get(ctx context.Context, route, query string) (*http.Response, error) {
-	return c.do(ctx, "GET "+route, false, func() (*http.Request, error) {
+func (c *Client) get(ctx context.Context, route, shown, query string) (*http.Response, error) {
+	return c.do(ctx, "GET "+shown, false, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+route+query, nil)
 		if err != nil {
-			return nil, fmt.Errorf("%w: build GET %s request: %v", ErrUnavailable, route, err)
+			cause := err
+			if shown != route {
+				cause = redact.Cause(err, c.baseURL)
+			}
+			return nil, fmt.Errorf("%w: build GET %s request: %v", ErrUnavailable, shown, cause)
 		}
 		return request, nil
 	}, func(err error) error {
-		return unreachable(fmt.Errorf("%w: GET %s: %v", ErrUnavailable, route, err))
+		return unreachable(fmt.Errorf("%w: GET %s: %v", ErrUnavailable, shown, err))
 	})
 }
 
@@ -1120,11 +1150,11 @@ func (c *Client) get(ctx context.Context, route, query string) (*http.Response, 
 // ErrUnreachable too when that status is an outage (unavailableStatus). The two list reads answer
 // their refusals through listFailure instead, which tells a refilling listener from an
 // unavailable one.
-func unavailableGetStatus(response *http.Response, route string) error {
+func (c *Client) unavailableGetStatus(response *http.Response, route string) error {
 	var failure listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&failure); err == nil && failure.Error != "" {
 		return unavailableStatus(response.StatusCode,
-			fmt.Errorf("%w: GET %s returned %d: %s", ErrUnavailable, route, response.StatusCode, failure.Error))
+			fmt.Errorf("%w: GET %s returned %d: %s", ErrUnavailable, route, response.StatusCode, c.shownReason(failure.Error)))
 	}
 	return unavailableStatus(response.StatusCode,
 		fmt.Errorf("%w: GET %s returned %d", ErrUnavailable, route, response.StatusCode))
@@ -1230,9 +1260,9 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		return keptSend(response)
 	case response.StatusCode == http.StatusUnauthorized:
 		return SendResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and every send is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-			ErrUnavailable, sendRoute, input.described(), listenerResponseError(response))
+			ErrUnavailable, sendRoute, input.described(), c.listenerResponseError(response))
 	case response.StatusCode != http.StatusOK:
-		err := listenerResponseError(response)
+		err := c.listenerResponseError(response)
 		if response.StatusCode == http.StatusNotFound && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrRoleNotKept) {
 			return SendResult{}, noSessionError{text: err.Error()}
 		}
@@ -1342,10 +1372,10 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized {
 		return RolePublishResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and a role publish is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the post it delivers from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-			ErrUnavailable, publishRoute, input.described(), listenerResponseError(response))
+			ErrUnavailable, publishRoute, input.described(), c.listenerResponseError(response))
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusAccepted {
-		err := listenerResponseError(response)
+		err := c.listenerResponseError(response)
 		if response.StatusCode == http.StatusNotFound && !errors.Is(err, ErrUnavailable) {
 			return RolePublishResult{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 		}
@@ -1460,18 +1490,18 @@ func sendTransportError(route string, err error, requestWritten bool) error {
 // send kept nothing (listenerwire.CodeRoleNotKept) is ErrRoleNotKept, its text that same reason.
 // Any other status without one is ErrUnavailable alone: the listener answered, and asking again
 // repeats it.
-func listenerResponseError(response *http.Response) error {
+func (c *Client) listenerResponseError(response *http.Response) error {
 	var body listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		return listenerRefusal(response, "")
+		return c.listenerRefusal(response, "")
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
-		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
+		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, c.shownReason(body.Error)))
 	}
 	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
-		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
+		return roleRefusalError{kind: ErrRoleNotKept, reason: c.shownReason(body.Error)}
 	}
-	return listenerRefusal(response, body.Error)
+	return c.listenerRefusal(response, body.Error)
 }
 
 // ErrStoreUnconfirmed reports a send, or a role publish (PublishToRole), the listener answered 503
@@ -1486,13 +1516,14 @@ var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send 
 // listener outage (listenerwire.Outage: a 408, a 429, a 5xx but 500) is ErrUnavailable and
 // ErrUnreachable whatever its body says, reason and all, since it says the listener could not
 // answer now rather than decide about the request.
-func listenerRefusal(response *http.Response, reason string) error {
+func (c *Client) listenerRefusal(response *http.Response, reason string) error {
 	code := response.StatusCode
 	if reason != "" {
+		shown := c.shownReason(reason)
 		if listenerwire.Outage(code) {
-			return unreachable(fmt.Errorf("%w: listener returned %d: %s", ErrUnavailable, code, reason))
+			return unreachable(fmt.Errorf("%w: listener returned %d: %s", ErrUnavailable, code, shown))
 		}
-		return errors.New(reason)
+		return errors.New(shown)
 	}
 	return unavailableStatus(code, fmt.Errorf("%w: listener returned %d", ErrUnavailable, code))
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -200,7 +201,7 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	}
 	if !advertisesDelivery(target, delivery) {
 		return deliveryTarget{sessionID: target.SessionID, title: target.Title,
-			resolveError: fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)}
+			resolveError: fmt.Sprintf("session %s (%s) does not advertise %s", lonecr.Diagnostic(target.SessionID), lonecr.LoneCRLineFeeds(target.Title), delivery)}
 	}
 	return deliveryTarget{sessionID: target.SessionID, title: target.Title}
 }
@@ -317,6 +318,24 @@ const listenerAnsweredPrefix = "envoy listener answered: "
 // the kubelet rewrites the file in place and the metadata server answers again, so
 // retryableDeliveryFailure tries again.
 const listenerAccountTokenPrefix = "envoy listener account token: "
+
+func listenerReasonView(reason string) string {
+	if !lonecr.HoldsALoneCR(reason) {
+		return reason
+	}
+	switch {
+	case strings.HasPrefix(reason, listenerUnreachablePrefix):
+		return listenerUnreachablePrefix + lonecr.LoneCRWords
+	case strings.HasPrefix(reason, listenerAccountTokenPrefix):
+		return listenerAccountTokenPrefix + lonecr.LoneCRWords
+	case strings.HasPrefix(reason, contracts.NoLiveSession+" "):
+		return contracts.NoLiveSession + " " + lonecr.LoneCRWords
+	case strings.HasPrefix(reason, contracts.NoLiveSession):
+		return contracts.NoLiveSession + ": " + lonecr.LoneCRWords
+	default:
+		return lonecr.LoneCRWords
+	}
+}
 
 // deliveryErrorText is the failure a delivery records for a listener error. Its prefix keeps a
 // take-over's failures (listenerUnreachablePrefix) and an account token Dispatch could not present

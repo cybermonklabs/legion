@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 var _ mergebot.LandStore = (*Store)(nil)
@@ -95,12 +96,16 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, commits []string, fo
 }
 
 // RefuseMerge records GitHub's refusal of row id's merge, or its failure of the row's stack merge.
+// The reason holds GitHub's text, so it is stored with each lone carriage return a line feed. The
+// guard reads a reason stored before that conversion in its converted form, so a retry of the
+// same refusal still passes it and stores the converted reason.
 func (s *Store) RefuseMerge(ctx context.Context, id int64, reason string) error {
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
 	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_reason=$2
-		where id=$1 and confirmed_at is null and (refused_reason='' or refused_reason=$2)`, id, reason)
+		where id=$1 and confirmed_at is null
+		and (refused_reason='' or regexp_replace(refused_reason, '\r(?!\n)', chr(10), 'g')=$2)`, id, lonecr.LoneCRLineFeeds(reason))
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
 }
 
@@ -253,11 +258,14 @@ func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UU
 }
 
 // FailLanding records why a landing in flight stops, once, and revokes its staging, so its
-// journal takes no new merge.
+// journal takes no new merge. A new reason holds GitHub's text, so it is stored with each lone
+// carriage return a line feed; a failure recorded earlier stays as it was stored. The revoke
+// takes the reason as given, since it converts its own column.
 func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
 	if reason == "" {
 		return errors.New("landing failure needs a reason")
 	}
+	failure := lonecr.LoneCRLineFeeds(reason)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -272,9 +280,9 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 		return err
 	}
 	if previous != "" {
-		reason = previous
+		reason, failure = previous, previous
 	}
-	if _, err := tx.Exec(ctx, `update merge_bot_stagings set landing_failure=$3 where repo=$1 and id=$2`, repo, staging, reason); err != nil {
+	if _, err := tx.Exec(ctx, `update merge_bot_stagings set landing_failure=$3 where repo=$1 and id=$2`, repo, staging, failure); err != nil {
 		return err
 	}
 	if err := revokeStagingTx(ctx, tx, repo, staging, reason); err != nil {
@@ -284,11 +292,12 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 }
 
 // RecordLandingDeparture records the departure of the member whose own change ends a landing still
-// in flight, once: the staging passed, so it holds no departure of that member already.
+// in flight, once: the staging passed, so it holds no departure of that member already. Its test
+// is the landing's failure, GitHub's text, stored with each lone carriage return a line feed.
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
 	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log)
+		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, lonecr.LoneCRLineFeeds(left.Test), left.Log)
 	return err
 }
 

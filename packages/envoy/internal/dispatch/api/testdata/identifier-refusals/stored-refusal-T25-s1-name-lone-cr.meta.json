@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T25-s1-name-lone-cr.body",
+    "sha256": "1fe35ca33c7def5cc81be167a9dfc89e556ea9d81d9b695666d7324542dbc954"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "NO_VERSION",
+  "fixture": "stored-refusal-T25-s1-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T25-s1-name-lone-cr.headers",
+    "sha256": "a9a6bcf1f96a01bf6bf3c1ba8d54fb17433528c4c14fcb7d94caf1eb3cb3fcb0"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T25-s1-name-lone-cr",
+  "request": {
+    "bytes": 89,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T25-s1-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/83ce6f73-813e-4e70-afa1-6afacd776934/approval-requests",
+    "sha256": "3a7688aba643f8020a965fc2671f30292aaad7512aa01acaac762f5def6bfa8d",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.08092961,
+  "seed": "a blank create through the warning build (which writes an empty version 1), then a direct delete of its versions and update of its slug and role to the Verification document's: no writer makes a Verification document with no version",
+  "shape": {
+    "code": "NO_VERSION",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%s (the Verification document's stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t25-94-a86d78bf2bac"
+  },
+  "template": "T25",
+  "variant": "s1-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

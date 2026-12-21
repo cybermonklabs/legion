@@ -1,0 +1,70 @@
+{
+  "body": {
+    "file": "stderr-request-lone-cr-label.body",
+    "sha256": "da4eaf4dda721496a0097dfdfe2e1bd8af41f476f20c4d68ac04ea0de75da844"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "stderr-request-lone-cr-label",
+  "headers": {
+    "file": "stderr-request-lone-cr-label.headers",
+    "sha256": "6b8295e273c2af9e1c323a146540ac6d635812ed18f9599ea3beda181ec993a2"
+  },
+  "purpose": "the request whose stderr lines lone-cr-label.stderr holds",
+  "request": {
+    "bytes": 142,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stderr-request-lone-cr-label.request",
+    "idempotency_key": false,
+    "method": "POST",
+    "path": "/api/v1/issues",
+    "sha256": "8bdbed5753e9ddef45ce7d3a9aa4824b1e8db29e77cc49bd463f25a6ed86c772",
+    "user_agent": true
+  },
+  "seconds": 0.134602448,
+  "shape": {
+    "members": {
+      "advances": "array",
+      "advances_revision": "number",
+      "advice": "object",
+      "assignee": "string",
+      "blocked_by": "array",
+      "claim": "null",
+      "closed_at": "null",
+      "components": "object",
+      "created_at": "string",
+      "created_by": "object",
+      "decisions_artifact_id": "string",
+      "due_date": "null",
+      "external_links": "array",
+      "key": "string",
+      "labels": "array",
+      "last_seq": "number",
+      "number": "number",
+      "parent": "null",
+      "plan_artifact_id": "string",
+      "primary_artifact_id": "string",
+      "priority": "null",
+      "priority_from": "null",
+      "project": "string",
+      "rank": "string",
+      "repo": "null",
+      "resolved_priority": "null",
+      "resolved_repo": "null",
+      "route": "null",
+      "status": "string",
+      "title": "string",
+      "updated_at": "string",
+      "verification_artifact_id": "string"
+    },
+    "status": 201
+  },
+  "status": 201,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_USER_AGENT": "l3242-capture-lone-cr-label-aafb41d18945"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

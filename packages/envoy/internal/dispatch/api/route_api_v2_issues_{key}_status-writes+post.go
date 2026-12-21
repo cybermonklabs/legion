@@ -51,6 +51,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// row declares them, and the route's own refusals: of a body without the three, and of a
 		// write_id an event already carries (writeIDTaken). A close or a reopen writes the state of
 		// its asks into their blocks (docs.WriteIssueAskStates).
+		LoneCRs: loneCRV2BodyActorRule(func(in issueStatusWriteInput) *model.Actor { return in.Actor }),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,

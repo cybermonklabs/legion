@@ -1028,7 +1028,8 @@ func requireNamedRow(t *testing.T, p *proof, kind, who, rel string, refusedBy []
 	}
 }
 
-// editTree rewrites one file of a run's tree.
+// editTree rewrites one file of a run's tree. It fails the test where the edit leaves the file as
+// it was: a control whose edit no longer finds what it edits would check the tree unedited.
 func editTree(t *testing.T, p *proof, run int, name string, edit func(string) string) (restore func()) {
 	t.Helper()
 	file := filepath.Join(p.runs[run-1].Root, filepath.FromSlash(name))
@@ -1036,7 +1037,11 @@ func editTree(t *testing.T, p *proof, run int, name string, edit func(string) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, []byte(edit(string(data))), 0o644); err != nil {
+	edited := edit(string(data))
+	if edited == string(data) {
+		t.Fatalf("the edit of run %d's %s changes nothing, so its control would check the tree unedited", run, name)
+	}
+	if err := os.WriteFile(file, []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return func() {
@@ -1132,8 +1137,19 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		}
 
 		t.Run("weborigin dropped from dispatch-lib", func(t *testing.T) {
+			dependsOn := regexp.MustCompile(`(?m)^depends_on: \[(.*)\]$`)
 			restore := editTree(t, p, 1, tables.ArchitectureDir+"/dispatch-lib.md", func(text string) string {
-				return strings.Replace(text, "depends_on: [clock, weborigin]", "depends_on: [clock]", 1)
+				return dependsOn.ReplaceAllStringFunc(text, func(line string) string {
+					notes := strings.Split(dependsOn.FindStringSubmatch(line)[1], ",")
+					for i, note := range notes {
+						notes[i] = strings.TrimSpace(note)
+					}
+					kept := slices.DeleteFunc(slices.Clone(notes), func(note string) bool { return note == "weborigin" })
+					if len(kept) == len(notes) {
+						return line
+					}
+					return "depends_on: [" + strings.Join(kept, ", ") + "]"
+				})
 			})
 			problems := recheck(t, p, 1)
 			restore()
@@ -1370,7 +1386,11 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 				{"github.com/jackc/pgx/v5", "events/asks.go to github.com/jackc/pgx/v5", "file claim " + file + " of asks"},
 				{own(scratchDir("lib")), "file claim " + file + " of asks", "events/asks.go to github.com/jackc/pgx/v5"},
 			} {
-				restore := editTree(t, p, 2, file, func(text string) string { return strings.Replace(text, fmt.Sprintf("\t_ %q\n", tc.imp), "", 1) })
+				restore := editTree(t, p, 2, file, func(string) string {
+					without := *w
+					without.Imports = slices.DeleteFunc(slices.Clone(w.Imports), func(imp string) bool { return imp == tc.imp })
+					return without.content()
+				})
 				problems := recheck(t, p, 2)
 				restore()
 				recheck(t, p, 2)

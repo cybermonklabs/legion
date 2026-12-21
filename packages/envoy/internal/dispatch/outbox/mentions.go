@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -1429,7 +1430,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			release(held, 0)
 			return
 		}
-		failedAttempt(held.attempts+1, "fallback copy", "comment_id", held.commentID, "destination", held.destination)
+		failedAttempt(held.attempts+1, "fallback copy", "comment_id", held.commentID, "destination", lonecr.Diagnostic(held.destination))
 		records = append(records, fallbackRecord{held: held, failed: true})
 	}
 	events, err := loadFallbackEvents(ctx, deps, copies)
@@ -1469,7 +1470,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		}
 		switch {
 		case err != nil:
-			slog.Error("dispatch outbox: decide fallback copy", "comment_id", held.commentID, "destination", held.destination, "error", err)
+			slog.Error("dispatch outbox: decide fallback copy", "comment_id", held.commentID, "destination", lonecr.Diagnostic(held.destination), "error", err)
 			fail(held)
 		case decision == fallbackPublishes:
 			sent = append(sent, sentCopy{held: held, out: out, answer: out.send(ctx, deps, sender, handed)})
@@ -1481,7 +1482,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			// settled already is not written (recordFallbackCopies).
 			records = append(records, fallbackRecord{held: held, settled: true})
 			slog.Info("dispatch outbox: a fallback copy of a deleted comment is withdrawn, so nothing is sent",
-				"comment_id", held.commentID, "destination", held.destination)
+				"comment_id", held.commentID, "destination", lonecr.Diagnostic(held.destination))
 		case decision == fallbackWaitsForAnEarlierEvent:
 			// An earlier event of the comment's owner still owes a send the row's session may
 			// take: the row waits for it as for a mention still being sent, counted and, past
@@ -1498,8 +1499,8 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	for _, item := range sent {
 		err := awaitAnswer(ctx, item.answer)
 		probeFailed = probeFailed || errors.Is(err, errHandoverProbeFailed)
-		verdict := judgeSend(ctx, deps, err, item.out.forward, "fallback copy",
-			"comment_id", item.held.commentID, "destination", item.held.destination)
+		verdict := judgeSend(ctx, deps, err, item.out.forward, item.held.destination, "fallback copy",
+			"comment_id", item.held.commentID, "destination", lonecr.Diagnostic(item.held.destination))
 		switch verdict.outcome {
 		case sendReached:
 		case sendRefused:
@@ -1685,7 +1686,7 @@ func decideFallbackCopy(
 		}
 		if forward.skip != "" {
 			slog.Info("dispatch outbox: a fallback copy's role destination is reached with nothing sent",
-				"comment_id", held.commentID, "destination", held.destination, "reason", forward.skip)
+				"comment_id", held.commentID, "destination", lonecr.Diagnostic(held.destination), "reason", forward.skip)
 			return fallbackSettles, fallbackSend{}, nil
 		}
 	}

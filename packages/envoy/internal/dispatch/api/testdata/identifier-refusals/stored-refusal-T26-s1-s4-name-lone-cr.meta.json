@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T26-s1-s4-name-lone-cr.body",
+    "sha256": "56075a2d0f5937bc92fe59561d8b7757f2b1f77dd034cbe905059073fecfc5b4"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "NOT_PLAN_DOCUMENT",
+  "fixture": "stored-refusal-T26-s1-s4-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T26-s1-s4-name-lone-cr.headers",
+    "sha256": "e8dcf6b21f86091a623ad1fa3f5ffab628d299d6d472fee4b437c445aeb0c3e4"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T26-s1-s4-name-lone-cr",
+  "request": {
+    "bytes": 72,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T26-s1-s4-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/cdca933c-89be-487f-b362-ac29af209023/plan-reviews",
+    "sha256": "1e8379a05f7373a638927ae89d4a6e94c2623e929ee15494d02e51feff8f9e82",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/plan-reviews",
+  "seconds": 0.064431631,
+  "seed": "a picture through the warning build, then a direct update of its slug to plan-md: the upload refuses a file under a role's slug",
+  "shape": {
+    "code": "NOT_PLAN_DOCUMENT",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slots 1 and 4 %s (the stored name of a picture at the plan's slug)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t26-95-069c022ff060"
+  },
+  "template": "T26",
+  "variant": "s1-s4-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

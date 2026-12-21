@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T27-s2-name-crlf.body",
+    "sha256": "b789fcf98aabb56199df66ad3723e5c0f51579487b1eccd7bbe51cded62a62c2"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "TARGET_NOT_FOUND",
+  "fixture": "replayed-refusal-T27-s2-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T27-s2-name-crlf.headers",
+    "sha256": "9dedfc35f5f7a298f947faa6953b840cbf04b67dbf0ea5d288967fd6a6515b91"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T27-s2-name-crlf",
+  "request": {
+    "bytes": 82,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T27-s2-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/45acca79-a610-4ad9-9ec4-dcbe4c235ac9/blocks/937299e8-56a2-45f8-8210-c7e8e1f9c385/keep",
+    "sha256": "5a4ad3f4a075f52acf3413858f656d06eae5a51e5565e68c15ff38bc2dcd57f2",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
+  "seconds": 0.04831324,
+  "shape": {
+    "code": "TARGET_NOT_FOUND",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 404
+  },
+  "slot": "slot 2 %s (the document's stored name)",
+  "status": 404,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t27-103-051fda0bed80"
+  },
+  "template": "T27",
+  "variant": "s2-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

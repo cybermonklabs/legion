@@ -1,0 +1,110 @@
+{
+  "bun_version": "1.4.4",
+  "cli_commit": "ad08587431506ee51b3c8ec114654cde1a4d32a4",
+  "cli_source_baseline": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+  "command": [
+    "bun",
+    "/work/src/packages/envoy-client/bin/dispatch.ts",
+    "comment",
+    "--issue",
+    "CLIC-1",
+    "--body",
+    "A synthetic picture.",
+    "--image",
+    "<synthetic-lone-cr-value>"
+  ],
+  "command_argv_sha256": "8f9a6a62d23e21d96a9f346e778644bbe449b9d6ac6eaaf995d2f93ec86e2edf",
+  "content_type": "multipart/form-data; boundary=----WebKitFormBoundary92755d81b35f46e3a3e33de25f42355c",
+  "cwd": "/work/tmp/TestCaptureIdentifierClientsOnce1586931803/003",
+  "environment": {
+    "DISPATCH_HOST": "omp",
+    "DISPATCH_SESSION_ID": "0195d1a0-3242-7000-8000-00000000c1e0",
+    "DISPATCH_TOKEN": "<synthetic credential, not recorded>",
+    "DISPATCH_URL": "http://127.0.0.1:44575"
+  },
+  "exchanges": [
+    {
+      "code": "",
+      "content_type": "application/json",
+      "full_answer_dropped": false,
+      "key_echo_equal": true,
+      "method": "POST",
+      "path": "/api/v1/issues/CLIC-1/artifacts",
+      "response_sha256": "cc3b9a4240293d7c6620084118c9e1ff986ca246bc69494c932410591af181bc",
+      "status": 201,
+      "upload": true
+    },
+    {
+      "code": "",
+      "content_type": "application/json",
+      "full_answer_dropped": false,
+      "key_echo_equal": false,
+      "method": "POST",
+      "path": "/api/v1/issues/CLIC-1/comments",
+      "response_sha256": "959ecd39c3f44e32e3154c09e0baa7433bd14fa7ce28c1c0ed6399fc18fc0443",
+      "status": 201,
+      "upload": false
+    }
+  ],
+  "exit": 0,
+  "expected_parsed_shape": {
+    "name_cr_count": 1,
+    "name_crlf_count": 1,
+    "name_has_lone_cr": false,
+    "name_sha256": "01ce89b26029d992ed7d0b3456286f32f33f56bfa19774405ec4cf487fb7b884",
+    "parts": [
+      {
+        "bytes": 18,
+        "content_type": "",
+        "field": "name",
+        "filename_has_percent_0D": false,
+        "filename_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256": "01ce89b26029d992ed7d0b3456286f32f33f56bfa19774405ec4cf487fb7b884"
+      },
+      {
+        "bytes": 185,
+        "content_type": "",
+        "field": "actor",
+        "filename_has_percent_0D": false,
+        "filename_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256": "4d1891964cee60022f2fd78743976bd55ac0f53eda112793cfc059ba41ed7543"
+      },
+      {
+        "bytes": 68,
+        "content_type": "image/png",
+        "field": "file",
+        "filename_has_percent_0D": true,
+        "filename_sha256": "93a272724717fb37cef112946e8e97880e7180a84ac4f5ec24f7e402936fe3ee",
+        "sha256": "f3ec9e14b9c085b55edc96155f7bd26b6fdeda2462f02af4e0279d8319b365e3"
+      }
+    ]
+  },
+  "fault": {
+    "first_accepted_answer_dropped_whole": false,
+    "later_upload_connections_closed_without_forwarding": false
+  },
+  "key_sha256": [
+    "61c911dcf8623c0f34278ad6fb1b141018e31e73153bc476e4f24906012c8354"
+  ],
+  "keys_nonempty_and_equal": true,
+  "output_contains_key": false,
+  "proxy_operation": "request body and Content-Type preserved; response compression disabled; no path rewrite",
+  "request_bytes_equal": true,
+  "request_fixture": "cli-picture.request",
+  "request_sha256": "fcc33381cb8d999617d94d0bc1c8f40ef87c2ecbf02cedfa603d771191be4b4d",
+  "request_sha256_by_attempt": [
+    "fcc33381cb8d999617d94d0bc1c8f40ef87c2ecbf02cedfa603d771191be4b4d"
+  ],
+  "stderr_content_type": "text/plain; charset=utf-8",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stdout_content_type": "text/plain; charset=utf-8",
+  "stdout_sha256": "d6f77a6c50a3296a1a060bb5e22c672b11c45f46b78b185f6c8a3c06bf7d3406",
+  "upload_attempts": 1,
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+  "raw_evidence_stdout_member": "captures/cli-picture.stdout",
+  "raw_evidence_stderr_member": "captures/cli-picture.stderr",
+  "capture_evidence": {
+    "run_id": "20261213T165931Z-ad0858743150-ae69",
+    "object": "out/legion/20261213T165931Z-ad0858743150-ae69/artifacts.tar.gz"
+  }
+}

@@ -15,8 +15,8 @@ import (
 // quote of such text, a comment's and an ask's, and the quotes an edit's refresh writes back over
 // ones an earlier write stored with their carriage returns, in each row and its event. Each is
 // written through /api/v1, and through /api/v2 where both serve it, and read back from the row it
-// is stored in. An identifier's lone carriage return keeps its existing handling and warns instead
-// (TestSessionAndGateIdentifierWritesWarnOfALoneCR, TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR).
+// is stored in. An identifier's lone carriage return is refused instead
+// (TestSessionAndGateIdentifierWritesRefuseALoneCR, TestDocumentAndDeliveryIdentifierWritesRefuseALoneCR).
 func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	listener := newQueueingListener(t, map[string]fakeSession{

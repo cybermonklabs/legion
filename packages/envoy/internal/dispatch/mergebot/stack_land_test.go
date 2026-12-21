@@ -318,6 +318,35 @@ func TestMergeBotStackLandsOnlyWhereTheLastMergeLeftMain(t *testing.T) {
 	}
 }
 
+// GitHub fails the stack's merge with a message, which its read of the request carries to the bot
+// through the App client as GitHub wrote it. Nothing more merges. In each form the message takes,
+// the stack's journal row, the landing's failure and the staging's discard store it with each lone
+// carriage return a line feed, and merge-bot failure on each layer says it as GitHub wrote it.
+func TestMergeBotStackLandsNothingMoreOnceGitHubFailsItsMerge(t *testing.T) {
+	for _, text := range gitHubTexts(0) {
+		t.Run(text.name, func(t *testing.T) {
+			r, g, _ := newStackLandRig(t)
+			g.pending = 1
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+				t.Fatalf("merges = %v, want #1 merged and the stack's merge asked for", got)
+			}
+			g.failRequest("request-1", text.text)
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || landed(t, r) ||
+				g.check("head-2") != "failure" || g.check("head-3") != "failure" || g.check("head-4") != "" {
+				t.Fatalf("after the failed stack merge: merges=%v staging=%+v head-2 %q head-3 %q head-4 %q",
+					got, r.first(t), g.check("head-2"), g.check("head-3"), g.check("head-4"))
+			}
+			const failed = "GitHub failed the stack merge of #3: "
+			requireFailureStored(t, r, 2, failed+text.stored, failed+text.stored)
+			for _, head := range []string{"head-2", "head-3"} {
+				requirePostedAsGiven(t, g, head, failed+text.text)
+			}
+		})
+	}
+}
+
 // The journal holds the stack's unit as one entry, its layers bottom first, each confirmed with its
 // squash commit.
 func TestMergeBotStackLandsAsOneJournalEntry(t *testing.T) {

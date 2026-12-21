@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "stored-refusal-T29-s1-holder-crlf.body",
+    "sha256": "8ceca8fabc66f2698541a4e338f43e61a602933ea15b766bb46c216b3c2704aa"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ISSUE_CLAIMED",
+  "fixture": "stored-refusal-T29-s1-holder-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T29-s1-holder-crlf.headers",
+    "sha256": "c9e6ab637bfc3e314914fd7fc2d6f83a81df89697924cd0334b7bce09e5cc4cb"
+  },
+  "idempotency_key_echoed": true,
+  "listener": "the in-test registry stand-in answers the holder live, titled `capture holder`",
+  "pair": "replayed-refusal-T29-s1-holder-crlf",
+  "request": {
+    "bytes": 60,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T29-s1-holder-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KADG-1/claim",
+    "sha256": "ba9ffb656a1959d107aff2ade29a96a92b5f7b92488fef17c9c95653afadc3e0",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/claim",
+  "seconds": 0.052975759,
+  "shape": {
+    "code": "ISSUE_CLAIMED",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "claim": "object",
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "claimHolder's session id (the stored claim actor, written from the claimant's untrimmed body id)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t29-106-a86975eed259"
+  },
+  "template": "T29",
+  "variant": "s1-holder-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

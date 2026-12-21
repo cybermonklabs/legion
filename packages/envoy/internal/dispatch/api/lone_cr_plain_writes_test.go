@@ -28,8 +28,8 @@ import (
 // an edit's expected.title matching a title an earlier write stored with a raw CR; and a retro's
 // rating reason, the same rating sent again through /api/v2 changing nothing over a reason stored
 // with a raw CR. Each is read back from the row the write stored, and is written through /api/v1,
-// and through /api/v2 where both serve it. Identifiers keep their existing handling and warn
-// instead (TestIssueIdentifierWritesWarnOfALoneCR).
+// and through /api/v2 where both serve it. An identifier is never rewritten this way: a lone CR in
+// one is refused (TestIssueIdentifierWritesRefuseALoneCR).
 func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -315,59 +315,104 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 }
 
-// The screenshot check still accepts a reference followed by text, including a CR and more
-// text. A CR before or inside the reference keeps the existing parse or image-lookup refusal.
-func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
-	projects := 0
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		t.Run(prefix, func(t *testing.T) {
-			projects++
-			key := createInteractionIssue(t, handler, fmt.Sprintf("CP%c%c", 'A'+projects/26, 'A'+projects%26), "A screenshot's reference", "A spec\n").Key
-			uploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
-			shot := "dispatch://" + key + "/artifact/" + uploadImage(t, handler, key, "shot.png", "pixels").Artifact.Slug
-			for _, entry := range []struct {
-				sent  string
-				taken bool
-			}{
-				{shot[:len(shot)/2] + "\r" + shot[len(shot)/2:], false},
-				{"\r" + shot, false},
-				{shot + "\r", true},
-				{shot + "\rtail", true},
-				{shot, true},
-				{shot + "\ntail", true},
-				{shot + "\r\ntail", true},
-			} {
-				before := countRows(t, database, `select count(*) from check_results where issue_key = $1`, key)
-				events := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key)
-				response := identifierWrite(t, logs, "POST "+prefix+"/issues/{key}/results", "screenshots", entry.sent, func() *httptest.ResponseRecorder {
-					body := resultBody("k1", "pass", headCommit, map[string]any{"screenshots": []string{entry.sent}})
-					delete(body, "role")
-					return dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
-				})
-				if !entry.taken {
-					expectRefusal(t, "the existing screenshot check", response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
-					if countRows(t, database, `select count(*) from check_results where issue_key = $1`, key) != before ||
-						countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key) != events {
-						t.Fatal("an invalid screenshot stored a result or event")
+func loneCRScreenshotSpelling(shot, form string) string {
+	middle := len(shot) / 2
+	switch form {
+	case loneCRFormInterior:
+		return shot[:middle] + "\r" + shot[middle:]
+	case loneCRFormLeading:
+		return "\r" + shot
+	case loneCRFormTrailing, loneCRFormAfterRef:
+		return shot + "\r"
+	case loneCRFormAfterRefTail:
+		return shot + "\rSIDETAIL"
+	case loneCRFormOnly:
+		return "\r"
+	case loneCRFormLF:
+		return shot + "\nSIDETAIL"
+	case loneCRFormCRLF:
+		return shot + "\r\nSIDETAIL"
+	}
+	return shot
+}
+
+func loneCRScreenshotFixture(t *testing.T, rig *loneCRFieldRig, prefix string) (key, shot string) {
+	t.Helper()
+	if held, ok := rig.fixtures["screenshots "+prefix]; ok {
+		key, shot, _ = strings.Cut(held, " ")
+		return key, shot
+	}
+	key = rig.newIssue(t, rig.project(t, "SHT"), "A spec\n").Key
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
+	shot = "dispatch://" + key + "/artifact/" + uploadImage(t, rig.handler, key, "shot.png", "pixels").Artifact.Slug
+	rig.fixtures["screenshots "+prefix] = key + " " + shot
+	return key, shot
+}
+
+func loneCRScreenshotCase(version int, dryRun bool, entry string) loneCRFieldCase {
+	prefix := fmt.Sprintf("/api/v%d", version)
+	path := "/results"
+	if dryRun {
+		path = "/results/dry-run"
+	}
+	row := loneCRFieldCase{
+		name: "POST " + prefix + "/issues/{key}" + path + " screenshots[]", entryID: entry,
+		fieldTerms: []string{"screenshots"}, code: apicode.ResultInput.Name(), keyed: true,
+		refuses: loneCRAllFourRefused, spell: loneCRScreenshotSpelling,
+	}
+	if !dryRun {
+		row.forms, row.ordinaryStatus = loneCRRecordingScreenshotForms, http.StatusCreated
+		row.refuses = []string{loneCRFormAfterRef, loneCRFormAfterRefTail}
+		row.compat = map[string]loneCRCompatAnswer{}
+		for _, form := range []string{loneCRFormInterior, loneCRFormLeading, loneCRFormOnly} {
+			row.compat[form] = loneCRCompatAnswer{status: http.StatusBadRequest, code: apicode.ResultInput.Name()}
+		}
+	}
+	row.arrange = func(t *testing.T, rig *loneCRFieldRig, form, _ string) loneCRFieldAttempt {
+		key, shot := loneCRScreenshotFixture(t, rig, prefix)
+		sent := loneCRScreenshotSpelling(shot, form)
+		body := resultBody("k1", "pass", headCommit, map[string]any{"screenshots": []string{sent}})
+		delete(body, "role")
+		return loneCRFieldAttempt{
+			sent:    sent,
+			request: loneCRJSONRequest(t, http.MethodPost, prefix+"/issues/"+key+path, body, "alice", "", ""),
+			check: func(t *testing.T, response *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+				if dryRun {
+					if decodeBody[resultDryRun](t, response).Line == "" {
+						t.Error("the dry run answered no line")
 					}
-					continue
+					assertLoneCRSnapshotUnchanged(t, "the dry run", before, after, loneCRKeyTables...)
+					return
 				}
-				result := decodeBody[recordedResult](t, wantStatus(t, "record the screenshot", response, http.StatusCreated)).Result
+				result := decodeBody[recordedResult](t, response).Result
 				var screenshots []string
-				if err := database.Pool.QueryRow(t.Context(), `select screenshots from check_results where id = $1::uuid`, result.ID).Scan(&screenshots); err != nil {
+				if err := rig.database.Pool.QueryRow(t.Context(), `select screenshots from check_results where id = $1::uuid`, result.ID).Scan(&screenshots); err != nil {
 					t.Fatal(err)
 				}
-				if !slices.Equal(screenshots, []string{entry.sent}) || !slices.Equal(result.Screenshots, screenshots) {
-					t.Errorf("screenshots = %q, response %q, want %q as sent", screenshots, result.Screenshots, entry.sent)
+				if !slices.Equal(screenshots, []string{sent}) || !slices.Equal(result.Screenshots, screenshots) {
+					t.Errorf("the result does not hold the screenshot as sent (digest %s)", loneCRValueDigest(sent))
 				}
-				if countRows(t, database, `select count(*) from events where type = 'result.recorded' and payload->>'result_id' = $1`, result.ID) != 1 {
-					t.Fatal("the result has no recording event")
+				if countRows(t, rig.database, `select count(*) from events where type = 'result.recorded' and payload->>'result_id' = $1`, result.ID) != 1 {
+					t.Error("the result has no recording event")
 				}
-			}
-		})
+			},
+		}
 	}
+	return row
+}
+
+var loneCRScreenshotCases = []loneCRFieldCase{
+	loneCRScreenshotCase(1, false, "r21-post-api-v1-issues-key-results-screenshots-recording"),
+	loneCRScreenshotCase(1, true, "r21-post-api-v1-issues-key-results-dry-run-screenshots-dry-run"),
+	loneCRScreenshotCase(2, false, "r21-post-api-v2-issues-key-results-screenshots-recording"),
+	loneCRScreenshotCase(2, true, "r21-post-api-v2-issues-key-results-dry-run-screenshots-dry-run"),
+}
+
+// A recording keeps the existing reference check, which refuses a lone CR before or inside the
+// reference, and newly refuses one after a valid reference. A dry run, which runs no reference
+// check, refuses every lone-CR form. LF and CR LF after the reference stay as they are.
+func TestResultScreenshotsRefuseALoneCRAndKeepTheExistingReferenceCheck(t *testing.T) {
+	t.Parallel()
+	rig := newLoneCRFieldRig(t, testServerOptions{})
+	runLoneCRFieldCases(t, rig, loneCRScreenshotCases)
 }

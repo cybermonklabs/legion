@@ -45,6 +45,7 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/api/keyed_write_guard_test.go", "TestTheKeyedWriteGuardSeesWhatItGuards", "keyedwrite"},
 	{"internal/dispatch/api/keyed_write_guard_test.go", "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes", "keyedwrite"},
 	{"internal/dispatch/api/lock_level_test.go", "TestNoForUpdateOnOwnerTables", "ownerlocks"},
+	{"internal/dispatch/api/lone_cr_identifier_inventory_test.go", "TestEveryRouteThatReadsAnIdentifierIsInTheInventory", "lonecrinventory"},
 	{"internal/dispatch/api/one_expression_guard_test.go", "TestOneExpressionDecidesWhoWaitsInOneSpelling", "askedofexpr"},
 	{"internal/dispatch/api/own_dismiss_test.go", "TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt", "threadwrites"},
 	{"internal/dispatch/api/projection_store_test.go", "TestNoProjectionRowIsWrittenWithoutTheStore", "projectionwrites"},

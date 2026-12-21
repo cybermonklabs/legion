@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -1625,7 +1626,7 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
 	if !answered {
-		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", lonecr.Diagnostic(sessionID), err)
 	}
 	return r.applyRead(sessionID, epoch, got, err)
 }
@@ -1655,10 +1656,10 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
 	if !answered {
-		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", lonecr.Diagnostic(sessionID), err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", lonecr.Diagnostic(sessionID), err)
 	}
 	return r.applyRead(sessionID, epoch, got, err)
 }

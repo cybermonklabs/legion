@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // attestations.go holds the attestation record: the verdict one testing or review step gave on the
@@ -227,7 +228,7 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	}
 	for _, field := range []struct{ name, value string }{{AttributeTask, write.Task}, {AttributeAttester, write.Attester}} {
 		if !taskForm.MatchString(field.value) {
-			return "", nil, refusal(ErrAttestationInput, "%s %q is not a task id: %s", field.name, field.value, taskRule)
+			return "", nil, refusal(ErrAttestationInput, "%s %q is not a task id: %s", field.name, lonecr.Diagnostic(field.value), taskRule)
 		}
 	}
 	if write.Place < 1 {
@@ -235,7 +236,7 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	}
 	run, err := uuid.Parse(write.Step)
 	if err != nil {
-		return "", nil, refusal(ErrAttestationInput, "step %q is not a uuid: it is the id of the attesting run's step record", write.Step)
+		return "", nil, refusal(ErrAttestationInput, "step %q is not a uuid: it is the id of the attesting run's step record", lonecr.Diagnostic(write.Step))
 	}
 	for _, field := range []struct {
 		name  string
@@ -247,7 +248,7 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	}
 	for _, field := range []struct{ name, value string }{{AttributeSourceHead, write.SourceHead}, {AttributeReadHead, write.ReadHead}} {
 		if !commitForm.MatchString(field.value) {
-			return "", nil, refusal(ErrAttestationInput, "%s %q is not a commit: %s", field.name, field.value, commitRule)
+			return "", nil, refusal(ErrAttestationInput, "%s %q is not a commit: %s", field.name, lonecr.Diagnostic(field.value), commitRule)
 		}
 	}
 	if !slices.Contains(attestationVerdicts, write.Verdict) {
@@ -257,7 +258,7 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	if write.Report != "" {
 		parsed, err := uuid.Parse(write.Report)
 		if err != nil {
-			return "", nil, refusal(ErrAttestationInput, "report %q is not a uuid: it is the id of the handoff the attesting completion named", write.Report)
+			return "", nil, refusal(ErrAttestationInput, "report %q is not a uuid: it is the id of the handoff the attesting completion named", lonecr.Diagnostic(write.Report))
 		}
 		report = parsed.String()
 	}

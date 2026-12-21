@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // definitions.go serves Define for a person: what
@@ -442,7 +443,7 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 // through it for a side question a stopped process left owed (resumeSideQuestion).
 func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) (sent bool, err error) {
 	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question)); err != nil {
-		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
+		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", lonecr.Diagnostic(writer), "error", err)
 		if err := s.recordSideQuestionNotSent(id); err != nil {
 			return false, fmt.Errorf("record the side question not sent: %w", err)
 		}
@@ -547,7 +548,7 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	}
 	sent, err := s.sendSideQuestion(ctx, id, writer, question)
 	if sent {
-		slog.Info("dispatch: sent a definition's side question a process left unsent", "definition", id, "session", writer)
+		slog.Info("dispatch: sent a definition's side question a process left unsent", "definition", id, "session", lonecr.Diagnostic(writer))
 	}
 	return err
 }

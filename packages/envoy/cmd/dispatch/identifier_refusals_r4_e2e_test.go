@@ -1,0 +1,1785 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+const (
+	r4NativeLoneCRWords     = "a value that holds a lone carriage return"
+	r4NativeLoneCRPathWords = "a path that holds a lone carriage return"
+	r4NativePreferRecip     = `return=representation; include="dispatch-recipients"`
+)
+
+type r4Case struct {
+	Name  string
+	PRow  string
+	DRows []string
+	Run   func(t *testing.T, h *identifierRefusalsHarness)
+}
+
+var (
+	r4NativeCasesMu    sync.Mutex
+	r4NativeCasesByKey = map[string]r4Case{}
+	r4NativeCaseOrder  []string
+
+	r4NativeWMu    sync.Mutex
+	r4NativeWStack *identifierRoleStack
+)
+
+func registerR4Case(c r4Case) {
+	name := strings.TrimPrefix(strings.TrimSpace(c.Name), "r4/")
+	if name == "" || c.Run == nil {
+		panic("registerR4Case requires non-empty Name and non-nil Run")
+	}
+	c.Name = name
+	c.DRows = slices.Clone(c.DRows)
+
+	r4NativeCasesMu.Lock()
+	defer r4NativeCasesMu.Unlock()
+	if _, dup := r4NativeCasesByKey[name]; dup {
+		panic("duplicate r4Case name: " + name)
+	}
+	r4NativeCasesByKey[name] = c
+	r4NativeCaseOrder = append(r4NativeCaseOrder, name)
+}
+
+// r4RegisteredCases is every registered R4 case, sorted by name.
+func r4RegisteredCases() []r4Case {
+	r4NativeCasesMu.Lock()
+	defer r4NativeCasesMu.Unlock()
+	cases := make([]r4Case, 0, len(r4NativeCasesByKey))
+	for _, name := range r4NativeCaseOrder {
+		cases = append(cases, r4NativeCasesByKey[name])
+	}
+	slices.SortFunc(cases, func(a, b r4Case) int { return strings.Compare(a.Name, b.Name) })
+	return cases
+}
+
+// identifierMainControlFamily is the family that sends every registered entry's forms to B alone
+// in a whole-schema window. Its entries are split by ID into parts, each a family of its own that
+// runs in a shard of its own (identifierShardRules), since one process cannot run them all inside a
+// build Job's run time; an entry no part's pattern matches stays with this family.
+const identifierMainControlFamily = "main-control"
+
+var identifierMainControlParts = []struct {
+	name    string
+	entries *regexp.Regexp
+}{
+	{"main-control-r01-post-v1", regexp.MustCompile(`^r01-post-api-v1-`)},
+	{"main-control-r01-delete-put", regexp.MustCompile(`^r01-(delete|put)-`)},
+	{"main-control-r02-delete", regexp.MustCompile(`^r02-delete-`)},
+	{"main-control-r02-get-head", regexp.MustCompile(`^r02-(get|head)-`)},
+	{"main-control-r02-patch", regexp.MustCompile(`^r02-patch-`)},
+	{"main-control-r02-post-v1", regexp.MustCompile(`^r02-post-api-v1-`)},
+	{"main-control-r02-post-put-v2", regexp.MustCompile(`^r02-(post|put)-api-v2-`)},
+	{"main-control-r02-put-v1", regexp.MustCompile(`^r02-put-api-v1-`)},
+	{"main-control-r03-on", regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`)},
+}
+
+// identifierMainControlPartOf is the main-control family that runs entry id: the first part whose
+// pattern matches it, else identifierMainControlFamily.
+func identifierMainControlPartOf(id string) string {
+	for _, part := range identifierMainControlParts {
+		if part.entries.MatchString(id) {
+			return part.name
+		}
+	}
+	return identifierMainControlFamily
+}
+
+func init() {
+	registerIdentifierFamily(identifierFamilyHook{
+		Name:        "r4",
+		Modes:       []string{idRefModeComplete, idRefModeProduction, idRefModeRehearsal},
+		Implemented: true,
+		Run:         r4NativeRunR4Family,
+	})
+	names := []string{identifierMainControlFamily}
+	for _, part := range identifierMainControlParts {
+		names = append(names, part.name)
+	}
+	for _, name := range names {
+		registerIdentifierFamily(identifierFamilyHook{
+			Name:        name,
+			Modes:       []string{idRefModeComplete},
+			Implemented: true,
+			Run: func(t *testing.T, h *identifierRefusalsHarness) {
+				r4NativeRunMainControlFamily(t, h, name)
+			},
+		})
+	}
+}
+
+func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
+	t.Cleanup(func() {
+		r4NativeWMu.Lock()
+		w := r4NativeWStack
+		r4NativeWStack = nil
+		r4NativeWMu.Unlock()
+		if w != nil {
+			w.stop(t)
+		}
+	})
+
+	cases := r4RegisteredCases()
+
+	t.Run("coverage", func(t *testing.T) {
+		refs := make([]r4CaseRef, 0, len(cases))
+		for _, tc := range cases {
+			refs = append(refs, r4CaseRef{Name: tc.Name, PRow: tc.PRow, DRows: tc.DRows})
+		}
+		for _, problem := range r4NativeCheckCoverage(refs) {
+			t.Error(problem)
+		}
+	})
+
+	for _, tc := range cases {
+		if !h.Inputs.holds(identifierShardUnit{Kind: identifierUnitR4, Name: tc.Name}) {
+			continue
+		}
+		t.Run(tc.Name, func(t *testing.T) {
+			identifierMemCase(t)
+			start := time.Now()
+			tc.Run(t, h)
+			h.Coverage.recordR4Case(tc.Name)
+			t.Logf("r4/%s p_row=%s d_rows=%s elapsed=%s",
+				tc.Name, tc.PRow, strings.Join(tc.DRows, ","), time.Since(start).Round(time.Millisecond))
+		})
+	}
+}
+
+// r4MainControlMayChange is the set of tables a main-control form's request may change on B
+// (identifierMayChange). B refuses no form for a lone CR, so a form B refuses was refused before
+// this release, and its 4xx is stored where the existing rule stores it: a compat form's
+// keyStoresAnswer, and for any other form a keyed route (inventory keyed; the keyed layer stores a
+// 4xx as it stores a 2xx, api/request_keys.go:76-78 at B, :77-79 at H).
+func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventoryEntry, spec identifierFormSpec, ans httpAnswer) []string {
+	storesRefusal := entry.Keyed
+	if spec.Class == formClassCompat {
+		storesRefusal = spec.Compat.KeyStoresAnswer
+	}
+	return identifierMayChange(req, ans, storesRefusal)
+}
+
+// r4CredentialIdentities is each identity a credential carries into what the server writes: the
+// person's login, and the session a broker or shared agent token acts as.
+func r4CredentialIdentities(kind identifierCredentialKind) []string {
+	switch kind {
+	case credPersonCookie, credPersonalPerson, credPersonalRead:
+		return []string{idRefPersonEmail}
+	case credBrokerPerson:
+		return []string{idRefPersonEmail, idRefBrokerSession}
+	case credSharedAgent:
+		return []string{idRefSharedAgentSess}
+	}
+	return nil
+}
+
+// r4CredentialSession is the session a credential proves itself, which B's act records where a
+// request names none (model.Credential.Session, read by actingPerson, api/server.go:2603 at B
+// 9021eea7): a broker token's and the shared agent token's; a personal token or a cookie proves
+// none.
+func r4CredentialSession(kind identifierCredentialKind) string {
+	switch kind {
+	case credBrokerPerson:
+		return idRefBrokerSession
+	case credSharedAgent:
+		return idRefSharedAgentSess
+	}
+	return ""
+}
+
+func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, family string) {
+	base := h.ensureBaseStack(t)
+
+	idRefRegistryMu.Lock()
+	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
+	for id, b := range idRefEntryBuilders {
+		builders[id] = b
+	}
+	githubEntries := maps.Clone(idRefGitHubEntries)
+	idRefRegistryMu.Unlock()
+
+	ids := make([]string, 0, len(builders))
+	for id := range builders {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+
+	for _, id := range ids {
+		reg := builders[id]
+		entry, ok := h.ByID[id]
+		if !ok || identifierMainControlPartOf(id) != family {
+			continue
+		}
+		t.Run(id, func(t *testing.T) {
+			// B is served as refusal-build serves it: an App entry stack for a route that reads the
+			// repository through the GitHub App (base serves none and answers 409 SOURCE_ACCESS), and
+			// the hook stack for a test hook whose answer needs the in-memory agent relay (base is
+			// NATS-backed and answers 503 STREAM_UNAVAILABLE).
+			stack := base
+			switch {
+			case githubEntries[id]:
+				stack = h.startGitHubEntryStack(t, id, h.Inputs.Base, entry.TestHook)
+			case entry.TestHook:
+				stack = h.ensureHookStack(t, "B")
+			}
+			for _, form := range reg.Forms {
+				spec, err := classifyIdentifierForm(entry, h.ByID, form)
+				if err != nil {
+					t.Fatalf("classify form %s/%s: %v", id, form, err)
+				}
+				t.Run(form, func(t *testing.T) {
+					caseStart := time.Now()
+					env := &identifierCaseEnv{
+						Stack:   stack,
+						Project: idRefProjectKey,
+						Form:    form,
+						Seq:     h.caseCounter.Add(1),
+					}
+					req := reg.Builder(t, env, entry, form)
+					if req.UserAgent == "" {
+						req.UserAgent = h.nextUserAgent("b-ctrl-" + id + "-" + form)
+					}
+					// Every table is snapshotted around B's request, which has no other side here: each
+					// changed row is judged on its own for its table and for being the request's own
+					// (identifierOwnRowProblems); refusal-build compares its values with W's, so the
+					// window leaves a token table of that comparison to it but for a token's use.
+					stack.openWindow(t, "B before "+id+"/"+form)
+					var before identifierEffectSnapshot
+					if spec.Class == formClassCompat {
+						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
+					}
+					window := beginR4Window(t, stack.Pool, "B main-control "+id+"/"+form)
+					window.caseTables = identifierDeclaredTables(req)
+					ans, _, logLines := stack.sendBuilt(t, req)
+					delta := window.end(t)
+					for _, problem := range identifierOwnRowProblems(req, ans, delta, r4MainControlMayChange(req, entry, spec, ans)) {
+						t.Errorf("B main-control %s/%s: %s", id, form, problem)
+					}
+					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+					if err != nil {
+						t.Fatalf("parse B main-control logs: %v", err)
+					}
+
+					switch spec.Class {
+					case formClassControl, formClassAnsweredBy:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("B main-control %s %s (%s, class=%s): status=%d, want %d (body_sha256=%s)",
+								req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, sha256HexString(string(ans.body))[:12])
+						}
+						assertWarningLogCount(t, "B", id, form, logs, req)
+					case formClassCompat:
+						if ans.status != spec.Compat.Status {
+							t.Fatalf("B main-control %s %s (%s, compat): status=%d, want %d (body_sha256=%s)",
+								req.Method, req.Path, form, ans.status, spec.Compat.Status, sha256HexString(string(ans.body))[:12])
+						}
+						if strings.EqualFold(req.Method, http.MethodHead) {
+							if len(ans.body) != 0 {
+								t.Fatalf("B main-control %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
+							}
+						} else if spec.Compat.Code != "" {
+							rb, err := parseRefusalBody(ans.body)
+							if err != nil {
+								t.Fatalf("B main-control %s (%s): compat refusal body invalid: %v", id, form, err)
+							}
+							if rb.Code != spec.Compat.Code {
+								t.Fatalf("B main-control %s (%s): compat code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
+							}
+						}
+						after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
+						assertCompatEffectSnapshot(t, "B "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+					case formClassOrdinary:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("B main-control %s %s (%s): status=%d, want %d (body_sha256=%s)",
+								req.Method, req.Path, form, ans.status, spec.WarningStatus, sha256HexString(string(ans.body))[:12])
+						}
+						if len(logs.Warnings) != 0 {
+							t.Errorf("B main-control %s (%s): ordinary form must emit 0 identifier warnings, got %d", id, form, len(logs.Warnings))
+						}
+					case formClassLineEndings:
+						if len(logs.Warnings) != 0 {
+							t.Errorf("B main-control %s (%s): %s form must emit 0 identifier warnings, got %d", id, form, form, len(logs.Warnings))
+						}
+					}
+					t.Logf("case %s/%s/%s finished in %s (class=%s status=%d warnings=%d)",
+						family, id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
+				})
+			}
+		})
+	}
+}
+
+// r4NativeEnsureWarningStack returns a shared isolated W stack for read/native observations
+// inside r4 without touching h.WarningDB, which stays dedicated to W->H upgrade seeding. Complete
+// and production mode have one: production mode's W is the historical warning seed build,
+// compared with P. The rehearsal runs no W, so it answers nil there.
+func r4NativeEnsureWarningStack(t *testing.T, h *identifierRefusalsHarness) *identifierRoleStack {
+	t.Helper()
+	if !identifierRunsWarning(h) {
+		return nil
+	}
+	r4NativeWMu.Lock()
+	defer r4NativeWMu.Unlock()
+	if r4NativeWStack != nil && !r4NativeWStack.stopped {
+		return r4NativeWStack
+	}
+	r4NativeWStack = startIdentifierRoleStack(h.ownerT(t), "W-r4", h.Inputs.Warning, h.Rig, "")
+	return r4NativeWStack
+}
+
+func r4NativeLoneCRLineFeeds(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := range len(s) {
+		if s[i] == '\r' && (i+1 >= len(s) || s[i+1] != '\n') {
+			b.WriteByte('\n')
+			changed = true
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func r4NativeHoldsLoneCR(s string) bool {
+	for i := range len(s) {
+		if s[i] == '\r' && (i+1 >= len(s) || s[i+1] != '\n') {
+			return true
+		}
+	}
+	return false
+}
+
+func r4NativeDispatchBearer(t *testing.T, rig *identifierSharedRig) string {
+	t.Helper()
+	raw, err := os.ReadFile(rig.listenerTokenFile)
+	if err != nil {
+		t.Fatalf("read listener dispatch identity token: %v", err)
+	}
+	tok := strings.TrimSpace(string(raw))
+	if tok == "" {
+		t.Fatalf("listener dispatch identity token file %s is empty", rig.listenerTokenFile)
+	}
+	return tok
+}
+
+func r4NativeListenerCall(t *testing.T, client *http.Client, method, targetURL, bearer string, body any) httpAnswer {
+	t.Helper()
+	var payload string
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal listener request %s %s: %v", method, targetURL, err)
+		}
+		payload = string(raw)
+	}
+	hdr := http.Header{}
+	if bearer != "" {
+		hdr.Set("Authorization", "Bearer "+bearer)
+	}
+	return doHTTPRequest(t, client, method, targetURL, "", hdr, payload)
+}
+
+func r4NativeObservedFromAnswer(method string, ans httpAnswer, te []string, win identifierTimeWindow, buildCommit string) identifierObservedAnswer {
+	return identifierObservedAnswer{
+		Method:           method,
+		Status:           ans.status,
+		Header:           ans.header,
+		TransferEncoding: te,
+		Body:             ans.body,
+		Window:           win,
+		BuildCommit:      buildCommit,
+	}
+}
+
+// r4NativeListenerCallObserved calls a listener inside an R4 request window on the Dispatch
+// database at pool, so the observed answer carries every row the call made Dispatch write.
+func r4NativeListenerCallObserved(t *testing.T, pool *pgxpool.Pool, client *http.Client, method, targetURL, bearer string, body any) (httpAnswer, identifierObservedAnswer) {
+	t.Helper()
+	window := beginR4Window(t, pool, "listener "+method)
+	start := time.Now().UTC()
+	ans := r4NativeListenerCall(t, client, method, targetURL, bearer, body)
+	end := time.Now().UTC()
+	observed := r4NativeObservedFromAnswer(method, ans, nil, identifierTimeWindow{Start: start, End: end}, "")
+	observed.RequestEffects = window.end(t)
+	return ans, observed
+}
+
+func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
+	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+req.Method)
+	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
+	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
+	observed.Clocks, observed.BuiltCommit = clocks, s.Input.DispatchCommit
+	observed.RequestEffects = r4WindowRoute(window.end(t), req.Method, req.Path)
+	return ans, observed, logs
+}
+
+// TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute holds a native comment
+// window, ended through r4WindowRoute as r4NativeSendObserved and r4NativePostMentionAndMessage end
+// theirs, to the comment route's two goroutines (identifierCommentSendsApart). A resolve-error
+// comment's calls, the mention sender's registry read landing among the answer's interests reads at
+// another place on each side, compare equal; the same window ended without the route, as endFronts
+// leaves it, pairs its calls by index and differs at listener-calls[1]. With the route, interests
+// reads out of the answer's order, an extra registry read, a send B did not make and a call of
+// neither goroutine still fail.
+func TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	listener := func(method, path, rawQuery string, query map[string]any) map[string]any {
+		uri := path
+		if rawQuery != "" {
+			uri += "?" + rawQuery
+		}
+		return identifierProbeCall(method, path, http.StatusOK, &identifierCapturedRequest{
+			Host: "127.0.0.1:1", EscapedPath: path, RawQuery: rawQuery, RequestURI: uri, Query: query, Header: map[string]any{},
+		})
+	}
+	interests := func(subject string) map[string]any {
+		return listener(http.MethodGet, "/v1/interests/", "subject="+url.QueryEscape(subject), map[string]any{"subject": []any{subject}})
+	}
+	registry := listener(http.MethodGet, "/v1/registry/r4-p05-re-ordinary", "include=unresponsive,stopped", map[string]any{"include": []any{"unresponsive,stopped"}})
+	issue := interests("notifications.dispatch.issue.IDRF-2.comment.created")
+	project := interests("notifications.dispatch.issue.IDRF.IDRF-2.comment.created")
+	send := listener(http.MethodPost, "/v1/messages/send", "", nil)
+	stray := listener(http.MethodGet, "/v1/sessions", "include=unresponsive", map[string]any{"include": []any{"unresponsive"}})
+	window := func(win identifierTimeWindow, routed bool, calls ...map[string]any) identifierObservedAnswer {
+		delta := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Window: win,
+			Calls:        map[string][]map[string]any{"listener": calls},
+			EffectConfig: &identifierEffectConfig{ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}},
+		}
+		if routed {
+			delta = r4WindowRoute(delta, http.MethodPost, "/api/v1/issues/IDRF-2/comments")
+		}
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: delta}
+	}
+	compare := func(b, h identifierObservedAnswer) identifierComparisonResult {
+		return compareIdentifierAnswersUnrecorded(b, h, identifierComparisonConfig{Mode: compareBToH})
+	}
+	b := window(lWin, true, registry, issue, project, registry)
+	if result := compare(b, window(rWin, true, registry, registry, issue, project)); !result.Equal {
+		t.Fatalf("the two goroutines' calls in another interleaving did not compare equal through the route: %v", result.Differences)
+	}
+	unrouted := compare(window(lWin, false, registry, issue, project, registry), window(rWin, false, registry, registry, issue, project))
+	if !slices.ContainsFunc(unrouted.Differences, func(d string) bool { return strings.HasPrefix(d, "effect:listener-calls[1].") }) {
+		t.Fatalf("a window without the route did not differ at listener-calls[1], so this controls nothing: %v", unrouted.Differences)
+	}
+	for name, h := range map[string]identifierObservedAnswer{
+		"interests-reads-out-of-the-answer's-order": window(rWin, true, registry, registry, project, issue),
+		"an-extra-registry-read":                    window(rWin, true, registry, registry, issue, project, registry),
+		"a-send-B-did-not-make":                     window(rWin, true, registry, registry, send, issue, project),
+		"a-call-of-neither-goroutine":               window(rWin, true, registry, registry, issue, project, stray),
+	} {
+		if compare(b, h).Equal {
+			t.Errorf("%s: compared equal", name)
+		}
+	}
+}
+
+// r4NativeAssertCompareTriple fails the case on each failure of the comparisons of its head
+// observation h (r4CompareWithHead): b is B's observation in complete mode and nil in production
+// mode, which runs no B and compares W's with h's. The W-to-B or W-to-head comparison asks the
+// compatibility list for the case (r4WToBForCase).
+func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
+	t.Helper()
+	identifierInventoryLabel(t, caseID)
+	wToBCfg = r4WToBForCase(caseID, wToBCfg)
+	restore := identifierMarkCompare()
+	c := r4CompareWithHead(w, b, h, wToBCfg, bToHCfg)
+	restore()
+	c.log(t, caseID)
+	for _, failure := range c.failures(caseID) {
+		t.Error(failure)
+	}
+}
+
+// r4WToBForCase is wToB whose compatibility list case names case caseID (r4WToBCaseID) where wToB
+// names none.
+func r4WToBForCase(caseID string, wToB r4ComparisonConfig) r4ComparisonConfig {
+	return r4WithWToB(wToB, func(c *identifierWToBObservationCase) {
+		c.CaseID = cmp.Or(c.CaseID, r4WToBCaseID(caseID))
+	})
+}
+
+// r4WToBCaseID is caseID as the compatibility list names an R4 case, under r4/: the prepared
+// family names its cases without that prefix.
+func r4WToBCaseID(caseID string) string {
+	if strings.HasPrefix(caseID, "r4/") {
+		return caseID
+	}
+	return "r4/" + caseID
+}
+
+// r4WithWToB is cfg with edit applied to a copy of its compatibility list case
+// (r4ComparisonConfig.WToB), a new case where cfg has none, so a configuration copied from cfg
+// before keeps the case it had. A W-to-B or W-to-head comparison asks the list only where its
+// configuration holds a case.
+func r4WithWToB(cfg r4ComparisonConfig, edit func(c *identifierWToBObservationCase)) r4ComparisonConfig {
+	var c identifierWToBObservationCase
+	if cfg.WToB != nil {
+		c = *cfg.WToB
+	}
+	c.LoneCRValues = slices.Clone(c.LoneCRValues)
+	c.Requests = maps.Clone(c.Requests)
+	edit(&c)
+	cfg.WToB = &c
+	return cfg
+}
+
+// r4WToBLoneCR is cfg whose list case names each value reqs send in an identifier slot of their
+// routes that holds a lone CR (identifierRequestLoneCRValues over the identifier inventory): no
+// entry permits the head to differ by such a value in a W-to-head comparison. A value the case
+// seeds into storage or the listener, and free text, are no such value.
+func r4WToBLoneCR(cfg r4ComparisonConfig, reqs ...identifierBuiltRequest) r4ComparisonConfig {
+	inventory := actorRowLoadInventory()
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		for _, req := range reqs {
+			for _, value := range identifierRequestLoneCRValues(req, inventory) {
+				if !slices.Contains(c.LoneCRValues, value) {
+					c.LoneCRValues = append(c.LoneCRValues, value)
+				}
+			}
+		}
+	})
+}
+
+// r4WToBReplay is cfg whose list case names the request of answer a repeat of a key of origin
+// that is answered as replay: the state the case made, which neither answer shows.
+func r4WToBReplay(cfg r4ComparisonConfig, answer string, origin, replay identifierWToBReplay) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		req := c.Requests[answer]
+		req.KeyOrigin, req.Replay = origin, replay
+		c.Requests = r4SetRequest(c.Requests, answer, req)
+	})
+}
+
+// r4WToBRequest is cfg whose list case gives req as the request of answer, an answer that keeps
+// no sent request of its own (a window's), for the registry to read the route and key from.
+func r4WToBRequest(cfg r4ComparisonConfig, answer string, req identifierWToBRequest) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		c.Requests = r4SetRequest(c.Requests, answer, req)
+	})
+}
+
+func r4SetRequest(requests map[string]identifierWToBRequest, answer string, req identifierWToBRequest) map[string]identifierWToBRequest {
+	if requests == nil {
+		requests = map[string]identifierWToBRequest{}
+	}
+	requests[answer] = req
+	return requests
+}
+
+// r4WToHeadConfig is how production mode, which runs no B, compares W's R4 observation with the
+// head's: wToB's compatibility list case and rules and bToH's R4 permissions at once, each built for
+// W and the head, as complete mode lets W differ from H only as the list and R4 allow
+// (compareWToH). An answer's list rules join that answer's R4 permissions, and a path wToB binds
+// that bToH leaves unbound keeps wToB's binding. bToH's list case serves where wToB names none, so
+// a configuration this already merged keeps its case when merged again.
+func r4WToHeadConfig(wToB, bToH r4ComparisonConfig) r4ComparisonConfig {
+	cfg := bToH
+	cfg.Mode = compareWToH
+	cfg.WToB = cmp.Or(wToB.WToB, bToH.WToB)
+	cfg.CompatRules = slices.Concat(bToH.CompatRules, wToB.CompatRules)
+	cfg.CompatPaths = slices.Concat(bToH.CompatPaths, wToB.CompatPaths)
+	cfg.CompatTakeOuts = slices.Concat(bToH.CompatTakeOuts, wToB.CompatTakeOuts)
+	cfg.CompatErrors = slices.Concat(bToH.CompatErrors, wToB.CompatErrors)
+	cfg.LoneCRValues = slices.Concat(bToH.LoneCRValues, wToB.LoneCRValues)
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = wToB.IDBinder
+	}
+	if cfg.effect == nil {
+		cfg.effect = wToB.effect
+	}
+	cfg.TableIDPaths = r4MergeMissing(bToH.TableIDPaths, wToB.TableIDPaths)
+	cfg.TableTimestamps = r4MergeMissing(bToH.TableTimestamps, wToB.TableTimestamps)
+	cfg.LogIDAttrs = r4MergeMissing(bToH.LogIDAttrs, wToB.LogIDAttrs)
+	cfg.LogTimestampAttrs = r4MergeMissing(bToH.LogTimestampAttrs, wToB.LogTimestampAttrs)
+	cfg.LogRunScopedAttrs = r4MergeMissing(bToH.LogRunScopedAttrs, wToB.LogRunScopedAttrs)
+	if len(wToB.AnswerConfigs) == 0 {
+		return cfg
+	}
+	cfg.AnswerConfigs = maps.Clone(bToH.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for name, w := range wToB.AnswerConfigs {
+		a := cfg.AnswerConfigs[name]
+		a.CompatRules = slices.Concat(a.CompatRules, w.CompatRules)
+		a.CompatPaths = slices.Concat(a.CompatPaths, w.CompatPaths)
+		a.CompatTakeOuts = slices.Concat(a.CompatTakeOuts, w.CompatTakeOuts)
+		a.CompatErrors = slices.Concat(a.CompatErrors, w.CompatErrors)
+		a.LoneCRValues = slices.Concat(a.LoneCRValues, w.LoneCRValues)
+		if a.WToB == nil {
+			a.WToB = w.WToB
+		}
+		a.IDPaths = r4MergeMissing(a.IDPaths, w.IDPaths)
+		a.TimestampPaths = r4MergeMissing(a.TimestampPaths, w.TimestampPaths)
+		if a.IDBinder == nil {
+			a.IDBinder = w.IDBinder
+		}
+		if a.DeriveETag == nil {
+			a.DeriveETag = w.DeriveETag
+		}
+		cfg.AnswerConfigs[name] = a
+	}
+	return cfg
+}
+
+// r4MergeMissing is own with each entry of other whose key own lacks.
+func r4MergeMissing[V any](own, other map[string]V) map[string]V {
+	if len(other) == 0 {
+		return own
+	}
+	out := maps.Clone(own)
+	if out == nil {
+		out = map[string]V{}
+	}
+	for key, value := range other {
+		if _, ok := out[key]; !ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// r4HeadComparison is each comparison an R4 case makes of its head observation: in complete mode B's
+// with the head's and, where W was observed, W's with B's (Triple); in production mode, which runs
+// no B, W's with the head's under the compatibility list and R4 at once (WToHead, r4WToHeadConfig).
+type r4HeadComparison struct {
+	Triple  *r4TripleComparisonResult
+	WToHead *identifierComparisonResult
+	head    string
+}
+
+// r4CompareWithHead compares h with b where b was observed, and otherwise with w. The W-to-B or
+// W-to-head comparison asks the compatibility list, with the list case its configuration names or,
+// where it names none, with no case information.
+func r4CompareWithHead(w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) r4HeadComparison {
+	asksTheList := func(cfg r4ComparisonConfig) r4ComparisonConfig {
+		return r4WithWToB(cfg, func(*identifierWToBObservationCase) {})
+	}
+	if b != nil {
+		res := compareR4Triple(w, *b, h, asksTheList(wToB), bToH)
+		return r4HeadComparison{Triple: &res, head: h.Role}
+	}
+	if w == nil {
+		return r4HeadComparison{head: h.Role}
+	}
+	res := compareR4Observations(*w, h, asksTheList(r4WToHeadConfig(wToB, bToH)))
+	return r4HeadComparison{WToHead: &res, head: h.Role}
+}
+
+// r4NativeHeadUncompared logs a part of an R4 case whose head observation is compared with nothing
+// in production mode, which runs no B, because W predates what the part drives (why).
+func r4NativeHeadUncompared(t *testing.T, caseID, why string) {
+	t.Helper()
+	t.Logf("head-uncompared: %s: %s", caseID, why)
+}
+
+// failures is what the case fails with: each difference no rule of a comparison names, and a head
+// that neither B nor W was observed beside.
+func (c r4HeadComparison) failures(caseID string) []string {
+	switch {
+	case c.Triple != nil:
+		var out []string
+		if !c.Triple.BToH.Equal {
+			out = append(out, fmt.Sprintf("%s B-to-H complete comparison failed: %s", caseID, strings.Join(c.Triple.BToH.Differences, "; ")))
+		}
+		if c.Triple.WToB != nil && !c.Triple.WToB.Equal {
+			out = append(out, fmt.Sprintf("%s W-to-B complete comparison failed: %s", caseID, strings.Join(c.Triple.WToB.Differences, "; ")))
+		}
+		return out
+	case c.WToHead != nil:
+		if c.WToHead.Equal {
+			return nil
+		}
+		return []string{fmt.Sprintf("%s W-to-%s comparison failed, and neither compatibility list %s nor the case's R4 permissions name these differences: %s",
+			caseID, c.head, c.WToHead.CompatList, strings.Join(c.WToHead.Differences, "; "))}
+	}
+	return []string{fmt.Sprintf("%s: the head was observed with neither B nor W beside it, so nothing compared it", caseID)}
+}
+
+func (c r4HeadComparison) log(t *testing.T, caseID string) {
+	t.Helper()
+	switch {
+	case c.Triple != nil:
+		logR4ComparisonSummary(t, caseID, *c.Triple)
+	case c.WToHead != nil:
+		t.Logf("r4-compare case=%s w_to_%s(equal=%t bindings=%d diffs=%d compat=%s)",
+			caseID, c.head, c.WToHead.Equal, len(c.WToHead.Bindings), len(c.WToHead.Differences), c.WToHead.CompatList)
+		logR4GrantReads(t, caseID, "w_to_"+c.head, *c.WToHead)
+	}
+}
+
+// TestIdentifierR4ProductionComparesWWithP holds an R4 case's comparison of its head observation in
+// production mode, which runs no B, to W's observation: a difference no list entry or R4 permission
+// names fails it, the same difference an R4 permission names passes, an answer's list rules, path
+// rules, take-outs, rule errors and lone-CR values reach that answer beside its R4 permissions, the
+// observation's own reach the observation, the W-to-B list case reaches the W-to-head comparison and
+// stays through a second merge, and a head observed beside neither B nor W fails.
+func TestIdentifierR4ProductionComparesWWithP(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	observe := func(role string, at time.Duration, title string) r4Observation {
+		win := identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"read": {
+			Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte(`{"title":` + title + `}`), Window: win,
+		}}}
+	}
+	w, p := observe("W", 0, `"a\rb"`), observe("P", time.Minute, `"a\nb"`)
+	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
+		t.Fatal("a W-to-P difference no list entry or R4 permission names must fail")
+	}
+	permitted := r4ComparisonConfig{Permitted: []r4PermittedTransform{{
+		RuleID: "R4-control", Location: r4JSONLocation("read", "$.title"), Kind: r4TransformLoneCRToLF, Slot: "a\rb",
+	}}}
+	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, permitted).failures("control"); len(failures) != 0 {
+		t.Fatalf("the same difference an R4 permission names must pass: %v", failures)
+	}
+	listRule := identifierCompatibilityRule{ID: "WB-control", Version: wToBCompatibilityListVersion}
+	path := identifierWToBPathRule{At: "$.title", Rule: listRule}
+	takeOut := identifierWToBTakeOut{Entry: "WB-control", Source: "WB-control:read", Side: 1}
+	wToB := r4ComparisonConfig{
+		CompatPaths: []identifierWToBPathRule{path}, CompatTakeOuts: []identifierWToBTakeOut{takeOut},
+		CompatErrors: []string{"compat rule WB-control: observation"}, LoneCRValues: []string{"x\ry"},
+		AnswerConfigs: map[string]identifierComparisonConfig{"read": {
+			CompatRules: []identifierCompatibilityRule{listRule}, CompatPaths: []identifierWToBPathRule{path},
+			CompatTakeOuts: []identifierWToBTakeOut{takeOut}, CompatErrors: []string{"compat rule WB-control: answer"}, LoneCRValues: []string{"a\rb"},
+		}},
+	}
+	wToB = r4WToBLoneCR(wToB, identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/asks/A-1/followers/a%0Db"})
+	merged := r4WToHeadConfig(wToB,
+		r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{"read": {R4Permissions: []identifierR4Permission{{RuleID: "R4-control", Path: "$.title"}}}}},
+	)
+	got := merged.AnswerConfigs["read"]
+	if merged.Mode != compareWToH || len(got.CompatRules) != 1 || len(got.R4Permissions) != 1 || len(got.CompatPaths) != 1 ||
+		len(got.CompatTakeOuts) != 1 || len(got.CompatErrors) != 1 || !slices.Equal(got.LoneCRValues, []string{"a\rb"}) {
+		t.Fatalf("an answer's list rules, paths, take-outs, errors and lone-CR values and its R4 permission must all reach a W-to-H comparison: mode=%s answer=%+v", merged.Mode, got)
+	}
+	if len(merged.CompatPaths) != 1 || len(merged.CompatTakeOuts) != 1 || len(merged.CompatErrors) != 1 || !slices.Equal(merged.LoneCRValues, []string{"x\ry"}) {
+		t.Fatalf("the observation's list paths, take-outs, errors and lone-CR values must reach a W-to-H comparison: %+v", merged)
+	}
+	if merged.WToB == nil || !slices.Equal(merged.WToB.LoneCRValues, []string{"a\rb"}) {
+		t.Fatalf("the W-to-B list case must reach the W-to-H comparison: %+v", merged.WToB)
+	}
+	if again := r4WToHeadConfig(r4ComparisonConfig{}, merged); again.WToB != merged.WToB {
+		t.Fatalf("a configuration merged again must keep its list case: %+v", again.WToB)
+	}
+	if failures := r4CompareWithHead(nil, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
+		t.Fatal("a head observed beside neither B nor W must fail")
+	}
+}
+
+// TestIdentifierR4ListCase holds the list case an R4 site gives its W-to-B configuration: each
+// identifier value its requests send in an inventory field that holds a lone CR is named once,
+// decoded, while a CRLF value, a lone CR in free text and a lone CR in a path segment no inventory
+// field names are not; a replay state reaches only its answer's request and keeps the route a
+// request given before it named; a configuration copied before an edit keeps its own case; the
+// prepared family's case names gain the r4/ prefix the list names R4 cases with; and a case a site
+// named keeps its name.
+func TestIdentifierR4ListCase(t *testing.T) {
+	t.Parallel()
+	follow := func(session string) identifierBuiltRequest {
+		return identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/asks/A-1/followers/" + session}
+	}
+	actorDelete := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/comments/C-1",
+		Body: `{"actor":{"kind":"session","id":"u\rv"},"body":"free\rtext"}`}
+	unlisted := identifierBuiltRequest{Method: http.MethodGet, Path: "/api/v1/nonexistent/n%0Do"}
+	before := r4WToBLoneCR(r4ComparisonConfig{}, follow("s%0Dt"))
+	routed := r4WToBRequest(r4WToBLoneCR(before, follow("s%0Dt"), follow("x%0D%0Ay"), actorDelete, unlisted), "window:replay",
+		identifierWToBRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/status-change", IdempotencyKey: "k"})
+	after := r4WToBReplay(r4WToBReplay(routed, "v1|replay", wtobReplayBCreated, wtobReplayRecovered), "window:replay", wtobReplayBCreated, wtobReplayRecovered)
+	if !slices.Equal(before.WToB.LoneCRValues, []string{"s\rt"}) || before.WToB.Requests != nil || len(routed.WToB.Requests) != 1 {
+		t.Fatalf("an edit changed a configuration copied before it: before=%+v routed=%+v", before.WToB, routed.WToB)
+	}
+	if !slices.Equal(after.WToB.LoneCRValues, []string{"s\rt", "u\rv"}) {
+		t.Errorf("lone-CR values = %q, want the path session and the body actor once each, and nothing else", after.WToB.LoneCRValues)
+	}
+	if req := after.WToB.Requests["v1|replay"]; req.KeyOrigin != wtobReplayBCreated || req.Replay != wtobReplayRecovered || req.Pattern != "" || len(after.WToB.Requests) != 2 {
+		t.Errorf("replay state = %+v, want v1|replay a recovered repeat of a B-created key with no route of its own", after.WToB.Requests)
+	}
+	if req := after.WToB.Requests["window:replay"]; req.Replay != wtobReplayRecovered || req.Pattern != "/api/v1/issues/{key}/status-change" || req.IdempotencyKey != "k" {
+		t.Errorf("window:replay = %+v, want its route and key kept beside the replay state", req)
+	}
+	for caseID, want := range map[string]string{"broadcast-title/v1/new-recovery": "r4/broadcast-title/v1/new-recovery", "r4/refusal/structured-exceptions/status-change": "r4/refusal/structured-exceptions/status-change"} {
+		if got := r4WToBCaseID(caseID); got != want {
+			t.Errorf("r4WToBCaseID(%q) = %q, want %q", caseID, got, want)
+		}
+	}
+	if got := r4WToBForCase("broadcast-title/v1/new-recovery", r4ComparisonConfig{}); got.WToB.CaseID != "r4/broadcast-title/v1/new-recovery" {
+		t.Errorf("list case name = %q, want the r4/ case name", got.WToB.CaseID)
+	}
+	named := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) { c.CaseID = "r4/named" })
+	if got := r4WToBForCase("other", named); got.WToB.CaseID != "r4/named" {
+		t.Errorf("a case the site named became %q", got.WToB.CaseID)
+	}
+}
+
+func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
+	t.Helper()
+	body := map[string]any{
+		"session_id":   sid,
+		"dir":          "/work/r4-" + sid,
+		"title":        "clean session " + sid,
+		"host":         "r4-host-clean",
+		"topics":       []string{"notifications.team.r4"},
+		"capabilities": []string{"aside", "btw"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + sid},
+	}
+	for k, v := range overrides {
+		body[k] = v
+	}
+	return r4NativeListenerCall(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/interests/subscribe"), idRefListenerAPIToken, body)
+}
+
+func r4NativeOpenKV(t *testing.T, js natsgo.JetStreamContext, bucket string) natsgo.KeyValue {
+	t.Helper()
+	kv, err := js.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open KV bucket %s: %v", bucket, err)
+	}
+	return kv
+}
+
+func r4NativePutKVJSON(t *testing.T, js natsgo.JetStreamContext, bucket, key string, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal KV %s/%s: %v", bucket, key, err)
+	}
+	kv := r4NativeOpenKV(t, js, bucket)
+	if _, err := kv.Put(key, raw); err != nil {
+		t.Fatalf("put KV %s/%s: %v", bucket, key, err)
+	}
+}
+
+func r4NativeGetKVBytes(t *testing.T, js natsgo.JetStreamContext, bucket, key string) []byte {
+	t.Helper()
+	kv := r4NativeOpenKV(t, js, bucket)
+	entry, err := kv.Get(key)
+	if err != nil {
+		t.Fatalf("get KV %s/%s: %v", bucket, key, err)
+	}
+	return bytes.Clone(entry.Value())
+}
+
+func r4NativeSeedLiveSessionKV(t *testing.T, js natsgo.JetStreamContext, sid, title string, caps []string) {
+	t.Helper()
+	if caps == nil {
+		caps = []string{"aside"}
+	}
+	r4NativePutKVJSON(t, js, "envoy_sessions", sid, map[string]any{
+		"session_id":   sid,
+		"port":         0,
+		"machine_id":   "r4-seed-machine",
+		"dir":          "/work/seeded",
+		"title":        title,
+		"capabilities": caps,
+		"updated_at":   time.Now().UnixMilli(),
+		"projects":     []string{},
+	})
+}
+
+func r4NativeCreateIssue(t *testing.T, stack *identifierRoleStack, title string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"project": idRefProjectKey,
+		"title":   title,
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+		Method:     http.MethodPost,
+		Path:       "/api/v1/issues",
+		Body:       string(body),
+		Credential: credPersonalPerson,
+		UserAgent:  stack.nextUserAgent("r4-create-issue-" + stack.Role),
+	})
+	if ans.status != http.StatusCreated {
+		t.Fatalf("%s create issue: status=%d body_sha256=%s", stack.Role, ans.status, sha256HexString(string(ans.body))[:12])
+	}
+	var out struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.Key == "" {
+		t.Fatalf("%s decode created issue: err=%v", stack.Role, err)
+	}
+	return out.Key
+}
+
+func r4NativeCreateProjectDoc(t *testing.T, stack *identifierRoleStack, name, content string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"name":    name,
+		"content": content,
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+		Method:     http.MethodPost,
+		Path:       "/api/v1/projects/" + idRefProjectKey + "/artifacts",
+		Body:       string(body),
+		Credential: credPersonalPerson,
+		UserAgent:  stack.nextUserAgent("r4-create-doc-" + stack.Role),
+	})
+	if ans.status != http.StatusCreated {
+		t.Fatalf("%s create project doc: status=%d body=%s", stack.Role, ans.status, string(ans.body))
+	}
+	var out struct {
+		ID       string `json:"id"`
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil {
+		t.Fatalf("%s decode project doc: %v", stack.Role, err)
+	}
+	id := out.ID
+	if id == "" {
+		id = out.Artifact.ID
+	}
+	if id == "" {
+		t.Fatalf("%s create project doc returned empty id", stack.Role)
+	}
+	return id
+}
+
+func r4NativeJSONErrorField(t *testing.T, body []byte) (code, errMsg string) {
+	t.Helper()
+	var parsed struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	return parsed.Code, parsed.Error
+}
+
+func r4NativeAssertNoLeakOnH(t *testing.T, caseID string, body []byte, hdr http.Header, logLines []string, tokens []identifierSideTokenPair, exceptions []identifierStructuredException) {
+	t.Helper()
+	findings := scanIdentifierLeaks(body, hdr, logLines, identifierLeakScanConfig{
+		CaseID:               caseID,
+		Tokens:               tokens,
+		StructuredExceptions: exceptions,
+	})
+	if len(findings) != 0 {
+		t.Errorf("%s: layered R4 leak scan failed: %s", caseID, formatLeakFindingsSummary(findings))
+	}
+}
+
+// r4NativeWaitUntil asks cond every 50 ms until it holds, and fails the test once within has passed.
+// Its conditions read the measured server's database, its listener or its logs
+// (testwait.UntilPolling).
+func r4NativeWaitUntil(t *testing.T, within time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	if !testwait.UntilPolling(t, 50*time.Millisecond, what+", or "+within.String()+" to pass", func() (bool, bool) {
+		held := cond()
+		return held, held || !time.Now().Before(deadline)
+	}) {
+		t.Fatalf("timed out after %s waiting for %s", within, what)
+	}
+}
+
+type r4NativeEphemeralOpts struct {
+	Role              string
+	Input             identifierRoleInput
+	Rig               *identifierSharedRig
+	DatabaseURL       string
+	NATSURL           string
+	ListenerNATSURL   string
+	DispatchNATSURL   string
+	NoListener        bool
+	CustomEnvoyURL    string
+	CustomGitHubURL   string
+	ExtraEnv          map[string]string
+	WithoutEnv        []string
+	SkipSeedProject   bool
+	StartListenerOnly bool
+	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
+	// whose leases the stack leaves free; ExtraEnv sets their schedule.
+	Background []string
+	// GitHubFrontCloses closes the process's connection to its GitHub front after each answer
+	// (identifierExternalProbes.GitHubFrontCloses), for a case whose stand-in drops a connection.
+	GitHubFrontCloses bool
+}
+
+type r4NativeEphemeralStack struct {
+	Stack         *identifierRoleStack
+	NATSServer    *testnats.Server
+	DirectNATSURL string
+	ListenerProxy *r4NativeFaultProxy
+	// What launch starts the stack's Dispatch process with.
+	env          map[string]string
+	dispatchNATS string
+	without      []string
+}
+
+func (e *r4NativeEphemeralStack) stop(t *testing.T) {
+	t.Helper()
+	if e == nil {
+		return
+	}
+	if s := e.Stack; s != nil {
+		s.stop(t)
+	}
+	if e.ListenerProxy != nil {
+		e.ListenerProxy.Close()
+	}
+}
+
+// r4NativeFaultProxy sits between Dispatch and a native listener so a subcase can
+// inject deterministic outage statuses, opaque reasons, or gate/hold specific reads.
+// While an intercept is set, the stack's delivery attempts are held as the case shapes them
+// (r4HoldEffects). It keeps the answer of each send it forwards (listenerProxyCall.Answer).
+type r4NativeFaultProxy struct {
+	server    *httptest.Server
+	target    *url.URL
+	mu        sync.Mutex
+	intercept func(w http.ResponseWriter, r *http.Request) (handled bool)
+	calls     []listenerProxyCall
+	pool      *pgxpool.Pool
+	release   func()
+}
+
+func r4NativeNewFaultProxy(t *testing.T, targetURL string) *r4NativeFaultProxy {
+	t.Helper()
+	var parsed *url.URL
+	var rp *httputil.ReverseProxy
+	if targetURL != "" {
+		var err error
+		parsed, err = url.Parse(targetURL)
+		if err != nil {
+			t.Fatalf("parse fault proxy target %s: %v", targetURL, err)
+		}
+		rp = httputil.NewSingleHostReverseProxy(parsed)
+	}
+	fp := &r4NativeFaultProxy{target: parsed}
+	fp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fp.mu.Lock()
+		fn := fp.intercept
+		fp.mu.Unlock()
+		if fn != nil {
+			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			if fn(rec, r) {
+				fp.mu.Lock()
+				fp.calls = append(fp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+				fp.mu.Unlock()
+				return
+			}
+		}
+		if rp == nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			rec.body = &bytes.Buffer{}
+		}
+		rp.ServeHTTP(rec, r)
+		call := listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status}
+		if rec.body != nil {
+			call.Answer = rec.body.Bytes()
+		}
+		fp.mu.Lock()
+		fp.calls = append(fp.calls, call)
+		fp.mu.Unlock()
+	}))
+	t.Cleanup(fp.server.Close)
+	return fp
+}
+
+func (fp *r4NativeFaultProxy) URL() string { return fp.server.URL }
+func (fp *r4NativeFaultProxy) Close()      { fp.server.Close() }
+
+func (fp *r4NativeFaultProxy) SetIntercept(fn func(w http.ResponseWriter, r *http.Request) bool) {
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	fp.intercept = fn
+	switch {
+	case fn != nil && fp.release == nil && fp.pool != nil:
+		fp.release = r4HoldEffects(fp.pool, r4HeldDeliveries)
+	case fn == nil && fp.release != nil:
+		fp.release()
+		fp.release = nil
+	}
+}
+
+func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	return slices.Clone(fp.calls)
+}
+
+// r4StartGitHubFront is the GitHub an R4 stack's process calls: a proxy in front of standIn, the
+// stand-in that answers, which logs each call on probes as the role stack's stand-in logs its own
+// (startIdentifierGitHubStandIn), counted on GitHubRequests as it arrives and logged once answered,
+// and whose host is the stack's GitHub endpoint (effectEndpoints, GitHubURL). Each logged call keeps
+// the time the front received it, which witnesses the clock values the call carries.
+// The stand-in receives each call as the process sent it, its Host the front's, so a URL it builds
+// from the request's Host leads back through the front, and each over a connection of its own,
+// which no transport retries. A call whose connection the stand-in drops has the process's dropped
+// too, logged with status 0 as the listener proxy logs a cut; a front that closes each connection
+// after its answer (GitHubFrontCloses) leaves the process's transport no reused connection on
+// which to send that call again.
+func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn string) string {
+	t.Helper()
+	probes.GitHubRequests = new(atomic.Int64)
+	probes.GitHubURL = r4ServeGitHubFront(t, standIn, func() *identifierExternalProbes { return probes })
+	return probes.GitHubURL
+}
+
+// r4ServeGitHubFront serves the front r4StartGitHubFront describes in front of standIn, logging
+// each call on the probes probesOf answers as the call arrives, a token mint's with the token and
+// the expiry its answer carried (githubProxyCall.Answered, Expires), which the call log holds no
+// other way, and each with the process's connection it arrived on (githubProxyCall.Connection),
+// which only the front sees: the stand-in reads each call on a connection of the front's own. A
+// call that arrives while it answers none is refused with 502, so no process's call goes unlogged.
+// The front is one of r4GitHubFronts while it serves.
+func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifierExternalProbes) string {
+	t.Helper()
+	target, err := url.Parse(standIn)
+	if err != nil {
+		t.Fatalf("parse GitHub stand-in %s: %v", standIn, err)
+	}
+	forward := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+		},
+		Transport: identifierOneConnectionEach{},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			if rec, ok := w.(*statusRecorder); ok {
+				if conn, _, err := http.NewResponseController(rec).Hijack(); err == nil {
+					rec.status = 0
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received := time.Now()
+		conn := r.Context().Value(r4FrontConnKey{}).(*r4FrontConn)
+		connection := identifierCallConnection{Remote: conn.remote, Request: conn.read.Add(1), Received: received,
+			Digest: sha256HexString(r.Method + " " + r.URL.RequestURI() + " " + r.Header.Get("Authorization"))}
+		probes := probesOf()
+		if probes == nil {
+			http.Error(w, "no stack of the case runs on this GitHub front", http.StatusBadGateway)
+			return
+		}
+		if probes.GitHubFrontCloses {
+			w.Header().Set("Connection", "close")
+		}
+		request := captureIdentifierHTTPRequest(r)
+		request.ReceivedAt = received
+		probes.GitHubRequests.Add(1)
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		target := map[string]any{"method": r.Method, "escaped_path": r.URL.EscapedPath(), "raw_query": []byte(r.URL.RawQuery)}
+		mint, grant := identifierInstallationMint.matches(target), identifierInstallationGrant.matches(target)
+		if mint || grant {
+			rec.body = &bytes.Buffer{}
+		}
+		defer func() {
+			call := githubProxyCall{
+				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierEffectRequest(request),
+				Connection: connection,
+			}
+			var minted struct {
+				Token     string `json:"token"`
+				ExpiresAt string `json:"expires_at"`
+			}
+			if mint && json.Unmarshal(rec.body.Bytes(), &minted) == nil {
+				call.Answered = minted.Token
+				call.Expires, _ = time.Parse(time.RFC3339, minted.ExpiresAt)
+			}
+			var granted struct {
+				ID int64 `json:"id"`
+			}
+			if grant && json.Unmarshal(rec.body.Bytes(), &granted) == nil {
+				call.Granted = granted.ID
+			}
+			probes.recordGitHubCall(call)
+		}()
+		forward.ServeHTTP(rec, r)
+	}))
+	server.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, r4FrontConnKey{}, &r4FrontConn{remote: c.RemoteAddr().String()})
+	}
+	server.Start()
+	r4GitHubFrontsMu.Lock()
+	r4GitHubFronts[server.URL] = true
+	r4GitHubFrontsMu.Unlock()
+	t.Cleanup(func() {
+		server.Close()
+		r4GitHubFrontsMu.Lock()
+		delete(r4GitHubFronts, server.URL)
+		r4GitHubFrontsMu.Unlock()
+	})
+	return server.URL
+}
+
+// r4FrontConn is a connection a GitHub front accepted: the client's address and how many requests
+// the front has read on it.
+type r4FrontConn struct {
+	remote string
+	read   atomic.Int64
+}
+
+type r4FrontConnKey struct{}
+
+var (
+	r4GitHubFrontsMu sync.Mutex
+	// r4GitHubFronts is the URL of every R4 GitHub front that serves: a stack's process writes its
+	// own front's into the texts it stores, so a text that holds another front's is another stack's
+	// (r4NativeFrontText).
+	r4GitHubFronts = map[string]bool{}
+)
+
+// r4OtherGitHubFronts is every R4 GitHub front that serves but own, in order.
+func r4OtherGitHubFronts(own string) []string {
+	r4GitHubFrontsMu.Lock()
+	defer r4GitHubFrontsMu.Unlock()
+	var others []string
+	for front := range r4GitHubFronts {
+		if front != own {
+			others = append(others, front)
+		}
+	}
+	slices.Sort(others)
+	return others
+}
+
+// r4CaseGitHubFront is the one GitHub front every prepared stack of a case that calls one stand-in
+// reaches: Dispatch writes the base it calls into texts it stores (a failed read's error), so each
+// side, and a probe stack whose text seeds a prior, calls one address. A case runs its stacks of one
+// stand-in one at a time, so the front logs each call on the probes of the newest of them still
+// running (enter).
+type r4CaseGitHubFront struct {
+	url     string
+	mu      sync.Mutex
+	running []*identifierExternalProbes
+}
+
+var (
+	r4CaseGitHubFrontsMu sync.Mutex
+	r4CaseGitHubFronts   = map[string]*r4CaseGitHubFront{}
+)
+
+// r4CaseGitHubFrontOf is the case front of standIn, started under t, the case whose first stack of
+// that stand-in asks for it, and gone with t.
+func r4CaseGitHubFrontOf(t *testing.T, standIn string) *r4CaseGitHubFront {
+	t.Helper()
+	r4CaseGitHubFrontsMu.Lock()
+	defer r4CaseGitHubFrontsMu.Unlock()
+	if front, ok := r4CaseGitHubFronts[standIn]; ok {
+		return front
+	}
+	front := &r4CaseGitHubFront{}
+	front.url = r4ServeGitHubFront(t, standIn, front.current)
+	r4CaseGitHubFronts[standIn] = front
+	t.Cleanup(func() {
+		r4CaseGitHubFrontsMu.Lock()
+		defer r4CaseGitHubFrontsMu.Unlock()
+		delete(r4CaseGitHubFronts, standIn)
+	})
+	return front
+}
+
+func (f *r4CaseGitHubFront) current() *identifierExternalProbes {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.running) == 0 {
+		return nil
+	}
+	return f.running[len(f.running)-1]
+}
+
+// enter makes probes, a stack's, the front's GitHub endpoint and the probes it logs each later
+// call on until leave, unless a stack that entered later still runs.
+func (f *r4CaseGitHubFront) enter(probes *identifierExternalProbes) (leave func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	probes.GitHubRequests, probes.GitHubURL = new(atomic.Int64), f.url
+	f.running = append(f.running, probes)
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.running = slices.DeleteFunc(f.running, func(p *identifierExternalProbes) bool { return p == probes })
+	}
+}
+
+// r4StackEnv is the settings an R4 stack's process starts with: base, the role stacks' background
+// schedule over it (identifierQuietBackground), so that no loop a setting stops runs inside a
+// case's window, and each of own over both in turn, the case's own settings among them, which give
+// each pass the case drives its schedule.
+func r4StackEnv(base map[string]string, own ...map[string]string) map[string]string {
+	env := maps.Clone(base)
+	maps.Copy(env, identifierQuietBackground())
+	for _, settings := range own {
+		maps.Copy(env, settings)
+	}
+	return env
+}
+
+// r4AwaitRateReading waits, as a role stack's start waits for its App's (awaitGitHubStartReading),
+// until proc, just started with a GitHub App, has logged the App's first rate reading, which reads
+// GitHub at once as the process starts (runRateReading), takes no lease and no setting stops. A
+// reading a case's stand-in answers with an App hold is that case's own, so no hold is refused here
+// as a role stack's start refuses one.
+func r4AwaitRateReading(t *testing.T, role string, proc *dispatchProcess) {
+	t.Helper()
+	r4PreparedPoll(t, role+" App's first rate reading", 30*time.Second, func() (string, bool) {
+		lines := strings.Count(proc.Output.String(), `"msg":"`+githubrate.Msg+`"`)
+		return fmt.Sprintf("rate reading lines=%d", lines), lines > 0
+	})
+}
+
+func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4NativeEphemeralStack {
+	t.Helper()
+	dbURL := opts.DatabaseURL
+	if dbURL == "" {
+		dbURL = storetest.Empty(t)
+	}
+	var natsSrv *testnats.Server
+	directNATS := opts.NATSURL
+	if directNATS == "" {
+		natsSrv, directNATS = testnats.Start(t)
+		bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
+	}
+	nc, err := natsgo.Connect(directNATS)
+	if err != nil {
+		t.Fatalf("%s connect NATS: %v", opts.Role, err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("%s jetstream: %v", opts.Role, err)
+	}
+
+	var listenerNATSProxy *identifierNATSProxy
+	listenerNATS := opts.ListenerNATSURL
+	if listenerNATS == "" {
+		listenerNATSProxy = newIdentifierNATSProxy(t, directNATS)
+		listenerNATS = listenerNATSProxy.URL()
+	}
+	dispatchNATS := opts.DispatchNATSURL
+	if dispatchNATS == "" {
+		dispatchNATS = directNATS
+	}
+
+	var listener *nativeListenerProcess
+	var faultProxy *r4NativeFaultProxy
+	var listenerProxy *identifierListenerProxy
+	envoyURL := opts.CustomEnvoyURL
+	if !opts.NoListener && envoyURL == "" {
+		listener = startNativeListenerProcess(t, opts.Role, opts.Input, listenerNATS, opts.Rig)
+		faultProxy = r4NativeNewFaultProxy(t, listener.url(""))
+		listenerProxy = startIdentifierListenerProxy(t, faultProxy.URL())
+		envoyURL = listenerProxy.URL()
+	}
+
+	probes := &identifierExternalProbes{
+		ListenerProxy:    listenerProxy,
+		ListenerNATS:     listenerNATSProxy,
+		Broker:           opts.Rig.broker,
+		BrokerFront:      startIdentifierBrokerFront(t, opts.Rig.broker),
+		AgentStreamStops: new(atomic.Int64),
+		NATSConn:         nc,
+		NATSJetStream:    js,
+	}
+	standIn := opts.CustomGitHubURL
+	if standIn == "" {
+		standIn = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}})
+	}
+	probes.GitHubFrontCloses = opts.GitHubFrontCloses
+	r4StartGitHubFront(t, probes, standIn)
+
+	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
+	// calls of two stacks name one bucket in their paths.
+	blobStore := filestest.NewS3Server(t, idRefBlobBucket)
+	probes.BlobStore, probes.BlobBucket = blobStore, idRefBlobBucket
+	probes.BlobProxy = startIdentifierBlobProxy(t, *blobStore.Config().BaseEndpoint)
+	noneAWS := filepath.Join(t.TempDir(), "aws-none")
+
+	env := r4StackEnv(map[string]string{
+		"DISPATCH_IDENTITY":                         "cookie",
+		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
+		"DISPATCH_SIGNIN_ISSUER":                    opts.Rig.issuerURL,
+		"DISPATCH_SIGNIN_CLIENT_ID":                 opts.Rig.clientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET":             opts.Rig.clientSecret,
+		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
+		"DISPATCH_AGENT_SECRETS_URL":                probes.BrokerFront.URL(),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": opts.Rig.brokerAccountFile,
+		"DISPATCH_APP_CLIENT_ID":                    idRefGitHubAppClientID,
+		"DISPATCH_APP_PEM_B64":                      opts.Rig.githubPEM,
+		"DISPATCH_GITHUB_API_BASE":                  probes.GitHubURL,
+		"DISPATCH_FILE_STORE_BUCKET":                idRefBlobBucket,
+		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
+		"AWS_ENDPOINT_URL_S3":                       probes.BlobProxy.URL(),
+		"AWS_REGION":                                "us-east-1",
+		"AWS_ACCESS_KEY_ID":                         "test",
+		"AWS_SECRET_ACCESS_KEY":                     idRefS3Secret,
+		"AWS_CONFIG_FILE":                           noneAWS,
+		"AWS_SHARED_CREDENTIALS_FILE":               noneAWS,
+		"AWS_EC2_METADATA_DISABLED":                 "true",
+	})
+	if envoyURL != "" {
+		env["ENVOY_URL"] = envoyURL
+		env["ENVOY_ACCOUNT_TOKEN_FILE"] = opts.Rig.listenerTokenFile
+	}
+	maps.Copy(env, opts.ExtraEnv)
+
+	eph := &r4NativeEphemeralStack{
+		Stack: &identifierRoleStack{
+			Role:        opts.Role,
+			Input:       opts.Input,
+			Rig:         opts.Rig,
+			DatabaseURL: dbURL,
+			NATSServer:  natsSrv,
+			NATSURL:     directNATS,
+			Listener:    listener,
+			Probes:      probes,
+		},
+		NATSServer:    natsSrv,
+		DirectNATSURL: directNATS,
+		ListenerProxy: faultProxy,
+		env:           env,
+		dispatchNATS:  dispatchNATS,
+		without:       append([]string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}, opts.WithoutEnv...),
+	}
+	stack := eph.Stack
+	eph.launch(t)
+
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("%s open pgxpool: %v", opts.Role, err)
+	}
+	t.Cleanup(pool.Close)
+	stack.Pool = pool
+	registerR4WindowStack(t, stack)
+	stack.holdIdleDuties(t, opts.Background...)
+	if faultProxy != nil {
+		faultProxy.pool = pool
+	} else {
+		// No listener of the stack's own answers its delivery attempts.
+		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
+	}
+	stack.DirectHTTP = identifierDirectClient()
+	stack.Creds = stack.signInAndMintTokens(t)
+	if !opts.SkipSeedProject {
+		stack.ensureSeedProject(t, idRefProjectKey)
+	}
+	t.Cleanup(func() { eph.stop(t) })
+	return eph
+}
+
+// launch starts the stack's Dispatch process with its settings and binds it to its build, with an
+// alignment record of its own, once the process's App has read its rate counters as it starts
+// (r4AwaitRateReading).
+func (e *r4NativeEphemeralStack) launch(t *testing.T) {
+	t.Helper()
+	s := e.Stack
+	s.githubWindowStart = time.Now()
+	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
+		Binary:        s.Input.DispatchBin,
+		NATSURL:       e.dispatchNATS,
+		SkipProvision: true,
+		SigningKey:    s.Rig.signingKey,
+		Env:           e.env,
+		Without:       e.without,
+	})
+	identifierObserveOutput(proc)
+	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), s.DatabaseURL)
+	identifierRecordLaunch(s.DatabaseURL, proc.Output)
+	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
+	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
+	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	r4AwaitRateReading(t, s.Role, proc)
+	backendURL, err := url.Parse(proc.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Process != nil {
+		s.relaunched = append(s.relaunched, s.Process)
+	}
+	s.Process = proc
+	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
+	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
+}
+
+// restart stops the stack's Dispatch process, calls beforeLaunch while no process serves its
+// database, and starts the same build again on the same database, NATS and listener.
+func (e *r4NativeEphemeralStack) restart(t *testing.T, beforeLaunch func()) {
+	t.Helper()
+	s := e.Stack
+	select {
+	case <-s.Process.Exited:
+	default:
+		s.Process.Terminate(t)
+		s.Process.WaitExit(t, "restart "+s.Role)
+	}
+	beforeLaunch()
+	e.launch(t)
+}
+
+// r4RestartHoldBound is how long a restart waits for the started process to take the holds the
+// stopped one took: one the stopped process released or lapsed as it stopped is taken at the
+// started one's first poll, and one it left held once its TTL, 15 s at most (identifierOwnHolds),
+// has run out.
+const r4RestartHoldBound = 30 * time.Second
+
+// restartHandedOver restarts the stack's Dispatch process (restart) and answers the record of the
+// handover from the stopped process to the started one, read from their own logs: the stopped one
+// deregistered before the started one registered (identifierProcessHandover), and the started one
+// took every hold the stopped one took. The started process takes its holds in the background once
+// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :73 at B 9021eea7 and H),
+// after it serves, and a take of a hold whose row still names the stopped process's holder fails
+// the window it falls in (identifierOwnRowChanges), so the handover waits for every take.
+func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error) {
+	t.Helper()
+	s := e.Stack
+	stopped := s.Process
+	e.restart(t, func() {})
+	testwait.Until(t, "the "+s.Role+" process the restart started to log its registration", func() (fmt.Stringer, bool) {
+		return s.Process.Output, !identifierStackProcessOf(s.Process.Output.String()).Registered.IsZero()
+	})
+	record, err := identifierProcessHandover(s.Role, stopped.Output.String(), s.Process.Output.String())
+	if err != nil {
+		return "", err
+	}
+	before := identifierStackProcessOf(stopped.Output.String())
+	held := slices.Sorted(maps.Keys(before.Took))
+	deadline := time.Now().Add(r4RestartHoldBound)
+	untaken := testwait.Until(t, "the "+s.Role+" process started after "+before.Instance+" to take every hold the stopped one took, or "+r4RestartHoldBound.String()+" to pass", func() ([]string, bool) {
+		took := identifierStackProcessOf(s.Process.Output.String()).Took
+		left := slices.DeleteFunc(slices.Clone(held), func(name string) bool { return took[name] })
+		return left, len(left) == 0 || !time.Now().Before(deadline)
+	})
+	if len(untaken) > 0 {
+		return "", fmt.Errorf("the %s process started after %q took no hold of %s within %s, which the stopped one held", s.Role, before.Instance, strings.Join(untaken, ", "), r4RestartHoldBound)
+	}
+	return fmt.Sprintf("%s, and took its holds %s", record, strings.Join(held, ", ")), nil
+}
+
+// r4AppGroupStep is one step of a case on a stack whose Dispatch process serves the GitHub App: a
+// run of the case's windows that no restart of the process splits, and its budget, the bounds of
+// those windows and the cost of what the case does between them.
+type r4AppGroupStep struct {
+	name   string
+	budget time.Duration
+}
+
+// r4AppGroupPlan is where a case restarts its stack's App process among its steps
+// (r4PlanAppGroup). Every side of the case runs the one plan (run), so W, B and H restart before the
+// same steps whatever their own times, and each window the case compares runs on every side on a
+// process that started before the same step.
+type r4AppGroupPlan struct {
+	steps []r4AppGroupStep
+	// restart is whether the process restarts before each step, and spent the budget of its group
+	// then, a restart there not yet made; last is the budget of the last group.
+	restart []bool
+	spent   []time.Duration
+	last    time.Duration
+}
+
+// r4PlanAppGroup plans the restarts among steps from their budgets alone. A group, the life of one
+// process, counts from start, the budget of the stack's first launch up to its first step, or from
+// restart, a restart's up to the step it comes before, and adds each step's budget in turn. Before
+// a step whose budget would bring its group to githubrate.Interval, the App's next rate reading,
+// which a request (sendBuiltWitnessed) or a window (r4WindowReachesRateReading) of the group that
+// reaches it fails, the process restarts, and before no other. A step that reaches the reading
+// even right after a restart fails the plan, named.
+func r4PlanAppGroup(start, restart time.Duration, steps []r4AppGroupStep) (*r4AppGroupPlan, error) {
+	plan := &r4AppGroupPlan{steps: steps, restart: make([]bool, len(steps)), spent: make([]time.Duration, len(steps))}
+	spent := start
+	for i, step := range steps {
+		plan.spent[i] = spent
+		if spent+step.budget >= githubrate.Interval {
+			if restart+step.budget >= githubrate.Interval {
+				return nil, fmt.Errorf("step %s, budgeted %s, reaches the App's next rate reading %s after a restart budgeted %s", step.name, step.budget, githubrate.Interval, restart)
+			}
+			plan.restart[i], spent = true, restart
+		}
+		spent += step.budget
+	}
+	plan.last = spent
+	return plan, nil
+}
+
+// r4AppGroupRun is one side's run of a plan, step by step.
+type r4AppGroupRun struct {
+	plan *r4AppGroupPlan
+	next int
+}
+
+func (p *r4AppGroupPlan) run() *r4AppGroupRun {
+	return &r4AppGroupRun{plan: p}
+}
+
+// before answers whether the side's process restarts before its next step, name, which must be the
+// plan's next: the plan's answer, whatever elapsed, the side's own time since its process started.
+// Where it restarts, line logs elapsed beside the plan's budget of the group the restart ends.
+func (r *r4AppGroupRun) before(name string, elapsed time.Duration) (restart bool, line string, err error) {
+	if r.next == len(r.plan.steps) {
+		return false, "", fmt.Errorf("step %s comes after the App group plan's last", name)
+	}
+	i := r.next
+	if want := r.plan.steps[i].name; name != want {
+		return false, "", fmt.Errorf("step %s is not the App group plan's next, %s", name, want)
+	}
+	r.next++
+	if !r.plan.restart[i] {
+		return false, "", nil
+	}
+	return true, fmt.Sprintf("elapsed=%s budget=%s window=%s next=%s", elapsed.Round(time.Millisecond), r.plan.spent[i], githubrate.Interval, name), nil
+}
+
+// end answers the line that logs the side's last group, elapsed beside the plan's budget of it,
+// once the side has run every step of the plan.
+func (r *r4AppGroupRun) end(elapsed time.Duration) (string, error) {
+	if r.next != len(r.plan.steps) {
+		return "", fmt.Errorf("the case ran %d of the App group plan's %d steps", r.next, len(r.plan.steps))
+	}
+	return fmt.Sprintf("elapsed=%s budget=%s window=%s next=none", elapsed.Round(time.Millisecond), r.plan.last, githubrate.Interval), nil
+}
+
+// TestIdentifierR4AppGroupRestartsWhereItsBudgetReachesTheReading holds a case's App group plan
+// (r4PlanAppGroup, r4AppGroupRun): its process restarts before a step whose budget would bring the
+// group to the App's next rate reading, the edge included, and before no step that fits, the group
+// counting again from a restart's budget; a step that reaches the reading even right after a
+// restart fails the plan, named. Every side's run of one plan restarts before the same steps,
+// whatever its own times, and a run fails on a step the plan does not name next or ends before
+// the plan's last.
+func TestIdentifierR4AppGroupRestartsWhereItsBudgetReachesTheReading(t *testing.T) {
+	t.Parallel()
+	steps := func(budgets ...time.Duration) []r4AppGroupStep {
+		out := make([]r4AppGroupStep, len(budgets))
+		for i, budget := range budgets {
+			out[i] = r4AppGroupStep{name: fmt.Sprintf("s%d", i+1), budget: budget}
+		}
+		return out
+	}
+	restarts := func(plan *r4AppGroupPlan) []string {
+		var names []string
+		for i, step := range plan.steps {
+			if plan.restart[i] {
+				names = append(names, step.name)
+			}
+		}
+		return names
+	}
+	minutes := func(n int, last time.Duration) []time.Duration {
+		out := slices.Repeat([]time.Duration{time.Minute}, n)
+		return append(out, last)
+	}
+	for _, c := range []struct {
+		name           string
+		start, restart time.Duration
+		budgets        []time.Duration
+		want           []string
+	}{
+		{"a-group-that-fits-restarts-nowhere", time.Minute, time.Minute, minutes(7, time.Minute), nil},
+		{"a-step-that-ends-a-second-short-of-the-reading-runs-on", time.Minute, time.Minute, minutes(8, 59*time.Second), nil},
+		{"a-step-that-ends-at-the-reading-comes-after-a-restart", time.Minute, time.Minute, minutes(8, time.Minute), []string{"s9"}},
+		{"the-group-after-a-restart-counts-from-the-restarts-budget", time.Minute, 2 * time.Minute, minutes(17, time.Minute), []string{"s9", "s16"}},
+	} {
+		plan, err := r4PlanAppGroup(c.start, c.restart, steps(c.budgets...))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := restarts(plan); !slices.Equal(got, c.want) {
+			t.Errorf("%s: restarts before %q, want %q", c.name, got, c.want)
+		}
+	}
+	if _, err := r4PlanAppGroup(time.Minute, time.Minute, steps(time.Minute, 9*time.Minute)); err == nil || !strings.Contains(err.Error(), "step s2,") {
+		t.Errorf("a step that reaches the reading right after a restart does not fail the plan by name: %v", err)
+	}
+
+	plan, err := r4PlanAppGroup(time.Minute, time.Minute, steps(minutes(8, time.Minute)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for side, elapsed := range map[string]func(step int) time.Duration{
+		"W": func(int) time.Duration { return 0 },
+		"B": func(step int) time.Duration { return time.Duration(step+1) * 2 * time.Minute },
+		"H": func(int) time.Duration { return githubrate.Interval - time.Second },
+	} {
+		run := plan.run()
+		var got []string
+		for i, step := range plan.steps {
+			restart, line, err := run.before(step.name, elapsed(i))
+			if err != nil {
+				t.Fatalf("side %s: %v", side, err)
+			}
+			if restart {
+				got = append(got, step.name)
+				if !strings.Contains(line, "elapsed="+elapsed(i).String()) || !strings.Contains(line, "next="+step.name) {
+					t.Errorf("side %s logs its restart before %s as %q, not with its own time and the step", side, step.name, line)
+				}
+			}
+		}
+		if !slices.Equal(got, []string{"s9"}) {
+			t.Errorf("side %s, whose own times differ, restarts before %q, want the plan's s9", side, got)
+		}
+		if _, err := run.end(elapsed(len(plan.steps))); err != nil {
+			t.Errorf("side %s ran every step and its end fails: %v", side, err)
+		}
+	}
+
+	run := plan.run()
+	if _, _, err := run.before("s2", 0); err == nil || !strings.Contains(err.Error(), "s1") {
+		t.Errorf("a step the plan does not name next passes: %v", err)
+	}
+	if _, _, err := run.before("s1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.end(0); err == nil {
+		t.Error("a run that ends before the plan's last step passes")
+	}
+}

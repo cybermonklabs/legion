@@ -37,6 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: model.HandoffSummary{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		BodyLimit: handoffBodyLimit,
+		LoneCRs:   loneCRV2BodyActorRule(func(in createHandoffV2Input) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},

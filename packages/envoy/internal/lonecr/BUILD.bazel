@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lonecr",
+    srcs = ["lone_cr.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lonecr",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "lonecr_test",
+    srcs = ["lone_cr_test.go"],
+    deps = [":lonecr"],
+)

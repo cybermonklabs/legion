@@ -5,330 +5,1199 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-const actorWriter = "session-actor-writer"
+func loneCRSessionActor(id string) map[string]any {
+	return map[string]any{"kind": "session", "id": id}
+}
 
-// An actor's id is stored unchanged. Author checks still compare exact session identities: a
-// spelling with a CR is not the plain author's id, but it can write and correct its own post.
-func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	live := &liveRegistry{}
-	handler, database, _ := claimHandler(t, live)
-	handler = eachIdentifierCaller(handler)
-	as := func(session string, body map[string]any) map[string]any {
-		body["actor"] = answersActor(session)
-		return body
+func loneCRWithQuery(path, name, value string) string {
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
 	}
-	projects := 0
-	issue := func(t *testing.T) string {
-		t.Helper()
-		projects++
-		return createInteractionIssue(t, handler, fmt.Sprintf("CA%c%c", 'A'+projects/26, 'A'+projects%26), "A session's writes", "A spec\n").Key
+	return path + separator + url.Values{name: {value}}.Encode()
+}
+
+// loneCRSeedAuthor stores session as the author of the row id of table, as a warning build that
+// accepted the session's lone CR stored it.
+func loneCRSeedAuthor(t *testing.T, rig *loneCRFieldRig, table, id, session string) {
+	t.Helper()
+	seedExec(t, rig.database, "the author a warning build stored", `update `+table+` set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1::uuid`, id, session)
+}
+
+func loneCREventsChanged(t *testing.T, _ *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+	t.Helper()
+	assertLoneCRSomeTableChanged(t, "the ordinary write", before, after, "events", "graph_tuples")
+}
+
+var (
+	loneCRRequireActorVia    = []string{"requireActor", "actorFrom", "recordedActor", "bearerSessionActor"}
+	loneCRCorrectionActorVia = []string{"correctionActor", "requireActor", "actorFrom", "recordedActor", "bearerSessionActor"}
+	loneCRRequestWriterVia   = []string{"requestWriter", "recordedActor", "bearerSessionActor"}
+	loneCRActBodyVia         = []string{"actSessionFromBody", "warnLoneCRActSession"}
+)
+
+func loneCRTriples(row, branch string, via ...string) [][3]string {
+	triples := make([][3]string, len(via))
+	for i, symbol := range via {
+		triples[i] = [3]string{row, symbol, branch}
 	}
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, kind := range []string{"comments", "messages", "asks"} {
-			for _, method := range []string{http.MethodPatch, http.MethodDelete} {
-				if kind == "asks" && method == http.MethodDelete {
-					continue
-				}
-				t.Run(method+" "+prefix+"/"+kind+"/{id}", func(t *testing.T) {
-					key := issue(t)
-					create := func(writer string) string {
-						t.Helper()
-						if kind == "asks" {
-							return openAskAs(t, handler, key, writer, "Ship it today?")
-						}
-						return createdID(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/"+kind, as(writer, map[string]any{"body": "The first words."})))
-					}
-					edit := func(id, writer string) *httptest.ResponseRecorder {
-						body := map[string]any{}
-						if method == http.MethodPatch {
-							if kind == "asks" {
-								body["question"] = "Ship it tonight?"
-							} else {
-								body["body"] = "The second words."
-							}
-						}
-						return sessionRequest(t, handler, method, prefix+"/"+kind+"/"+id, as(writer, body))
-					}
-					snapshot := func(id string) string {
-						return storedText(t, database, "the post", `select to_jsonb(p)::text from `+kind+` p where id = $1::uuid`, id)
-					}
-					event := strings.TrimSuffix(kind, "s") + ".edited"
-					if method == http.MethodDelete {
-						event = strings.TrimSuffix(kind, "s") + ".deleted"
-					}
-					id := create(actorWriter)
-					before := snapshot(id)
-					events := issueEventCount(t, database, key, event)
-					for _, writer := range loneCRForms(actorWriter) {
-						response := identifierWrite(t, logs, method+" "+prefix+"/"+kind+"/{id}", "actor.id", writer, func() *httptest.ResponseRecorder { return edit(id, writer) })
-						expectRefusal(t, "a different exact author", response, http.StatusForbidden, "NOT_AUTHOR")
-						if snapshot(id) != before || issueEventCount(t, database, key, event) != events {
-							t.Fatal("another identity changed the post or appended an event")
-						}
-					}
-					// Every form can author a post and correct that same post. This checks both the
-					// row's stored identity and the successful side of its exact comparison.
-					for _, writer := range identifierForms(actorWriter) {
-						own := create(writer)
-						if got := storedText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {
-							t.Errorf("author = %q, want %q", got, writer)
-						}
-						response := identifierWrite(t, logs, method+" "+prefix+"/"+kind+"/{id}", "actor.id", writer, func() *httptest.ResponseRecorder { return edit(own, writer) })
-						wantStatus(t, "the exact author's correction", response, http.StatusOK)
-						if method == http.MethodDelete {
-							if countRows(t, database, `select count(*) from `+kind+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
-								t.Fatal("the post is not deleted")
-							}
-						} else {
-							column, want := "body", "The second words."
-							if kind == "asks" {
-								column, want = "question", "Ship it tonight?"
-							}
-							if got := storedText(t, database, "the correction", `select `+column+` from `+kind+` where id = $1::uuid`, own); got != want {
-								t.Errorf("corrected text = %q, want %q", got, want)
-							}
-						}
-						if got := latestEventActor(t, database, key, event).ID; got != writer {
-							t.Errorf("event actor = %q, want %q", got, writer)
-						}
-					}
-				})
+	return triples
+}
+
+// The row 1 cases send a body actor.id with the deployment's shared token, which proves no
+// session, so each reaches the unbound branch of bearerSessionActor.
+var loneCRRow1Cases = []loneCRFieldCase{
+	{
+		name: "POST /api/v1/issues/{key}/artifacts actor.id json", entryID: "r01-post-api-v1-issues-key-artifacts-actor-id-json",
+		row12:      loneCRTriples("1", "json", loneCRRequireActorVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "AUP"), "").Key
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
+					"name": "notes-" + loneCRShortID() + ".md", "content": "# Notes\n", "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
 			}
-		}
-		t.Run(prefix+" claim and release", func(t *testing.T) {
-			key := issue(t)
-			wantStatus(t, "move the claimable issue", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "todo"}, "alice"), http.StatusOK)
-			method := map[string]string{"/api/v1": http.MethodPost, "/api/v2": http.MethodPut}[prefix]
-			for _, writer := range identifierForms(actorWriter) {
-				live.set(writer)
-				for _, verb := range []string{method, http.MethodDelete} {
-					response := identifierWrite(t, logs, verb+" "+prefix+"/issues/{key}/claim", "actor.id", writer, func() *httptest.ResponseRecorder {
-						return bearerRequest(t, handler, verb, prefix+"/issues/"+key+"/claim", as(writer, map[string]any{}))
-					})
-					wantStatus(t, "the exact holder's claim write", response, http.StatusOK)
-					want, event := writer, "issue.claimed"
-					if verb == http.MethodDelete {
-						want, event = "", "issue.released"
+		},
+	},
+	loneCRUploadActorCase("multipart-form", "r01-post-api-v1-issues-key-artifacts-form-actor-multipart-form"),
+	loneCRUploadActorCase("multipart-query", "r01-post-api-v1-issues-key-artifacts-q-actor-multipart-query"),
+	{
+		name: "POST /api/v1/issues/{key}/nodes/{id}/state actor.id", entryID: "r01-post-api-v1-issues-key-nodes-id-state-actor-id-no-person-credential",
+		row12:      loneCRTriples("1", "no-person-credential", loneCRRequireActorVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key, lens := loneCRLens(t, rig)
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPost, statePath(key, lens, "state"), map[string]any{
+					"state": graphstore.StateOvertaken, "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	},
+	{
+		name: "PATCH /api/v2/issues/{key} actor.id plain", entryID: "r01-patch-api-v2-issues-key-actor-id-plain",
+		row12:      loneCRTriples("1", "plain", loneCRRequestWriterVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "APL"), "").Key
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{
+					"title": "Retitled " + uuid.NewString(), "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	},
+	{
+		name: "PATCH /api/v2/issues/{key} actor.id status-change", entryID: "r01-patch-api-v2-issues-key-actor-id-status-change",
+		row12:      loneCRTriples("1", "status-change", loneCRRequestWriterVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ASC"), "").Key
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{
+					"status": "todo", "include_children": true, "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	},
+	loneCRRewordActorCase(1, "session-writer", "r01-patch-api-v1-asks-id-actor-id-session-writer"),
+	loneCRRewordActorCase(2, "reword/session-writer", "r01-patch-api-v2-asks-id-actor-id-reword-session-writer"),
+	loneCRAskStateActorCase("resolved", "r01-put-api-v2-asks-id-state-actor-id-state-resolved"),
+	loneCRAskStateActorCase("retracted", "r01-put-api-v2-asks-id-state-actor-id-state-retracted"),
+	loneCRCommentStateActorCase("accepted", "r01-put-api-v2-comments-id-state-actor-id-state-accepted"),
+	loneCRCommentStateActorCase("rejected", "r01-put-api-v2-comments-id-state-actor-id-state-rejected"),
+	loneCRCommentStateActorCase("open", "r01-put-api-v2-comments-id-state-actor-id-state-open"),
+	{
+		name: "PATCH /api/v1/comments/{id} actor.id", entryID: "r01-patch-api-v1-comments-id-actor-id",
+		row12:      loneCRTriples("1", "default", loneCRCorrectionActorVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ACM"), "").Key
+			id := createdID(t, sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
+				"body": "The first words.", "actor": loneCRSessionActor("placeholder-" + loneCRShortID()),
+			}))
+			if form != loneCRFormOnly {
+				loneCRSeedAuthor(t, rig, "comments", id, sent)
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{
+					"body": "The second words.", "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	},
+	loneCRClaimReleaseCase(1, "issue_claim.go:849", "r01-delete-api-v1-issues-key-claim-actor-id", false),
+	loneCRClaimReleaseCase(2, "v2_issues.go:875", "r01-delete-api-v2-issues-key-claim-actor-id", true),
+	{
+		name: "POST /api/v1/issues/{key}/messages actor.id", entryID: "r01-post-api-v1-issues-key-messages-actor-id",
+		row12:      loneCRTriples("1", "default", "messages.go:99", "bearerSessionActor"),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "AMS"), "").Key
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{
+					"body": "Status " + uuid.NewString(), "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	},
+	{
+		name: "POST /api/v1/issues/{key}/handoffs/{phase} actor.id", entryID: "r01-post-api-v1-issues-key-handoffs-phase-actor-id",
+		row12:      loneCRTriples("1", "default", "handoffs.go:86", "bearerSessionActor"),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "AHO"), "").Key
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/handoffs/implementer", map[string]any{
+					"body": `{"summary":"handed on"}`, "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	},
+	{
+		// isIssueDaemon admits an unbound body actor only when it is exactly the project's daemon
+		// session, so every lone-CR spelling of it is already refused 403 STEP_WRITER: no
+		// accepted warning-build form exists for this entry function.
+		name:       "PUT /api/v1/issues/{key}/plans/{id} actor.id (the daemon's session)",
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND",
+		compat: map[string]loneCRCompatAnswer{
+			loneCRFormInterior: {status: http.StatusForbidden, code: contracts.StepWriterCode},
+			loneCRFormLeading:  {status: http.StatusForbidden, code: contracts.StepWriterCode},
+			loneCRFormTrailing: {status: http.StatusForbidden, code: contracts.StepWriterCode},
+			loneCRFormOnly:     {status: http.StatusBadRequest, code: "ACTOR_KIND"},
+			loneCRFormLF:       {status: http.StatusForbidden, code: contracts.StepWriterCode},
+			loneCRFormCRLF:     {status: http.StatusForbidden, code: contracts.StepWriterCode},
+		},
+		arrange: func(t *testing.T, rig *loneCRFieldRig, form, _ string) loneCRFieldAttempt {
+			project := rig.project(t, "APN")
+			key := rig.newIssue(t, project, "").Key
+			sent := loneCRSpell(legionDaemonSessionPrefix+project, form)
+			return loneCRFieldAttempt{
+				sent: sent,
+				request: loneCRJSONRequest(t, http.MethodPut, "/api/v1/issues/"+key+"/plans/"+uuid.NewString(),
+					defaultPlanBody(loneCRSessionActor(sent), 1), "", "agent-token", ""),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+					assertLoneCRSomeTableChanged(t, "the daemon's plan", before, after, "workflow_nodes")
+				},
+			}
+		},
+	},
+	{
+		// Only a lone CR inside both the path and the body reaches the own-session branch: the
+		// path's existing trim makes any other spelling another session, which a credential with
+		// no person scope may not act on. The path's own refusal answers first (row 3).
+		name: "PUT /api/v1/asks/{id}/followers/{session_id} actor.id own-session", entryID: "r01-put-api-v1-asks-id-followers-session-id-actor-id-own-session",
+		row12:      loneCRTriples("1", "own-session", "askFollowerActor", "ask_followers.go:154", "bearerSessionActor"),
+		fieldTerms: []string{"session_id"}, code: "FOLLOWER_INPUT", ordinaryStatus: http.StatusNoContent,
+		refuses: []string{loneCRFormInterior},
+		compat: map[string]loneCRCompatAnswer{
+			loneCRFormLeading:  {status: http.StatusForbidden, code: "FOLLOWER_FORBIDDEN"},
+			loneCRFormTrailing: {status: http.StatusForbidden, code: "FOLLOWER_FORBIDDEN"},
+			loneCRFormOnly:     {status: http.StatusBadRequest, code: "ACTOR_KIND"},
+		},
+		base: "SIDEAAA-FOLLOWER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "AOS"), "").Key
+			ask := openAskAs(t, rig.handler, key, "session-asker", "Ship it "+loneCRShortID()+"?")
+			path := sent
+			switch form {
+			case loneCRFormLeading, loneCRFormTrailing:
+				path = strings.TrimSpace(sent)
+			case loneCRFormOnly:
+				path = "SIDEAAA-FOLLOWER"
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/"+url.PathEscape(path), map[string]any{
+					"actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, _, _ loneCRStateSnapshot) {
+					if countRows(t, rig.database, `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`, ask, sent) != 1 {
+						t.Errorf("the session does not follow the ask under its exact id (digest %s)", loneCRValueDigest(sent))
 					}
-					if got := storedText(t, database, "the claim holder", `select coalesce(claimed_by->>'id', '') from issues where key = $1`, key); got != want {
-						t.Errorf("holder = %q, want %q", got, want)
-					}
-					if got := latestEventActor(t, database, key, event).ID; got != writer {
-						t.Errorf("event actor = %q, want %q", got, writer)
-					}
-				}
+				},
 			}
-		})
-		t.Run(prefix+" retract", func(t *testing.T) {
-			key := issue(t)
-			uploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
-			result := recordResultAsSession(t, handler, key, actorWriter, resultBody("k1", "pass", headCommit, nil))
-			method, route := http.MethodPost, "POST /api/v1/results/{id}/retract"
-			if prefix == "/api/v2" {
-				method, route = http.MethodPut, "PUT /api/v2/results/{id}/state"
-			}
-			send := func(id, writer string) *httptest.ResponseRecorder {
-				if prefix == "/api/v1" {
-					return retractAsSession(t, handler, id, writer, "The run used the wrong commit.")
-				}
-				return bearerRequest(t, handler, method, prefix+"/results/"+id+"/state", as(writer, map[string]any{"state": "retracted", "reason": "The run used the wrong commit."}))
-			}
-			for _, writer := range loneCRForms(actorWriter) {
-				response := identifierWrite(t, logs, route, "actor.id", writer, func() *httptest.ResponseRecorder { return send(result.ID, writer) })
-				expectRefusal(t, "another session's retraction", response, http.StatusForbidden, "RETRACTION_FORBIDDEN")
-				if _, stands := storedRetraction(t, database, result.ID); stands || retractionEventsOn(t, database, key) != 0 {
-					t.Fatal("another identity retracted the result")
-				}
-			}
-			for _, writer := range identifierForms(actorWriter) {
-				own := recordResultAsSession(t, handler, key, writer, resultBody("k1", "pass", headCommit, nil))
-				response := identifierWrite(t, logs, route, "actor.id", writer, func() *httptest.ResponseRecorder { return send(own.ID, writer) })
-				wantStatus(t, "the recording session's retraction", response, map[string]int{"/api/v1": http.StatusCreated, "/api/v2": http.StatusOK}[prefix])
-				if retraction, stands := storedRetraction(t, database, own.ID); !stands || retraction.Session != writer {
-					t.Errorf("retraction = %+v, stands %t, want session %q", retraction, stands, writer)
-				}
-				if got := latestEventActor(t, database, key, "result.retracted").ID; got != writer {
-					t.Errorf("event actor = %q, want %q", got, writer)
-				}
-			}
-		})
+		},
+	},
+}
+
+func loneCRUploadActorCase(transport, entry string) loneCRFieldCase {
+	field := "form:actor"
+	if transport == "multipart-query" {
+		field = "?actor"
 	}
-	for _, kind := range []string{"asks", "comments"} {
-		t.Run("PUT /api/v2/"+kind+"/{id}/state resolved", func(t *testing.T) {
-			key := issue(t)
-			for _, writer := range identifierForms(actorWriter) {
-				id := ""
-				body := map[string]any{"state": "resolved"}
-				column, event := "resolved_by", "comment.resolved"
-				if kind == "asks" {
-					id = openAskAs(t, handler, key, "session-asker", "Ship it?")
-					body["reason"] = "Settled in the thread."
-					column, event = "resolution->'actor'", "ask.resolved"
-				} else {
-					id = createdID(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day do we cut the release?"}, "alice"))
-				}
-				response := identifierWrite(t, logs, "PUT /api/v2/"+kind+"/{id}/state", "actor.id", writer, func() *httptest.ResponseRecorder {
-					return bearerRequest(t, handler, http.MethodPut, "/api/v2/"+kind+"/"+id+"/state", as(writer, body))
-				})
-				wantStatus(t, "resolve", response, http.StatusOK)
-				if got := storedText(t, database, "the resolver", `select `+column+`->>'id' from `+kind+` where id = $1::uuid`, id); got != writer {
-					t.Errorf("resolver = %q, want %q", got, writer)
-				}
-				if got := latestEventActor(t, database, key, event).ID; got != writer {
-					t.Errorf("event actor = %q, want %q", got, writer)
-				}
+	return loneCRFieldCase{
+		name: "POST /api/v1/issues/{key}/artifacts " + field + " " + transport, entryID: entry,
+		row12:      loneCRTriples("1", transport, loneCRRequireActorVia...),
+		fieldTerms: []string{"actor"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "AUP"), "").Key
+			actor := fmt.Sprintf(`{"kind":"session","id":%q}`, sent)
+			path := "/api/v1/issues/" + key + "/artifacts"
+			fields := map[string]string{"name": "shot-" + loneCRShortID() + ".bin"}
+			if transport == "multipart-query" {
+				path += "?" + url.Values{"actor": {actor}}.Encode()
+			} else {
+				fields["actor"] = actor
 			}
-		})
+			body, bodyType, err := apitest.MultipartUpload(fields, "shot.bin", "application/octet-stream", []byte("payload "+uuid.NewString()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, path, body)
+			request.Header.Set("Content-Type", bodyType)
+			request.Header.Set("Authorization", "Bearer agent-token")
+			return loneCRFieldAttempt{request: request, check: loneCREventsChanged}
+		},
 	}
 }
 
-// Follower paths keep their existing trims. The trimmed id is the stored key and event's id;
-// the warning names the mounted route, never the request path containing the untrimmed id.
-func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
-	projects := 0
-	issue := func(t *testing.T) string {
-		t.Helper()
-		projects++
-		return createInteractionIssue(t, handler, fmt.Sprintf("CF%c%c", 'A'+projects/26, 'A'+projects%26), "Followers of an ask or thread", "A spec\n").Key
+func loneCRLens(t *testing.T, rig *loneCRFieldRig) (key, address string) {
+	t.Helper()
+	key = rig.newIssue(t, rig.project(t, "ALN"), "# Spec\n\nA passage.\n").Key
+	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/lenses", map[string]any{
+		"on": "dispatch://" + key + "/spec", "kind": graphstore.LensKindPreMortem, "findings": []string{"The cache holds stale reads."},
+	}, "alice")
+	return key, decodeBody[struct {
+		Address string `json:"address"`
+	}](t, wantStatus(t, "a person's lens", response, http.StatusCreated)).Address
+}
+
+func loneCRRewordActorCase(version int, branch, entry string) loneCRFieldCase {
+	prefix := fmt.Sprintf("/api/v%d", version)
+	return loneCRFieldCase{
+		name: "PATCH " + prefix + "/asks/{id} actor.id " + branch, entryID: entry,
+		row12:      loneCRTriples("1", branch, loneCRRequireActorVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-ASKER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ARW"), "").Key
+			ask := openAskAs(t, rig.handler, key, "placeholder-"+loneCRShortID(), "Ship it "+loneCRShortID()+"?")
+			if form != loneCRFormOnly {
+				loneCRSeedAuthor(t, rig, "asks", ask, sent)
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPatch, prefix+"/asks/"+ask, map[string]any{
+					"question": "Ship it tonight " + loneCRShortID() + "?", "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
 	}
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		t.Run(prefix+" asks", func(t *testing.T) {
-			key := issue(t)
-			ask := openAskAs(t, handler, key, "session-asker", "Ship it?")
-			for _, sent := range identifierForms("session-follower") {
-				trimmed := strings.TrimSpace(sent)
-				for _, method := range []string{http.MethodPut, http.MethodDelete} {
-					before := countRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed)
-					response := identifierWrite(t, logs, method+" "+prefix+"/asks/{id}/followers/{session_id}", "session_id", sent, func() *httptest.ResponseRecorder {
-						return dispatchRequest(t, handler, method, prefix+"/asks/"+ask+"/followers/"+url.PathEscape(sent), nil, "alice")
-					})
-					status, rows := http.StatusNoContent, int64(0)
-					if method == http.MethodPut {
-						rows = 1
-						if prefix == "/api/v2" {
-							status = http.StatusOK
+}
+
+func loneCRAskStateActorCase(state, entry string) loneCRFieldCase {
+	return loneCRFieldCase{
+		name: "PUT /api/v2/asks/{id}/state actor.id state:" + state, entryID: entry,
+		row12:      loneCRTriples("1", "state:"+state, loneCRRequireActorVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-ASKER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "AST"), "").Key
+			ask := openAskAs(t, rig.handler, key, "placeholder-"+loneCRShortID(), "Ship it "+loneCRShortID()+"?")
+			if state == "retracted" && form != loneCRFormOnly {
+				loneCRSeedAuthor(t, rig, "asks", ask, sent)
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", map[string]any{
+					"state": state, "reason": "Settled in the thread.", "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	}
+}
+
+func loneCRSuggestion(t *testing.T, rig *loneCRFieldRig) string {
+	t.Helper()
+	key := rig.newIssue(t, rig.project(t, "ASG"), "# Spec\n\nThe old words stand here.\n").Key
+	return createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
+		"body": "A better phrasing.", "anchor": map[string]any{"artifact": "spec", "quote": "old words"},
+		"suggestion": map[string]string{"replace_with": "new words"},
+	}, "alice"))
+}
+
+func loneCRResolvedComment(t *testing.T, rig *loneCRFieldRig) string {
+	t.Helper()
+	key := rig.newIssue(t, rig.project(t, "ARC"), "").Key
+	id := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day?"}, "alice"))
+	wantStatus(t, "resolve the comment", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+id+"/resolve", map[string]any{}, "alice"), http.StatusOK)
+	return id
+}
+
+func loneCRCommentStateActorCase(state, entry string) loneCRFieldCase {
+	return loneCRFieldCase{
+		name: "PUT /api/v2/comments/{id}/state actor.id state:" + state, entryID: entry,
+		row12:      loneCRTriples("1", "state:"+state, loneCRCorrectionActorVia...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			id := ""
+			if state == "open" {
+				id = loneCRResolvedComment(t, rig)
+			} else {
+				id = loneCRSuggestion(t, rig)
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]any{
+					"state": state, "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	}
+}
+
+// loneCRClaimReleaseCase releases an issue's claim. A lone-CR spelling releases an issue nobody
+// claims, which the warning build answers 200; the ordinary twin first claims the issue as its
+// session, so its release appends issue.released.
+func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneCRFieldCase {
+	prefix := fmt.Sprintf("/api/v%d", version)
+	return loneCRFieldCase{
+		name: "DELETE " + prefix + "/issues/{key}/claim actor.id", entryID: entry,
+		row12:      loneCRTriples("1", "default", symbol, "bearerSessionActor"),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: keyed,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-HOLDER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ACL"), "").Key
+			claimed := false
+			if !slices.Contains(loneCRAllFourRefused, form) {
+				wantStatus(t, "move the claimable issue", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "todo"}, "alice"), http.StatusOK)
+				rig.live.set(sent)
+				wantStatus(t, "claim as the session", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{"actor": loneCRSessionActor(sent)}), http.StatusOK)
+				claimed = true
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodDelete, prefix+"/issues/"+key+"/claim", map[string]any{"actor": loneCRSessionActor(sent)}, "", "agent-token", ""),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, _, _ loneCRStateSnapshot) {
+					if claimed && issueEventCount(t, rig.database, key, "issue.released") != 1 {
+						t.Error("the holder's release appended no issue.released event")
+					}
+				},
+			}
+		},
+	}
+}
+
+// The delivery retries run on a server whose listener holds session s1 live.
+var loneCRRow1DeliveryCases = []loneCRFieldCase{
+	loneCRMessageRetryCase(1, "message_delivery.go:51", "r01-post-api-v1-messages-id-deliveries-actor-id"),
+	loneCRMessageRetryCase(2, "v2_threads.go:803", "r01-post-api-v2-messages-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(1, "comment_delivery.go:1669", "r01-post-api-v1-comments-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(2, "v2_threads.go:497", "r01-post-api-v2-comments-id-deliveries-actor-id"),
+}
+
+func loneCRMessageRetryCase(version int, symbol, entry string) loneCRFieldCase {
+	prefix := fmt.Sprintf("/api/v%d", version)
+	return loneCRFieldCase{
+		name: "POST " + prefix + "/messages/{id}/deliveries actor.id", entryID: entry,
+		row12:      loneCRTriples("1", "default", symbol, "bearerSessionActor"),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SENDER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ADM"), "").Key
+			created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{
+				"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
+			}, "alice")
+			message := decodeBody[struct {
+				ID string `json:"id"`
+			}](t, wantStatus(t, "a targeted message", created, http.StatusCreated)).ID
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPost, prefix+"/messages/"+message+"/deliveries", map[string]any{
+					"delivery": "steer", "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+					assertLoneCRProbeChanged(t, "the retry", "listener", before, after)
+				},
+			}
+		},
+	}
+}
+
+func loneCRCommentRetryCase(version int, symbol, entry string) loneCRFieldCase {
+	prefix := fmt.Sprintf("/api/v%d", version)
+	return loneCRFieldCase{
+		name: "POST " + prefix + "/comments/{id}/deliveries actor.id", entryID: entry,
+		row12:      loneCRTriples("1", "default", symbol, "bearerSessionActor"),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SENDER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ADC"), "").Key
+			comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, key, map[string]any{
+				"body": "Look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
+			}))
+			settledCommentDeliveries(t, rig.database, comment.ID)
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPost, prefix+"/comments/"+comment.ID+"/deliveries", map[string]any{
+					"delivery": "steer", "actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+					assertLoneCRProbeChanged(t, "the retry", "listener", before, after)
+				},
+			}
+		},
+	}
+}
+
+var loneCRRow1SubscriberCases = []loneCRFieldCase{
+	{
+		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} actor.id own-session", entryID: "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session",
+		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:392", "bearerSessionActor"),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", ordinaryStatus: http.StatusNoContent,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SUBSCRIBER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ASB"), "").Key
+			path := sent
+			if form == loneCRFormOnly {
+				path = "SIDEAAA-SUBSCRIBER"
+			}
+			rig.subscribe(path, key)
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/"+url.PathEscape(path), map[string]any{
+					"actor": loneCRSessionActor(sent),
+				}, "", "agent-token", ""),
+				check: loneCREventsChanged,
+			}
+		},
+	},
+	{
+		// A personal token naming the path's own session in its body returns on the same-session
+		// branch (subscribers.go:394) before actingPerson reads ?session=, so a lone CR there
+		// changes nothing.
+		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} own-session with an unused ?session",
+		base: "SIDEAAA-UNUSED",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ASU"), "").Key
+			session := "SIDE-OWN-" + loneCRShortID()
+			rig.subscribe(session, key)
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodDelete, loneCRWithQuery("/api/v1/issues/"+key+"/subscribers/"+session, "session", sent), map[string]any{
+					"actor": loneCRSessionActor(session),
+				}, "", rig.personal.Token, ""),
+				check: loneCREventsChanged,
+			}
+		},
+		ordinaryStatus: http.StatusNoContent,
+	},
+}
+
+// The bound branch: a broker token that proves its own session trims and compares the body's
+// actor.id, and stores no CR, as it always did.
+var loneCRRow1BoundCases = []loneCRFieldCase{
+	{
+		name: "POST /api/v1/issues/{key}/messages actor.id on a broker token that proves its session",
+		compat: map[string]loneCRCompatAnswer{
+			loneCRFormInterior: {status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+			loneCRFormOnly:     {status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+		},
+		forms:          []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly, loneCRFormOrdinary},
+		keyed:          true,
+		ordinaryStatus: http.StatusCreated,
+		base:           brokerTestSession,
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.newIssue(t, rig.project(t, "ABD"), "").Key
+			return loneCRFieldAttempt{
+				request: rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/messages", rig.brokerToken, map[string]any{
+					"body": "Status " + uuid.NewString(), "actor": loneCRSessionActor(sent),
+				}),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, _, _ loneCRStateSnapshot) {
+					if got := storedText(t, rig.database, "the message author", `select author->>'id' from messages where issue_key = $1 order by created_at desc limit 1`, key); got != brokerTestSession {
+						t.Errorf("the bound branch stored an author other than its proven session (digest %s)", loneCRValueDigest(got))
+					}
+				},
+			}
+		},
+	},
+}
+
+func (rig *loneCRFieldRig) subscribe(session, key string) {
+	rig.fakeListener.mu.Lock()
+	defer rig.fakeListener.mu.Unlock()
+	rig.fakeListener.interests[session] = []string{issueSubscriberBase(key) + ".>"}
+}
+
+// A body actor.id with a lone CR, sent with a credential that proves no session, is refused before
+// the write, before the access log names the caller and before any row, event, tuple, blob or
+// listener send. The bound branch of a broker token keeps its trim and compare, and a route-specific
+// writer check that already refuses every lone-CR spelling keeps its answer.
+func TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read each
+	// request's access-log line.
+	logs := captureLog(t)
+
+	live := &liveRegistry{}
+	rig := newLoneCRFieldRig(t, testServerOptions{claimWalkBound: pastTheRun, envoyURL: claimListener(t, live, nil).URL})
+	rig.live, rig.logs = live, logs
+	runLoneCRFieldCases(t, rig, loneCRRow1Cases)
+
+	sessionsLive := true
+	sends := []map[string]any{}
+	listener := &loneCRHTTPProbe{}
+	listenerServer := httptest.NewServer(listener.wrap(sessionListenerHandler(t, &sessionsLive, &sends)))
+	testcleanup.Add(t, listenerServer.Close)
+	deliveries := newLoneCRFieldRig(t, testServerOptions{envoyURL: listenerServer.URL},
+		loneCRFieldProbe{name: "listener", read: func(*testing.T) string { return listener.snapshot() }})
+	deliveries.logs = logs
+	runLoneCRFieldCases(t, deliveries, loneCRRow1DeliveryCases)
+
+	subscriberURL, subscriberListener := newFakeListener(t, map[string][]string{}, nil)
+	subscribers := newLoneCRBrokerFieldRig(t, testServerOptions{envoyURL: subscriberURL},
+		loneCRFieldProbe{name: "unsubscribes", read: func(*testing.T) string { return fmt.Sprint(subscriberListener.unsubscribeCalls()) }})
+	subscribers.fakeListener, subscribers.logs = subscriberListener, logs
+	runLoneCRFieldCases(t, subscribers, loneCRRow1SubscriberCases)
+
+	bound := newLoneCRBrokerFieldRig(t, testServerOptions{})
+	bound.logs = logs
+	runLoneCRFieldCases(t, bound, loneCRRow1BoundCases)
+}
+
+// loneCRActRoute is one route and arm that reads the act session, and how its request is built:
+// in ?session= unless actor is set, in which case the route's body actor names it.
+type loneCRActRoute struct {
+	name, branch        string
+	via                 []string
+	viaBody, personOnly bool
+	// actorFirst: the handler resolves the body actor before the act session (asks.go:520, :553).
+	actorFirst bool
+	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
+	// (v2_asks.go:879, :923), so the warning build takes any body actor.id there, a broker
+	// token's interior CR and another session's id included.
+	skipsCompare bool
+	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.
+	approve bool
+	// approveOnly: the route's state takes approve but refuses a confirmed box sign-in
+	// (CreatesCredentialStates, approve_policy.go:252); the approve-only token reaches it.
+	approveOnly    bool
+	keyed          bool
+	ordinaryStatus int
+	personEntry    string
+	brokerEntry    string
+	otherEntry     string
+	prepare        func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (method, path string, body map[string]any, check func(t *testing.T, before, after loneCRStateSnapshot))
+}
+
+func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
+	var cases []loneCRFieldCase
+	for _, route := range routes {
+		field, terms := "?session", []string{"session"}
+		if route.viaBody {
+			field, terms = "actor.id", []string{"actor.id"}
+		}
+		credentials := []string{"person-token", "broker-own-session"}
+		switch {
+		case route.personOnly:
+			credentials = credentials[:1]
+		case route.skipsCompare:
+			credentials = append(credentials, "broker-other-session")
+		}
+		for _, credential := range credentials {
+			broker := credential != "person-token"
+			entry := route.personEntry
+			row := loneCRFieldCase{
+				fieldTerms: terms, code: "ACT_SESSION_INPUT", keyed: route.keyed, ordinaryStatus: route.ordinaryStatus,
+				refuses: loneCRAllFourRefused, base: "SIDEAAA-ACTING",
+			}
+			mismatch := loneCRCompatAnswer{status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"}
+			switch {
+			case credential == "broker-other-session":
+				entry = route.otherEntry
+				row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOrdinary}
+				row.refuses = loneCRThreeRefused
+			case broker:
+				entry = route.brokerEntry
+				row.base = brokerTestSession
+				row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly, loneCRFormOrdinary}
+				row.refuses = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly}
+				row.compat = map[string]loneCRCompatAnswer{loneCRFormInterior: mismatch}
+				switch {
+				case route.actorFirst && route.viaBody:
+					row.refuses = []string{loneCRFormLeading, loneCRFormTrailing}
+					row.compat[loneCRFormOnly] = mismatch
+				case route.skipsCompare:
+					row.refuses, row.compat = loneCRAllFourRefused, nil
+				}
+			case route.actorFirst && route.viaBody:
+				entry, row.code = "", "ACTOR_KIND"
+				row.refuses, row.compat = loneCRThreeRefused, loneCROnlyCompat("ACTOR_KIND")
+			case route.actorFirst:
+				row.forms = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly, loneCRFormOrdinary, loneCRFormLF, loneCRFormCRLF}
+				row.refuses = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly}
+			}
+			row.name = route.name + " " + field + " " + route.branch + credential
+			row.entryID = entry
+			row.row12 = loneCRTriples("2", route.branch+credential, route.via...)
+			row.arrange = func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+				var actor map[string]any
+				switch {
+				case route.viaBody:
+					actor = loneCRSessionActor(sent)
+				case route.actorFirst && !broker:
+					named := strings.TrimSpace(sent)
+					if named == "" {
+						named = row.base
+					}
+					actor = loneCRSessionActor(named)
+				}
+				method, path, body, check := route.prepare(t, rig, actor)
+				if !route.viaBody {
+					path = loneCRWithQuery(path, "session", sent)
+				}
+				var request *http.Request
+				if broker {
+					token := rig.brokerToken
+					switch {
+					case route.approve:
+						token = rig.approveToken
+					case route.approveOnly:
+						token = rig.approveOnlyToken
+					}
+					request = rig.caller.presenting(t, method, path, token, body)
+				} else {
+					request = loneCRJSONRequest(t, method, path, body, "", rig.personal.Token, "")
+				}
+				return loneCRFieldAttempt{
+					request: request,
+					check: func(t *testing.T, _ *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+						if check != nil {
+							check(t, before, after)
 						}
-					}
-					wantStatus(t, "the follower write", response, status)
-					if n := countRows(t, database, `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`, ask, trimmed); n != rows {
-						t.Errorf("followers under %q = %d, want %d", trimmed, n, rows)
-					}
-					if n := countRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed); n != before+1 {
-						t.Errorf("follower events = %d, want %d", n, before+1)
-					}
+					},
 				}
 			}
-		})
+			cases = append(cases, row)
+		}
 	}
-	t.Run("v1 comment thread", func(t *testing.T) {
-		key := issue(t)
-		root := createdID(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day do we cut the release?"}, "alice"))
-		for _, sent := range identifierForms("session-follower") {
-			trimmed := strings.TrimSpace(sent)
-			for _, method := range []string{http.MethodPut, http.MethodDelete} {
-				before := countRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed)
-				response := identifierWrite(t, logs, method+" /api/v1/comments/{id}/followers/{session_id}", "session_id", sent, func() *httptest.ResponseRecorder {
-					return dispatchRequest(t, handler, method, "/api/v1/comments/"+root+"/followers/"+url.PathEscape(sent), nil, "alice")
-				})
-				wantStatus(t, "the thread choice", response, http.StatusNoContent)
-				if n := countRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = $3`, root, trimmed, method == http.MethodPut); n != 1 {
-					t.Errorf("choices under %q = %d, want 1", trimmed, n)
+	return cases
+}
+
+func loneCRWithActor(body map[string]any, actor map[string]any) map[string]any {
+	if actor != nil {
+		body["actor"] = actor
+	}
+	return body
+}
+
+func loneCRChanged(tables ...string) func(t *testing.T, before, after loneCRStateSnapshot) {
+	return func(t *testing.T, before, after loneCRStateSnapshot) {
+		t.Helper()
+		assertLoneCRSomeTableChanged(t, "the ordinary act", before, after, tables...)
+	}
+}
+
+func loneCRAnsweredAsk(t *testing.T, rig *loneCRFieldRig, declined bool) string {
+	t.Helper()
+	key := rig.newIssue(t, rig.project(t, "BAN"), "").Key
+	ask := openAskAs(t, rig.handler, key, "session-asking", "Which option "+loneCRShortID()+"?")
+	if declined {
+		wantStatus(t, "the person's decline", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+ask+"/decline", map[string]any{"note": "No view."}, brokerTestPerson), http.StatusOK)
+	} else {
+		wantStatus(t, "the person's answer", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Yes"}}, brokerTestPerson), http.StatusOK)
+	}
+	return ask
+}
+
+var loneCRRow2Routes = []loneCRActRoute{
+	{
+		name: "PUT /api/v1/me/issues/{key}/state", via: []string{"actingPerson"},
+		personEntry: "r02-put-api-v1-me-issues-key-state-q-session-person-token", brokerEntry: "r02-put-api-v1-me-issues-key-state-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key := rig.newIssue(t, rig.project(t, "BST"), "").Key
+			return http.MethodPut, "/api/v1/me/issues/" + key + "/state", loneCRWithActor(map[string]any{"pinned": true}, actor), loneCRChanged("events")
+		},
+	},
+	{
+		name: "PUT /api/v1/me/issues/{key}/state", via: loneCRActBodyVia, viaBody: true,
+		personEntry: "r02-put-api-v1-me-issues-key-state-actor-id-person-token", brokerEntry: "r02-put-api-v1-me-issues-key-state-actor-id-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key := rig.newIssue(t, rig.project(t, "BST"), "").Key
+			return http.MethodPut, "/api/v1/me/issues/" + key + "/state", loneCRWithActor(map[string]any{"pinned": true}, actor), loneCRChanged("events")
+		},
+	},
+	{
+		name: "PATCH /api/v2/asks/{id}", branch: "asked_of/", via: []string{"actingPerson"}, keyed: true,
+		personEntry: "r02-patch-api-v2-asks-id-q-session-asked-of-person-token", brokerEntry: "r02-patch-api-v2-asks-id-q-session-asked-of-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key := rig.newIssue(t, rig.project(t, "BAO"), "").Key
+			ask := openAskAs(t, rig.handler, key, "session-asking", "Who decides "+loneCRShortID()+"?")
+			return http.MethodPatch, "/api/v2/asks/" + ask, map[string]any{"asked_of": "bob"}, loneCRChanged("events")
+		},
+	},
+	// A personal token's body actor must name the trimmed ?session, so an interior CR meets row 1's actor.id refusal first.
+	{
+		name: "PATCH /api/v2/asks/{id}", branch: "reword/", via: []string{"actingPerson"}, keyed: true, actorFirst: true,
+		personEntry: "r02-patch-api-v2-asks-id-q-session-reword-person-token", brokerEntry: "r02-patch-api-v2-asks-id-q-session-reword-broker-own-session",
+		prepare: loneCRPersonRewordPrepare,
+	},
+	// Row 1 answers a personal token's lone-CR actor.id first; a broker's bound branch already answers "\r" 403.
+	{
+		name: "PATCH /api/v2/asks/{id}", branch: "reword/", via: loneCRActBodyVia, viaBody: true, keyed: true, actorFirst: true,
+		personEntry: "r02-patch-api-v2-asks-id-actor-id-reword-person-token", brokerEntry: "r02-patch-api-v2-asks-id-actor-id-reword-broker-own-session",
+		prepare: loneCRPersonRewordPrepare,
+	},
+	{
+		name: "PATCH /api/v2/projects/{key}", branch: "default_assignee/", via: []string{"actingPerson"}, keyed: true,
+		personEntry: "r02-patch-api-v2-projects-key-q-session-default-assignee-person-token", brokerEntry: "r02-patch-api-v2-projects-key-q-session-default-assignee-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPatch, "/api/v2/projects/" + rig.nextProject(t, "BDA"), map[string]any{"default_assignee": "bob"}, loneCRChanged("events")
+		},
+	},
+	{
+		name: "PATCH /api/v2/projects/{key}", branch: "proven_sessions/", via: []string{"actingPerson"}, keyed: true,
+		personEntry: "r02-patch-api-v2-projects-key-q-session-proven-sessions-person-token", brokerEntry: "r02-patch-api-v2-projects-key-q-session-proven-sessions-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			project := rig.nextProject(t, "BPS")
+			wantStatus(t, "prove the project's sessions", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"proven_sessions": true}, brokerTestPerson), http.StatusOK)
+			return http.MethodPatch, "/api/v2/projects/" + project, map[string]any{"proven_sessions": false}, loneCRChanged("events")
+		},
+	},
+	{
+		name: "PATCH /api/v2/me/marks", branch: "filter/", via: []string{"actingPerson"}, keyed: true,
+		personEntry: "r02-patch-api-v2-me-marks-q-session-filter-person-token", brokerEntry: "r02-patch-api-v2-me-marks-q-session-filter-broker-own-session",
+		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPatch, "/api/v2/me/marks", map[string]any{"set": map[string]any{"dismissed": false}}, nil
+		},
+	},
+	{
+		name: "PATCH /api/v2/me/marks", branch: "items/", via: []string{"actingPerson"}, keyed: true,
+		personEntry: "r02-patch-api-v2-me-marks-q-session-items-person-token", brokerEntry: "r02-patch-api-v2-me-marks-q-session-items-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key := rig.newIssue(t, rig.project(t, "BMI"), "").Key
+			return http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "issue", "id": key, "pinned": true}}}, loneCRChanged("events")
+		},
+	},
+	{
+		name: "PATCH /api/v2/me/marks items[]", branch: "items:issue/", via: loneCRActBodyVia, viaBody: true, keyed: true,
+		personEntry: "r02-patch-api-v2-me-marks-items-actor-id-items-issue-person-token", brokerEntry: "r02-patch-api-v2-me-marks-items-actor-id-items-issue-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key := rig.newIssue(t, rig.project(t, "BMI"), "").Key
+			item := loneCRWithActor(map[string]any{"kind": "issue", "id": key, "pinned": true}, actor)
+			return http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{item}}, loneCRChanged("events")
+		},
+	},
+	loneCRMarkRoute("issue", false, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
+		return rig.newIssue(t, rig.project(t, "BMK"), "").Key, map[string]any{"pinned": true}
+	}),
+	loneCRMarkRoute("issue", true, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
+		return rig.newIssue(t, rig.project(t, "BMK"), "").Key, map[string]any{"pinned": true}
+	}),
+	// A broker token may mark only its own session's agent conversation (403 SESSION_SCOPE otherwise).
+	loneCRMarkRoute("agent", false, func(*testing.T, *loneCRFieldRig) (string, map[string]any) {
+		return brokerTestSession, map[string]any{"pinned": true}
+	}),
+	loneCRMarkRoute("ask", false, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
+		key := rig.newIssue(t, rig.project(t, "BMK"), "").Key
+		return openAskAs(t, rig.handler, key, "session-asking", "Snooze me "+loneCRShortID()+"?"),
+			map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}
+	}),
+	loneCRMarkRoute("document", false, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
+		key := rig.newIssue(t, rig.project(t, "BMK"), "").Key
+		return uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "read-"+loneCRShortID()+".md", "# Read\n").Artifact.ID, map[string]any{"read_version": 1}
+	}),
+	loneCRMarkRoute("message", false, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
+		key := rig.newIssue(t, rig.project(t, "BMK"), "").Key
+		return createIssueMessage(t, rig.handler, key, map[string]any{"body": "A message " + loneCRShortID()}, brokerTestPerson).ID, map[string]any{"dismissed": false}
+	}),
+	loneCRMarkRoute("thread", false, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
+		key := rig.newIssue(t, rig.project(t, "BMK"), "").Key
+		comment := createThreadComment(t, rig.handler, key, map[string]any{"body": "A thread " + loneCRShortID()}, brokerTestPerson)
+		return comment.ID, map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339)}
+	}),
+	{
+		name: "PUT /api/v1/asks/{id}/followers/{session_id}", branch: "other-session/", via: []string{"askFollowerActor", "actingPerson"}, ordinaryStatus: http.StatusNoContent,
+		personEntry: "r02-put-api-v1-asks-id-followers-session-id-q-session-other-session-person-token", brokerEntry: "r02-put-api-v1-asks-id-followers-session-id-q-session-other-session-broker-own-session",
+		prepare: loneCRFollowOtherPrepare,
+	},
+	{
+		name: "PUT /api/v1/asks/{id}/followers/{session_id}", branch: "other-session/", via: []string{"askFollowerActor", "actSessionFromBody", "warnLoneCRActSession"}, viaBody: true, ordinaryStatus: http.StatusNoContent,
+		personEntry: "r02-put-api-v1-asks-id-followers-session-id-actor-id-other-session-person-token", brokerEntry: "r02-put-api-v1-asks-id-followers-session-id-actor-id-other-session-broker-own-session",
+		prepare: loneCRFollowOtherPrepare,
+	},
+	{
+		name: "POST /api/v1/issues/{key}/nodes/{id}/state", branch: "person-credential/", via: []string{"actingPerson"}, keyed: true,
+		personEntry: "r02-post-api-v1-issues-key-nodes-id-state-q-session-person-credential-person-token", brokerEntry: "r02-post-api-v1-issues-key-nodes-id-state-q-session-person-credential-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key, lens := loneCRLens(t, rig)
+			return http.MethodPost, statePath(key, lens, "state"), map[string]any{"state": graphstore.StateOvertaken}, loneCRChanged("graph_tuples", "events")
+		},
+	},
+	loneCRCommentStateRoute("open"),
+	loneCRCommentStateRoute("accepted"),
+	loneCRCommentStateRoute("rejected"),
+	loneCRAskStateRoute("answered", false),
+	loneCRAskStateRoute("answered", true),
+	loneCRAskStateRoute("declined", false),
+	loneCRAskStateRoute("declined", true),
+	{
+		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/unchanged/", via: []string{"warnLoneCRActSession"}, viaBody: true, keyed: true, skipsCompare: true,
+		personEntry: "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-person-token",
+		brokerEntry: "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-own-session",
+		otherEntry:  "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-other-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			ask := loneCRAnsweredAsk(t, rig, false)
+			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, actor), loneCRUnchangedApartFromKeys
+		},
+	},
+	{
+		name: "PUT /api/v2/asks/{id}/state an equal decline (no-op compare)", branch: "state:declined/unchanged/", via: []string{"warnLoneCRActSession"}, viaBody: true, keyed: true, skipsCompare: true,
+		personEntry: "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-person-token",
+		brokerEntry: "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-own-session",
+		otherEntry:  "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-other-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			ask := loneCRAnsweredAsk(t, rig, true)
+			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": "declined", "reason": "No view."}, actor), loneCRUnchangedApartFromKeys
+		},
+	},
+	loneCRCredentialStateRoute("approved", true),
+	loneCRCredentialStateRoute("denied", true),
+	loneCRCredentialStateRoute("dismissed", false),
+	{
+		name: "PUT /api/v2/issues/{key}/decisions/{block_id}/state", branch: "state:kept/", via: []string{"actingPerson"}, keyed: true, approve: true,
+		personEntry: "r02-put-api-v2-issues-key-decisions-block-id-state-q-session-state-kept-person-token", brokerEntry: "r02-put-api-v2-issues-key-decisions-block-id-state-q-session-state-kept-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key := rig.newIssue(t, rig.project(t, "BKP"), "A spec.\n").Key
+			block := "keep-" + loneCRShortID()
+			uploaded := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
+				"name": "choices-" + loneCRShortID() + ".md", "actor": sessionActor(),
+				"content": ":::decision{#" + block + "}\nKeep this decision for its reason.\n:::\n",
+			})
+			wantStatus(t, "the agent's decision", uploaded, http.StatusCreated)
+			decision := decisionAtBlock(t, readIssueDecisions(t, rig.handler, key), block)
+			return http.MethodPut, "/api/v2/issues/" + key + "/decisions/" + decision.BlockID + "/state",
+				map[string]any{"state": "kept", "text_sha256": decision.TextSHA256}, loneCRChanged("events", "graph_tuples")
+		},
+	},
+}
+
+func loneCRUnchangedApartFromKeys(t *testing.T, before, after loneCRStateSnapshot) {
+	t.Helper()
+	assertLoneCRSnapshotUnchanged(t, "an equal PUT", before, after, loneCRKeyTables...)
+}
+
+func loneCRPersonRewordPrepare(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+	t.Helper()
+	key := rig.newIssue(t, rig.project(t, "BRW"), "").Key
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+		"question": "Ship it " + loneCRShortID() + "?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, brokerTestPerson)
+	ask := createdID(t, created)
+	return http.MethodPatch, "/api/v2/asks/" + ask, loneCRWithActor(map[string]any{"question": "Ship it tonight " + loneCRShortID() + "?"}, actor), loneCRChanged("events")
+}
+
+func loneCRFollowOtherPrepare(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+	t.Helper()
+	key := rig.newIssue(t, rig.project(t, "BFO"), "").Key
+	ask := openAskAs(t, rig.handler, key, "session-asking", "Follow me "+loneCRShortID()+"?")
+	var body map[string]any
+	if actor != nil {
+		body = map[string]any{"actor": actor}
+	}
+	return http.MethodPut, "/api/v1/asks/" + ask + "/followers/session-other-" + loneCRShortID(), body, loneCRChanged("ask_followers")
+}
+
+func loneCRMarkRoute(kind string, viaBody bool, target func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any)) loneCRActRoute {
+	route := loneCRActRoute{
+		name: "PATCH /api/v2/me/marks/{kind}/{id}", branch: "kind:" + kind + "/", via: []string{"actingPerson"}, viaBody: viaBody, keyed: true,
+		personEntry: "r02-patch-api-v2-me-marks-kind-id-q-session-kind-" + kind + "-person-token",
+		brokerEntry: "r02-patch-api-v2-me-marks-kind-id-q-session-kind-" + kind + "-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			id, body := target(t, rig)
+			return http.MethodPatch, "/api/v2/me/marks/" + kind + "/" + id, loneCRWithActor(body, actor), nil
+		},
+	}
+	if viaBody {
+		route.via = loneCRActBodyVia
+		route.personEntry = "r02-patch-api-v2-me-marks-kind-id-actor-id-kind-" + kind + "-person-token"
+		route.brokerEntry = "r02-patch-api-v2-me-marks-kind-id-actor-id-kind-" + kind + "-broker-own-session"
+	}
+	return route
+}
+
+func loneCRCommentStateRoute(state string) loneCRActRoute {
+	return loneCRActRoute{
+		name: "PUT /api/v2/comments/{id}/state", branch: "state:" + state + "/", via: []string{"correctionActor", "actingPerson"}, keyed: true, personOnly: true,
+		personEntry: "r02-put-api-v2-comments-id-state-q-session-state-" + state + "-person-token",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			id := ""
+			if state == "open" {
+				id = loneCRResolvedComment(t, rig)
+			} else {
+				id = loneCRSuggestion(t, rig)
+			}
+			return http.MethodPut, "/api/v2/comments/" + id + "/state", map[string]any{"state": state}, loneCRChanged("events")
+		},
+	}
+}
+
+func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
+	route := loneCRActRoute{
+		name: "PUT /api/v2/asks/{id}/state", branch: "state:" + state + "/", via: []string{"actingPerson"}, viaBody: viaBody, keyed: true,
+		personEntry: "r02-put-api-v2-asks-id-state-q-session-state-" + state + "-person-token",
+		brokerEntry: "r02-put-api-v2-asks-id-state-q-session-state-" + state + "-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			key := rig.newIssue(t, rig.project(t, "BAS"), "").Key
+			ask := openAskAs(t, rig.handler, key, "session-asking", "Which option "+loneCRShortID()+"?")
+			body := map[string]any{"state": state, "selected": []string{"Yes"}, "expected_edited_at": nil}
+			if state == "declined" {
+				body = map[string]any{"state": state, "reason": "No view."}
+			}
+			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(body, actor), loneCRChanged("events")
+		},
+	}
+	if viaBody {
+		route.via = loneCRActBodyVia
+		route.personEntry = "r02-put-api-v2-asks-id-state-actor-id-state-" + state + "-person-token"
+		route.brokerEntry = "r02-put-api-v2-asks-id-state-actor-id-state-" + state + "-broker-own-session"
+	}
+	return route
+}
+
+func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
+	return loneCRActRoute{
+		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", via: []string{"actingPerson", "noteActingAgent"}, keyed: true, approveOnly: approveOnly,
+		personEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-person-token",
+		brokerEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-broker-own-session",
+		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPut, "/api/v2/credential-requests/rec-" + loneCRShortID() + "/state", map[string]any{"state": state},
+				func(t *testing.T, before, after loneCRStateSnapshot) {
+					assertLoneCRProbeChanged(t, "the decision's relay", "broker relays", before, after)
 				}
-				if n := countRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before+1 {
-					t.Errorf("choice events = %d, want %d", n, before+1)
+		},
+	}
+}
+
+var loneCRRow2Cases = loneCRActCases(loneCRRow2Routes)
+
+var loneCRRow2SubscriberCases = loneCRActCases([]loneCRActRoute{
+	{
+		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", via: []string{"subscriptionRemover", "actingPerson"}, ordinaryStatus: http.StatusNoContent,
+		personEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-q-session-other-session-person-token",
+		brokerEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-q-session-other-session-broker-own-session",
+		prepare:     loneCRUnsubscribeOtherPrepare,
+	},
+	{
+		// The body actor names a session other than the path's, so the session resolution
+		// answers another writer, or for a lone CR alone an error, and the person scope falls
+		// back to the person's act.
+		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", via: []string{"subscriptionRemover", "actSessionFromBody", "warnLoneCRActSession"}, viaBody: true, ordinaryStatus: http.StatusNoContent,
+		personEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-actor-id-other-session-person-token",
+		brokerEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-actor-id-other-session-broker-own-session",
+		prepare:     loneCRUnsubscribeOtherPrepare,
+	},
+})
+
+func loneCRUnsubscribeOtherPrepare(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+	t.Helper()
+	key := rig.newIssue(t, rig.project(t, "BSB"), "").Key
+	other := "session-other-" + loneCRShortID()
+	rig.subscribe(other, key)
+	var body map[string]any
+	if actor != nil {
+		body = map[string]any{"actor": actor}
+	}
+	return http.MethodDelete, "/api/v1/issues/" + key + "/subscribers/" + other, body, loneCRChanged("events")
+}
+
+// The act-session reads keep their exact answer: a lone CR in ?session= is answered on a GET or
+// HEAD as the warning build answers it.
+var loneCRRow2ReadCases = []loneCRFieldCase{
+	loneCRActReadCase(http.MethodGet, false),
+	loneCRActReadCase(http.MethodHead, false),
+	loneCRActReadCase(http.MethodGet, true),
+	loneCRActReadCase(http.MethodHead, true),
+}
+
+func loneCRActReadCase(method string, broker bool) loneCRFieldCase {
+	row := loneCRFieldCase{
+		name: method + " /api/v1/me/state ?session (an act-session read)",
+		base: "SIDEAAA-READER",
+	}
+	if broker {
+		row.name += " on a broker token that proves its session"
+		row.base = brokerTestSession
+		row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly, loneCRFormOrdinary}
+		row.compat = map[string]loneCRCompatAnswer{loneCRFormInterior: {status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"}}
+		row.compatNoKeyEcho = true
+	}
+	row.arrange = func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+		path := loneCRWithQuery("/api/v1/me/state", "session", sent)
+		request := loneCRJSONRequest(t, method, path, nil, "", rig.personal.Token, "")
+		if broker {
+			request = rig.caller.presenting(t, method, path, rig.brokerToken, nil)
+		}
+		return loneCRFieldAttempt{
+			request: request,
+			check: func(t *testing.T, _ *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+				assertLoneCRSnapshotUnchanged(t, "an act-session read", before, after)
+			},
+		}
+	}
+	return row
+}
+
+// A lone CR in the act session, in ?session= or in a body actor.id an agent names for its person,
+// is refused on every write that reads it, for a personal token and for a broker token naming its
+// own session with a CR around it; a broker token naming another session keeps its 403. The reads
+// answer as they did. The equal-answer no-op compare, which skips the write, still refuses it.
+func TestAnActSessionWithALoneCRIsRefusedOnWritesAndReadOnReads(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read each
+	// request's access-log line, where noteActingAgent would name the act's session.
+	logs := captureLog(t)
+	broker := newFakeBrokerRig(t)
+	rig := newLoneCRBrokerFieldRig(t, testServerOptions{agentSecretsURL: broker.server.URL},
+		loneCRFieldProbe{name: "broker relays", read: func(*testing.T) string {
+			broker.mu.Lock()
+			defer broker.mu.Unlock()
+			return fmt.Sprint(len(broker.relays))
+		}})
+	rig.logs = logs
+	runLoneCRFieldCases(t, rig, loneCRRow2Cases)
+	runLoneCRFieldCases(t, rig, loneCRRow2ReadCases)
+
+	subscriberURL, subscriberListener := newFakeListener(t, map[string][]string{}, nil)
+	subscribers := newLoneCRBrokerFieldRig(t, testServerOptions{envoyURL: subscriberURL},
+		loneCRFieldProbe{name: "unsubscribes", read: func(*testing.T) string { return fmt.Sprint(subscriberListener.unsubscribeCalls()) }})
+	subscribers.fakeListener, subscribers.logs = subscriberListener, logs
+	runLoneCRFieldCases(t, subscribers, loneCRRow2SubscriberCases)
+}
+
+func loneCRFollowerPathCase(method, pattern, entry string, keyed bool, ordinary int) loneCRFieldCase {
+	row := loneCRFieldCase{
+		name: method + " " + pattern + " path:session_id", entryID: entry,
+		fieldTerms: []string{"session_id"}, code: "FOLLOWER_INPUT", keyed: keyed, ordinaryStatus: ordinary,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("FOLLOWER_INPUT"), base: "SIDEAAA-FOLLOWER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			key := rig.fixtures["follower issue"]
+			if key == "" {
+				key = rig.newIssue(t, rig.project(t, "FLW"), "").Key
+				rig.fixtures["follower issue"] = key
+			}
+			stored := strings.TrimSpace(sent)
+			var target, check string
+			if strings.Contains(pattern, "/comments/") {
+				target = createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day " + loneCRShortID() + "?"}, "alice"))
+				check = `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = ` + fmt.Sprint(method == http.MethodPut)
+			} else {
+				target = openAskAs(t, rig.handler, key, "session-asker", "Ship it "+loneCRShortID()+"?")
+				check = `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`
+				if method == http.MethodDelete && stored != "" {
+					seedExec(t, rig.database, "the follower an unfollow names", `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, target, stored)
 				}
 			}
+			path := strings.ReplaceAll(strings.ReplaceAll(pattern, "{id}", target), "{session_id}", url.PathEscape(sent))
+			want := int64(1)
+			if method == http.MethodDelete && !strings.Contains(pattern, "/comments/") {
+				want = 0
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, method, path, nil, "alice", "", ""),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, _, _ loneCRStateSnapshot) {
+					if got := countRows(t, rig.database, check, target, stored); got != want {
+						t.Errorf("rows under the existing trim of the path's session = %d, want %d (digest %s)", got, want, loneCRValueDigest(sent))
+					}
+				},
+			}
+		},
+	}
+	if keyed {
+		// A keyed path that is only a lone CR is refused before its key is claimed, by an entry of
+		// its own (loneCRFollowerBlankPathCase).
+		row.forms = slices.DeleteFunc(slices.Clone(loneCRStandardForms), func(form string) bool { return form == loneCRFormOnly })
+		row.compat = nil
+	}
+	return row
+}
+
+// loneCRFollowerBlankPathCase sends a keyed follower route a path session_id that is only a lone
+// CR, and requires its refusal before the key is claimed, with no key row, follower row or event:
+// the route's blank-id refusal answers it only after the claim, and the key's row would hold the
+// path as sent.
+func loneCRFollowerBlankPathCase(method, pattern, entry string, ordinary int) loneCRFieldCase {
+	row := loneCRFollowerPathCase(method, pattern, entry, true, ordinary)
+	row.name += " blank but for a lone CR"
+	row.forms, row.refuses = []string{loneCRFormOnly}, []string{loneCRFormOnly}
+	return row
+}
+
+var loneCRRow3Cases = []loneCRFieldCase{
+	loneCRFollowerPathCase(http.MethodPut, "/api/v1/asks/{id}/followers/{session_id}", "r03-put-api-v1-asks-id-followers-session-id-path-session-id", false, http.StatusNoContent),
+	loneCRFollowerPathCase(http.MethodDelete, "/api/v1/asks/{id}/followers/{session_id}", "r03-delete-api-v1-asks-id-followers-session-id-path-session-id", false, http.StatusNoContent),
+	loneCRFollowerPathCase(http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", "r03-put-api-v2-asks-id-followers-session-id-path-session-id", true, http.StatusOK),
+	loneCRFollowerBlankPathCase(http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", "r03-put-api-v2-asks-id-followers-session-id-path-session-id-blank", http.StatusOK),
+	loneCRFollowerPathCase(http.MethodDelete, "/api/v2/asks/{id}/followers/{session_id}", "r03-delete-api-v2-asks-id-followers-session-id-path-session-id", true, http.StatusNoContent),
+	loneCRFollowerBlankPathCase(http.MethodDelete, "/api/v2/asks/{id}/followers/{session_id}", "r03-delete-api-v2-asks-id-followers-session-id-path-session-id-blank", http.StatusNoContent),
+	loneCRFollowerPathCase(http.MethodPut, "/api/v1/comments/{id}/followers/{session_id}", "r03-put-api-v1-comments-id-followers-session-id-path-session-id", false, http.StatusNoContent),
+	loneCRFollowerPathCase(http.MethodDelete, "/api/v1/comments/{id}/followers/{session_id}", "r03-delete-api-v1-comments-id-followers-session-id-path-session-id", false, http.StatusNoContent),
+}
+
+// A follower path's session_id with a lone CR is refused before any follower row, thread choice,
+// event or key, an unfollow of a legacy follower stored with an interior CR included, which stays.
+// The follower reads still list a legacy follower exactly.
+func TestAFollowerPathSessionWithALoneCRIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newLoneCRFieldRig(t, testServerOptions{})
+	runLoneCRFieldCases(t, rig, loneCRRow3Cases)
+
+	legacy := "SIDEAAA\rFOLLOWER-" + loneCRShortID()
+	key := rig.newIssue(t, rig.project(t, "FLR"), "").Key
+	t.Run("GET /api/v1/asks/{id}/followers lists a legacy follower exactly", func(t *testing.T) {
+		ask := openAskAs(t, rig.handler, key, "session-asker", "Who follows "+loneCRShortID()+"?")
+		seedExec(t, rig.database, "a legacy follower", `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, ask, legacy)
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")
+		read := decodeBody[askFollowersRead](t, wantStatus(t, "the follower list", response, http.StatusOK))
+		found := false
+		for _, follower := range read.Followers {
+			found = found || follower.SessionID == legacy
+		}
+		if !found {
+			t.Error("the follower list does not hold the legacy follower under its exact id")
 		}
 	})
-}
-
-// Personal tokens keep the existing session trims in both the query and the body. Equal v2
-// answered and declined PUTs keep their old act and append no event, even if the new id holds a CR.
-func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
-	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
-	projects := 0
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, state := range []string{"answered", "declined"} {
-			for _, field := range []string{"session", "actor.id"} {
-				t.Run(prefix+" "+state+" "+field, func(t *testing.T) {
-					projects++
-					key := createInteractionIssue(t, handler, fmt.Sprintf("CS%c%c", 'A'+projects/26, 'A'+projects%26), "An agent acting for its person", "A spec\n").Key
-					method, pattern := http.MethodPut, prefix+"/asks/{id}/state"
-					if prefix == "/api/v1" {
-						method = http.MethodPost
-						if state == "answered" {
-							pattern = prefix + "/asks/{id}/answer"
-						} else {
-							pattern = prefix + "/asks/{id}/decline"
-						}
-					}
-					send := func(ask, session string) *httptest.ResponseRecorder {
-						body := map[string]any{}
-						if state == "answered" {
-							body["selected"], body["expected_edited_at"] = []string{"Yes"}, nil
-						} else if prefix == "/api/v1" {
-							body["note"] = "No view."
-						} else {
-							body["reason"] = "No view."
-						}
-						if prefix == "/api/v2" {
-							body["state"] = state
-						}
-						path := strings.ReplaceAll(pattern, "{id}", ask)
-						if field == "session" {
-							path += "?session=" + url.QueryEscape(session)
-						} else {
-							body["actor"] = answersActor(session)
-						}
-						return agentRequest(t, handler, method, path, body, token.Token)
-					}
-					actOf := func(ask string) *model.ActorAct {
-						if state == "answered" {
-							return storedAskAnswer(t, database, ask).Act
-						}
-						return storedAskResolution(t, database, ask).Actor.Act
-					}
-					for index, sent := range append(identifierForms(actingSession), "\r") {
-						ask := openAskAs(t, handler, key, "session-asking", fmt.Sprintf("Which option, %d?", index))
-						response := identifierWrite(t, logs, method+" "+pattern, field, sent, func() *httptest.ResponseRecorder { return send(ask, sent) })
-						wantStatus(t, "the person's act", response, http.StatusOK)
-						if act := actOf(ask); act == nil || act.Session != strings.TrimSpace(sent) {
-							t.Fatalf("act = %+v, want session %q", act, strings.TrimSpace(sent))
-						}
-						if prefix == "/api/v2" {
-							column := "answer"
-							if state == "declined" {
-								column = "resolution"
-							}
-							before := storedText(t, database, "the stored act", `select `+column+`::text from asks where id = $1::uuid`, ask)
-							events := countRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key)
-							for _, again := range identifierForms(actingSession) {
-								response := identifierWrite(t, logs, method+" "+pattern, field, again, func() *httptest.ResponseRecorder { return send(ask, again) })
-								wantStatus(t, "an equal PUT", response, http.StatusOK)
-								if storedText(t, database, "the old act", `select `+column+`::text from asks where id = $1::uuid`, ask) != before || countRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key) != events {
-									t.Fatal("an equal PUT changed the act or appended an event")
-								}
-							}
-						}
-					}
-				})
-			}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			t.Run(method+" "+version+"/comments/{id}/followers lists a legacy follower exactly", func(t *testing.T) {
+				comment := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "A thread " + loneCRShortID()}, "alice"))
+				seedExec(t, rig.database, "a legacy follower", `insert into comment_thread_follows (comment_id, session_id, follows) values ($1::uuid, $2, true)`, comment, legacy)
+				response := dispatchRequest(t, rig.handler, method, version+"/comments/"+comment+"/followers", nil, "alice")
+				wantStatus(t, "the thread's followers", response, http.StatusOK)
+				if method == http.MethodHead {
+					return
+				}
+				found := false
+				for _, follower := range decodeBody[commentThreadFollowers](t, response).Followers {
+					found = found || follower.SessionID == legacy
+				}
+				if !found {
+					t.Error("the thread's followers do not hold the legacy follower under its exact id")
+				}
+			})
 		}
 	}
 }

@@ -22,6 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2SettlesScope,
 		Scope:       scopeDeployment,
 		IDs:         &idRoute{Reason: "a sign-in id at the secrets broker"},
+		LoneCRs:     loneCRActQueryRule,
 		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeSignInCall),
 	}
 })

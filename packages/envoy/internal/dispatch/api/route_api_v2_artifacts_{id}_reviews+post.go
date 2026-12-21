@@ -32,7 +32,8 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
-		IDs: v2DocumentIDs(),
+		IDs:     v2DocumentIDs(),
+		LoneCRs: loneCRV2ActBodyRule(func(in artifactReviewV2Input) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			valuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,

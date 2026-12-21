@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
@@ -55,7 +56,7 @@ type SessionInGroupError struct {
 }
 
 func (e *SessionInGroupError) Error() string {
-	return fmt.Sprintf("session %s is already in the group %q; remove it there first", e.Session, e.GroupName)
+	return fmt.Sprintf("session %s is already in the group %q; remove it there first", lonecr.Diagnostic(e.Session), lonecr.Diagnostic(e.GroupName))
 }
 
 // SessionGroupNameTakenError is a name another group already has, compared without regard to
@@ -65,7 +66,7 @@ type SessionGroupNameTakenError struct {
 }
 
 func (e *SessionGroupNameTakenError) Error() string {
-	return fmt.Sprintf("a session group named %q already exists", e.Name)
+	return fmt.Sprintf("a session group named %q already exists", lonecr.Diagnostic(e.Name))
 }
 
 // SessionGroupNameIsTitleError is a group name that is the latest title of a session the group
@@ -76,7 +77,7 @@ type SessionGroupNameIsTitleError struct {
 }
 
 func (e *SessionGroupNameIsTitleError) Error() string {
-	return fmt.Sprintf("the group name %q is the title of session %s, which is not in the group; add that session to it or choose another name", e.Name, e.Session)
+	return fmt.Sprintf("the group name %q is the title of session %s, which is not in the group; add that session to it or choose another name", lonecr.Diagnostic(e.Name), lonecr.Diagnostic(e.Session))
 }
 
 const sessionGroupColumns = `g.id::text, g.name,

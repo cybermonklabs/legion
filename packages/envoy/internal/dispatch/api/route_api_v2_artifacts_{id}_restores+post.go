@@ -22,9 +22,10 @@ var _ = declareRow(func(s *server) routeRow {
 		// which the document declares (routeShape.Also).
 		Shape: routeShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []routeAnswer{{Status: http.StatusConflict}}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs: v2DocumentIDs(),
+		IDs:     v2DocumentIDs(),
+		LoneCRs: loneCRV2CorrectionRule(func(in actorInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal, actSessionInputRefusal,
 			{Condition: apicode.RestoreWithheld, Code: apicode.RestoreNotAvailable},
 		},
 	}

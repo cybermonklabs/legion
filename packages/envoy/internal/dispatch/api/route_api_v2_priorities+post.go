@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -29,6 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:     requestBody{Kind: bodyJSON, Type: createPriorityInput{}},
 		Shape:    routeShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
 		Scope:    scopeDeployment,
+		LoneCRs:  loneCRV2BodyActorRule(func(in createPriorityInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
 	}
 })

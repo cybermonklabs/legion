@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -429,7 +430,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		case forward.err != nil:
 			deps.countRoleForwardHeld(forward.heldState)
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
-				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
+				"event_id", held.eventID, "role", held.role, "holder", lonecr.Diagnostic(forward.holder), "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
 		default:
 			sent = append(sent, sentKeep{held: held, forward: forward, answer: forward.send(ctx, deps, sender, item, handed)})
@@ -437,7 +438,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	}
 	for _, item := range sent {
 		err := awaitAnswer(ctx, item.answer)
-		verdict := judgeSend(ctx, deps, err, item.forward, "expired copy",
+		verdict := judgeSend(ctx, deps, err, item.forward, "", "expired copy",
 			"event_id", item.held.eventID, "role", item.held.role, "next_attempt", item.held.attempt+1)
 		switch verdict.outcome {
 		case sendReached:

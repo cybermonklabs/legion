@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T12-s3-name-crlf.body",
+    "sha256": "1b505f6fd315e013d03b09c21a6db72940725fb27a97bc73d3b3300abb7842cd"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NAME_TAKEN",
+  "fixture": "replayed-refusal-T12-s3-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T12-s3-name-crlf.headers",
+    "sha256": "0fa8abee5ec404a124c83c7723725b59cd820aabfb3024da041f2815b0909269"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T12-s3-name-crlf",
+  "request": {
+    "bytes": 32,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T12-s3-name-crlf.request",
+    "idempotency_key": true,
+    "method": "PATCH",
+    "path": "/api/v1/artifacts/0a221a05-d195-434b-a9b2-948c99d2c609",
+    "sha256": "68b234857e0ee913558a3c12bdedfc757774a78bbd6a703f4dec2169ff5adae4",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "PATCH /api/v1/artifacts/{id}",
+  "seconds": 0.052626219,
+  "shape": {
+    "code": "ARTIFACT_NAME_TAKEN",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 3 %s (the stored name the request's slug finds)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t12-58-512f97d736bc"
+  },
+  "template": "T12",
+  "variant": "s3-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

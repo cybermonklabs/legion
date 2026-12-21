@@ -113,6 +113,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // brokerCredentialActor is the caller an access token the secrets broker issued decided, and
@@ -636,7 +637,7 @@ func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Re
 	}
 	writeError(w, r, apicode.SessionScope, fmt.Sprintf(
 		"this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session",
-		route.Method, route.Pattern, addressed))
+		route.Method, route.Pattern, lonecr.Diagnostic(addressed)))
 	return true
 }
 

@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T7-r1-name-crlf.body",
+    "sha256": "20386cd90c57a03b1aa2947a6dd5661702a7cd8e95d378dd90bc1712529b39b6"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DECISIONS_ARE_NODES",
+  "fixture": "stored-refusal-T7-r1-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T7-r1-name-crlf.headers",
+    "sha256": "e460deb67ffa7229b0e57f1ef48eb2d8179477ce9b494f44bf39adedf772f71e"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T7-r1-name-crlf",
+  "request": {
+    "bytes": 112,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T7-r1-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABU-1/artifacts",
+    "sha256": "71cbe96ff6087c3726b04ae9839bae35b545397b763c26982de5c03f1019f390",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.053730198,
+  "shape": {
+    "code": "DECISIONS_ARE_NODES",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (request name whose slug is decisions-md)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t7-46-b00205a0760c"
+  },
+  "template": "T7",
+  "variant": "r1-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

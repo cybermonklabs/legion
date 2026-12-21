@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T46-r1-claim-lone-cr.body",
+    "sha256": "52ec4654e58c566eae90bb942c3ab25daa95913dcb435d1c1986b96cbbdbce69"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "INVALID_ROLE_HOLDER",
+  "fixture": "stored-refusal-T46-r1-claim-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T46-r1-claim-lone-cr.headers",
+    "sha256": "f495cb2f31f889527f007d653e4575d088ac10cfbe4799d8dd2b9c9bbe465277"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T46-r1-claim-lone-cr",
+  "request": {
+    "bytes": 153,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T46-r1-claim-lone-cr.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/issues/KAEI-1/role-holder-session-set",
+    "sha256": "9fbe29fbb1cf21b593e659adb45f9907b4cae3b5082dc7132f99c3f71d0fc399",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "PUT /api/v2/issues/{key}/role-holder-session-set",
+  "seconds": 0.043480939,
+  "shape": {
+    "code": "INVALID_ROLE_HOLDER",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%s (the request's claim)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t46-164-2586a9d4a0bf"
+  },
+  "template": "T46",
+  "variant": "r1-claim-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

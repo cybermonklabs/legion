@@ -31,7 +31,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
-		Scope: scopeDeployment,
+		Scope:   scopeDeployment,
+		LoneCRs: loneCRV2DeployRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},

@@ -129,7 +129,7 @@ Each later type migration's header names its own change.
 
 ### [The test models](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-test-models)
 
-## [Identifier warnings](../../../../docs/site/src/content/docs/dispatch/server/identifier-warnings.md)
+## [Identifier refusals](../../../../docs/site/src/content/docs/dispatch/server/identifier-refusals.md)
 
 ## [Keyed writes](../../../../docs/site/src/content/docs/dispatch/server/keyed-writes.md)
 

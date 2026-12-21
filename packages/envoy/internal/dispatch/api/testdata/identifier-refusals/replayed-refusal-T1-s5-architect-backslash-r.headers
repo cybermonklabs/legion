@@ -1,0 +1,12 @@
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t1-11-6f6be43ae507
+Idempotency-Replayed: ?1
+Link: </api/v2/issues/KAAL-1/artifacts>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:04 GMT
+Content-Length: 455
+

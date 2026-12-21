@@ -182,15 +182,6 @@ func escaped(char rune) string {
 	}
 }
 
-// loneCRAt reports whether value holds a carriage return at index that no line feed follows: a
-// lone one, which every reader of stored text reads as a line ending (parseMarkdown). The writer
-// writes every carriage return it holds in text, a title or an alt text as its character reference
-// (needsInlineEscape), and a lone one in code, raw HTML or front matter, where no reference is
-// read, as a line feed (literalLineFeeds).
-func loneCRAt(value string, index int) bool {
-	return value[index] == '\r' && (index+1 == len(value) || value[index+1] != '\n')
-}
-
 // textEscape is how the text writer spells an escaped character: a tilde as its numeric reference,
 // and anything else as escaped spells it - except a tilde in a spelling that writes it `\~`
 // (tildeBackslash, lastResorts). Both delimiter rules read a `~` run after the reference as they

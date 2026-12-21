@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const stagingRepo = "acme/widgets"
@@ -45,6 +46,7 @@ func redStagingJobs() []mergebot.RunJob {
 }
 
 type stagingReads struct {
+	t         *testing.T
 	mu        sync.Mutex
 	builder   *stagingBuilder
 	jobs      map[int64][]mergebot.RunJob
@@ -59,7 +61,8 @@ type stagingReads struct {
 	pullErr   error
 }
 
-func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {
+func (g *stagingReads) RunJobs(_ context.Context, repo string, run int64) (out []mergebot.RunJob, err error) {
+	defer func() { g.recordCall("RunJobs", []any{repo, run}, out, err) }()
 	if g.onJobs != nil {
 		g.onJobs(run)
 	}
@@ -108,7 +111,8 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 // worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
 // which exist and whether each ended; a run it marks completed without a conclusion ends as
 // GitHub ends it from its jobs.
-func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
+func (g *stagingReads) EventRuns(_ context.Context, repo, sha, event string) (out []mergebot.StagingRun, err error) {
+	defer func() { g.recordCall("EventRuns", []any{repo, sha, event}, out, err) }()
 	if event != mergebot.StagingRunEvent {
 		return nil, fmt.Errorf("listed %s runs", event)
 	}
@@ -148,7 +152,8 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 	}
 	return runs, nil
 }
-func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
+func (g *stagingReads) FailedTargets(_ context.Context, repo string, run mergebot.GroupRun) (out mergebot.RunFailures, err error) {
+	defer func() { g.recordCall("FailedTargets", []any{repo, run}, out, err) }()
 	if run.Attempt != 1 {
 		return mergebot.RunFailures{}, errors.New("read another attempt")
 	}
@@ -156,19 +161,22 @@ func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.G
 	defer g.mu.Unlock()
 	return g.failures[run.ID], nil
 }
-func (g *stagingReads) Changes(_ context.Context, _ string, n int, _ string) (mergebot.MemberChange, error) {
+func (g *stagingReads) Changes(_ context.Context, repo string, n int, head string) (out mergebot.MemberChange, err error) {
+	defer func() { g.recordCall("Changes", []any{repo, n, head}, out, err) }()
 	p := fmt.Sprintf("other/%d.go", n)
 	if n == 2 {
 		p = "pkg/x.go"
 	}
 	return mergebot.MemberChange{Number: n, Files: []string{p}}, nil
 }
-func (g *stagingReads) ExecutedTargets(_ context.Context, _ string, run int64) ([]mergebot.ExecutedTarget, error) {
+func (g *stagingReads) ExecutedTargets(_ context.Context, repo string, run int64) (out []mergebot.ExecutedTarget, err error) {
+	defer func() { g.recordCall("ExecutedTargets", []any{repo, run}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.executed[run], nil
 }
-func (g *stagingReads) AttemptStarted(_ context.Context, _ string, run int64, attempt int) (time.Time, error) {
+func (g *stagingReads) AttemptStarted(_ context.Context, repo string, run int64, attempt int) (out time.Time, err error) {
+	defer func() { g.recordCall("AttemptStarted", []any{repo, run, attempt}, out, err) }()
 	if attempt != 1 {
 		return time.Time{}, errors.New("not attempt 1")
 	}
@@ -177,8 +185,15 @@ func (g *stagingReads) AttemptStarted(_ context.Context, _ string, run int64, at
 	}
 	return time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC), nil
 }
-func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot.PullRequestState, error) {
+func (g *stagingReads) PullRequest(_ context.Context, repo string, n int) (out mergebot.PullRequestState, err error) {
+	defer func() { g.recordCall("PullRequest", []any{repo, n}, out, err) }()
 	return g.pull[n], g.pullErr
+}
+
+func (g *stagingReads) recordCall(call string, arguments, answer any, err error) {
+	if g.t != nil {
+		githubtest.RecordCall(g.t, call, arguments, answer, err)
+	}
 }
 
 type stagingBuilder struct {
@@ -266,9 +281,10 @@ type stagingRig struct {
 func newStagingRig(t *testing.T) *stagingRig {
 	t.Helper()
 	p := storetest.Open(t).Pool
+	storetest.DumpDatabaseOnCleanup(t, p)
 	s := mergebotstore.New(p)
 	builder := &stagingBuilder{}
-	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
+	g := &stagingReads{t: t, builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}
 	d := &stagingPushRuns{}
 	builder.runs = d

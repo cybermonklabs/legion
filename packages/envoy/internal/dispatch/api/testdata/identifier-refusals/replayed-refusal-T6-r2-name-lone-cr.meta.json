@@ -1,0 +1,55 @@
+{
+  "body": {
+    "file": "replayed-refusal-T6-r2-name-lone-cr.body",
+    "sha256": "ad2abda44dd14fdc97a569286364539918914b4884b46cdb55ca3d77714af7de"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "PRECONDITION_FAILED",
+  "fixture": "replayed-refusal-T6-r2-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T6-r2-name-lone-cr.headers",
+    "sha256": "65820dc6e07be147d776d1c47fd69a5b51a6c5bdd2f461ecfad1212d16537c71"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T6-r2-name-lone-cr",
+  "request": {
+    "bytes": 760,
+    "content_type": "multipart/form-data; boundary=6edeb11aca4800a50b3d466fb2e64572cdb9c1769d467512e18dcba32e46",
+    "credential": "person",
+    "file": "requests/stored-refusal-T6-r2-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAT-1/artifacts",
+    "sha256": "b794b0ae98c3eaf0edd2dd19adc37daceb0721d591d5672735eb1ea98064f931",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts (multipart)",
+  "seconds": 0.0561711,
+  "shape": {
+    "code": "PRECONDITION_FAILED",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "current": "object",
+      "error": "string",
+      "mismatches": "array"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %q (request name of the picture)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t6-19-1e882cc47caa"
+  },
+  "template": "T6",
+  "variant": "r2-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

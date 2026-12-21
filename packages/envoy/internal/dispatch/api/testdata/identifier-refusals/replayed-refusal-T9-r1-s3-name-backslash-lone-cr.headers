@@ -1,0 +1,12 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t9-33-5bf572329a52
+Idempotency-Replayed: ?1
+Link: </api/v2/issues/KABH-1/artifacts>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:09 GMT
+Content-Length: 276
+

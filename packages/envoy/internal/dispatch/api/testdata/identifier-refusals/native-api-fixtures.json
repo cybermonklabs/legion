@@ -1,0 +1,2747 @@
+{
+  "capture_run_id": "20261213T172437Z-50fe7877faab-fa97",
+  "capture_branch_sha": "50fe7877faabf5c5f8021868dae630957630df27",
+  "w_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+  "b_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+  "full_archive_sha256": "679513506ab867ca96e855dee5fba279fc42833d5953c7cb99891588da974062",
+  "binaries": [
+    {
+      "role": "W",
+      "program": "envoy-listener",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-listener",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "proc_exe_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "artifact_object": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_note": "listener /healthz has no commit field; process bound via /proc/<pid>/exe sha256",
+      "startup_ms": 380
+    },
+    {
+      "role": "W",
+      "program": "envoy-dispatch",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-dispatch",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "proc_exe_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "artifact_object": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "startup_ms": 12923
+    },
+    {
+      "role": "W",
+      "program": "envoy-dispatch",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-dispatch",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "proc_exe_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "artifact_object": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "startup_ms": 1075
+    },
+    {
+      "role": "W",
+      "program": "envoy-dispatch",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-dispatch",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "proc_exe_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "artifact_object": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "startup_ms": 12518
+    },
+    {
+      "role": "B",
+      "program": "envoy-listener",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-listener",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "proc_exe_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "artifact_object": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_note": "listener /healthz has no commit field; process bound via /proc/<pid>/exe sha256",
+      "startup_ms": 355
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 14477
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 2585
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 822
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 10768
+    }
+  ],
+  "registration_stats": {
+    "b:admitted": 17,
+    "b:dropped_with_warnings(1)": 1,
+    "b:refused_503": 1,
+    "b:role-refused": 1,
+    "w:admitted": 17,
+    "w:dropped_with_warnings(1)": 1,
+    "w:refused_503": 1,
+    "w:role-refused": 1
+  },
+  "notes": [
+    "W v1-encoded-cr-issue-key request_keys count before=11 after=11",
+    "B v1-encoded-cr-issue-key request_keys count before=11 after=11"
+  ],
+  "fixtures": [
+    {
+      "case_id": "w/claim/contended-stored-nopref-fresh",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "b71a46cdfebecec776ecb5b2197ce279a685afca9a48994e4e1c0011b7af7bc2",
+      "raw_bytes": 379,
+      "duration_ms": 64,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "real contended claim race with lone-CR final holder",
+      "file": "stored-refusal-T30-w-nopref.body"
+    },
+    {
+      "case_id": "w/claim/contended-stored-nopref-replay-no-prefer",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "b71a46cdfebecec776ecb5b2197ce279a685afca9a48994e4e1c0011b7af7bc2",
+      "raw_bytes": 379,
+      "duration_ms": 4,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-w-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "w/claim/contended-stored-nopref-replay-prefer",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "b71a46cdfebecec776ecb5b2197ce279a685afca9a48994e4e1c0011b7af7bc2",
+      "raw_bytes": 379,
+      "duration_ms": 2,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-w-nopref-prefer.body"
+    },
+    {
+      "case_id": "w/claim/contended-stored-pref-fresh",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "4f0e97c5680e0fb3c168d62bacc104b54819d3b38490832aaa5cf1db3f3c12bb",
+      "raw_bytes": 379,
+      "duration_ms": 46,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "real contended claim race with lone-CR final holder",
+      "file": "stored-refusal-T30-w-pref.body"
+    },
+    {
+      "case_id": "w/claim/contended-stored-pref-replay-no-prefer",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "4f0e97c5680e0fb3c168d62bacc104b54819d3b38490832aaa5cf1db3f3c12bb",
+      "raw_bytes": 379,
+      "duration_ms": 3,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-w-pref-no-prefer.body"
+    },
+    {
+      "case_id": "w/claim/contended-stored-pref-replay-prefer",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "4f0e97c5680e0fb3c168d62bacc104b54819d3b38490832aaa5cf1db3f3c12bb",
+      "raw_bytes": 379,
+      "duration_ms": 4,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-w-pref-prefer.body"
+    },
+    {
+      "case_id": "b/claim/contended-stored-nopref-fresh",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "cf7e481e14e8b611b8538b72b6575a745068260ff954f8111476ce46620d542c",
+      "raw_bytes": 379,
+      "duration_ms": 80,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "real contended claim race with lone-CR final holder",
+      "file": "stored-refusal-T30-b-nopref.body"
+    },
+    {
+      "case_id": "b/claim/contended-stored-nopref-replay-no-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "cf7e481e14e8b611b8538b72b6575a745068260ff954f8111476ce46620d542c",
+      "raw_bytes": 379,
+      "duration_ms": 3,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-b-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "b/claim/contended-stored-nopref-replay-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "cf7e481e14e8b611b8538b72b6575a745068260ff954f8111476ce46620d542c",
+      "raw_bytes": 379,
+      "duration_ms": 2,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-b-nopref-prefer.body"
+    },
+    {
+      "case_id": "b/claim/contended-stored-pref-fresh",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "74704d00ccbfa0c828a695eeb89f06cbc02832b2bf6d55e0408bbab1c269b561",
+      "raw_bytes": 378,
+      "duration_ms": 111,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "real contended claim race with lone-CR final holder",
+      "file": "stored-refusal-T30-b-pref.body"
+    },
+    {
+      "case_id": "b/claim/contended-stored-pref-replay-no-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "74704d00ccbfa0c828a695eeb89f06cbc02832b2bf6d55e0408bbab1c269b561",
+      "raw_bytes": 378,
+      "duration_ms": 4,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-b-pref-no-prefer.body"
+    },
+    {
+      "case_id": "b/claim/contended-stored-pref-replay-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "74704d00ccbfa0c828a695eeb89f06cbc02832b2bf6d55e0408bbab1c269b561",
+      "raw_bytes": 378,
+      "duration_ms": 2,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "replay of stored CLAIM_CONTENDED",
+      "file": "replayed-refusal-T30-b-pref-prefer.body"
+    },
+    {
+      "case_id": "b-replay-w/claim-contended-nopref/no-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "b71a46cdfebecec776ecb5b2197ce279a685afca9a48994e4e1c0011b7af7bc2",
+      "raw_bytes": 379,
+      "duration_ms": 3,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "B replaying W-stored key without Prefer",
+      "file": "replayed-refusal-T30-b-on-w-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "b-replay-w/claim-contended-nopref/prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "b71a46cdfebecec776ecb5b2197ce279a685afca9a48994e4e1c0011b7af7bc2",
+      "raw_bytes": 379,
+      "duration_ms": 2,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "B replaying W-stored key with Prefer",
+      "file": "replayed-refusal-T30-b-on-w-nopref-prefer.body"
+    },
+    {
+      "case_id": "b-replay-w/claim-contended-pref/no-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "4f0e97c5680e0fb3c168d62bacc104b54819d3b38490832aaa5cf1db3f3c12bb",
+      "raw_bytes": 379,
+      "duration_ms": 2,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "B replaying W-stored key without Prefer",
+      "file": "replayed-refusal-T30-b-on-w-pref-no-prefer.body"
+    },
+    {
+      "case_id": "b-replay-w/claim-contended-pref/prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string",
+            "origin": {
+              "session_title": "string"
+            }
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "4f0e97c5680e0fb3c168d62bacc104b54819d3b38490832aaa5cf1db3f3c12bb",
+      "raw_bytes": 379,
+      "duration_ms": 2,
+      "outcome": "CLAIM_CONTENDED",
+      "notes": "B replaying W-stored key with Prefer",
+      "file": "replayed-refusal-T30-b-on-w-pref-prefer.body"
+    },
+    {
+      "case_id": "w/claim/issue-claimed-live-title-cr",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string"
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "4416956385b1acad878e1666e7066368f3936438ceeb0a66eecf0191fe130205",
+      "raw_bytes": 305,
+      "duration_ms": 15,
+      "outcome": "ISSUE_CLAIMED",
+      "notes": "live listener title holding lone CR",
+      "file": "stored-refusal-T29-w-live-title-cr.body"
+    },
+    {
+      "case_id": "b/claim/issue-claimed-live-title-cr",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "claim": {
+          "actor": {
+            "id": "string",
+            "kind": "string"
+          },
+          "at": "string"
+        },
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "30acd0c7f284bc9cd4337f77c2f32c5bf5626567a007347f121b32b83a1a39dd",
+      "raw_bytes": 305,
+      "duration_ms": 15,
+      "outcome": "ISSUE_CLAIMED",
+      "notes": "live listener title holding lone CR",
+      "file": "stored-refusal-T29-b-live-title-cr.body"
+    },
+    {
+      "case_id": "w/claim/unconfigured-503-v1-post",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /api/v1/issues/{key}/claim (envoy-dispatch W)",
+      "method": "POST",
+      "url_template": "/api/v1/issues/{key}/claim",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "6ee99457881c7b0a1fd42922b77f0852a22db7dd5a82c947794284def6db538d"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "5679dbc88eea485ad74f6ad948869fdae9081976baacbc2be1e6cc5d00c5b3f3",
+      "raw_bytes": 126,
+      "duration_ms": 4,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "unconfigured ENVOY_URL with W-seeded lone-CR holder",
+      "file": "refusal-T48-w-unconfigured-503-v1-post.body"
+    },
+    {
+      "case_id": "w/claim/unconfigured-503-v2-put",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch W)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "5679dbc88eea485ad74f6ad948869fdae9081976baacbc2be1e6cc5d00c5b3f3",
+      "raw_bytes": 126,
+      "duration_ms": 9,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "unconfigured ENVOY_URL v2 PUT",
+      "file": "refusal-T48-w-unconfigured-503-v2-put.body"
+    },
+    {
+      "case_id": "b-migrated-wdb/claim/unconfigured-503-v1-post",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /api/v1/issues/{key}/claim (envoy-dispatch B)",
+      "method": "POST",
+      "url_template": "/api/v1/issues/{key}/claim",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "6ee99457881c7b0a1fd42922b77f0852a22db7dd5a82c947794284def6db538d"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "5679dbc88eea485ad74f6ad948869fdae9081976baacbc2be1e6cc5d00c5b3f3",
+      "raw_bytes": 126,
+      "duration_ms": 6,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "unconfigured ENVOY_URL with W-seeded lone-CR holder",
+      "file": "refusal-T48-b-on-w-unconfigured-503-v1-post.body"
+    },
+    {
+      "case_id": "b-migrated-wdb/claim/unconfigured-503-v2-put",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "5679dbc88eea485ad74f6ad948869fdae9081976baacbc2be1e6cc5d00c5b3f3",
+      "raw_bytes": 126,
+      "duration_ms": 9,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "unconfigured ENVOY_URL v2 PUT",
+      "file": "refusal-T48-b-on-w-unconfigured-503-v2-put.body"
+    },
+    {
+      "case_id": "b/claim/unconfigured-503-v1-post",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /api/v1/issues/{key}/claim (envoy-dispatch B)",
+      "method": "POST",
+      "url_template": "/api/v1/issues/{key}/claim",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "12a127c213e80953604a0079e6f8a1deca132d689e685f55d4fa2c3051e0314c"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "5679dbc88eea485ad74f6ad948869fdae9081976baacbc2be1e6cc5d00c5b3f3",
+      "raw_bytes": 126,
+      "duration_ms": 7,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "unconfigured ENVOY_URL with W-seeded lone-CR holder",
+      "file": "refusal-T48-b-unconfigured-503-v1-post.body"
+    },
+    {
+      "case_id": "b/claim/unconfigured-503-v2-put",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "PUT /api/v2/issues/{key}/claim (envoy-dispatch B)",
+      "method": "PUT",
+      "url_template": "/api/v2/issues/{key}/claim",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "5679dbc88eea485ad74f6ad948869fdae9081976baacbc2be1e6cc5d00c5b3f3",
+      "raw_bytes": 126,
+      "duration_ms": 11,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "unconfigured ENVOY_URL v2 PUT",
+      "file": "refusal-T48-b-unconfigured-503-v2-put.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v1-issue",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v1/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v1/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "9ffaa70b557b7ffebc85634dfd4f156bee299c6615ec7706ce0061a329e448b5"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "file": "refusal-T49-w-registered-v1-issue.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v1-artifact",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v1/artifacts/{id}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v1/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "87019509990d704999acee986e332d0b78da9423f1e5688ca98d8e8cca0d1697"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 7,
+      "outcome": "NOT_REMOVABLE",
+      "file": "refusal-T49-w-registered-v1-artifact.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v2-issue-nopref-fresh",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 4,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-w-registered-v2-issue-nopref.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v2-issue-nopref-replay-nopref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-w-registered-v2-issue-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v2-issue-nopref-replay-pref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-w-registered-v2-issue-nopref-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v2-artifact-nopref-fresh",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 5,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-w-registered-v2-artifact-nopref.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v2-artifact-nopref-replay-nopref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-w-registered-v2-artifact-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/registered/v2-artifact-nopref-replay-pref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 1,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-w-registered-v2-artifact-nopref-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/legacy-kv/v2-issue-nopref-fresh",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-w-legacy-v2-issue-nopref.body"
+    },
+    {
+      "case_id": "w/not-removable/legacy-kv/v2-issue-nopref-replay-nopref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-w-legacy-v2-issue-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/legacy-kv/v2-issue-nopref-replay-pref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-w-legacy-v2-issue-nopref-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/legacy-kv/v2-artifact-nopref-fresh",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 7,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-w-legacy-v2-artifact-nopref.body"
+    },
+    {
+      "case_id": "w/not-removable/legacy-kv/v2-artifact-nopref-replay-nopref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-w-legacy-v2-artifact-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/legacy-kv/v2-artifact-nopref-replay-pref",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 4,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-w-legacy-v2-artifact-nopref-prefer.body"
+    },
+    {
+      "case_id": "w/not-removable/v1-encoded-cr-issue-key",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v1/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v1/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "true",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "e19837d371b480afb1a3eafea615156a313557740af40f22a1f481d5819f9e66"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "c060332a8a093e92a1b9dc5c81a04da3d06f094dfd284ea9ccc70eb2f1933ca5",
+      "raw_bytes": 185,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "unkeyed v1 percent-encoded CR issue key; check Link header and zero request_keys row",
+      "file": "refusal-T49-w-v1-encoded-cr-issue-key.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v1-issue",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v1/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v1/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "220f86c919a766e50a4b5c93273f881aafdf672f9d6cee0dd436e6ca3291b11c"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "file": "refusal-T49-b-registered-v1-issue.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v1-artifact",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v1/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v1/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "70c5beabc7a75401093f8cc187b6af9c8b05b16851d91f145aeb56839af32720"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 10,
+      "outcome": "NOT_REMOVABLE",
+      "file": "refusal-T49-b-registered-v1-artifact.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v2-issue-nopref-fresh",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 5,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-b-registered-v2-issue-nopref.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v2-issue-nopref-replay-nopref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-b-registered-v2-issue-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v2-issue-nopref-replay-pref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-b-registered-v2-issue-nopref-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v2-artifact-nopref-fresh",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 6,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-b-registered-v2-artifact-nopref.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v2-artifact-nopref-replay-nopref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-b-registered-v2-artifact-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/registered/v2-artifact-nopref-replay-pref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "e63ef2a3b54298fc4e3ed5244e537c247c8be07275c006ea35e1463989fa00b4",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-b-registered-v2-artifact-nopref-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/legacy-kv/v2-issue-nopref-fresh",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 4,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-b-legacy-v2-issue-nopref.body"
+    },
+    {
+      "case_id": "b/not-removable/legacy-kv/v2-issue-nopref-replay-nopref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-b-legacy-v2-issue-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/legacy-kv/v2-issue-nopref-replay-pref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 1,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-b-legacy-v2-issue-nopref-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/legacy-kv/v2-artifact-nopref-fresh",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 7,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "fresh keyed NOT_REMOVABLE",
+      "file": "stored-refusal-T49-b-legacy-v2-artifact-nopref.body"
+    },
+    {
+      "case_id": "b/not-removable/legacy-kv/v2-artifact-nopref-replay-nopref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay without Prefer",
+      "file": "replayed-refusal-T49-b-legacy-v2-artifact-nopref-no-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/legacy-kv/v2-artifact-nopref-replay-pref",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "replay with Prefer",
+      "file": "replayed-refusal-T49-b-legacy-v2-artifact-nopref-prefer.body"
+    },
+    {
+      "case_id": "b/not-removable/v1-encoded-cr-issue-key",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_legacy_no_reregister",
+      "command": "DELETE /api/v1/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v1/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "true",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "e19837d371b480afb1a3eafea615156a313557740af40f22a1f481d5819f9e66"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "c060332a8a093e92a1b9dc5c81a04da3d06f094dfd284ea9ccc70eb2f1933ca5",
+      "raw_bytes": 185,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "unkeyed v1 percent-encoded CR issue key; check Link header and zero request_keys row",
+      "file": "refusal-T49-b-v1-encoded-cr-issue-key.body"
+    },
+    {
+      "case_id": "b-replay-w/not-removable-v2-issue-nopref/no-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "B replaying W-stored key without Prefer",
+      "file": "replayed-refusal-T49-b-on-w-legacy-v2-issue-no-prefer.body"
+    },
+    {
+      "case_id": "b-replay-w/not-removable-v2-issue-nopref/prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 3,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "B replaying W-stored key with Prefer",
+      "file": "replayed-refusal-T49-b-on-w-legacy-v2-issue-prefer.body"
+    },
+    {
+      "case_id": "b-replay-w/not-removable-v2-artifact-nopref/no-prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "B replaying W-stored key without Prefer",
+      "file": "replayed-refusal-T49-b-on-w-legacy-v2-artifact-no-prefer.body"
+    },
+    {
+      "case_id": "b-replay-w/not-removable-v2-artifact-nopref/prefer",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "DELETE /api/v2/artifacts/{id}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "status": 409,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Idempotency-Key",
+        "Idempotency-Replayed",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "3a80616de6aa9696bec5b55802a57f66854c3be93ebc01fbcc8e71a84d8750ee"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "6d41b93029c8c509a86db00a756ddb1cbc25a0618d03e6de422d557b4da54cd9",
+      "raw_bytes": 190,
+      "duration_ms": 2,
+      "outcome": "NOT_REMOVABLE",
+      "notes": "B replaying W-stored key with Prefer",
+      "file": "replayed-refusal-T49-b-on-w-legacy-v2-artifact-prefer.body"
+    }
+  ],
+  "rt_store_key": "l3242-native",
+  "full_archive_object": "captures/full/capture-full.tar.gz"
+}

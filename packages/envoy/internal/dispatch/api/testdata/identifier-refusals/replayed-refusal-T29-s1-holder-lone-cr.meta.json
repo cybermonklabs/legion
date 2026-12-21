@@ -1,0 +1,55 @@
+{
+  "body": {
+    "file": "replayed-refusal-T29-s1-holder-lone-cr.body",
+    "sha256": "26a37bf9577df503ff7a2a9e256e41fcfc8c3d63fd98a1335f3f74ee372c0dc0"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ISSUE_CLAIMED",
+  "fixture": "replayed-refusal-T29-s1-holder-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T29-s1-holder-lone-cr.headers",
+    "sha256": "637eed0cc087e12a41fcf928d2960d439a5e452f8a87d976aa4482edb65f8c29"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "listener": "the in-test registry stand-in answers the holder live, titled `capture holder`",
+  "pair": "stored-refusal-T29-s1-holder-lone-cr",
+  "request": {
+    "bytes": 60,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T29-s1-holder-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KADF-1/claim",
+    "sha256": "ba9ffb656a1959d107aff2ade29a96a92b5f7b92488fef17c9c95653afadc3e0",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/claim",
+  "seconds": 0.048858279,
+  "shape": {
+    "code": "ISSUE_CLAIMED",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "claim": "object",
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "claimHolder's session id (the stored claim actor, written from the claimant's untrimmed body id)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t29-105-cfb93e5caa82"
+  },
+  "template": "T29",
+  "variant": "s1-holder-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

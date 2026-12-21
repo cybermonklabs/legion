@@ -1,0 +1,58 @@
+{
+  "body": {
+    "file": "stored-refusal-T38-s1-unread-name-lone-cr.body",
+    "sha256": "3cf37137f7702184c220860f91ccb7dc5d4ba1c1d7d628dbc67140271154c415"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SPEC_FORM",
+  "fixture": "stored-refusal-T38-s1-unread-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T38-s1-unread-name-lone-cr.headers",
+    "sha256": "b1294a53bae3eb6f6f8466237d162ca468bb886bf384abccfa4bcb89b258085c"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T38-s1-unread-name-lone-cr",
+  "request": {
+    "bytes": 61,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T38-s1-unread-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/d457160b-f100-422b-9f12-dc36f9d82d55/approval-requests",
+    "sha256": "b6108b9ca9ad0bf0a2c759c83673418d1d222e8917245bc93be160d01003cc60",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.0627568,
+  "seed": "a person's approval through the warning build, then a direct update of that version's markdown to blockquotes nested past pmdoc's maxNesting, which ParseRendering refuses (specform.UnreadableError)",
+  "shape": {
+    "code": "SPEC_FORM",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string",
+      "findings": "array",
+      "findings_total": "number",
+      "next_step": "string",
+      "refusal": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %s of `Dispatch cannot read %s version %d of %s` (the stored name of an approved document under the root whose version the form's parser refuses, spec_terms.go:340-342)",
+  "spec_roots": "SPEC-1",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t38-143-eb7faca74b08"
+  },
+  "template": "T38",
+  "variant": "s1-unread-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -1,0 +1,1 @@
+{"ok":true,"db":true,"nats":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":"6cece6d2631cdcae657df24b08c873a9acc6e08d","fleet_commit":"6cece6d2631cdcae657df24b08c873a9acc6e08d","schema_version":20261211035406,"outbox_publisher":false,"idempotency_keys":true,"decisions_step_owed":0}

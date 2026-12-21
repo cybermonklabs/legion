@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T12-r1-s3-name-lone-cr.body",
+    "sha256": "d2080108a8ff083eb58801e265be1831b10816ca7a7fdf526c4ab2b3624b6d7e"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NAME_TAKEN",
+  "fixture": "stored-refusal-T12-r1-s3-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T12-r1-s3-name-lone-cr.headers",
+    "sha256": "0bfd9114a380c9bfaafa3328c6e9c2351443054a78aede67fb24f981db2b17bf"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T12-r1-s3-name-lone-cr",
+  "request": {
+    "bytes": 31,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T12-r1-s3-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "PATCH",
+    "path": "/api/v1/artifacts/a0ac5e31-11d7-4611-aa57-29f3938cc17d",
+    "sha256": "b419b99128455f3681e4776497a598c97c589b5fc8335438521ed1dacd46b4df",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "PATCH /api/v1/artifacts/{id}",
+  "seconds": 0.05745646,
+  "shape": {
+    "code": "ARTIFACT_NAME_TAKEN",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (request name) and slot 3 %s (the stored name it finds)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t12-52-a94e07ca9360"
+  },
+  "template": "T12",
+  "variant": "r1-s3-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

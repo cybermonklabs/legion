@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The list of terms of The Spec (R50): what the approved covered documents under a root define,
@@ -220,7 +221,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	for _, each := range versions {
 		document := each.document
 		if each.stored == nil {
-			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
+			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(document.name), document.version)
 		}
 		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
@@ -335,7 +336,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 // holds a definition refuses the latest one (specform.UnreadListFinding).
 func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
-		"artifact", document.id, "document", document.name, "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
+		"artifact", document.id, "document", lonecr.Diagnostic(document.name), "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
 	cause := err.Error()
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		cause = unreadable.Err.Error()

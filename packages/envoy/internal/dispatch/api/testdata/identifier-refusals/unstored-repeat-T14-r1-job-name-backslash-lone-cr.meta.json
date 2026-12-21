@@ -1,0 +1,50 @@
+{
+  "body": {
+    "file": "unstored-repeat-T14-r1-job-name-backslash-lone-cr.body",
+    "sha256": "d2f90fc6589b9b8e3918100605865560f4b11fcc596a6bd6cad1f126b5777f5f"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DELIVERY_SETTINGS_INPUT",
+  "fixture": "unstored-repeat-T14-r1-job-name-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "unstored-repeat-T14-r1-job-name-backslash-lone-cr.headers",
+    "sha256": "e3aa2cc974949c79d171b0579220ba242045de4ae07f52c26801c6768c93fd12"
+  },
+  "request": {
+    "bytes": 304,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/unstored-refusal-T14-r1-job-name-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/settings/delivery",
+    "sha256": "f77e6400c8104eece2f366835dcfe2870d825d74a39cbdb94b43f8bfd77e1c84",
+    "user_agent": false
+  },
+  "route": "PUT /api/v2/settings/delivery",
+  "seconds": 0.04925579,
+  "shape": {
+    "code": "DELIVERY_SETTINGS_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (request production job name, trimmed)",
+  "status": 400,
+  "stored_under_key": false,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t14-68-2f488ebb36ae"
+  },
+  "template": "T14",
+  "variant": "r1-job-name-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

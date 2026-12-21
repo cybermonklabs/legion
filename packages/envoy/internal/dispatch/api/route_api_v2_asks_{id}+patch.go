@@ -28,8 +28,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
 		// A reword of a block ask rewrites its block (docs.SetAskBlockText).
+		LoneCRs: loneCRV2AskPatchRule,
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
+			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal, actSessionInputRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},

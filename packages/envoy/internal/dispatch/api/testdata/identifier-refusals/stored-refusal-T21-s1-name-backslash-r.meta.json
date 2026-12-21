@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T21-s1-name-backslash-r.body",
+    "sha256": "9c3d0d5bd70904e93d19bc86ed7fc5dff245999f753371bd132634bd220ce764"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DOCUMENT_RETIRED",
+  "fixture": "stored-refusal-T21-s1-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-T21-s1-name-backslash-r.headers",
+    "sha256": "0d3ace0e4c4400d509d24e634789b3715fb43afe0b2ab45365d5bf8f1e124a06"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T21-s1-name-backslash-r",
+  "request": {
+    "bytes": 124,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T21-s1-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABQ-1/artifacts",
+    "sha256": "b922856b4f3bd867ea359f6ec60f69ab1c975b64c8addafcb5b24678ce1ccc07",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.06603234,
+  "seed": "direct insert into artifact_retirements; the warning build retires a document only through a premortem conversion",
+  "shape": {
+    "code": "DOCUMENT_RETIRED",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %s (the retired document's stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t21-42-3c22340e8e44"
+  },
+  "template": "T21",
+  "variant": "s1-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

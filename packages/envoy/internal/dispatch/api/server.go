@@ -643,7 +643,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	var envoyClient *envoy.Client
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithReasonView(listenerReasonView)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -1339,7 +1339,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	return withMountedRoute(route, served)
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -2096,7 +2096,9 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
-	warnOfALoneCR(r, "actor.id", supplied.ID)
+	if err := loneCRActorIDRefusal(supplied); err != nil {
+		return model.Actor{}, err
+	}
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
 		Kind:    "session",
@@ -2637,7 +2639,12 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
 		sent := requestSessionSent(r)
-		warnOfALoneCR(r, "session", sent)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if err := loneCRActSessionRefusal("session", sent, credential.Session); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, false
+			}
+		}
 		session := credential.Session
 		named := strings.TrimSpace(sent)
 		if named != "" {
@@ -2684,7 +2691,12 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
 // always was.
 func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	warnLoneCRActSession(r, actor, supplied)
+	if actor.Act != nil && supplied != nil && supplied.Kind == "session" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if err := loneCRActSessionRefusal("actor.id", supplied.ID, actor.Act.Session); err != nil {
+			writeAPIError(w, r, err)
+			return model.Actor{}, false
+		}
+	}
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
 		named = strings.TrimSpace(supplied.ID)
@@ -2703,15 +2715,6 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 	act.Session = named
 	actor.Act = &act
 	return actor, true
-}
-
-// warnLoneCRActSession warns of a lone CR in the body's session id when actor records an act.
-// It reads the raw id before any trim. The v2 ask state route also calls it before a no-op
-// comparison can bypass actSessionFromBody.
-func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
-	if actor.Act != nil && supplied != nil && supplied.Kind == "session" {
-		warnOfALoneCR(r, "actor.id", supplied.ID)
-	}
 }
 
 // callerHoldsScope reports whether this request's credential holds one OAuth scope. It is the

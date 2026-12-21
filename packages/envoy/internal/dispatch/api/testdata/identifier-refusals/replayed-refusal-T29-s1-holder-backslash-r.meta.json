@@ -1,0 +1,55 @@
+{
+  "body": {
+    "file": "replayed-refusal-T29-s1-holder-backslash-r.body",
+    "sha256": "82116fc0d0eb89a7ad03674caea91620d45402d78dc131455c27b5f60db3bf69"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ISSUE_CLAIMED",
+  "fixture": "replayed-refusal-T29-s1-holder-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T29-s1-holder-backslash-r.headers",
+    "sha256": "c273cfdafe41a34dd9b2cbd7e8a8c438088e10dfff313243efeb7b3d439160e1"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "listener": "the in-test registry stand-in answers the holder live, titled `capture holder`",
+  "pair": "stored-refusal-T29-s1-holder-backslash-r",
+  "request": {
+    "bytes": 60,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T29-s1-holder-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KADH-1/claim",
+    "sha256": "ba9ffb656a1959d107aff2ade29a96a92b5f7b92488fef17c9c95653afadc3e0",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/claim",
+  "seconds": 0.05161705,
+  "shape": {
+    "code": "ISSUE_CLAIMED",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "claim": "object",
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "claimHolder's session id (the stored claim actor, written from the claimant's untrimmed body id)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t29-107-c3c597ac2809"
+  },
+  "template": "T29",
+  "variant": "s1-holder-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

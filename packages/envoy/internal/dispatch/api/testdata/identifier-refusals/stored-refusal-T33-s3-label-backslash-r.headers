@@ -1,0 +1,11 @@
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t33-125-a4c122445dd2
+Link: </api/v2>; rel="successor-version"; title="POST /api/v2/artifacts/{id}/edits"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:28 GMT
+Content-Length: 181
+

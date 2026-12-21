@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -195,11 +196,11 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 // point, it holds the route's keyedReplay, and whether a repeat resumes the route's write
 // (resumes), which a write made of steps that each commit does. A repeat of such a route whose
 // holder is gone before the point's mark takes the key over as a new attempt, which runs the steps
-// the point does not hold, and a stored refusal is replayed as it was stored
-// (heldRequestKey.resumedState). It also holds how the route answers a refusal the layer decides
-// itself (refuse), and how it answers a repeat whose kept answer is a post (reread). The zero value
-// is a route that commits no recovery point, rereads no post, and answers those refusals as every
-// route does.
+// the point does not hold, and a stored refusal is replayed as any stored answer is
+// (heldRequestKey.resumedState, replayStoredAnswer). It also holds how the route answers a
+// refusal the layer decides itself (refuse), and how it answers a repeat whose kept answer is a
+// post (reread). The zero value is a route that commits no recovery point, rereads no post, and
+// answers those refusals as every route does.
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
@@ -542,16 +543,22 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err), nil)
 			return
 		}
-		replayable, err := body.reader()
-		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
-			return
-		}
 		if body.size > bodyLimit {
 			// A body that declared no length and ran past the limit as it was spooled: refused as
 			// the declared one is, and no handler runs without the key.
 			s.refuseKeyed(w, r, route, tooLarge, nil)
+			return
+		}
+		if mounted.LoneCRs != nil {
+			if refusal := mounted.LoneCRs(s, r, actor, human, body); refusal != nil {
+				s.refuseKeyed(w, r, route, refusal, nil)
+				return
+			}
+		}
+		replayable, err := body.reader()
+		if err != nil {
+			w.Header().Set(contracts.IdempotencyKeyHeader, key)
+			s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
 			return
 		}
 		r.Body = io.NopCloser(replayable)
@@ -1056,12 +1063,12 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 
 // resumedState is state on a route that resumes (keyedRoute.resumes), whose write is made of steps
 // that each commit. A success beside a recovery point is answered from the point, and any other
-// stored answer, a refusal midway among them, as it was stored: a refusal hands a keyedReplay
-// nothing (storedSuccess). A holder still inside its lease is in flight. A holder gone after its
-// point's mark, which follows the last step, is answered from the point too. A holder gone with no
-// answer and no mark, whatever it committed, leaves its key to be taken over: the new attempt runs
-// the steps the point does not hold, since each step decides its write under its own lock and no
-// step's write is made twice.
+// stored answer, a refusal midway among them, as any stored answer is (replayStoredAnswer): a
+// refusal hands a keyedReplay nothing (storedSuccess). A holder still inside its lease is in
+// flight. A holder gone after its point's mark, which follows the last step, is answered from the
+// point too. A holder gone with no answer and no mark, whatever it committed, leaves its key to be
+// taken over: the new attempt runs the steps the point does not hold, since each step decides its
+// write under its own lock and no step's write is made twice.
 func (held heldRequestKey) resumedState() keyState {
 	switch {
 	case held.status != nil && held.recovery != nil && *held.status >= 200 && *held.status <= 299:
@@ -1288,7 +1295,7 @@ func (s *server) answerHeldKey(
 		// Nothing ran under this request, and the row's point is another request's: it names none.
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+			contracts.IdempotencyKeyHeader, key, held.method, shownKeyPath(held.path)), nil)
 	case keyRecovered:
 		// A route that resumes answers from its point (replayStatusChange), whose answer holds no
 		// post, so no delete is read for its stored answer: the replay takes from that answer
@@ -1486,7 +1493,14 @@ func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request
 func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route keyedRoute, key string, held heldRequestKey) {
 	s.refuseKeyed(w, r, route, errorf(apicode.KeyCommitted,
 		"the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote",
-		contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+		contracts.IdempotencyKeyHeader, key, held.method, shownKeyPath(held.path)), nil)
+}
+
+func shownKeyPath(path string) string {
+	if lonecr.HoldsALoneCR(path) {
+		return lonecr.LoneCRPathWords
+	}
+	return path
 }
 
 // replayAnswer answers a repeat whose key holds its first request's answer (keyAnswered). A kept
@@ -1524,12 +1538,15 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // can be sent again under a new key and answered afresh. A client takes a replayed 2xx reading
 // that code for a write that ran, and asks a call that wrote nothing again under a new key
 // (answerNotKept, packages/contracts). Each ANSWER_NOT_KEPT is refused through the route's refuse,
-// with the row's point, which is this request's: the key's digest matched.
+// with the row's point, which is this request's: the key's digest matched. A stored refusal of a
+// template that prints an identifier shows each such identifier that holds a lone carriage return
+// as fixed words (replayedRefusal), since a build before the refusal of those identifiers stored
+// them raw; the row itself keeps its bytes.
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		body := s.refreshWriteRecipients(r.Context(), held.response)
+		body := replayedRefusal(r, *held.status, s.refreshWriteRecipients(r.Context(), held.response))
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)

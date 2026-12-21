@@ -1,0 +1,1 @@
+{"session_id":"cap-reg-ord","machine_id":"cap-w-full","dir":"/work/clean","topics":["notifications.agent.cap-reg-ord","notifications.team.capture"],"updated_at":1797182869611,"delivery":{"mode":"consumer","subject":"notifications.envoy.deliver.cap-reg-ord","stream_id":"e619c7b1d387ecfe48e8cc8f522b92cf","gap":false,"consumer_start":6}}

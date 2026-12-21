@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -187,7 +188,10 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 // delivery running behind the answer, with the sessions it left out; or the refusal.
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
 	body = pmdoc.LineFeeds(body)
-	warnOfALoneCR(r, "session_ids", sessionIDs...)
+	if err := loneCRBroadcastSessionsRefusal(sessionIDs); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -227,7 +231,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	for _, target := range targets {
 		if target.reason != "" {
 			excluded = append(excluded, broadcastExclusion{
-				SessionID: target.sessionID, Title: target.title, Reason: target.reason,
+				SessionID: target.sessionID, Title: lonecr.LoneCRLineFeeds(target.title), Reason: target.reason,
 			})
 			continue
 		}

@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T16-s2-session-lone-cr.body",
+    "sha256": "a212a9b90d5c4080f41a867580e808d2ac3f03378ba7df1a9dcb66fbb0cd6e81"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+  "fixture": "stored-refusal-T16-s2-session-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T16-s2-session-lone-cr.headers",
+    "sha256": "2f30eff229b1f3240850f2307d62557f0a5d0c74860b4786bd2eb3f075387b7c"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T16-s2-session-lone-cr",
+  "request": {
+    "bytes": 132,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T16-s2-session-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "591ff03aabd0ca2b1e98f3bb78c77adb92fd18abf2f546761d54549ab8b9435a",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.063562279,
+  "seed": "direct insert into delivery_pull_requests and session_titles: the population comes from GitHub's pull requests",
+  "shape": {
+    "code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %s (the population's session whose stored title is the group name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t16-70-c43fc3194740"
+  },
+  "template": "T16",
+  "variant": "s2-session-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
@@ -128,7 +129,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 func (write PlanWrite) attributes() (string, []attribute, error) {
 	parsed, err := uuid.Parse(write.ID)
 	if err != nil {
-		return "", nil, refusal(ErrPlanInput, "id %q is not a uuid: a plan's id is the uuid the daemon derives for the issue's run", write.ID)
+		return "", nil, refusal(ErrPlanInput, "id %q is not a uuid: a plan's id is the uuid the daemon derives for the issue's run", lonecr.Diagnostic(write.ID))
 	}
 	id := parsed.String()
 	if strings.TrimSpace(write.Issue) == "" {
@@ -174,7 +175,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		}
 		artifact, err := uuid.Parse(document.ArtifactID)
 		if err != nil {
-			return "", nil, refusal(ErrPlanInput, "artifact_id %q is not a uuid: it is the id of the document the owner gave", document.ArtifactID)
+			return "", nil, refusal(ErrPlanInput, "artifact_id %q is not a uuid: it is the id of the document the owner gave", lonecr.Diagnostic(document.ArtifactID))
 		}
 		if document.Version == 0 {
 			return "", nil, refusal(ErrPlanInput, "version is required of a plan of source %s: the version of the document Legion took", source)
@@ -197,7 +198,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	named := map[string]bool{}
 	for _, task := range write.Tasks {
 		if !taskForm.MatchString(task.ID) {
-			return "", nil, refusal(ErrPlanInput, "task %q is not a task id: %s", task.ID, taskRule)
+			return "", nil, refusal(ErrPlanInput, "task %q is not a task id: %s", lonecr.Diagnostic(task.ID), taskRule)
 		}
 		if named[task.ID] {
 			return "", nil, refusal(ErrPlanInput, "task %s is named twice: a task's id is unique in its plan", task.ID)
@@ -210,10 +211,10 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			for _, step := range JoinedSteps(word) {
 				role, key, keyed := strings.Cut(step, ":")
 				if !roleForm.MatchString(role) {
-					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, word, role, roleRule)
+					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, lonecr.Diagnostic(word), lonecr.Diagnostic(role), roleRule)
 				}
 				if keyed && !stepKeyForm.MatchString(key) {
-					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, word, key)
+					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, lonecr.Diagnostic(word), lonecr.Diagnostic(key))
 				}
 			}
 		}
@@ -222,7 +223,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		if task.Needs != nil {
 			for _, need := range *task.Needs {
 				if !named[need] {
-					return "", nil, refusal(ErrPlanInput, "needs of task %s hold %q, which names no task of this plan: each need is the id of a task the plan holds", task.ID, need)
+					return "", nil, refusal(ErrPlanInput, "needs of task %s hold %q, which names no task of this plan: each need is the id of a task the plan holds", task.ID, lonecr.Diagnostic(need))
 				}
 			}
 		}
@@ -233,7 +234,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		for _, attester := range *task.Attesters {
 			switch {
 			case !named[attester.Task]:
-				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold task %q, which names no task of this plan: each attester is a step of a task the plan holds", task.ID, attester.Task)
+				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold task %q, which names no task of this plan: each attester is a step of a task the plan holds", task.ID, lonecr.Diagnostic(attester.Task))
 			case attester.Place < 1:
 				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold place %d of task %s, which is no place: a plan's steps count from 1", task.ID, attester.Place, attester.Task)
 			case seen[attester]:

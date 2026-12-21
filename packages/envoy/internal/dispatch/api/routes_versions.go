@@ -529,6 +529,8 @@ type routeRow struct {
 	RefuseKey func(http.ResponseWriter, *http.Request, error, json.RawMessage)
 	// KeyedFor selects recovery for a decoded body variant without changing the default write.
 	KeyedFor func(*http.Request) (keyedRoute, bool)
+	// LoneCRs refuses a keyed request holding a lone CR in an identifier before claiming its key.
+	LoneCRs loneCRRule
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
 	// never keeps (keyedWrites).
 	AnswerHoldsSecret bool
@@ -651,6 +653,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
+	row.LoneCRs = keyedLoneCRRules[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
 }

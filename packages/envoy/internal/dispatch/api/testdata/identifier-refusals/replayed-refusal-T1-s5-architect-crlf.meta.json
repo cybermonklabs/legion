@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "replayed-refusal-T1-s5-architect-crlf.body",
+    "sha256": "9d262ab2be5715fd60d475286e6504bbe4fc9ded273c431735ffcd19be104c4d"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+  "fixture": "replayed-refusal-T1-s5-architect-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T1-s5-architect-crlf.headers",
+    "sha256": "8ecdf736bf9bc960034beece492793420f2137f47f9a8cea1ecfeeada3a8d5a0"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T1-s5-architect-crlf",
+  "request": {
+    "bytes": 334,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T1-s5-architect-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAJ-1/artifacts",
+    "sha256": "8d4baec2cb9376bb1f69a61aa9cc3f9148f8a987ea98886f2886ded35af3f5c2",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.041267579,
+  "seed": "direct insert into issue_role_session_holders",
+  "shape": {
+    "code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 403
+  },
+  "slot": "the architects list (`session \u003cid\u003e on \u003cissue\u003e`, stored issue_role_session_holders.session, seeded directly: role-holder publication refuses a CR)",
+  "status": 403,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t1-9-7c284e009b09"
+  },
+  "template": "T1",
+  "variant": "s5-architect-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

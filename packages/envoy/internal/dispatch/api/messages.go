@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const maxMessageReplyPreview16 = 160
@@ -1127,7 +1128,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			if replaced == "" {
 				writeError(w, r, apicode.ThreadForbidden,
-					"session "+session+" is not in this direct conversation and did not replace its original recipient")
+					"session "+lonecr.Diagnostic(session)+" is not in this direct conversation and did not replace its original recipient")
 				return messageRead{}, false
 			}
 			read.ReplacedSession = replaced

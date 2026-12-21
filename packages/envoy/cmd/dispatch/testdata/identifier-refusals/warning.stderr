@@ -1,0 +1,4 @@
+time=2026-12-13T17:20:02.277Z level=INFO msg="dispatch duty: leased pass ran" lease=legion-facts
+time=2026-12-13T17:20:02.296Z level=WARN msg="dispatch: a write's identifier holds a lone carriage return (a CR that no line feed follows); a later release refuses it, so remove the lone CR" route="POST /api/v1/issues" field=labels
+time=2026-12-13T17:20:02.390Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=capture-labeller-session host=127.0.0.1:CAPTURE_PORT address=127.0.0.1 peer=127.0.0.1 user_agent=l3242-capture-lone-cr-label-UA status=201 elapsed_ms=98 bytes=1078 db_ms=95 db_calls=68 db_wait_ms=0 roster_wait_ms=0 credential=token:capture-person@example.test
+time=2026-12-13T17:20:02.395Z level=INFO msg="dispatch: search term statistics refreshed for a project the related-item check found without them" project=KAAE mode=full changes=2 items=2 duration=10ms

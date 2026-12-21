@@ -280,6 +280,7 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
+ACT_SESSION_INPUT 400 # an acting session holds a lone carriage return
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 ANSWER_NOT_CURRENT 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 ANSWER_NOT_FOUND 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now

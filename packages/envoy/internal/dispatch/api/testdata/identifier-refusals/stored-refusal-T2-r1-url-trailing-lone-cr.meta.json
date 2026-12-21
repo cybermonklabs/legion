@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T2-r1-url-trailing-lone-cr.body",
+    "sha256": "8babd874932b5a1644e0fee4edb885330cfe36b026fa999bb5fb2b02760bb50a"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "EXTERNAL_LINK_TAKEN",
+  "fixture": "stored-refusal-T2-r1-url-trailing-lone-cr",
+  "form": "a lone CR after the URL, which the URL check trims and the link keeps",
+  "headers": {
+    "file": "stored-refusal-T2-r1-url-trailing-lone-cr.headers",
+    "sha256": "af098098f8595ce2fd5ce7bc420b4a993a70c663cf05e006429f614749933ebe"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T2-r1-url-trailing-lone-cr",
+  "request": {
+    "bytes": 130,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T2-r1-url-trailing-lone-cr.request",
+    "idempotency_key": true,
+    "method": "PATCH",
+    "path": "/api/v1/issues/KAAN-1",
+    "sha256": "6e2eef25c42f95b72890bd21c91db1672aeb2c047098ded6c9b670074adde32e",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "PATCH /api/v1/issues/{key}",
+  "seconds": 0.07278069,
+  "shape": {
+    "code": "EXTERNAL_LINK_TAKEN",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %s (request URL, untrimmed)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t2-12-b62305b90432"
+  },
+  "template": "T2",
+  "variant": "r1-url-trailing-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

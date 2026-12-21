@@ -1075,6 +1075,14 @@
       "needs": "a checkout whose commit is on origin and is not its own merge base with main, unless BASE_COMMIT names the base commit in the checkout's history (for an unpushed head, say) or BASE_BIN names a build of it: by default the script reads the merge base of main and the checkout's commit from origin, fetches that commit where the checkout lacks it, shallow or not, and builds the base envoy-dispatch from its tree, taken with `git archive`; c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
     },
     {
+      "script": "dispatch-identifier-refusals.sh",
+      "needs": "exact commits or prebuilt envoy-dispatch, envoy-listener and dispatch CLI inputs for the warning release W, the exact incorporated main control B, and the candidate head H or unmodified production commit P, taken from RT_SECOND_ROOT or git archive (a CI checkout is shallow and cannot select or build historical release commits), plus go, bun with the repository's node_modules, python3 (loopback guard and manifest writer), git, tar, sha256sum and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
+    },
+    {
+      "script": "dispatch-identifier-refusals-recovery.sh",
+      "needs": "a git checkout of the pushed head commit that holds the recovery commit or can fetch it from origin, a caller-supplied signed recovery or rehearsal container image pinned by digest (--recovery-image) with its expected commit (--recovery-commit), its signature and provenance record (--image-evidence), the record that selected it with its startup expectation (--selection-record) and, for an index, the signed index bytes (--index-manifest), a Kubernetes cluster and MultiKueue manager kubeconfig authorized to create and delete Jobs in the target build namespace, Cloud Storage write access for --out, and kubectl, jq, python3, gcloud and git on PATH"
+    },
+    {
       "script": "hnsw-freeze-scenarios.sh",
       "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template, and run CHECKPOINT. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Use the scratch-server freeze settings and connection capacity in scripts/e2e/docs/hnsw-freeze-scenarios.md; never run it in an issue pod or on a GitHub-hosted runner"
     },

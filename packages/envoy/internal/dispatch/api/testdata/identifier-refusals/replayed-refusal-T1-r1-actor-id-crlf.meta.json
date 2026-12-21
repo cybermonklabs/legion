@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T1-r1-actor-id-crlf.body",
+    "sha256": "ab2c7817a76634faea8f5cb3ebd5a9259b061d3553275f289c59dc176e881803"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+  "fixture": "replayed-refusal-T1-r1-actor-id-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T1-r1-actor-id-crlf.headers",
+    "sha256": "3552dbc06c72aec5c39e4d003b1503a3ea867b3608e7d774f9f8de127273988f"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T1-r1-actor-id-crlf",
+  "request": {
+    "bytes": 337,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T1-r1-actor-id-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAI-1/artifacts",
+    "sha256": "b230e41c8af0d63916cf2bce292502dce941bc4e2ab8f2e3c7e4139585acc0d7",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.034533369,
+  "shape": {
+    "code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 403
+  },
+  "slot": "Session %s (body actor.id, request, untrimmed)",
+  "status": 403,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t1-8-0e49354c6ecd"
+  },
+  "template": "T1",
+  "variant": "r1-actor-id-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

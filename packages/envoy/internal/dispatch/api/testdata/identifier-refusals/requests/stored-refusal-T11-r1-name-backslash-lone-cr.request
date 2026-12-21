@@ -1,0 +1,16 @@
+--dd0874d08afa2f3a9b206851531023b31a7b341043dae586adf895101d59
+Content-Disposition: form-data; name="actor"
+
+{"kind":"session","id":"capture-uploader-session"}
+--dd0874d08afa2f3a9b206851531023b31a7b341043dae586adf895101d59
+Content-Disposition: form-data; name="name"
+
+Plan\.md
+--dd0874d08afa2f3a9b206851531023b31a7b341043dae586adf895101d59
+Content-Disposition: form-data; name="file"; filename="capture.png"
+Content-Type: image/png
+
+‰PNG
+
+replacement pixels
+--dd0874d08afa2f3a9b206851531023b31a7b341043dae586adf895101d59--

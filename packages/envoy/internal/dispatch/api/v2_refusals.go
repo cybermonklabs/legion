@@ -24,6 +24,7 @@ var (
 	// request, not every request, acts as the person (openAPIOperationCodes declares it for a row
 	// whose OAuthScopes hold person, and for a body that names its writer).
 	actingSessionMismatchRefusal = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
+	actSessionInputRefusal       = apicode.Refusal{Condition: apicode.ActSessionInvalid, Code: apicode.ActSessionInput}
 	assigneeNotSignedInRefusal   = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}
 	gitHubReadFailedRefusal      = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
 	refPrefixAmbiguousRefusal    = apicode.Refusal{Condition: apicode.RefPrefixAmbiguous, Code: apicode.IDAmbiguous}

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const SourceDir = ".dispatch/architecture"
@@ -668,13 +669,6 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	return errors.Join(problems...)
 }
 
-// project writes the snapshot, replaces the source's own components and their
-// dependency edges, records when each was made and last changed, and updates
-// the source row — one transaction, so a reader never sees a half-projected
-// model. Every other source's components stay. The snapshot keeps each file
-// as committed; the components' rows, their digests and their display trees
-// all take the prose with its lone carriage returns read as line feeds
-// (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -684,7 +678,7 @@ func (i *Importer) project(
 	parsed notes.Model,
 	flight *syncFlight,
 ) (model.ArchitectureSource, error) {
-	parsed.Components = proseLineFeeds(parsed.Components)
+	parsed.Components = displayLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
@@ -841,20 +835,19 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	}
 }
 
-// proseLineFeeds is components with each prose's lone carriage returns written as line feeds
-// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
-// once, as only prose changes, so the caller's model stays as notes.Parse read it.
-func proseLineFeeds(components []notes.Component) []notes.Component {
+// The parsed model belongs to the caller; preparation must not change its snapshot of the source.
+func displayLineFeeds(components []notes.Component) []notes.Component {
 	out, copied := components, false
 	for index := range components {
-		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
-		if prose == components[index].Prose {
+		title := lonecr.LoneCRLineFeeds(components[index].Title)
+		prose := lonecr.LoneCRLineFeeds(components[index].Prose)
+		if title == components[index].Title && prose == components[index].Prose {
 			continue
 		}
 		if !copied {
 			out, copied = slices.Clone(components), true
 		}
-		out[index].Prose = prose
+		out[index].Title, out[index].Prose = title, prose
 	}
 	return out
 }
@@ -934,13 +927,9 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 	return results.Close()
 }
 
-// recordFailure keeps the previous projection and records why this import did
-// not replace it, capped so a pathological model cannot store tens of
-// kilobytes per event. The event fires only when the error text first appears
-// or changes, so a source that has been broken for a day emits one event, not
-// one every five minutes.
+// Repeated failures must not flood the event log while a source remains broken.
 func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight) (model.ArchitectureSource, error) {
-	message := capFailureMessage(failure)
+	message := lonecr.LoneCRLineFeeds(capFailureMessage(failure))
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
@@ -970,7 +959,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
 	}
-	changed := locked.lastError == nil || *locked.lastError != message
+	changed := locked.lastError == nil || lonecr.LoneCRLineFeeds(*locked.lastError) != message
 	var event model.Event
 	if changed {
 		event, err = i.events.Append(ctx, tx, model.Event{

@@ -1,0 +1,1 @@
+{"code":"INVALID_ROLE_HOLDER","error":"imple\\rmenter is no role of an issue. A role is a name of ^[a-z][a-z0-9-]{0,31}$ other than controller: one of architect, planner, implementer, tester, reviewer, merger, or a role the deployment defines."}

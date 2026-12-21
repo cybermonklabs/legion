@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -42,7 +43,8 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs: v2DocumentIDs(),
+		IDs:     v2DocumentIDs(),
+		LoneCRs: loneCRV2BodyActorRule(func(in editArtifactInput) *model.Actor { return in.Actor }),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentPreconditionRefusal, quoteAmbiguousRefusal, editLostRefusal, targetMissingRefusal,

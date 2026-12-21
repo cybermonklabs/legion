@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // RendererVersion numbers what this build writes of a document: its rendering (Render,
@@ -1020,7 +1021,7 @@ func asciiControl(char rune) bool {
 // escaped, an ampersand only where it would open a character reference (characterReferenceAt),
 // and in a table a pipe as well. A carriage return, which a reader that normalizes line endings
 // (LineFeeds) reads as a line feed and every reader of stored text reads as a line ending where it
-// is lone (loneCRAt), is written as its reference `&#13;`.
+// is lone (lonecr.At), is written as its reference `&#13;`.
 func titleSuffix(title string, escapePipes bool) string {
 	if title == "" {
 		return ""
@@ -1324,7 +1325,7 @@ func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 	return literalLineFeeds(written)
 }
 
-// literalLineFeeds is node with each lone carriage return (loneCRAt) of a literal it holds - a
+// literalLineFeeds is node with each lone carriage return (lonecr.At) of a literal it holds - a
 // code span's text, raw HTML, a code block's text and language, front matter - written as a line
 // feed, and node itself where it holds none and no code language holds a line ending. Every reader
 // of stored text reads a raw lone carriage return as a line ending (parseMarkdown), and a literal
@@ -1337,17 +1338,17 @@ func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 func literalLineFeeds(node *Node) *Node {
 	switch node.Type {
 	case "text":
-		if !HasMark(node, "inlineCode") || !HoldsALoneCR(node.Text) {
+		if !HasMark(node, "inlineCode") || !lonecr.HoldsALoneCR(node.Text) {
 			return node
 		}
-		return &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+		return &Node{Type: node.Type, Attrs: node.Attrs, Text: lonecr.LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
 	case "html":
 		value, held := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Get()
-		if !held || !HoldsALoneCR(value) {
+		if !held || !lonecr.HoldsALoneCR(value) {
 			return node
 		}
 		attrs := node.Attrs
-		attrs.Core = HTMLAttrs{Value: Some(LoneCRLineFeeds(value))}
+		attrs.Core = HTMLAttrs{Value: Some(lonecr.LoneCRLineFeeds(value))}
 		return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: node.Children}
 	case "frontmatter":
 		if children, changed := textLineFeeds(node.Children); changed {
@@ -1373,7 +1374,7 @@ func codeBlockLineFeeds(node *Node) *Node {
 		}
 		return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
 	}
-	first, rest, _ := strings.Cut(LoneCRLineFeeds(language), "\n")
+	first, rest, _ := strings.Cut(lonecr.LoneCRLineFeeds(language), "\n")
 	core.Language = Some(strings.TrimSuffix(first, "\r"))
 	attrs := node.Attrs
 	attrs.Core = core
@@ -1399,45 +1400,15 @@ func codeBlockLineFeeds(node *Node) *Node {
 func textLineFeeds(nodes []*Node) ([]*Node, bool) {
 	out, changed := nodes, false
 	for index, node := range nodes {
-		if node.Type != "text" || !HoldsALoneCR(node.Text) {
+		if node.Type != "text" || !lonecr.HoldsALoneCR(node.Text) {
 			continue
 		}
 		if !changed {
 			out, changed = slices.Clone(nodes), true
 		}
-		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: lonecr.LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
 	}
 	return out, changed
-}
-
-// HoldsALoneCR reports whether text holds a carriage return no line feed follows (loneCRAt). It
-// reads text in place and makes no copy, so a write can refuse an identifier that holds a lone
-// carriage return before it trims or stores the identifier.
-func HoldsALoneCR(text string) bool {
-	for from := 0; ; {
-		index := strings.IndexByte(text[from:], '\r')
-		if index < 0 {
-			return false
-		}
-		if loneCRAt(text, from+index) {
-			return true
-		}
-		from += index + 1
-	}
-}
-
-// LoneCRLineFeeds is text with each carriage return that no line feed follows, a lone one,
-// written as a line feed (loneCRsAsLineFeeds). Both are one byte, so the result is as long as
-// text, and a CR LF stays the two bytes it is. Text that holds no lone carriage return
-// (HoldsALoneCR), text whose only carriage returns open CR LFs among it, is answered as it is,
-// with no copy.
-func LoneCRLineFeeds(text string) string {
-	if !HoldsALoneCR(text) {
-		return text
-	}
-	written := []byte(text)
-	loneCRsAsLineFeeds(written)
-	return string(written)
 }
 
 // withNulsWritten is a copy of node, which holds a U+0000 (holdsNul), holding children in place of

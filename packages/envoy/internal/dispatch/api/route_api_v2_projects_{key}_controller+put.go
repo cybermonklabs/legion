@@ -28,6 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:     scopeProject,
 		ProjectOf: projectPathProject,
 		Resource:  "controller", Kind: kindSingleton,
+		LoneCRs: loneCRV2ProjectControllerRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, actingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},

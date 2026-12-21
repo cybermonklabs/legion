@@ -971,3 +971,243 @@ func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 		})
 	}
 }
+
+func TestAPathWithALoneCRIsLoggedByItsRoute(t *testing.T) {
+	const (
+		matchedRoute = "/api/v1/asks/{id}/followers/{session_id}"
+		sideA        = "SIDEAAA"
+		sideB        = "SIDEBBB"
+	)
+	for _, row := range []struct {
+		name       string
+		route      string
+		target     string
+		wantPath   string
+		forbidLeak bool
+	}{
+		{
+			name:       "matched route with lone CR",
+			route:      matchedRoute,
+			target:     "/api/v1/asks/ask-1/followers/" + sideA + "%0D" + sideB,
+			wantPath:   matchedRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "matched route with lowercase percent lone CR",
+			route:      matchedRoute,
+			target:     "/api/v1/asks/ask-1/followers/" + sideA + "%0d" + sideB,
+			wantPath:   matchedRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "matched route with trailing lone CR",
+			route:      matchedRoute,
+			target:     "/api/v1/asks/ask-1/followers/" + sideA + sideB + "%0D",
+			wantPath:   matchedRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "unmatched route with lone CR",
+			route:      "unmatched",
+			target:     "/api/v1/no-such-route/" + sideA + "%0D" + sideB,
+			wantPath:   "-",
+			forbidLeak: true,
+		},
+		{
+			name:     "matched route ordinary path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/session-clean",
+			wantPath: "/api/v1/asks/ask-1/followers/session-clean",
+		},
+		{
+			name:     "matched route LF path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/" + sideA + "%0A" + sideB,
+			wantPath: "/api/v1/asks/ask-1/followers/" + sideA + "%0A" + sideB,
+		},
+		{
+			name:     "matched route CRLF path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/" + sideA + "%0D%0A" + sideB,
+			wantPath: "/api/v1/asks/ask-1/followers/" + sideA + "%0D%0A" + sideB,
+		},
+		{
+			name:     "matched route literal backslash-r path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/" + sideA + "%5Cr" + sideB,
+			wantPath: "/api/v1/asks/ask-1/followers/" + sideA + "%5Cr" + sideB,
+		},
+		{
+			name:     "unmatched route ordinary path",
+			route:    "unmatched",
+			target:   "/api/v1/no-such-route/clean-item",
+			wantPath: "/api/v1/no-such-route/clean-item",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodPut, row.target, nil)
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+				ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			wantRoute := "route=" + row.route + " "
+			wantPath := "path=" + row.wantPath + " "
+			if !strings.Contains(got, wantRoute) {
+				t.Errorf("access-log line missing expected route field %q", wantRoute)
+			}
+			if !strings.Contains(got, wantPath) {
+				t.Errorf("access-log line missing expected path field %q", wantPath)
+			}
+			if row.forbidLeak {
+				lower := strings.ToLower(got)
+				for _, forbidden := range []struct{ label, needle string }{
+					{"side-a", strings.ToLower(sideA)},
+					{"side-b", strings.ToLower(sideB)},
+					{"percent-0d", "%0d"},
+					{"escaped-r", `\r`},
+				} {
+					if strings.Contains(lower, forbidden.needle) {
+						t.Errorf("access-log line leaked forbidden lone-CR path fragment (%s)", forbidden.label)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A member's line names its path and its caller as a request's own line does: a path that holds a
+// lone carriage return once decoded, and one that cannot be decoded, by the member's route, or "-"
+// where that is no pattern, and a caller id that holds one by the words that stand for it. Each
+// path runs under each caller, and no line of the request keeps a side of the lone carriage
+// return.
+func TestAMemberWithALoneCRIsLoggedAsARequestIs(t *testing.T) {
+	const (
+		readsRoute  = "/api/v1/reference-reads"
+		memberRoute = "/api/v1/agents/{session_id}/artifacts/{slug}"
+		sideA       = "SIDEAAA"
+		sideB       = "SIDEBBB"
+		callerA     = "CALLERAAA"
+		callerB     = "CALLERBBB"
+	)
+	type leak struct{ label, needle string }
+	pathLeaks := []leak{{"side-a", sideA}, {"side-b", sideB}, {"percent-0d", "%0d"}, {"escaped-r", `\r`}}
+	callerLeaks := []leak{{"caller-a", callerA}, {"caller-b", callerB}, {"escaped-r", `\r`}}
+	paths := []struct {
+		name       string
+		route      string
+		path       string
+		wantPath   string
+		forbidLeak bool
+	}{
+		{
+			name:       "lone CR",
+			route:      memberRoute,
+			path:       "/api/v1/agents/" + sideA + "%0D" + sideB + "/artifacts/spec",
+			wantPath:   memberRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "lowercase percent lone CR",
+			route:      memberRoute,
+			path:       "/api/v1/agents/" + sideA + "%0d" + sideB + "/artifacts/spec",
+			wantPath:   memberRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "trailing lone CR",
+			route:      memberRoute,
+			path:       "/api/v1/agents/session-clean/artifacts/" + sideA + sideB + "%0D",
+			wantPath:   memberRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "undecodable path",
+			route:      memberRoute,
+			path:       "/api/v1/agents/" + sideA + "%0D" + sideB + "/artifacts/%zz",
+			wantPath:   memberRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "route that is no pattern with lone CR",
+			route:      "unmatched",
+			path:       "/api/v1/agents/" + sideA + "%0D" + sideB + "/artifacts/spec",
+			wantPath:   "-",
+			forbidLeak: true,
+		},
+		{
+			name:     "LF path",
+			route:    memberRoute,
+			path:     "/api/v1/agents/" + sideA + "%0A" + sideB + "/artifacts/spec",
+			wantPath: "/api/v1/agents/" + sideA + "%0A" + sideB + "/artifacts/spec",
+		},
+		{
+			name:     "CRLF path",
+			route:    memberRoute,
+			path:     "/api/v1/agents/" + sideA + "%0D%0A" + sideB + "/artifacts/spec",
+			wantPath: "/api/v1/agents/" + sideA + "%0D%0A" + sideB + "/artifacts/spec",
+		},
+		{
+			name:     "literal backslash-r path",
+			route:    memberRoute,
+			path:     "/api/v1/agents/" + sideA + "%5Cr" + sideB + "/artifacts/spec",
+			wantPath: "/api/v1/agents/" + sideA + "%5Cr" + sideB + "/artifacts/spec",
+		},
+		{
+			name:     "ordinary path",
+			route:    memberRoute,
+			path:     "/api/v1/agents/session-clean/artifacts/spec",
+			wantPath: "/api/v1/agents/session-clean/artifacts/spec",
+		},
+	}
+	callers := []struct {
+		name       string
+		id         string
+		want       string
+		forbidLeak bool
+	}{
+		{name: "lone CR caller", id: callerA + "\r" + callerB, want: `"a value that holds a lone carriage return"`, forbidLeak: true},
+		{name: "ordinary caller", id: "session-clean", want: "session-clean"},
+	}
+	for _, path := range paths {
+		for _, caller := range callers {
+			t.Run(path.name+"/"+caller.name, func(t *testing.T) {
+				logged := capture(t)
+				Handler(readsRoute, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					Note(r.Context(), KindSession, caller.id)
+					Member(r, path.route, path.path, http.StatusInternalServerError, time.Millisecond, 2)
+				})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, readsRoute, nil))
+				var members []string
+				for _, each := range accesslogtest.Lines(logged.String()) {
+					if strings.Contains(each, " member_of="+readsRoute) {
+						members = append(members, each)
+					}
+				}
+				if len(members) != 1 {
+					t.Fatalf("want one member line, got %d", len(members))
+				}
+				for _, want := range []string{
+					"route=" + path.route + " ",
+					"path=" + path.wantPath + " ",
+					"caller=" + caller.want + " ",
+				} {
+					if !strings.Contains(members[0], want) {
+						t.Errorf("member line missing expected field %q", want)
+					}
+				}
+				var forbidden []leak
+				if path.forbidLeak {
+					forbidden = append(forbidden, pathLeaks...)
+				}
+				if caller.forbidLeak {
+					forbidden = append(forbidden, callerLeaks...)
+				}
+				lower := strings.ToLower(logged.String())
+				for _, f := range forbidden {
+					if strings.Contains(lower, strings.ToLower(f.needle)) {
+						t.Errorf("a line of the request leaked a forbidden lone-CR fragment (%s)", f.label)
+					}
+				}
+			})
+		}
+	}
+}

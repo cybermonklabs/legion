@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // windowCodeOwnersPaths are where GitHub looks for a repository's CODEOWNERS file, in its order:
@@ -66,13 +67,15 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
 		owners = WindowCodeOwners{Unread: err.Error()}
 	}
+	// Unread holds GitHub's text and is stored with each lone carriage return a line feed; the
+	// path and content are the file's own bytes and stay as GitHub gave them.
 	_, err = r.pool.Exec(ctx, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
 			unread = excluded.unread, read_at = excluded.read_at
 		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
-		repo.full, base, owners.Path, owners.Content, owners.Unread)
+		repo.full, base, owners.Path, owners.Content, lonecr.LoneCRLineFeeds(owners.Unread))
 	return err
 }
 

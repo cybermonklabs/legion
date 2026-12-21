@@ -1,0 +1,1614 @@
+{
+  "capture_run_id": "20261213T172437Z-50fe7877faab-fa97",
+  "capture_branch_sha": "50fe7877faabf5c5f8021868dae630957630df27",
+  "w_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+  "b_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+  "full_archive_sha256": "679513506ab867ca96e855dee5fba279fc42833d5953c7cb99891588da974062",
+  "binaries": [
+    {
+      "role": "W",
+      "program": "envoy-listener",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-listener",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "proc_exe_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "artifact_object": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_note": "listener /healthz has no commit field; process bound via /proc/<pid>/exe sha256",
+      "startup_ms": 380
+    },
+    {
+      "role": "W",
+      "program": "envoy-dispatch",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-dispatch",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "proc_exe_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "artifact_object": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "startup_ms": 12923
+    },
+    {
+      "role": "W",
+      "program": "envoy-dispatch",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-dispatch",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "proc_exe_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "artifact_object": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "startup_ms": 1075
+    },
+    {
+      "role": "W",
+      "program": "envoy-dispatch",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/w-dispatch",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "proc_exe_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "artifact_object": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "health_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "startup_ms": 12518
+    },
+    {
+      "role": "B",
+      "program": "envoy-listener",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-listener",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "proc_exe_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "artifact_object": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_note": "listener /healthz has no commit field; process bound via /proc/<pid>/exe sha256",
+      "startup_ms": 355
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 14477
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 2585
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 822
+    },
+    {
+      "role": "B",
+      "program": "envoy-dispatch",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_path": "/work/tmp/l3242-capture-native.nXY7c1/bin/b-dispatch",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "proc_exe_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "artifact_object": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "health_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "startup_ms": 10768
+    }
+  ],
+  "registration_stats": {
+    "b:admitted": 17,
+    "b:dropped_with_warnings(1)": 1,
+    "b:refused_503": 1,
+    "b:role-refused": 1,
+    "w:admitted": 17,
+    "w:dropped_with_warnings(1)": 1,
+    "w:refused_503": 1,
+    "w:role-refused": 1
+  },
+  "notes": [
+    "W v1-encoded-cr-issue-key request_keys count before=11 after=11",
+    "B v1-encoded-cr-issue-key request_keys count before=11 after=11"
+  ],
+  "fixtures": [
+    {
+      "case_id": "w/healthz-listener",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "GET /healthz (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/healthz",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "ci_cache": "string",
+        "consumer_names": "string",
+        "google": "null",
+        "num_ack_pending": "number",
+        "num_pending": "number",
+        "oidc": "bool",
+        "role_claim_repair": {
+          "age_seconds": "number",
+          "bound_seconds": "number",
+          "completed_at": "string",
+          "put_back": "number",
+          "took_out": "number"
+        },
+        "session_cache_ready": "bool",
+        "session_cache_size": "number",
+        "session_gone_horizon": "string",
+        "session_max_age": "string",
+        "session_watch_error": "string",
+        "status": "string"
+      },
+      "raw_sha256": "dead075d84da97c9153299c00f2fdef1cb57086ef2a104a2f2b4c80c1c4e5cc2",
+      "raw_bytes": 407,
+      "duration_ms": 6,
+      "outcome": "healthy",
+      "notes": "listener healthz has no commit field; bound via /proc/<pid>/exe",
+      "file": "native-w-healthz.json"
+    },
+    {
+      "case_id": "b/healthz-listener",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "GET /healthz (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/healthz",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "ci_cache": "string",
+        "consumer_names": "string",
+        "google": "null",
+        "num_ack_pending": "number",
+        "num_pending": "number",
+        "oidc": "bool",
+        "role_claim_repair": {
+          "age_seconds": "number",
+          "bound_seconds": "number",
+          "completed_at": "string",
+          "put_back": "number",
+          "took_out": "number"
+        },
+        "session_cache_ready": "bool",
+        "session_cache_size": "number",
+        "session_gone_horizon": "string",
+        "session_max_age": "string",
+        "session_watch_error": "string",
+        "status": "string"
+      },
+      "raw_sha256": "6af461be835c595585d65751a9bab7c4ff23334daeb402b3aa20d1f52a823ffe",
+      "raw_bytes": 407,
+      "duration_ms": 4,
+      "outcome": "healthy",
+      "notes": "listener healthz has no commit field; bound via /proc/<pid>/exe",
+      "file": "native-b-healthz.json"
+    },
+    {
+      "case_id": "w/reg/ordinary",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "delivery": {
+          "consumer_start": "number",
+          "gap": "bool",
+          "mode": "string",
+          "stream_id": "string",
+          "subject": "string"
+        },
+        "dir": "string",
+        "machine_id": "string",
+        "session_id": "string",
+        "topics": [
+          "string"
+        ],
+        "updated_at": "number"
+      },
+      "raw_sha256": "8b7552848df7aa10a91c1773fd3c821b75c1d2c7c458d90622d75fff4d2a6f72",
+      "raw_bytes": 337,
+      "duration_ms": 19,
+      "outcome": "admitted",
+      "notes": "ordinary baseline",
+      "file": "native-w-register-ordinary.json"
+    },
+    {
+      "case_id": "b/reg/ordinary",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "delivery": {
+          "consumer_start": "number",
+          "gap": "bool",
+          "mode": "string",
+          "stream_id": "string",
+          "subject": "string"
+        },
+        "dir": "string",
+        "machine_id": "string",
+        "session_id": "string",
+        "topics": [
+          "string"
+        ],
+        "updated_at": "number"
+      },
+      "raw_sha256": "050e7320d0cb0d2f2e423bc0b3591db1dffbaac6ea8ba0e8e7491de809c00ad2",
+      "raw_bytes": 337,
+      "duration_ms": 19,
+      "outcome": "admitted",
+      "notes": "ordinary baseline",
+      "file": "native-b-register-ordinary.json"
+    },
+    {
+      "case_id": "w/reg/topic-dispatch-gt-cr",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "delivery": {
+          "consumer_start": "number",
+          "gap": "bool",
+          "mode": "string",
+          "stream_id": "string",
+          "subject": "string"
+        },
+        "dir": "string",
+        "machine_id": "string",
+        "session_id": "string",
+        "topics": [
+          "string"
+        ],
+        "updated_at": "number"
+      },
+      "raw_sha256": "b7ca2cfea7d8429092d3da9221d6a7ee46542e3f2e3dfdcbc8d0dc7bed623c0a",
+      "raw_bytes": 365,
+      "duration_ms": 15,
+      "outcome": "admitted",
+      "notes": "census 2.3 topic notifications.dispatch.>.<CR>",
+      "file": "native-w-register-topic-dispatch-gt-cr.json"
+    },
+    {
+      "case_id": "b/reg/topic-dispatch-gt-cr",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "delivery": {
+          "consumer_start": "number",
+          "gap": "bool",
+          "mode": "string",
+          "stream_id": "string",
+          "subject": "string"
+        },
+        "dir": "string",
+        "machine_id": "string",
+        "session_id": "string",
+        "topics": [
+          "string"
+        ],
+        "updated_at": "number"
+      },
+      "raw_sha256": "0c3171e0738204fe24f0b35fe79791674531aa80a4b50284acacd02c3f1d71c5",
+      "raw_bytes": 365,
+      "duration_ms": 16,
+      "outcome": "admitted",
+      "notes": "census 2.3 topic notifications.dispatch.>.<CR>",
+      "file": "native-b-register-topic-dispatch-gt-cr.json"
+    },
+    {
+      "case_id": "w/reg/topic-leading-gt-cr",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "delivery": {
+          "consumer_start": "number",
+          "gap": "bool",
+          "mode": "string",
+          "stream_id": "string",
+          "subject": "string"
+        },
+        "dir": "string",
+        "machine_id": "string",
+        "session_id": "string",
+        "topics": [
+          "string"
+        ],
+        "updated_at": "number",
+        "warnings": [
+          "string"
+        ]
+      },
+      "raw_sha256": "2ec89625a0433c7b5043be46b3cfab7e616a7213443d59588c4f1a97003fb4aa",
+      "raw_bytes": 658,
+      "duration_ms": 14,
+      "outcome": "dropped_with_warnings(1)",
+      "notes": "leading > topic with lone CR",
+      "file": "native-w-register-topic-leading-gt-cr.json"
+    },
+    {
+      "case_id": "b/reg/topic-leading-gt-cr",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "delivery": {
+          "consumer_start": "number",
+          "gap": "bool",
+          "mode": "string",
+          "stream_id": "string",
+          "subject": "string"
+        },
+        "dir": "string",
+        "machine_id": "string",
+        "session_id": "string",
+        "topics": [
+          "string"
+        ],
+        "updated_at": "number",
+        "warnings": [
+          "string"
+        ]
+      },
+      "raw_sha256": "6cbda7b613a30ed6fa51d4c25976ef959a32b13803ec38d69e013122c51bdccb",
+      "raw_bytes": 658,
+      "duration_ms": 15,
+      "outcome": "dropped_with_warnings(1)",
+      "notes": "leading > topic with lone CR",
+      "file": "native-b-register-topic-leading-gt-cr.json"
+    },
+    {
+      "case_id": "w/reg/session-id-cr",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Retry-After"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Retry-After": "1"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "28425efe3ed0552ff064c7ad3a3ff12839f0ee276793e3268d30261b733db40d",
+      "raw_bytes": 219,
+      "duration_ms": 1,
+      "outcome": "refused_503",
+      "notes": "exact session_id with lone CR",
+      "file": "native-w-register-session-id-cr-503.json"
+    },
+    {
+      "case_id": "b/reg/session-id-cr",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /v1/interests/subscribe (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/interests/subscribe",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Retry-After"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Retry-After": "1"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "28425efe3ed0552ff064c7ad3a3ff12839f0ee276793e3268d30261b733db40d",
+      "raw_bytes": 219,
+      "duration_ms": 1,
+      "outcome": "refused_503",
+      "notes": "exact session_id with lone CR",
+      "file": "native-b-register-session-id-cr-503.json"
+    },
+    {
+      "case_id": "w/reg/role-cr",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /v1/roles/set (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/roles/set",
+      "status": 400,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string",
+        "expected": [
+          "string"
+        ]
+      },
+      "raw_sha256": "6df338e4c56d4f71296035abea4ca0e4774914b10680292cf19bc49f1423f27b",
+      "raw_bytes": 117,
+      "duration_ms": 0,
+      "outcome": "refused",
+      "notes": "exact role name with lone CR",
+      "file": "native-w-register-role-cr-400.json"
+    },
+    {
+      "case_id": "b/reg/role-cr",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /v1/roles/set (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/roles/set",
+      "status": 400,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string",
+        "expected": [
+          "string"
+        ]
+      },
+      "raw_sha256": "6df338e4c56d4f71296035abea4ca0e4774914b10680292cf19bc49f1423f27b",
+      "raw_bytes": 117,
+      "duration_ms": 1,
+      "outcome": "refused",
+      "notes": "exact role name with lone CR",
+      "file": "native-b-register-role-cr-400.json"
+    },
+    {
+      "case_id": "w/native/sessions-list-after-cr",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "GET /v1/sessions?include=unresponsive (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/sessions?include=unresponsive",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": [
+        {
+          "capabilities": [
+            "string"
+          ],
+          "delivery": "string",
+          "dir": "string",
+          "host": "string",
+          "last_seen": "number",
+          "machine_id": "string",
+          "port": "number",
+          "roles": [],
+          "self_subscribed": "bool",
+          "session_id": "string",
+          "state": "string",
+          "title": "string",
+          "tmux_place": {
+            "layout": "string",
+            "pane_id": "string",
+            "pane_index": "number",
+            "server_pid": "string",
+            "session_name": "string",
+            "socket": "string",
+            "window_id": "string",
+            "window_index": "number",
+            "window_name": "string",
+            "zoomed": "bool"
+          },
+          "topics": [
+            "string"
+          ],
+          "updated_at": "number"
+        }
+      ],
+      "raw_sha256": "f65a25dc55e0ecbb3dc113e2642eb6cb9e3ea6da5d5919816b3e1457a4df4ebb",
+      "raw_bytes": 10869,
+      "duration_ms": 1,
+      "file": "native-w-sessions-list.json"
+    },
+    {
+      "case_id": "b/native/sessions-list-after-cr",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "GET /v1/sessions?include=unresponsive (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/sessions?include=unresponsive",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": [
+        {
+          "capabilities": [
+            "string"
+          ],
+          "delivery": "string",
+          "dir": "string",
+          "host": "string",
+          "last_seen": "number",
+          "machine_id": "string",
+          "port": "number",
+          "roles": [],
+          "self_subscribed": "bool",
+          "session_id": "string",
+          "state": "string",
+          "title": "string",
+          "tmux_place": {
+            "layout": "string",
+            "pane_id": "string",
+            "pane_index": "number",
+            "server_pid": "string",
+            "session_name": "string",
+            "socket": "string",
+            "window_id": "string",
+            "window_index": "number",
+            "window_name": "string",
+            "zoomed": "bool"
+          },
+          "topics": [
+            "string"
+          ],
+          "updated_at": "number"
+        }
+      ],
+      "raw_sha256": "0d45d8c237c7a47d311b11fea95f22677d0d8a312a9ef3b41e62f55152ea8444",
+      "raw_bytes": 10869,
+      "duration_ms": 7,
+      "file": "native-b-sessions-list.json"
+    },
+    {
+      "case_id": "w/native/interests-list-after-cr",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "GET /v1/interests/ (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/interests/",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": [
+        {
+          "dir": "string",
+          "last_seen": "number",
+          "machine_id": "string",
+          "session_id": "string",
+          "topics": [
+            "string"
+          ],
+          "updated_at": "number"
+        }
+      ],
+      "raw_sha256": "fc580540c37a68a5efbfce89dd992de5c5fb8514bc3344316115d3464e467bd6",
+      "raw_bytes": 3772,
+      "duration_ms": 1,
+      "file": "native-w-interests-list.json"
+    },
+    {
+      "case_id": "b/native/interests-list-after-cr",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "GET /v1/interests/ (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/interests/",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": [
+        {
+          "dir": "string",
+          "last_seen": "number",
+          "machine_id": "string",
+          "session_id": "string",
+          "topics": [
+            "string"
+          ],
+          "updated_at": "number"
+        }
+      ],
+      "raw_sha256": "0dad64c655598033138ffc4b7b755e2506d1c656085f98194e1bb923f994ad44",
+      "raw_bytes": 3772,
+      "duration_ms": 0,
+      "file": "native-b-interests-list.json"
+    },
+    {
+      "case_id": "w/p02/bound-sid/interests-get",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "a23a700e88d7064268ce289525c38b26742021f2ec856f23c4d53fdb01956ce9",
+      "raw_bytes": 225,
+      "duration_ms": 2,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-w-p02-bound-sid-500.json"
+    },
+    {
+      "case_id": "b/p02/bound-sid/interests-get",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "a23a700e88d7064268ce289525c38b26742021f2ec856f23c4d53fdb01956ce9",
+      "raw_bytes": 225,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-b-p02-bound-sid-500.json"
+    },
+    {
+      "case_id": "w/p02/bound-mid/interests-get",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "e90ebec1877a938207cad35fa85841420cde6f7b315ac344831e519f9a0fee06",
+      "raw_bytes": 247,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-w-p02-bound-mid-500.json"
+    },
+    {
+      "case_id": "b/p02/bound-mid/interests-get",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "e90ebec1877a938207cad35fa85841420cde6f7b315ac344831e519f9a0fee06",
+      "raw_bytes": 247,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-b-p02-bound-mid-500.json"
+    },
+    {
+      "case_id": "w/p02/layout-gen/interests-get",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "e1acae2a6b243498984eac005b5c4aaa2add3123f6e398013608768458419bd5",
+      "raw_bytes": 286,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-w-p02-layout-gen-500.json"
+    },
+    {
+      "case_id": "b/p02/layout-gen/interests-get",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "e1acae2a6b243498984eac005b5c4aaa2add3123f6e398013608768458419bd5",
+      "raw_bytes": 286,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-b-p02-layout-gen-500.json"
+    },
+    {
+      "case_id": "w/p02/layout-sha/interests-get",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "f04135c553eb8b2c978378ee99eb6bb2bbccc4233d83cf97267bcc15a34c3011",
+      "raw_bytes": 248,
+      "duration_ms": 2,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-w-p02-layout-sha-500.json"
+    },
+    {
+      "case_id": "b/p02/layout-sha/interests-get",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "f04135c553eb8b2c978378ee99eb6bb2bbccc4233d83cf97267bcc15a34c3011",
+      "raw_bytes": 248,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-b-p02-layout-sha-500.json"
+    },
+    {
+      "case_id": "w/p02/layout-shamix/interests-get",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "8ee44dd1cdbaf4d3c6f076814500c0b44f4b36b3fc441a8e797b9d38c684b0e7",
+      "raw_bytes": 266,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-w-p02-layout-shamix-500.json"
+    },
+    {
+      "case_id": "b/p02/layout-shamix/interests-get",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/interests/{session_id} (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/interests/{session_id}",
+      "status": 500,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "8ee44dd1cdbaf4d3c6f076814500c0b44f4b36b3fc441a8e797b9d38c684b0e7",
+      "raw_bytes": 266,
+      "duration_ms": 1,
+      "notes": "clean requested key encountering malformed stored record",
+      "file": "native-b-p02-layout-shamix-500.json"
+    },
+    {
+      "case_id": "w/p02/layout-sha/dispatch-unsubscribe",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "DELETE /api/v1/issues/{key}/subscribers/{session_id} (envoy-dispatch W)",
+      "method": "DELETE",
+      "url_template": "/api/v1/issues/{key}/subscribers/{session_id}",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "74bd3550797d04920598fda22760ae16b1e98cc6493ea9684e96b19401169cda"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "9a359f6c7c06579b0a185f4b13efd18f0868710d6eba9942ee1be3c6ad57f11f",
+      "raw_bytes": 354,
+      "duration_ms": 3,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "real Dispatch client reading malformed Layout.SHA256 from native listener",
+      "file": "native-w-p02-layout-sha-dispatch-503.json"
+    },
+    {
+      "case_id": "b/p02/layout-sha/dispatch-unsubscribe",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "DELETE /api/v1/issues/{key}/subscribers/{session_id} (envoy-dispatch B)",
+      "method": "DELETE",
+      "url_template": "/api/v1/issues/{key}/subscribers/{session_id}",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "2741e3ef6a3ef9951aa4b5ca93266311addd8b2139c337d0e13e0066f1e1da49"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "9a359f6c7c06579b0a185f4b13efd18f0868710d6eba9942ee1be3c6ad57f11f",
+      "raw_bytes": 354,
+      "duration_ms": 4,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "real Dispatch client reading malformed Layout.SHA256 from native listener",
+      "file": "native-b-p02-layout-sha-dispatch-503.json"
+    },
+    {
+      "case_id": "w/p02/delivery-mode-unadvertised",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /v1/messages/send (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/messages/send",
+      "status": 403,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "806a33c25bf2dfd885e4d47169b135c61a33bad8e0d8125a09b1cd27ec866231",
+      "raw_bytes": 78,
+      "duration_ms": 3,
+      "notes": "verified ENVOY_DISPATCH_PRINCIPAL send hitting deliveryModeVerdictFor unadvertised branch",
+      "file": "native-w-p02-delivery-mode-unadvertised-403.json"
+    },
+    {
+      "case_id": "b/p02/delivery-mode-unadvertised",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /v1/messages/send (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/messages/send",
+      "status": 403,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "806a33c25bf2dfd885e4d47169b135c61a33bad8e0d8125a09b1cd27ec866231",
+      "raw_bytes": 78,
+      "duration_ms": 1,
+      "notes": "verified ENVOY_DISPATCH_PRINCIPAL send hitting deliveryModeVerdictFor unadvertised branch",
+      "file": "native-b-p02-delivery-mode-unadvertised-403.json"
+    },
+    {
+      "case_id": "w/p02/delivery-mode-unreadable",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "real_api",
+      "command": "POST /v1/messages/send (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/messages/send",
+      "status": 403,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "8bfe4dc643636432af4ae8644a6d500514a3445a9acd28e2b341c0f578416c76",
+      "raw_bytes": 108,
+      "duration_ms": 0,
+      "notes": "verified ENVOY_DISPATCH_PRINCIPAL send hitting deliveryModeVerdictFor unreadable branch",
+      "file": "native-w-p02-delivery-mode-unreadable-403.json"
+    },
+    {
+      "case_id": "b/p02/delivery-mode-unreadable",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "real_api",
+      "command": "POST /v1/messages/send (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/messages/send",
+      "status": 403,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "error": "string"
+      },
+      "raw_sha256": "8bfe4dc643636432af4ae8644a6d500514a3445a9acd28e2b341c0f578416c76",
+      "raw_bytes": 108,
+      "duration_ms": 2,
+      "notes": "verified ENVOY_DISPATCH_PRINCIPAL send hitting deliveryModeVerdictFor unreadable branch",
+      "file": "native-b-p02-delivery-mode-unreadable-403.json"
+    },
+    {
+      "case_id": "w/p03/slot-d/role-get",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/roles/{role} (envoy-listener W)",
+      "method": "GET",
+      "url_template": "/v1/roles/{role}",
+      "status": 404,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "claim_released": "bool",
+        "claim_revision": "number",
+        "error": "string",
+        "holder": "string",
+        "holder_state": "string",
+        "reason": "string"
+      },
+      "raw_sha256": "1d968d7c0e4052ddc00ceb0b2242eb82d8fe40b8aece69eec5d187646d13019a",
+      "raw_bytes": 220,
+      "duration_ms": 1,
+      "outcome": "holder_lapsed",
+      "notes": "seeded lone-CR holder_session_id in envoy_roles",
+      "file": "native-w-p03-slot-d-role-get-404.json"
+    },
+    {
+      "case_id": "b/p03/slot-d/role-get",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "GET /v1/roles/{role} (envoy-listener B)",
+      "method": "GET",
+      "url_template": "/v1/roles/{role}",
+      "status": 404,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "claim_released": "bool",
+        "claim_revision": "number",
+        "error": "string",
+        "holder": "string",
+        "holder_state": "string",
+        "reason": "string"
+      },
+      "raw_sha256": "1d968d7c0e4052ddc00ceb0b2242eb82d8fe40b8aece69eec5d187646d13019a",
+      "raw_bytes": 220,
+      "duration_ms": 1,
+      "outcome": "holder_lapsed",
+      "notes": "seeded lone-CR holder_session_id in envoy_roles",
+      "file": "native-b-p03-slot-d-role-get-404.json"
+    },
+    {
+      "case_id": "w/p03/slot-d/role-send",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "f1d93250c20fe5f17bd34ea470489af3e6f1f2e5b407c39dab97516f27a6d651",
+      "binary_artifact": "bins/w/envoy-listener-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "direct_kv_fixture",
+      "command": "POST /v1/messages/send (envoy-listener W)",
+      "method": "POST",
+      "url_template": "/v1/messages/send",
+      "status": 404,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "claim_released": "bool",
+        "claim_revision": "number",
+        "code": "string",
+        "error": "string",
+        "holder": "string",
+        "holder_state": "string",
+        "reason": "string"
+      },
+      "raw_sha256": "a40d06536a82ed9839341181c48183fc19c01ca39f4ab8e8597c8768bd9437d3",
+      "raw_bytes": 395,
+      "duration_ms": 2,
+      "outcome": "role_not_kept",
+      "notes": "verified ENVOY_DISPATCH_PRINCIPAL role-marked send with seeded lone-CR holder",
+      "file": "native-w-p03-slot-d-role-send-404.json"
+    },
+    {
+      "case_id": "b/p03/slot-d/role-send",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "4c8f6c5cd2369194b6d03876da5dcd345915a949fe7376d66f1d4fb0cd108d59",
+      "binary_artifact": "bins/b/envoy-listener-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "direct_kv_fixture",
+      "command": "POST /v1/messages/send (envoy-listener B)",
+      "method": "POST",
+      "url_template": "/v1/messages/send",
+      "status": 404,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json"
+      },
+      "recursive_shape": {
+        "claim_released": "bool",
+        "claim_revision": "number",
+        "code": "string",
+        "error": "string",
+        "holder": "string",
+        "holder_state": "string",
+        "reason": "string"
+      },
+      "raw_sha256": "a40d06536a82ed9839341181c48183fc19c01ca39f4ab8e8597c8768bd9437d3",
+      "raw_bytes": 395,
+      "duration_ms": 2,
+      "outcome": "role_not_kept",
+      "notes": "verified ENVOY_DISPATCH_PRINCIPAL role-marked send with seeded lone-CR holder",
+      "file": "native-b-p03-slot-d-role-send-404.json"
+    },
+    {
+      "case_id": "w/retry-after-bound/raw-tcp-wire",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "raw_tcp_fixture",
+      "command": "raw TCP listener writing HTTP/1.1 503 with lone CR in Retry-After",
+      "method": "GET",
+      "url_template": "/v1/sessions?include=unresponsive",
+      "status": 503,
+      "content_type": "message/http",
+      "header_names": null,
+      "recursive_shape": "bytes(191)",
+      "raw_sha256": "4573bba29660be25d331b1c8c710abe4ae890a61680c9d2568cf7c938c599b06",
+      "raw_bytes": 191,
+      "duration_ms": 0,
+      "outcome": "raw_wire_sent",
+      "notes": "proves raw wire CR reached Go net/http client without Go HTTP server header sanitization",
+      "file": "retry-after-bound-w-raw-tcp.http"
+    },
+    {
+      "case_id": "b/retry-after-bound/raw-tcp-wire",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "raw_tcp_fixture",
+      "command": "raw TCP listener writing HTTP/1.1 503 with lone CR in Retry-After",
+      "method": "GET",
+      "url_template": "/v1/sessions?include=unresponsive",
+      "status": 503,
+      "content_type": "message/http",
+      "header_names": null,
+      "recursive_shape": "bytes(191)",
+      "raw_sha256": "4573bba29660be25d331b1c8c710abe4ae890a61680c9d2568cf7c938c599b06",
+      "raw_bytes": 191,
+      "duration_ms": 0,
+      "outcome": "raw_wire_sent",
+      "notes": "proves raw wire CR reached Go net/http client without Go HTTP server header sanitization",
+      "file": "retry-after-bound-b-raw-tcp.http"
+    },
+    {
+      "case_id": "w/retry-after-bound/agents-v1",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "raw_tcp_fixture",
+      "command": "GET /api/v1/agents (envoy-dispatch W)",
+      "method": "GET",
+      "url_template": "/api/v1/agents",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "ef7c770957043092cafe4c6840eb2bcdeac972315b0759bef9f915cb07ad02b0"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "a4e1c501a76bb8e03bb210a470fd351935c778184ce5e29263f8883d9fdc173d",
+      "raw_bytes": 104,
+      "duration_ms": 22,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "tcp_hits=0",
+      "file": "retry-after-bound-w-agents-v1.json"
+    },
+    {
+      "case_id": "b/retry-after-bound/agents-v1",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "raw_tcp_fixture",
+      "command": "GET /api/v1/agents (envoy-dispatch B)",
+      "method": "GET",
+      "url_template": "/api/v1/agents",
+      "status": 503,
+      "content_type": "application/json",
+      "header_names": [
+        "Content-Length",
+        "Content-Type",
+        "Date",
+        "Deprecation",
+        "Link",
+        "Vary",
+        "X-Content-Type-Options"
+      ],
+      "safe_headers": {
+        "Content-Type": "application/json",
+        "Deprecation": "@1795824000",
+        "Link_has_percent0D": "false",
+        "Link_has_template_brace": "false",
+        "Vary": "Accept-Encoding, Dispatch-Trees"
+      },
+      "header_digests": {
+        "Link": "ef7c770957043092cafe4c6840eb2bcdeac972315b0759bef9f915cb07ad02b0"
+      },
+      "recursive_shape": {
+        "code": "string",
+        "error": "string"
+      },
+      "raw_sha256": "a4e1c501a76bb8e03bb210a470fd351935c778184ce5e29263f8883d9fdc173d",
+      "raw_bytes": 104,
+      "duration_ms": 8,
+      "outcome": "ENVOY_UNAVAILABLE",
+      "notes": "tcp_hits=0",
+      "file": "retry-after-bound-b-agents-v1.json"
+    },
+    {
+      "case_id": "w/retry-after-bound/route-roster-row",
+      "build_role": "W",
+      "source_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "binary_sha256": "5f376aa7e031cfdd04c0a574b37644b686e6acfbf4237a4986df8d9ce994c9f3",
+      "binary_artifact": "bins/w/envoy-dispatch-6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "seeding": "raw_tcp_fixture",
+      "command": "SQL select answered, sessions, reason, retry_after from route_roster",
+      "method": "SQL",
+      "url_template": "route_roster",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": null,
+      "recursive_shape": {
+        "answered": "bool",
+        "reason": "string",
+        "retry_after": "string",
+        "sessions": []
+      },
+      "raw_sha256": "a54e7e6d6731e0093d611a45796fb8d080eb4bca15fe0a41d909a3ec81ecde75",
+      "raw_bytes": 72,
+      "duration_ms": 0,
+      "outcome": "answered=false reason=unreachable retry_after_len=0",
+      "notes": "Bound proof: row stored with answered=false reason=unreachable retry_after='' tcp_hits=1",
+      "file": "retry-after-bound-w-route-roster.json"
+    },
+    {
+      "case_id": "b/retry-after-bound/route-roster-row",
+      "build_role": "B",
+      "source_commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "binary_sha256": "e3e3827029a733106909187284dee2d2284a690f4aa6f222327d1b9a4fe0a1f6",
+      "binary_artifact": "bins/b/envoy-dispatch-9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+      "seeding": "raw_tcp_fixture",
+      "command": "SQL select answered, sessions, reason, retry_after from route_roster",
+      "method": "SQL",
+      "url_template": "route_roster",
+      "status": 200,
+      "content_type": "application/json",
+      "header_names": null,
+      "recursive_shape": {
+        "answered": "bool",
+        "reason": "string",
+        "retry_after": "string",
+        "sessions": []
+      },
+      "raw_sha256": "a54e7e6d6731e0093d611a45796fb8d080eb4bca15fe0a41d909a3ec81ecde75",
+      "raw_bytes": 72,
+      "duration_ms": 0,
+      "outcome": "answered=false reason=unreachable retry_after_len=0",
+      "notes": "Bound proof: row stored with answered=false reason=unreachable retry_after='' tcp_hits=1",
+      "file": "retry-after-bound-b-route-roster.json"
+    }
+  ],
+  "rt_store_key": "l3242-native",
+  "full_archive_object": "captures/full/capture-full.tar.gz"
+}

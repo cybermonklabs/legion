@@ -41,6 +41,7 @@ go_library(
         "//packages/envoy/internal/lint/keyedwrite",
         "//packages/envoy/internal/lint/livecommits",
         "//packages/envoy/internal/lint/lockorderdoc",
+        "//packages/envoy/internal/lint/lonecrinventory",
         "//packages/envoy/internal/lint/newestreview",
         "//packages/envoy/internal/lint/ownerlocks",
         "//packages/envoy/internal/lint/projectionwrites",

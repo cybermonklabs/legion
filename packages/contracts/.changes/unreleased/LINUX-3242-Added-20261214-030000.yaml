@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `schemas/dispatch-openapi-v2` names the refusal code `400 ACT_SESSION_INPUT`, which a v2 write
+  answers when the acting session it names holds a lone carriage return, on each route that can
+  answer it. `IDEMPOTENCY_KEY_HEADER`'s documentation says that a stored refusal is replayed as it
+  was, except that an identifier its text prints that holds a lone carriage return shows as fixed
+  words, as a fresh refusal does.
+time: 2026-12-14T03:00:00Z
+custom:
+    Issue: LINUX-3242

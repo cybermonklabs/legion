@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: model.CommentDelivery{}},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:      v2CommentIDs(),
+		LoneCRs:  loneCRV2BodyActorRule(func(in createCommentDeliveryInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal, mentionInvalidRefusal, postDeletedRefusal},
 	}
 })

@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const (
@@ -405,7 +406,7 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	var ok bool
 	switch requestType {
 	case "application/json":
-		input, ok = s.jsonArtifactUpload(w, r)
+		input, ok = s.jsonArtifactUpload(w, r, target)
 	case "multipart/form-data":
 		input, ok = s.multipartArtifactUpload(w, r)
 	default:
@@ -424,14 +425,16 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
 // in the body answer gives.
 func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
-	actor, ok := s.requireActor(w, r, input.supplied)
-	if !ok {
+	actor, err := s.actorFrom(r, input.supplied)
+	// An agent's JSON upload is always a document, which the checks below refuse whatever its
+	// actor (a session owns files alone), so a lone-CR actor.id there keeps that existing answer
+	// (Decision 5) and never reaches storeArtifact.
+	if err != nil && !(errors.Is(err, errLoneCRActorID) && target.Session != "" && !input.file) {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
-	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
-	// the upload warned of one that holds a lone carriage return before it trimmed the name
-	// (warnOfALoneCR).
+	// a write stores is.
 	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
@@ -485,7 +488,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
 // jsonArtifactUpload does not declare and logs it at debug with the route; it keeps its own size
 // refusal for the artifact cap.
-func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
+func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request, target artifactTarget) (artifactUploadInput, bool) {
 	var body jsonArtifactUpload
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
@@ -507,7 +510,12 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
-	warnOfALoneCR(r, "name", body.Name)
+	if target.Session == "" {
+		if err := loneCRArtifactNameRefusal(body.Name); err != nil {
+			s.writeHandlerError(w, r, err)
+			return artifactUploadInput{}, false
+		}
+	}
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -624,7 +632,10 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	sentName := r.FormValue("name")
-	warnOfALoneCR(r, "name", sentName)
+	if err := loneCRArtifactNameRefusal(sentName); err != nil {
+		s.writeHandlerError(w, r, err)
+		return artifactUploadInput{}, false
+	}
 	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
@@ -3043,7 +3054,7 @@ func documentReferenceError(version apiVersion, target artifactTarget, reference
 		return errorf(
 			apicode.ArtifactNotFound,
 			`document %q not found by slug; %s documents: %s`,
-			reference,
+			lonecr.Diagnostic(reference),
 			scope,
 			documentReferenceLabels(documents),
 		)
@@ -3051,7 +3062,7 @@ func documentReferenceError(version apiVersion, target artifactTarget, reference
 	return errorf(
 		apicode.ArtifactNotFound,
 		`document %q not found by slug; %s %d documents include: %s; GET %s lists them all`,
-		reference,
+		lonecr.Diagnostic(reference),
 		scope,
 		len(documents),
 		documentReferenceLabels(documentsNearest(reference, documents)),
@@ -3163,7 +3174,7 @@ func ambiguousDocumentReferenceError(target artifactTarget, reference string, do
 	return errorf(
 		apicode.ArtifactReferenceAmbiguous,
 		`%q names %d documents on this %s; use a slug: %s`,
-		reference,
+		lonecr.Diagnostic(reference),
 		len(documents),
 		scope,
 		documentReferenceLabels(documents),
@@ -3176,7 +3187,7 @@ func documentReferenceLabels(documents []model.Artifact) string {
 		if index == documentHintLimit {
 			break
 		}
-		labels = append(labels, fmt.Sprintf("%s (%s)", artifact.Slug, artifact.Name))
+		labels = append(labels, fmt.Sprintf("%s (%s)", artifact.Slug, lonecr.Diagnostic(artifact.Name)))
 	}
 	if len(labels) == 0 {
 		return "none"
@@ -3604,7 +3615,7 @@ func decisionsAreNodes(target artifactTarget, name string) error {
 	}
 	return errorf(apicode.DecisionsAreNodes,
 		"%q names a decisions document, and decisions are nodes now: write each decision as a `decision` block in the `## Decisions` part of the issue's spec (dispatch://%s/spec), with shaped, from_ask and uncertainty as it needs",
-		name, *target.IssueKey)
+		lonecr.Diagnostic(name), *target.IssueKey)
 }
 
 // retiredDocumentRefusal is the 409 refusing a write of new text to artifact, a retired document
@@ -3666,7 +3677,7 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 func documentRetiredRefusal(artifact model.Artifact, latest int) error {
 	return errorf(apicode.DocumentRetired,
 		"%s (%s, %s) was retired: it takes no new text and is in no list of its documents, though its versions stay readable, the latest at /api/v1/artifacts/%s/versions/%d; write a document of another name",
-		artifact.Name, artifact.Slug, artifact.ID, artifact.ID, latest)
+		lonecr.Diagnostic(artifact.Name), artifact.Slug, artifact.ID, artifact.ID, latest)
 }
 
 // artifactKindMismatch is the 400 refusing an upload under name, of kind, as the next version of
@@ -3674,7 +3685,7 @@ func documentRetiredRefusal(artifact model.Artifact, latest int) error {
 func artifactKindMismatch(name string, artifact model.Artifact, kind string) error {
 	return errorf(apicode.ArtifactKindMismatch,
 		"%q names artifact %s (%s), whose kind is %s; this upload's kind is %s, so it cannot be its next version: give it another name",
-		name, artifact.Slug, artifact.Name, artifact.Kind, kind)
+		lonecr.Diagnostic(name), artifact.Slug, lonecr.Diagnostic(artifact.Name), artifact.Kind, kind)
 }
 
 // blankWriteToADocumentThatExists is the 400 refusing a write with no content under name, which
@@ -3684,7 +3695,7 @@ func artifactKindMismatch(name string, artifact model.Artifact, kind string) err
 func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error {
 	return errorf(apicode.ArtifactInput,
 		"%q names artifact %s (%s), which exists; a write with no content makes no document and writes no version: edit it with dispatch doc-edit, or give the new document another name",
-		name, artifact.Slug, artifact.Name)
+		lonecr.Diagnostic(name), artifact.Slug, lonecr.Diagnostic(artifact.Name))
 }
 
 // createRoleNameRefusal is the 400 refusing a create with no content whose minted slug is the

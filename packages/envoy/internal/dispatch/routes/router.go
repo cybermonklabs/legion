@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -1422,9 +1423,16 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	}
 	api.WriteJSON(w, status, map[string]string{
 		"code":  code,
-		"error": "no route for " + req.Method + " " + req.URL.Path,
+		"error": "no route for " + req.Method + " " + noRoutePath(req.URL.Path),
 		"hint":  hint,
 	})
+}
+
+func noRoutePath(path string) string {
+	if lonecr.HoldsALoneCR(path) {
+		return lonecr.LoneCRPathWords
+	}
+	return path
 }
 
 // googleSignInHere serves next, the sign-in's start or callback, everywhere but on a former

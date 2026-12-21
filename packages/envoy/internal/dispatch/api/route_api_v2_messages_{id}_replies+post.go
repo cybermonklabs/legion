@@ -38,9 +38,10 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusOK, Body: model.MessageDelivery{}},
 			},
 		},
-		Scope:  scopeSession,
-		IDs:    v2MessageIDs(),
-		Reread: (*server).rereadMessageReply,
+		Scope:   scopeSession,
+		IDs:     v2MessageIDs(),
+		Reread:  (*server).rereadMessageReply,
+		LoneCRs: loneCRV2BodyActorRule(func(in messageReplyInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			messageInputRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,

@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -419,6 +420,68 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 	}
 	testWindowChecksOrders(t)
 	testWindowHeadRepairReasons(t)
+	// GitHub's text in a refused queue read's reason is kept with each lone carriage return a line
+	// feed. Each refused read marks the queue place with its reason, whatever the mark holds, so
+	// where a build before this one stored the reason with GitHub's lone carriage return, the next
+	// refusal's write of the line feed is the one change of what the evaluator loads, and the window
+	// judges #25 on it.
+	t.Run("a refused queue read's reason stored with a lone carriage return is written again with a line feed", func(t *testing.T) {
+		t.Parallel()
+		const message = "Something went\rwrong"
+		raw := "the read of the merge queue failed: window GraphQL INTERNAL: " + message
+		kept := strings.ReplaceAll(raw, "\r", "\n")
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		fake.mu.Lock()
+		windowQueuedPass(t, r, fake)
+		fake.queueRefused, fake.internalMessage = true, message
+		fake.mu.Unlock()
+		_ = r.Pass(t.Context())
+		if cause := storedUnreadCause(t, r, 25, mergewindow.UnreadQueue); cause == nil || *cause != kept {
+			t.Errorf("#25's queue reason after the refused read = %q, want %q", windowValue(cause), kept)
+		}
+		storeWindowCause(t, r, 25, mergewindow.UnreadQueue, raw)
+		before := windowSnapshotOf(t, r)
+		_ = r.Pass(t.Context())
+		requireWindowInput(t, "after the next refused read", before, windowSnapshotOf(t, r), 25, mergewindow.UnreadQueue, kept)
+		requireJudgedOn(t, r, 25, "the queue of #25", kept)
+	})
+	// GitHub's text in a refused direct read's reason, which marks the reviews of each pull request
+	// the read held (markReviewsUnread), is kept the same way. That mark writes only where the
+	// reason it keeps differs from the one stored, so a reason a build before this one stored with
+	// GitHub's lone carriage return is written once with the line feed, the one change of what the
+	// evaluator loads, and the next refusal writes nothing.
+	t.Run("a refused direct read's reason stored with a lone carriage return is written again with a line feed once", func(t *testing.T) {
+		t.Parallel()
+		const message = "Something went\rwrong"
+		raw := "window GraphQL INTERNAL: " + message
+		kept := strings.ReplaceAll(raw, "\r", "\n")
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 26, "main")
+		fake.mu.Lock()
+		fake.pulls = append(fake.pulls, windowTestPull(26, "main"))
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatalf("the pass that lists #26: %v", err)
+		}
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{windowTestPull(7, "main")}
+		fake.directRefused, fake.internalMessage = true, message
+		fake.mu.Unlock()
+		_ = r.Pass(t.Context())
+		if cause := storedUnreadCause(t, r, 26, mergewindow.UnreadReviews); cause == nil || *cause != kept {
+			t.Errorf("#26's reviews reason after the refused read = %q, want %q", windowValue(cause), kept)
+		}
+		storeWindowCause(t, r, 26, mergewindow.UnreadReviews, raw)
+		for _, step := range []struct{ name, cause string }{
+			{"after the next refused read", kept},
+			{"after the refused read after it", ""},
+		} {
+			before := windowSnapshotOf(t, r)
+			_ = r.Pass(t.Context())
+			requireWindowInput(t, step.name, before, windowSnapshotOf(t, r), 26, mergewindow.UnreadReviews, step.cause)
+		}
+		requireJudgedOn(t, r, 26, "the reviews of #26", kept)
+	})
 	t.Run("a failed CI record read of a head a push leaves behind keeps its reason at that head alone", func(t *testing.T) {
 		t.Parallel()
 		ci := &windowTestCI{present: true}

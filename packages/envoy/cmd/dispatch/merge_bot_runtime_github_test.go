@@ -199,6 +199,9 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	status, answer := h.githubAnswer(w, r, body)
 	h.mu.Unlock()
 	record := runtimeHTTP{At: time.Now().UTC(), Method: r.Method, URL: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Body: string(body), Status: status}
+	if h.broker != nil {
+		record.Profile = h.broker.TokenProfile(strings.TrimPrefix(record.Bearer, "Bearer "))
+	}
 	if utf8.Valid(answer) {
 		record.Answer = string(answer)
 	} else {
@@ -585,6 +588,13 @@ func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 		return githubMessage(http.StatusMethodNotAllowed, "the stand-in merges into main alone: a stacked layer lands through its stack's merge-async")
 	}
 	if status, message := h.mergeRefusal(h.pulls[i], request.SHA); status != 0 {
+		if _, scripted := h.scenario.Refuse[number]; scripted {
+			if err := h.holdStagingClaim(); err != nil {
+				h.t.Errorf("hold staging claim before refusal: %v", err)
+				return githubMessage(http.StatusInternalServerError, err.Error())
+			}
+			return status, []byte(message)
+		}
 		return githubMessage(status, message)
 	}
 	commit, status, message := h.squash(i)
@@ -600,6 +610,9 @@ func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 // pr-title as the scenario sets it (FailedTitle), and merge-bot as the App's check runs say: the
 // latest one on the head must be a success.
 func (h *mergeBotRuntime) mergeRefusal(p runtimePull, sha string) (int, string) {
+	if message, refused := h.scenario.Refuse[p.Number]; refused {
+		return http.StatusMethodNotAllowed, message
+	}
 	switch {
 	case p.Merged:
 		return http.StatusMethodNotAllowed, "Pull Request is not mergeable"
@@ -723,8 +736,14 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	m := &h.stackMerges[k]
 	m.Reads++
 	if m.Reads == 1 {
-		m.Status = "merged"
+		m.Status, m.Message = "merged", h.scenario.StackFailure
+		if m.Message != "" {
+			m.Status = "failed"
+		}
 		for _, number := range m.Layers {
+			if m.Status == "failed" {
+				break
+			}
 			i := h.pullIndex(number)
 			sha := h.pulls[i].Head
 			if number == m.Top {
@@ -741,6 +760,12 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 		}
 		b, _ := json.Marshal(map[string]any{"status": "pending", "details": map[string]any{}})
 		return http.StatusOK, b
+	}
+	if m.Reads == 2 && h.scenario.StackFailure != "" {
+		if err := h.holdStagingClaim(); err != nil {
+			h.t.Errorf("hold staging claim before stack failure: %v", err)
+			return githubMessage(http.StatusInternalServerError, err.Error())
+		}
 	}
 	details := map[string]any{"message": m.Message}
 	if m.Status == "merged" {

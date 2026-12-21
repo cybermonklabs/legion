@@ -1,0 +1,70 @@
+{
+  "body": {
+    "file": "stderr-request-lf-label.body",
+    "sha256": "9a46223035d7c4f4bc8cef429046ada6e1c92991e981a983f72a4dcae6db164a"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "stderr-request-lf-label",
+  "headers": {
+    "file": "stderr-request-lf-label.headers",
+    "sha256": "fe13c236b313976d36e1f72736dee6d4c2b3bfea86d49391a0ef6b585fc53a4a"
+  },
+  "purpose": "the request whose stderr lines lf-label.stderr holds",
+  "request": {
+    "bytes": 142,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stderr-request-lf-label.request",
+    "idempotency_key": false,
+    "method": "POST",
+    "path": "/api/v1/issues",
+    "sha256": "95e7eaf65ec65e0217d2a4d38e3a5ef2b68327a4de886e23ed7006ab69d3a339",
+    "user_agent": true
+  },
+  "seconds": 0.246680385,
+  "shape": {
+    "members": {
+      "advances": "array",
+      "advances_revision": "number",
+      "advice": "object",
+      "assignee": "string",
+      "blocked_by": "array",
+      "claim": "null",
+      "closed_at": "null",
+      "components": "object",
+      "created_at": "string",
+      "created_by": "object",
+      "decisions_artifact_id": "string",
+      "due_date": "null",
+      "external_links": "array",
+      "key": "string",
+      "labels": "array",
+      "last_seq": "number",
+      "number": "number",
+      "parent": "null",
+      "plan_artifact_id": "string",
+      "primary_artifact_id": "string",
+      "priority": "null",
+      "priority_from": "null",
+      "project": "string",
+      "rank": "string",
+      "repo": "null",
+      "resolved_priority": "null",
+      "resolved_repo": "null",
+      "route": "null",
+      "status": "string",
+      "title": "string",
+      "updated_at": "string",
+      "verification_artifact_id": "string"
+    },
+    "status": 201
+  },
+  "status": 201,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_USER_AGENT": "l3242-capture-lf-label-33c5b2483bf1"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

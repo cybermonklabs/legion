@@ -1,0 +1,11 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Idempotency-Key: l3242-t46-166-3369b26ad1f5
+Idempotency-Replayed: ?1
+Link: </api/v2/openapi>; rel="service-desc"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:39 GMT
+Content-Length: 145
+

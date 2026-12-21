@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -797,7 +798,7 @@ func messageDeliveryReceipt(
 	return messageEvent(message, "message.delivery", actor,
 		model.MessageDeliveryEventPayload{
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
-			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
+			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: lonecr.LoneCRLineFeeds(title),
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
 		})
 }

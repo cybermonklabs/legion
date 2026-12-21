@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/specform/ste",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/lonecr",
         "@org_golang_x_text//cases",
         "@org_golang_x_text//unicode/norm",
     ],

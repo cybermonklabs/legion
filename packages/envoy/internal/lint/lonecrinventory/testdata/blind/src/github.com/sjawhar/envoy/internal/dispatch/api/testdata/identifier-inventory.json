@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {"id": "r01-base-actor", "row": 1, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "actor.id", "branch": "json", "class": "refuses", "keyed": true, "testHook": false},
+    {"id": "r02-base-session", "row": 2, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "?session", "branch": "query", "class": "refuses", "keyed": true, "testHook": false},
+    {"id": "r02-base-act", "row": 2, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "actor.id", "branch": "act", "class": "refuses", "keyed": true, "testHook": false},
+    {"id": "r06-base-label", "row": 6, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "?label", "branch": "query", "class": "compat", "keyed": true, "testHook": false},
+    {"id": "r18-base-turn-id", "row": 18, "method": "POST", "pattern": "/api/v1/base", "version": 1, "field": "turn_id", "branch": "json", "class": "refuses", "keyed": true, "testHook": false}
+  ]
+}

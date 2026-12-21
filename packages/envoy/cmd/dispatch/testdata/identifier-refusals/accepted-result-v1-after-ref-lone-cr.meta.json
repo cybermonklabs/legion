@@ -1,0 +1,67 @@
+{
+  "body": {
+    "file": "accepted-result-v1-after-ref-lone-cr.body",
+    "sha256": "0bb6bc2c5dba54b1b27f418521d43b96ca74c2aa41c00a43d4dd50faa783b051"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "accepted-result-v1-after-ref-lone-cr",
+  "form": "a lone CR after the reference, which the warning build accepts and warns of",
+  "generated": [
+    {
+      "column": "check_results.id",
+      "field": "result.id"
+    },
+    {
+      "column": "check_results.event_seq",
+      "field": "result.event_seq"
+    },
+    {
+      "column": "check_results.check_artifact_id",
+      "field": "result.check_artifact_id"
+    },
+    {
+      "column": "check_results.check_block_id",
+      "field": "result.check_block_id"
+    },
+    {
+      "field": "result.created_at",
+      "time_window": {
+        "from": "2026-12-13T17:20:01.788667Z",
+        "inside": true,
+        "to": "2026-12-13T17:20:01.842681Z"
+      }
+    }
+  ],
+  "headers": {
+    "file": "accepted-result-v1-after-ref-lone-cr.headers",
+    "sha256": "39783bf1ef9e5b3529c3d2e22375b0940a87e92cebe8a70e80d082fe820324c5"
+  },
+  "request": {
+    "bytes": 267,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/accepted-result-v1-after-ref-lone-cr.request",
+    "idempotency_key": false,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAD-1/results",
+    "sha256": "6aa53de525e02d88b3bce1f8439faccc8c854feccedb2a63e11e454d6d656c70",
+    "user_agent": false
+  },
+  "route": "POST /api/v1/issues/{key}/results",
+  "seconds": 0.052196222,
+  "shape": {
+    "members": {
+      "line": "string",
+      "result": "object",
+      "role_notice": "string"
+    },
+    "status": 201
+  },
+  "status": 201,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

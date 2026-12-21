@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -780,4 +781,100 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("the listener saw %d calls, want 2: one fetch per server", got)
 	}
+}
+
+func TestPreparedRosterKeepsStoredWinnersAndExactSelectors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const listed = `[
+		{"session_id":"ses-lone","title":"SIDEAAA\rSIDEBBB","dir":"/work/SIDEAAA\rSIDEBBB","machine_id":"MACHAAA\rMACHBBB",
+		 "host":"HOSTAAA\rHOSTBBB","roles":["sre\rx"],"capabilities":["btw\rx"],"last_seen":1700000000000,"state":"live",
+		 "tmux_place":{"socket":"/sock/SOCKAAA\rSOCKBBB","server_pid":"PIDAAA\rPIDBBB","session_name":"SESSAAA\rSESSBBB",
+		  "window_id":"@1\r","window_index":1,"window_name":"WINAAA\rWINBBB","pane_id":"%1\r","pane_index":0,
+		  "layout":"LAYAAA\rLAYBBB","zoomed":false}},
+		{"session_id":"ses-controls","title":"SIDECCC\r\nSIDEDDD","dir":"/work/SIDECCC\nSIDEDDD","machine_id":"m1","host":"h1",
+		 "roles":["planner"],"capabilities":[],"last_seen":1700000000001,"state":"live",
+		 "tmux_place":{"socket":"/sock/a","server_pid":"1","session_name":"main","window_id":"@2","window_index":2,
+		  "window_name":"SIDE\\rEEE","pane_id":"%2","pane_index":1,"layout":"SIDEAAA\r\r\nSIDEBBB","zoomed":true}},
+		{"session_id":"ses-plain","title":"Plain","dir":"/work/plain","machine_id":"m1","host":"h1",
+		 "roles":[],"capabilities":[],"last_seen":1700000000002,"state":"live"}
+	]`
+	var raw []envoy.Session
+	if err := json.Unmarshal([]byte(listed), &raw); err != nil {
+		t.Fatalf("decode the listener's sessions: %v", err)
+	}
+	var want []envoy.Session
+	if err := json.Unmarshal([]byte(listed), &want); err != nil {
+		t.Fatalf("decode the listener's sessions: %v", err)
+	}
+	want[0].Title, want[0].Dir = "SIDEAAA\nSIDEBBB", "/work/SIDEAAA\nSIDEBBB"
+	want[0].TmuxPlace.WindowName, want[0].TmuxPlace.Layout = "WINAAA\nWINBBB", "LAYAAA\nLAYBBB"
+	want[1].TmuxPlace.Layout = "SIDEAAA\n\r\nSIDEBBB"
+	requireSessions := func(t *testing.T, what string, got, want []envoy.Session) {
+		t.Helper()
+		byID := func(sessions []envoy.Session) map[string]envoy.Session {
+			out := make(map[string]envoy.Session, len(sessions))
+			for _, session := range sessions {
+				out[session.SessionID] = session
+			}
+			return out
+		}
+		if !reflect.DeepEqual(byID(got), byID(want)) {
+			t.Fatalf("%s holds the sessions %+v, want %+v", what, got, want)
+		}
+	}
+
+	var calls atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		calls.Add(1)
+		_, _ = w.Write([]byte(listed))
+	}))
+	testcleanup.Add(t, listener.Close)
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	served.rosters.ttl = pastTheRun
+	other, otherServer := secondRouteStatusServer(t, served)
+
+	requireSessions(t, "the fetching process's roster", readRoster(t, served, ctx).sessions, want)
+	var storedRow []byte
+	if err := database.Pool.QueryRow(ctx, `select sessions from route_roster`).Scan(&storedRow); err != nil {
+		t.Fatalf("read the stored roster: %v", err)
+	}
+	var stored []envoy.Session
+	if err := json.Unmarshal(storedRow, &stored); err != nil {
+		t.Fatalf("decode the stored roster: %v", err)
+	}
+	requireSessions(t, "the stored row", stored, want)
+	requireSessions(t, "the other process's roster", readRoster(t, otherServer, ctx).sessions, want)
+	agents := dispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice")
+	if agents.Code != http.StatusOK {
+		t.Fatalf("the other process's agents list: status=%d body=%s", agents.Code, agents.Body.String())
+	}
+	var rows []envoy.Session
+	for _, row := range decodeBody[[]agentResponse](t, agents) {
+		rows = append(rows, row.Session)
+	}
+	requireSessions(t, "the other process's agents list", rows, want)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the listener saw %d calls, want the one fetch", got)
+	}
+
+	client, err := served.deps.Envoy.Sessions(ctx)
+	if err != nil {
+		t.Fatalf("the listener client's list: %v", err)
+	}
+	requireSessions(t, "the listener client's list", client, raw)
+	earlier, err := (&rosterCache{}).remember(time.Now(), true, "", "", []byte(listed))
+	if err != nil {
+		t.Fatalf("read a row stored before: %v", err)
+	}
+	requireSessions(t, "a row stored before", earlier.sessions, raw)
+
+	if _, err := database.Pool.Exec(ctx, `alter table route_roster rename to route_roster_unwritable`); err != nil {
+		t.Fatalf("make the route_roster row unwritable: %v", err)
+	}
+	requireSessions(t, "the roster served alone", served.storeRouteRoster(ctx, time.Now(), served.listRouteRoster(ctx)).sessions, want)
 }

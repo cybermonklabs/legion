@@ -1,0 +1,55 @@
+{
+  "body": {
+    "file": "replayed-refusal-T6-r2-name-crlf.body",
+    "sha256": "5431c215021a798c0a96aa15f609d16b24611f4a02cc288dd2cea4c95c956607"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "PRECONDITION_FAILED",
+  "fixture": "replayed-refusal-T6-r2-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T6-r2-name-crlf.headers",
+    "sha256": "2bd02c309a4904a15ebd4ccf7ab88ea5f4beb8496ff579219bf43cbac5290e22"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T6-r2-name-crlf",
+  "request": {
+    "bytes": 761,
+    "content_type": "multipart/form-data; boundary=0d0a41398f6a840209651f8f81f12a88c8c26ac76d7f41d07b12b6a9cf5f",
+    "credential": "person",
+    "file": "requests/stored-refusal-T6-r2-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAX-1/artifacts",
+    "sha256": "9a1aa8325f1eea0105f5a1d572fb4e5e3371ca15029b27755838af08634d52ae",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts (multipart)",
+  "seconds": 0.051055119,
+  "shape": {
+    "code": "PRECONDITION_FAILED",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "current": "object",
+      "error": "string",
+      "mismatches": "array"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %q (request name of the picture)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t6-23-71013f1d7cad"
+  },
+  "template": "T6",
+  "variant": "r2-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -3511,6 +3511,76 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 		rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 		requireNothingOnANotification(t, rig, conn)
 	})
+
+	t.Run("a CRLF across rune 1000", func(t *testing.T) {
+		listen := make(chan struct{})
+		rig := newHubRig(t, func(hub *deliveryHub) {
+			dial := hub.dial
+			hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
+				select {
+				case <-listen:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return dial(ctx)
+			}
+		})
+		seedHubSettings(t, rig.database)
+		whole := strings.Repeat("é", 999) + "\r\n" + strings.Repeat("b", 199)
+		wantCut := strings.Repeat("é", 999) + "\r"
+		if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, whole); err != nil {
+			t.Fatalf("record a reconcile error: %v", err)
+		}
+		requireWhole := func(t *testing.T, what string, got *string) {
+			t.Helper()
+			if got == nil || *got != whole {
+				t.Fatalf("%s lost the full stored error or changed its CRLF", what)
+			}
+		}
+		requireSplitPair := func(t *testing.T, what string, got *string) {
+			t.Helper()
+			if got == nil || *got != wantCut {
+				t.Fatalf("%s did not retain the CR at the 1,000-character cut", what)
+			}
+		}
+		conn := newFakeLiveConn()
+		rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
+		var snapshot struct {
+			Freshness delivery.DeliveryFreshnessView `json:"freshness"`
+		}
+		if err := json.Unmarshal(conn.snapshot(t, "m").Body, &snapshot); err != nil {
+			t.Fatalf("decode the first snapshot: %v", err)
+		}
+		requireWhole(t, "the first snapshot", snapshot.Freshness.LastError)
+		first := testwait.Until(t, "the first verdict with a split CRLF", func() (deliveryFreshnessVerdict, bool) {
+			rig.hub.mu.Lock()
+			defer rig.hub.mu.Unlock()
+			g := rig.hub.generation
+			if g == nil || !g.known {
+				return deliveryFreshnessVerdict{}, false
+			}
+			return g.sent, true
+		})
+		requireSplitPair(t, "the first verdict", first.lastError)
+		close(listen)
+		rig.waitFor(t, 0, "the listener's connection", listenerConnected)
+
+		second := newFakeLiveConn()
+		rig.hub.Subscribe(second, subscribeFrame("m2", freshnessRange()))
+		if err := json.Unmarshal(second.snapshot(t, "m2").Body, &snapshot); err != nil {
+			t.Fatalf("decode the second snapshot: %v", err)
+		}
+		requireWhole(t, "the second snapshot", snapshot.Freshness.LastError)
+		fresh := second.freshness(t, "the verdict sent after the second snapshot")
+		requireSplitPair(t, "the freshness frame", fresh.Freshness.LastError)
+		requireNothingOnANotification(t, rig, conn)
+		rig.requireNothingSent(t, second, "a notification carrying the unchanged split CRLF")
+		settings, err := delivery.GetSettings(t.Context(), rig.database.Pool)
+		if err != nil {
+			t.Fatalf("read the stored error after the notification: %v", err)
+		}
+		requireWhole(t, "the settings row", settings.LastError)
+	})
 }
 
 // TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing: a reconcile pass writes a failed run's

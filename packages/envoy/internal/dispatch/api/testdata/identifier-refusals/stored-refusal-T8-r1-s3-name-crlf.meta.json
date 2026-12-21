@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T8-r1-s3-name-crlf.body",
+    "sha256": "f68c1d1ed7ce1e247eb54a4d032a413f4a52dffdf7b4d17610aa8612da29aacb"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_KIND_MISMATCH",
+  "fixture": "stored-refusal-T8-r1-s3-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T8-r1-s3-name-crlf.headers",
+    "sha256": "3418725fdf88ee4409dddf3c2d4ab331bd8db17cf38b257c766dbe3b9c055615"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T8-r1-s3-name-crlf",
+  "request": {
+    "bytes": 114,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T8-r1-s3-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAY-1/artifacts",
+    "sha256": "e80d02655da4b8e5f6541dda6a59fb92881f2d873258fe9180bcb6cdc3e09144",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.053650529,
+  "shape": {
+    "code": "ARTIFACT_KIND_MISMATCH",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "slot 1 %q (request name) and slot 3 %s (the stored name it finds)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t8-24-29511f748b3b"
+  },
+  "template": "T8",
+  "variant": "r1-s3-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

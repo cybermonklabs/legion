@@ -834,6 +834,16 @@ func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[str
 // windowVerdictsBy is windowVerdicts from the snapshot a loads.
 func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) map[string]string {
 	t.Helper()
+	verdicts := map[string]string{}
+	for _, v := range windowEvaluationBy(t, ctx, pool, a).Heads {
+		verdicts[v.Head] = v.Conclusion + " " + v.Title
+	}
+	return verdicts
+}
+
+// windowEvaluationBy is the evaluation windowVerdictsBy reads, whole.
+func windowEvaluationBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) mergewindow.Evaluation {
+	t.Helper()
 	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
@@ -843,11 +853,7 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
 			Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 	}
-	verdicts := map[string]string{}
-	for _, v := range mergewindow.Evaluate(s, answers).Heads {
-		verdicts[v.Head] = v.Conclusion + " " + v.Title
-	}
-	return verdicts
+	return mergewindow.Evaluate(s, answers)
 }
 
 // requireVerdicts fails the test unless got is want.

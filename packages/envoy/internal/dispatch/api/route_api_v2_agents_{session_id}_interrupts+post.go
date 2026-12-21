@@ -57,6 +57,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession, SessionPath: "session_id",
+		LoneCRs: loneCRV2InterruptRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},

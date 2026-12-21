@@ -1,0 +1,12 @@
+------WebKitFormBoundaryuSoKtVkryla6Brqu
+Content-Disposition: form-data; name="name"
+
+BROWAA
+BROWBB.txt
+------WebKitFormBoundaryuSoKtVkryla6Brqu
+Content-Disposition: form-data; name="file"; filename="BROWAA%0DBROWBB.txt"
+Content-Type: text/plain
+
+A synthetic browser upload.
+
+------WebKitFormBoundaryuSoKtVkryla6Brqu--

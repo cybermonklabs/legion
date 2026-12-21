@@ -184,6 +184,8 @@ type windowTestGitHub struct {
 	// requestID, when set, is the request id each INTERNAL refusal asks to be quoted, as GitHub's
 	// does.
 	requestID string
+	// internalMessage, when set, is the message of each INTERNAL refusal in place of internal's own.
+	internalMessage string
 	// initialReads counts each pull request's first reads of a pass by number: each node of a page
 	// of the list that the window reads from the list (windowListRead), and each number a query of
 	// aliased pull requests asks for (a direct read, or a read of stale mergeability), answered or
@@ -193,7 +195,10 @@ type windowTestGitHub struct {
 
 // internal is the message of the fake's INTERNAL refusal of a query. The caller holds mu.
 func (g *windowTestGitHub) internal() string {
-	if g.requestID == "" {
+	switch {
+	case g.internalMessage != "":
+		return g.internalMessage
+	case g.requestID == "":
 		return "Something went wrong while executing your query."
 	}
 	return "Something went wrong while executing your query. Please include `" + g.requestID + "` when reporting this issue."

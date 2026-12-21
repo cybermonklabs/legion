@@ -33,6 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2SettlesScope,
 		Scope:       scopeDeployment,
 		IDs:         &idRoute{Reason: "a machine login id"},
+		LoneCRs:     loneCRActQueryRule,
 		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
 	}
 })

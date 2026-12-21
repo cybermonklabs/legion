@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T24-s2-name-backslash-r.body",
+    "sha256": "c9e2c0a998ea00e7de2e14d39a58371d43f0e7f0fd7d8450549a358c4d5111b7"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "REVIEW_VERSION_MOVED",
+  "fixture": "replayed-refusal-T24-s2-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T24-s2-name-backslash-r.headers",
+    "sha256": "a96bbea043488eb2ddb29dc83a5dbed9f59ea0aea1c450461708236c05d680bf"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T24-s2-name-backslash-r",
+  "request": {
+    "bytes": 20,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T24-s2-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/2b9aca99-db85-4ed4-86d1-a4dec8b8eafc/versions/1/reviews",
+    "sha256": "844191aae4f9875124fee38ea62d5bfcaf56a3cdb98de0e3b7f3aa3a7d30397d",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+  "seconds": 0.05685048,
+  "shape": {
+    "code": "REVIEW_VERSION_MOVED",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %s (the stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t24-99-3b2314c6d267"
+  },
+  "template": "T24",
+  "variant": "s2-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

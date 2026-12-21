@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The refusals of the objects a document route's path names (dispatch://INFRA-4071/spec R7).
@@ -1154,7 +1155,7 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	missing := errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
+	missing := errorf(apicode.VersionNotFound, "%s has no version %s", lonecr.Diagnostic(artifact.Name), r.PathValue("number"))
 	// A number no version can have, none from 1 to the column's largest, is no version of it.
 	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
@@ -1242,10 +1243,16 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
-	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
-	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType == "multipart/form-data" || target.Session == "" {
+		if err := loneCRArtifactNameRefusal(body.Name); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if mediaType == "multipart/form-data" {
 		input, err = formUploadInput(body, v2Upload(r))
 	} else {
 		input, err = jsonUploadInput(body)
@@ -1282,7 +1289,7 @@ func (s *server) replayedUploadV2(ctx context.Context, r *http.Request, point up
 	}
 	version, err := loadVersionRow(ctx, pool, artifact, point.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
+		return nil, errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(artifact.Name), point.Version)
 	}
 	if err != nil {
 		return nil, err

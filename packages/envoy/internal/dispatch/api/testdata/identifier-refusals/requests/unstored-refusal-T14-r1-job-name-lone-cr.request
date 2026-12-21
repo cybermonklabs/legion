@@ -1,0 +1,1 @@
+{"actor":{"id":"capture-settings-session","kind":"session"},"deploy_repo":"acme/widgets","deploy_workflow_path":".github/workflows/deploy.yaml","population_authors":["octocat"],"pr_checks_workflow_path":".github/workflows/ci.yaml","production_job_names":["capture-deploy\rjob","capture-deploy\rjob"]}

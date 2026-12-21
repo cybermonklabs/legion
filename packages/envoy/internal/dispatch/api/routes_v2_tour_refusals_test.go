@@ -218,6 +218,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an empty turn id", Change: refusalBody("turn_id", ""), Code: apicode.InterruptInput},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+		{Name: "a person-scoped token naming a lone-CR acting session", Change: refusalLoneCRSession, Code: apicode.ActSessionInput},
 	},
 	"GET /api/v2/credential-grants": {
 		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
@@ -256,6 +257,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
 		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
 		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
+		{Name: "a person-scoped token naming a lone-CR acting session", Change: refusalLoneCRSession, Code: apicode.ActSessionInput},
 	},
 }
 
@@ -487,6 +489,15 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 	tour.brokerTokens.Says(token, personScopedTokenAnswer(caller.jkt))
 	request.As = tourCaller{Token: token, Broker: caller}
 	request.Query = withQueryValue(request.Query, "session", "session-tour-another")
+	return request
+}
+
+// refusalLoneCRSession sends its step's request on a personal token holding the person scope with
+// a lone CR in ?session=, which actingPerson refuses 400 ACT_SESSION_INPUT on writes.
+func refusalLoneCRSession(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.As = tourCaller{Token: tour.personToken}
+	request.Query = withQueryValue(request.Query, "session", "session-tour\rlone")
 	return request
 }
 

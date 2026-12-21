@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
@@ -252,9 +253,10 @@ var windowVolatile = regexp.MustCompile(strings.Join([]string{
 
 // windowStoredCause is cause as a facts row keeps it and a status names it: without its
 // windowVolatile parts, so one failure at each read is one text, and a check run that names it is
-// not patched for it again. The reconcile's log line keeps cause whole.
+// not patched for it again, and with each lone carriage return a line feed, as every store of
+// GitHub's text keeps it. The reconcile's log line keeps cause whole.
 func windowStoredCause(cause string) string {
-	return windowVolatile.ReplaceAllString(cause, "")
+	return lonecr.LoneCRLineFeeds(windowVolatile.ReplaceAllString(cause, ""))
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:

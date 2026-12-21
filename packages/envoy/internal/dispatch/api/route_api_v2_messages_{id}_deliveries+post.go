@@ -22,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: createDeliveryInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: model.MessageDelivery{}},
 		Scope: scopeProject, ProjectOf: projectPathMessage,
-		IDs: v2MessageIDs(),
+		IDs:     v2MessageIDs(),
+		LoneCRs: loneCRV2BodyActorRule(func(in createDeliveryInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal, messageTargetMovedRefusal,
 		},

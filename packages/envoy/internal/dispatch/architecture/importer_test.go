@@ -76,18 +76,6 @@ func writeNoCommit(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`, r.PathValue("branch"))
 }
 
-// fakeSource is the GitHub App surface a sync walks: installation lookup,
-// token mint, branch commit, the architecture directory's subtree, and blob
-// reads. Each repository answers its own head, files and failures: archRepo,
-// the fixture's source, answers commit, files, branchMissing, treeFailure,
-// treeStatus and blobStatus, and every other repository answers its entry in
-// repos (a repository in neither has no installation, and its reads answer
-// 404). branchMissing answers the commits route as GitHub does for a branch
-// that does not exist: 422 (see writeNoCommit). files is keyed by the file name
-// inside SourceDir; the subtree sha is derived from the files, so identical
-// files under a new commit answer the same sha exactly like git would.
-// installationStatus, when not zero, answers every installation lookup with
-// that status and GitHub's error body instead of the installation.
 type fakeSource struct {
 	t                  *testing.T
 	installationID     int64
@@ -97,6 +85,7 @@ type fakeSource struct {
 	files              map[string]string
 	branchMissing      bool
 	treeFailure        bool
+	treeFailureBody    string
 	treeStatus         int
 	blobStatus         int
 	repos              map[string]*fakeRepo
@@ -176,10 +165,11 @@ func (h *releasableHold) wait(t *testing.T, r *http.Request) {
 // fakeRepo is one repository of the fake GitHub other than archRepo: its
 // branch head, its architecture files and its failures.
 type fakeRepo struct {
-	commit        string
-	files         map[string]string
-	branchMissing bool
-	treeFailure   bool
+	commit          string
+	files           map[string]string
+	branchMissing   bool
+	treeFailure     bool
+	treeFailureBody string
 	// treeStatus and blobStatus, when not zero, answer the subtree read and
 	// every blob read with that status and GitHub's error body: a 404 subtree
 	// is a commit without the directory (Dir reads it as empty), and a 422 is
@@ -197,7 +187,8 @@ func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	if name == archRepo {
 		return fakeRepo{
 			commit: f.commit, files: f.files, branchMissing: f.branchMissing,
-			treeFailure: f.treeFailure, treeStatus: f.treeStatus, blobStatus: f.blobStatus,
+			treeFailure: f.treeFailure, treeFailureBody: f.treeFailureBody,
+			treeStatus: f.treeStatus, blobStatus: f.blobStatus,
 			holdBlobs: f.holdArchBlobs,
 		}, true
 	}
@@ -288,6 +279,10 @@ func (f *fakeSource) handler() http.Handler {
 		}
 		if repo.treeFailure {
 			w.WriteHeader(http.StatusInternalServerError)
+			if repo.treeFailureBody != "" {
+				fmt.Fprint(w, repo.treeFailureBody)
+				return
+			}
 			fmt.Fprint(w, `{"message":"upstream is sad"}`)
 			return
 		}

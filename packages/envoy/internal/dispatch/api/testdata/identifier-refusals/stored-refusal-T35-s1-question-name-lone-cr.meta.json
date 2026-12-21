@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T35-s1-question-name-lone-cr.body",
+    "sha256": "df74fbc45ddc942c0003dbf298de41a8c9f786fb99e9ffbc733981a4cdd1c744"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "APPROVAL_WAITS_ON_HUMAN",
+  "fixture": "stored-refusal-T35-s1-question-name-lone-cr",
+  "form": "a lone CR in a document name",
+  "headers": {
+    "file": "stored-refusal-T35-s1-question-name-lone-cr.headers",
+    "sha256": "2903b49e94f41071c7bf5585f21362d9d9830ff432382ec908cfb563dcda3c08"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T35-s1-question-name-lone-cr",
+  "request": {
+    "bytes": 94,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T35-s1-question-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/f4b3a298-2324-4513-a793-7af8bc8ef798/approval-requests",
+    "sha256": "30817003b000d64663233c76f8dd6534d427bf262e904c9f43ece63ddcbd3669",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.084670999,
+  "seed": "opened through the warning build",
+  "shape": {
+    "code": "APPROVAL_WAITS_ON_HUMAN",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%q (the open request's stored question)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t35-126-34f7cf3e2f20"
+  },
+  "template": "T35",
+  "variant": "s1-question-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

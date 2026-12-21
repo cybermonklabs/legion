@@ -1,0 +1,12 @@
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t35-132-8f4e1e9eca84
+Idempotency-Replayed: ?1
+Link: </api/v2/artifacts/eefbca31-e613-4e2e-8dcd-4e78282ab312/approval-requests>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:30 GMT
+Content-Length: 517
+

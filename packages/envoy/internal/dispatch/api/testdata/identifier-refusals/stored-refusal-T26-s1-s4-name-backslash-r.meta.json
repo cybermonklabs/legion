@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T26-s1-s4-name-backslash-r.body",
+    "sha256": "291c6edf4ba9edc4086f10da86075ff077047d083aefc344946753f48e50dd73"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "NOT_PLAN_DOCUMENT",
+  "fixture": "stored-refusal-T26-s1-s4-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-T26-s1-s4-name-backslash-r.headers",
+    "sha256": "24e3dae116be33f1c9d0ee39195e8e0505aab4e8f8c9efc7cab66f29ad3219a0"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T26-s1-s4-name-backslash-r",
+  "request": {
+    "bytes": 72,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T26-s1-s4-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/0377f34d-3345-4585-9b35-74b90d0aebca/plan-reviews",
+    "sha256": "1e8379a05f7373a638927ae89d4a6e94c2623e929ee15494d02e51feff8f9e82",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/plan-reviews",
+  "seconds": 0.057650239,
+  "seed": "a picture through the warning build, then a direct update of its slug to plan-md: the upload refuses a file under a role's slug",
+  "shape": {
+    "code": "NOT_PLAN_DOCUMENT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slots 1 and 4 %s (the stored name of a picture at the plan's slug)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t26-101-a732466ec17f"
+  },
+  "template": "T26",
+  "variant": "s1-s4-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

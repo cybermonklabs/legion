@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T21-s1-name-crlf.body",
+    "sha256": "83e41b69fd563270549a91f68be65d5651310b7da0dfd98be2da32b8f589cbd5"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DOCUMENT_RETIRED",
+  "fixture": "stored-refusal-T21-s1-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T21-s1-name-crlf.headers",
+    "sha256": "d83b5b54535b8a8c0af2a6db04454d95b20944abe804b27414526f0eaa060590"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T21-s1-name-crlf",
+  "request": {
+    "bytes": 125,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T21-s1-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABN-1/artifacts",
+    "sha256": "85cd0bf75002432978b84d1aba1923d1297af2538bde71ec0967b408532d7c17",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.059519069,
+  "seed": "direct insert into artifact_retirements; the warning build retires a document only through a premortem conversion",
+  "shape": {
+    "code": "DOCUMENT_RETIRED",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %s (the retired document's stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t21-39-501292e29aec"
+  },
+  "template": "T21",
+  "variant": "s1-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

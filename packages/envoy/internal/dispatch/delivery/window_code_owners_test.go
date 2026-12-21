@@ -55,6 +55,9 @@ type codeOwnersGitHub struct {
 	// slowQuery, when set, runs as each GraphQL query arrives, with its repository and its text,
 	// outside the fake's lock, as slow does.
 	slowQuery func(repo, query string)
+	// codeOwnersStatus, where set, answers the CODEOWNERS read with it and codeOwnersBody.
+	codeOwnersStatus int
+	codeOwnersBody   string
 }
 
 // codeOwnersRule is a pull_request rule of the branch with parameters.
@@ -113,6 +116,11 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}
 		case strings.Contains(body.Query, "object(expression:"):
 			g.codeOwnersReads++
+			if g.codeOwnersStatus != 0 {
+				w.WriteHeader(g.codeOwnersStatus)
+				_, _ = w.Write([]byte(g.codeOwnersBody))
+				return
+			}
 			if g.codeOwnersRefused {
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
 				return
@@ -425,6 +433,57 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 			}
 		})
 	}
+
+	// GitHub's text in a failed CODEOWNERS read is kept as the read's unread with each lone carriage
+	// return a line feed, one the cut splits from its line feed included, whether GitHub refuses the
+	// query at a status other than 200 or names its refusal beside no data, and every other byte as
+	// the read's failure holds it. The file a read finds is an exact copy of GitHub's: its path and
+	// text keep their bytes, a lone carriage return in the text included.
+	t.Run("GitHub's text in the CODEOWNERS read", func(t *testing.T) {
+		t.Parallel()
+		const head = "window GraphQL: status 502: "
+		cut := strings.Repeat("a", 511)
+		refused := func(status int, body string) *codeOwnersGitHub {
+			return &codeOwnersGitHub{codeOwnersStatus: status, codeOwnersBody: body}
+		}
+		for _, row := range []struct {
+			name string
+			g    *codeOwnersGitHub
+			want WindowCodeOwners
+		}{
+			{"502-interior", refused(http.StatusBadGateway, `{"message":"Bad`+"\r"+`gateway"}`),
+				WindowCodeOwners{Unread: head + `{"message":"Bad` + "\n" + `gateway"}`}},
+			{"502-crlf-split-by-the-cut", refused(http.StatusBadGateway, cut+"\r\ntail"),
+				WindowCodeOwners{Unread: head + cut + "\n… (517 bytes)"}},
+			{"502-ordinary", refused(http.StatusBadGateway, `{"message":"Bad gateway"}`),
+				WindowCodeOwners{Unread: head + `{"message":"Bad gateway"}`}},
+			{"502-lf", refused(http.StatusBadGateway, "Bad\ngateway"), WindowCodeOwners{Unread: head + "Bad\ngateway"}},
+			{"502-crlf", refused(http.StatusBadGateway, "Bad\r\ngateway"), WindowCodeOwners{Unread: head + "Bad\r\ngateway"}},
+			{"502-mixed", refused(http.StatusBadGateway, "Bad\ngate\r\nway"), WindowCodeOwners{Unread: head + "Bad\ngate\r\nway"}},
+			{"502-literal-backslash-r", refused(http.StatusBadGateway, `{"message":"Bad \r gateway"}`),
+				WindowCodeOwners{Unread: head + `{"message":"Bad \r gateway"}`}},
+			{"refusal-beside-no-data-interior", refused(http.StatusOK, `{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not\raccessible"}]}`),
+				WindowCodeOwners{Unread: "window GraphQL FORBIDDEN: Resource not\naccessible"}},
+			{"file-text-with-a-lone-cr", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": "README.md @root\r* @other\n"}},
+				WindowCodeOwners{Path: ".github/CODEOWNERS", Content: "README.md @root\r* @other\n"}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				row.g.rules, row.g.files = []any{ownedRule}, legionFiles()
+				r := newCodeOwnersReconcile(t, row.g)
+				if err := r.Pass(t.Context()); err != nil {
+					t.Fatalf("the pass failed: %v", err)
+				}
+				read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+				if err != nil {
+					t.Fatalf("read the window: %v", err)
+				}
+				if read.CodeOwners == nil || *read.CodeOwners != row.want {
+					t.Errorf("the recorded read of the code owners is %q, want %q", read.CodeOwners, row.want)
+				}
+			})
+		}
+	})
 }
 
 // The review rules of a repository row an older release wrote, which holds only the columns'

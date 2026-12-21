@@ -86,7 +86,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 			})
 		}
 		if err != nil {
-			r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
+			r.log().Warn("merge state repository resolution failed", "repo", shownRepository(rec.PullRequest), "error", err)
 			recs[i].NextReadAt = ms(r.now().Add(LadderWait))
 			_, _, _ = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq != rec.OwedSeq || current.Resolved {

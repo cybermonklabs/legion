@@ -19,6 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
@@ -246,9 +248,38 @@ func nonEmpty(s string) *string {
 //
 // Each listing page asks for its own installation token before its request and retries.
 // Each page waits between its tries on waits.
+//
+// Its failures name the workflow path as a diagnostic does (shownWorkflowPath), and are otherwise
+// the client's own: only the reconciliation's own reads show them in its view (reconciledView).
 func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
-	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
-	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns), visit)
+	return listWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, maxRuns, beforePage, visit, nil)
+}
+
+// listWorkflowRuns is ListWorkflowRuns whose failures, and the client's notes of them, are shown
+// in view (listViewedWorkflowRuns), nil for the client's own text.
+func listWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error, view func(error) error) error {
+	scope := fmt.Sprintf("%s workflow runs for %s/%s", shownWorkflowPath(workflowPath), owner, repo)
+	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns, view), visit)
+}
+
+// shownWorkflowPath is workflowPath as a diagnostic names it: lonecr.LoneCRPathWords where it holds
+// a lone carriage return. Every request, and the progress key a walk records, keeps workflowPath.
+func shownWorkflowPath(workflowPath string) string {
+	if lonecr.HoldsALoneCR(workflowPath) {
+		return lonecr.LoneCRPathWords
+	}
+	return workflowPath
+}
+
+// reconciledView is the view the regular reconciliation and its backfill show the failures of a
+// workflow's pages in: GET and lonecr.LoneCRPathWords with only the failure's numbers where
+// workflowPath holds a lone carriage return, since the URL, a cause and GitHub's text can each
+// spell it, and the client's text with GitHub's answer prepared otherwise.
+func reconciledView(workflowPath string) func(error) error {
+	if lonecr.HoldsALoneCR(workflowPath) {
+		return func(err error) error { return githubapp.PathFailure(http.MethodGet, err) }
+	}
+	return githubapp.PreparedError
 }
 
 // ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
@@ -261,8 +292,8 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 // pages wait between their tries on the real clock (pageRetry): the merge bot's shadow read, its
 // one caller, passes none.
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
-	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap)
+	scope := fmt.Sprintf("%s %s runs for %s/%s", shownWorkflowPath(workflowPath), event, owner, repo)
+	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap, nil)
 	// named is the total GitHub gave for the window being listed. walkWindowed lists a window and
 	// visits it before it lists the next window, so at each visit it is the visited window's own.
 	named := 0
@@ -295,7 +326,8 @@ func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner,
 // every event where it is empty: each window's first call lists the window through the client's
 // listing helper, and a later call answers nothing. A window holding more runs than walkWindowed
 // visits whole (wholeWindowLimit) stops after its first page, since walkWindowed then halves it.
-func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
+// A view, where it is not nil, shows the listing's failures (listViewedWorkflowRuns).
+func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns int, view func(error) error) func(since, until time.Time) func() ([]FetchedRun, int, error) {
 	return func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		splitAt := wholeWindowLimit(since, until, maxRuns)
 		consumed := false
@@ -305,7 +337,7 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 			}
 			consumed = true
 			var runs []FetchedRun
-			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, func(body []byte) (int, int, error) {
+			decode := func(body []byte) (int, int, error) {
 				var payload workflowRunsPayload
 				if err := json.Unmarshal(body, &payload); err != nil {
 					return 0, 0, err
@@ -314,10 +346,65 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 					runs = append(runs, fetchedRunFromItem(item))
 				}
 				return len(payload.WorkflowRuns), payload.TotalCount, nil
-			})
+			}
+			if view != nil {
+				total, err := listViewedWorkflowRuns(ctx, client, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, decode, view)
+				return runs, total, err
+			}
+			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, decode)
 			return runs, total, err
 		}
 	}
+}
+
+// listViewedWorkflowRuns is client.ListWorkflowRuns whose failures, and the client's notes of
+// them, view shows, but for those before a page's request, its token mint's and beforePage's,
+// which githubapp.PreparedError shows, since the mint's requests name no workflow path.
+//
+// The client runs a page's steps in one order, beforePage, the mint, the request (askPage) and the
+// decode, and reads the page's Link after them, so the last hook to run tells which step a failure
+// is of. A failure of the request, of GitHub's refusal of it or of the decode keeps the client's
+// words, which name no path, before view's text of what they wrap. A failure of the Link, which
+// can quote GitHub's link, is view's text alone.
+func listViewedWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time, splitAt int, beforePage func() error, askPage githubapp.PageRetry, decode githubapp.ActionsPageDecode, view func(error) error) (int, error) {
+	const (
+		minting = iota
+		asking
+		linking
+	)
+	step := minting
+	before := func() error {
+		step = minting
+		if beforePage == nil {
+			return nil
+		}
+		return beforePage()
+	}
+	viewedAsk := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+		step = asking
+		return askPage(githubreads.WithView(ctx, view), ask)
+	}
+	read := func(body []byte) (int, int, error) {
+		count, total, err := decode(body)
+		if err == nil {
+			step = linking
+		}
+		return count, total, err
+	}
+	total, err := client.ListWorkflowRuns(githubreads.WithView(ctx, githubapp.PreparedError), owner, repo, workflowPath, event, since, until, splitAt, before, viewedAsk, read)
+	switch {
+	case err == nil:
+		return total, nil
+	case step == minting:
+		return total, githubapp.PreparedError(err)
+	case step == asking:
+		if cause := errors.Unwrap(err); cause != nil {
+			if words, ok := strings.CutSuffix(err.Error(), cause.Error()); ok {
+				return total, fmt.Errorf("%s%w", words, view(cause))
+			}
+		}
+	}
+	return total, view(err)
 }
 
 // FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id} --

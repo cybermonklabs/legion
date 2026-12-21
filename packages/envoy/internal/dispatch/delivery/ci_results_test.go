@@ -19,12 +19,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The run these tests read: attempt 1 of run 7001 of acme/widgets, project CIRS's default
@@ -260,24 +263,19 @@ func fixtureGoTestsReport(t *testing.T) string {
 	return modelsPackage(t, "fixture", fixtureLockAgrees) + fixtureComparison(t)
 }
 
-// ciResultsGitHub is the GitHub a read of a CI-results run reads, on fakeGitHub's installation and
-// token of acme/widgets: the run, its attempt's jobs, the files at a commit (the tree and blobs of
-// .dispatch/spec, and the contents read of a workflow file) and the run's artifacts, each one's
-// download a redirect to a storage of its own (artifactStorage), which refuses the installation
-// token. A status set in runStatus answers the run's read with it. Every request made of it is
-// counted in asked. Each field is read under mu at each request, so a test changes the run between
-// two reads.
+// The mutex protects answers that a test changes between reads.
 type ciResultsGitHub struct {
-	mu        sync.Mutex
-	run       map[string]any
-	runStatus int
-	jobs      []map[string]any
-	files     map[string]map[string]string
-	workflows map[string]map[string]string
-	artifacts []map[string]any
-	downloads map[int64]string
-	asked     atomic.Int64
-	client    *githubapp.Client
+	mu          sync.Mutex
+	run         map[string]any
+	runStatus   int
+	jobs        []map[string]any
+	files       map[string]map[string]string
+	workflows   map[string]map[string]string
+	artifacts   []map[string]any
+	downloads   map[int64]string
+	missingBody string
+	asked       atomic.Int64
+	client      *githubapp.Client
 }
 
 // newCIResultsGitHub is the GitHub of a completed push run of ci-results-push.yaml at
@@ -341,6 +339,10 @@ func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 		location, held := g.downloads[id]
 		if !held {
 			w.WriteHeader(http.StatusNotFound)
+			if g.missingBody != "" {
+				_, _ = w.Write([]byte(g.missingBody))
+				return
+			}
 			mustEncode(t, w, map[string]any{"message": "Not Found"})
 			return
 		}
@@ -862,6 +864,109 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 			}
 		})
 	}
+}
+
+func TestCIRefusalWordsHaveOnePreparedValue(t *testing.T) {
+	t.Parallel()
+	missing := func(body string) func(*ciResultsGitHub) {
+		return func(g *ciResultsGitHub) {
+			delete(g.downloads, ciResultsArtifact)
+			g.missingBody = body
+		}
+	}
+	rows := []struct {
+		name   string
+		change func(*ciResultsGitHub)
+		code   string
+		shown  string
+	}{{
+		name:   "a download's 404 with a lone CR",
+		change: missing("Not Found SIDEAAA\rSIDEBBB"),
+		code:   "ARTIFACT_EXPIRED",
+		shown:  "status 404: Not Found SIDEAAA\nSIDEBBB",
+	}, {
+		name:   "a download's 404 with a lone CR before a CRLF",
+		change: missing("Not Found SIDEAAA\r\r\nSIDEBBB"),
+		code:   "ARTIFACT_EXPIRED",
+		shown:  "status 404: Not Found SIDEAAA\n\r\nSIDEBBB",
+	}, {
+		name:   "a download's 404 with a CRLF, an LF and a literal backslash-r",
+		change: missing("Not Found SIDECCC\r\nSIDEDDD\nSIDE\\rEEE"),
+		code:   "ARTIFACT_EXPIRED",
+		shown:  "status 404: Not Found SIDECCC\r\nSIDEDDD\nSIDE\\rEEE",
+	}, {
+		name:   "a download's 404 whose CRLF its shown body cuts",
+		change: missing(strings.Repeat("a", 511) + "\r\n" + strings.Repeat("b", 100)),
+		code:   "ARTIFACT_EXPIRED",
+		shown:  "status 404: " + strings.Repeat("a", 511) + "\n… (613 bytes)",
+	}, {
+		name:   "a job's head_sha with a lone CR",
+		change: func(g *ciResultsGitHub) { g.jobs[0]["head_sha"] = "SIDEAAA\rSIDEBBB" },
+		code:   "CHECK_RUN_NOT_THE_RUNS",
+		shown:  "GitHub names commit SIDEAAA\nSIDEBBB for job",
+	}}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCIResultsRig(t)
+			rig.github.change(row.change)
+			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+			read, err := rig.reader.Read(ctx, ciResultsProject, ciResultsKey)
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if read.Outcome != specresults.ReadRefused || read.Code != row.code || !strings.Contains(read.Words, row.shown) || lonecr.HoldsALoneCR(read.Words) {
+				t.Fatalf("Read = %+v, want refused %s with words that hold %q and no lone CR", read, row.code, row.shown)
+			}
+			if sent, failed, cause := attempt.Outcome(); !sent || failed {
+				t.Fatalf("the pass's GitHub read: sent %v, failed %v, cause %q; want sent with no failure", sent, failed, cause)
+			}
+			stored, found := rig.recorded(t)
+			if !found || stored.Outcome != specresults.ReadRefused || stored.Code != row.code || stored.Words != read.Words {
+				t.Fatalf("the record of the read = %+v, %v; want refused %s with the read's words", stored, found, row.code)
+			}
+			reads, err := specresults.ReadsAt(t.Context(), rig.pool, ciResultsProject, ciResultsHead)
+			if err != nil || len(reads) != 1 || reads[0].ReasonCode != row.code || reads[0].Reason != read.Words {
+				t.Fatalf("the project's reads = %+v, %v; want the one refusal with the read's words", reads, err)
+			}
+		})
+	}
+
+	t.Run("the webhook intake", func(t *testing.T) {
+		t.Parallel()
+		pool := ciResultsIntakePool(t)
+		github := newCIResultsGitHub(t)
+		github.change(missing("Not Found SIDEAAA\rSIDEBBB"))
+		natsClient := intakeTestClient(t)
+		startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), NewAttributor()))
+		awaitBoundDurable(t, natsClient)
+		publishGitHubEnvelope(t, natsClient, ciResultsSubject(contracts.CIResultsPushPath, "completed"), ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1"))
+		awaitAcknowledged(t, natsClient)
+		stored, found := storedReadOf(t, pool, deliveryRepo)
+		if !found || stored.Code != "ARTIFACT_EXPIRED" || !strings.Contains(stored.Words, "status 404: Not Found SIDEAAA\nSIDEBBB") || lonecr.HoldsALoneCR(stored.Words) {
+			t.Fatalf("the record of the read = %+v, %v; want ARTIFACT_EXPIRED with the 404's body and no lone CR", stored, found)
+		}
+	})
+
+	t.Run("a read recorded before", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIResultsRig(t)
+		const raw = "GitHub no longer holds the report: status 404: SIDEAAA\rSIDEBBB"
+		earlier := specresults.RunRead{RunKey: ciResultsKey, Project: ciResultsProject, WorkflowPath: contracts.CIResultsPushPath, Event: "push", HeadSHA: ciResultsHead}
+		if _, err := specresults.RefuseRead(t.Context(), rig.pool, earlier, "ARTIFACT_EXPIRED", raw); err != nil {
+			t.Fatalf("record the earlier refusal: %v", err)
+		}
+		rig.github.change(missing("Not Found SIDECCC\rSIDEDDD"))
+		if read := rig.read(t); read.Outcome != CIRunReadBefore {
+			t.Fatalf("Read = %+v, want read before", read)
+		}
+		if asked := rig.github.asked.Load(); asked != 0 {
+			t.Fatalf("the read asked GitHub %d times, want none", asked)
+		}
+		if stored, found := rig.recorded(t); !found || stored.Words != raw {
+			t.Fatalf("the earlier record's words changed")
+		}
+	})
 }
 
 // TestCIResultsReadChecksCallerDepth holds a push run fixed and varies only its caller's job: a

@@ -2,7 +2,9 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -195,6 +197,43 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 			merged := len(g.merges()) == len(r.group.Members)
 			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
 				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
+			}
+		})
+	}
+}
+
+// The landing reads each member's issue facts again just before the merge. A read that fails with
+// GitHub's text, as the acceptance carry's token mint and forward-merge read can, ends the landing
+// before any merge and records the member's departure. In each form the text takes, the
+// departure's test, the landing's failure and the staging's discard store it with each lone
+// carriage return a line feed.
+func TestMergeBotReadyStoresTheTextOfAFailedRereadWithLineFeeds(t *testing.T) {
+	for _, text := range gitHubTexts(http.StatusForbidden) {
+		t.Run(text.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			linkGate(t, r, gateCase{"open", true, true, new(true)}, 2)
+			r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+				return mergebot.IssueResults{}, errors.New(text.text)
+			}
+			r.step(t)
+			staging := r.first(t)
+			if staging.Verdict != mergebot.StagingNotReady || len(g.merges()) != 0 {
+				t.Fatalf("staging = %+v merges = %v, want the landing ended before any merge", staging, g.merges())
+			}
+			got := departures(t, r, staging.ID)
+			two, left := got[2]
+			if !left || len(got) != 1 || two.reason != mergebot.LeftNotReady {
+				t.Fatalf("departures = %+v, want #2 alone, not_ready", got)
+			}
+			reason := "member #2 issue facts are unreadable: " + text.stored
+			if two.test != reason {
+				t.Errorf("merge_bot_staging_left.test = %q, want %q", two.test, reason)
+			}
+			if failure := landingFailure(t, r); failure != reason {
+				t.Errorf("landing_failure = %q, want %q", failure, reason)
+			}
+			if discard := discardReason(t, r); discard != reason {
+				t.Errorf("discard_reason = %q, want %q", discard, reason)
 			}
 		})
 	}

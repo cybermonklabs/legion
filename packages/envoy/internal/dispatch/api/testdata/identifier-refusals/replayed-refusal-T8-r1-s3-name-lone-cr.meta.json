@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T8-r1-s3-name-lone-cr.body",
+    "sha256": "b35a4b37c22eebd310dda02acfecde9929ddd33c8012c737938bb7dd4dad6772"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_KIND_MISMATCH",
+  "fixture": "replayed-refusal-T8-r1-s3-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T8-r1-s3-name-lone-cr.headers",
+    "sha256": "5e00d853413627b9b0c5b6c1811814ec792c3bc36595236d36aff51ba1436a3e"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T8-r1-s3-name-lone-cr",
+  "request": {
+    "bytes": 112,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T8-r1-s3-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAU-1/artifacts",
+    "sha256": "28fccebbfb80d5a39c89450b65f68a45fedc4ec51e85beba53ed2943c7d75730",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.04803185,
+  "shape": {
+    "code": "ARTIFACT_KIND_MISMATCH",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "slot 1 %q (request name) and slot 3 %s (the stored name it finds)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t8-20-4156bf652b8f"
+  },
+  "template": "T8",
+  "variant": "r1-s3-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

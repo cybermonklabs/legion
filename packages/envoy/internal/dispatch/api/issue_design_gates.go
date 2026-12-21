@@ -217,7 +217,9 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 			return nil, errorf(apicode.InvalidIssue,
 				"%q names no document: artifact_id is the document that step's gate recorded", gate.Step)
 		}
-		warnOfALoneCR(r, "artifact_id", gate.ArtifactID)
+	}
+	if err := loneCRDesignGateArtifactRefusal(published); err != nil {
+		return nil, err
 	}
 	// kept for one release: steps-write-admits
 	gates = slices.DeleteFunc(gates, func(gate issueDesignGate) bool { return gate.Step == retiredDecisionsStep })

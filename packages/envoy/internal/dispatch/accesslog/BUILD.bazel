@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/lonecr",
         "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
     ],

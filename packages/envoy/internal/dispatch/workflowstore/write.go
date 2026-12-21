@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The forms of a step's names. A task id is a plan's slug, `default` for an issue whose owner gave
@@ -112,7 +113,7 @@ func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor mod
 		return Step{}, refusal(ErrStepInput, "id %s is a version %d uuid: an acceptance a person records takes a random (version 4) uuid, or its acceptance id, a version 5 uuid (AcceptanceStepID)", parsed, parsed.Version())
 	}
 	if write.Role != nil && *write.Role != "" && *write.Role != RoleAcceptance {
-		return Step{}, fmt.Errorf("%w: role %q is not %s: this writer records an acceptance alone, and a run of any other role is the daemon's record", ErrStepOtherWriter, *write.Role, RoleAcceptance)
+		return Step{}, fmt.Errorf("%w: role %q is not %s: this writer records an acceptance alone, and a run of any other role is the daemon's record", ErrStepOtherWriter, lonecr.Diagnostic(*write.Role), RoleAcceptance)
 	}
 	if write.Kind != nil && *write.Kind != "" && *write.Kind != StepKindStep {
 		return Step{}, fmt.Errorf("%w: kind %q is not %s: an acceptance is a run of a step a plan names, and a run of any other kind is the daemon's record", ErrStepOtherWriter, *write.Kind, StepKindStep)
@@ -465,7 +466,7 @@ type attribute struct {
 func (write StepWrite) attributes() (string, []attribute, error) {
 	parsed, err := uuid.Parse(write.ID)
 	if err != nil {
-		return "", nil, refusal(ErrStepInput, "id %q is not a uuid: a step record's id is the uuid the daemon derives for the run", write.ID)
+		return "", nil, refusal(ErrStepInput, "id %q is not a uuid: a step record's id is the uuid the daemon derives for the run", lonecr.Diagnostic(write.ID))
 	}
 	id := parsed.String()
 	if strings.TrimSpace(write.Issue) == "" {
@@ -503,7 +504,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		number(AttributeGeneration, *write.Generation)
 	}
 	if task := text(AttributeTask, write.Task); task != "" && !taskForm.MatchString(task) {
-		return "", nil, refusal(ErrStepInput, "task %q is not a task id: %s", task, taskRule)
+		return "", nil, refusal(ErrStepInput, "task %q is not a task id: %s", lonecr.Diagnostic(task), taskRule)
 	}
 	kind := text(AttributeKind, write.Kind)
 	if kind != "" && !slices.Contains(stepKinds, kind) {
@@ -523,11 +524,11 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		number(AttributeStep, int64(place))
 	}
 	if role := text(AttributeRole, write.Role); role != "" && !roleForm.MatchString(role) {
-		return "", nil, refusal(ErrStepInput, "role %q is not a role: %s", role, roleRule)
+		return "", nil, refusal(ErrStepInput, "role %q is not a role: %s", lonecr.Diagnostic(role), roleRule)
 	}
 	typ := text(AttributeType, write.Type)
 	if typ != "" && !roleForm.MatchString(typ) {
-		return "", nil, refusal(ErrStepInput, "type %q is not a type of work: %s, or empty", typ, roleRule)
+		return "", nil, refusal(ErrStepInput, "type %q is not a type of work: %s, or empty", lonecr.Diagnostic(typ), roleRule)
 	}
 	if err := typeOfKind(kind, typ); err != nil {
 		return "", nil, err
@@ -537,7 +538,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		value *string
 	}{{AttributeAgent, write.Agent}, {AttributeSession, write.Session}, {AttributeModel, write.Model}, {AttributeSetModel, write.SetModel}, {AttributeProfile, write.Profile}} {
 		if value := text(field.name, field.value); value != "" && !contracts.StepAgentTextHolds(value) {
-			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, value, contracts.StepAgentTextRule)
+			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, lonecr.Diagnostic(value), contracts.StepAgentTextRule)
 		}
 	}
 	if write.Answers != nil {
@@ -577,7 +578,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if write.Report != nil && *write.Report != "" {
 		report, err := uuid.Parse(*write.Report)
 		if err != nil {
-			return "", nil, refusal(ErrStepInput, "report %q is not a uuid: it is the id of the handoff the ending role's completion named", *write.Report)
+			return "", nil, refusal(ErrStepInput, "report %q is not a uuid: it is the id of the handoff the ending role's completion named", lonecr.Diagnostic(*write.Report))
 		}
 		canonical := report.String()
 		stated = append(stated, attribute{AttributeReport, canonical, canonical})
@@ -587,7 +588,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		value *string
 	}{{AttributeStartCommit, write.StartCommit}, {AttributeEndCommit, write.EndCommit}} {
 		if commit := text(field.name, field.value); commit != "" && !commitForm.MatchString(commit) {
-			return "", nil, refusal(ErrStepInput, "%s %q is not a commit: %s", field.name, commit, commitRule)
+			return "", nil, refusal(ErrStepInput, "%s %q is not a commit: %s", field.name, lonecr.Diagnostic(commit), commitRule)
 		}
 	}
 	if check := text(AttributeFixCheck, write.FixCheck); check != "" {
@@ -629,7 +630,7 @@ func answersAttribute(answers []StepAnswer) (attribute, error) {
 			AttributeAnswers, len(answers), contracts.StepAnswersMax)
 	case contracts.StepAnswerModelForm:
 		return attribute{}, refusal(ErrStepInput, "%s entry %d names %q, which is not an agent's text: %s",
-			AttributeAnswers, at+1, answers[at].Model, contracts.StepAgentTextRule)
+			AttributeAnswers, at+1, lonecr.Diagnostic(answers[at].Model), contracts.StepAgentTextRule)
 	case contracts.StepAnswerNoCall:
 		return attribute{}, refusal(ErrStepInput, "%s entry %d (%s) has %d calls: a model that answered has 1 or more",
 			AttributeAnswers, at+1, answers[at].Model, answers[at].Calls)
@@ -692,10 +693,10 @@ func (write StepWrite) experiment() ([]attribute, error) {
 		return nil, refusal(ErrStepInput, "experiment and variant are stated together or not at all: a run names the experiment its issue was drawn into with the variant drawn")
 	}
 	if !nameForm.MatchString(experiment) {
-		return nil, refusal(ErrStepInput, "experiment %q must match %s", experiment, nameForm)
+		return nil, refusal(ErrStepInput, "experiment %q must match %s", lonecr.Diagnostic(experiment), nameForm)
 	}
 	if !nameForm.MatchString(variant) {
-		return nil, refusal(ErrStepInput, "variant %q must match %s", variant, nameForm)
+		return nil, refusal(ErrStepInput, "variant %q must match %s", lonecr.Diagnostic(variant), nameForm)
 	}
 	return []attribute{
 		{AttributeExperiment, experiment, experiment},
@@ -719,7 +720,9 @@ func (write StepWrite) pullRequest() ([]attribute, error) {
 		return nil, refusal(ErrStepInput, "repo and pull_request are stated together or not at all: a run names the repository of the pull request it worked on with its number")
 	}
 	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
-		return nil, refusal(ErrStepInput, "repo %q is no repository of the pull request: %v", repo, err)
+		// The repository's own refusal prints the value with %q a second time.
+		shown := lonecr.Diagnostic(repo)
+		return nil, refusal(ErrStepInput, "repo %q is no repository of the pull request: %s", shown, strings.Replace(err.Error(), strconv.Quote(repo), strconv.Quote(shown), 1))
 	}
 	return []attribute{
 		{AttributeRepo, repo, repo},

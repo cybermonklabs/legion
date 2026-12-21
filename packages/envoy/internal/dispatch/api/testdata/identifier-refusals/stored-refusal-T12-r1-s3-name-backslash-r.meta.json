@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T12-r1-s3-name-backslash-r.body",
+    "sha256": "3c94e8199e349285e66c91fdb2ca4960967ef29198731dbfcdf6f264eea4a87f"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NAME_TAKEN",
+  "fixture": "stored-refusal-T12-r1-s3-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-T12-r1-s3-name-backslash-r.headers",
+    "sha256": "9e87283c72dabf260ba0956290e83958c4a9ff562ce39c025b8a95b97f6f9d64"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T12-r1-s3-name-backslash-r",
+  "request": {
+    "bytes": 32,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T12-r1-s3-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "PATCH",
+    "path": "/api/v1/artifacts/f7095def-7f78-48de-99f1-8b6e88b5c367",
+    "sha256": "fd7d0c328d0f61ff9a0d6dcaff452dcd1ef9cbab27570ca722c95ed135025dcc",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "PATCH /api/v1/artifacts/{id}",
+  "seconds": 0.058937389,
+  "shape": {
+    "code": "ARTIFACT_NAME_TAKEN",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (request name) and slot 3 %s (the stored name it finds)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t12-54-91ee5bbec996"
+  },
+  "template": "T12",
+  "variant": "r1-s3-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

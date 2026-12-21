@@ -1,0 +1,20 @@
+--e857ff0e07efda4e7ecd922ba82e75eadc478ff5ceab99499c2dac26b7aa
+Content-Disposition: form-data; name="actor"
+
+{"kind":"session","id":"capture-uploader-session"}
+--e857ff0e07efda4e7ecd922ba82e75eadc478ff5ceab99499c2dac26b7aa
+Content-Disposition: form-data; name="name"
+
+capture-t6\rpicture.png
+--e857ff0e07efda4e7ecd922ba82e75eadc478ff5ceab99499c2dac26b7aa
+Content-Disposition: form-data; name="precondition"
+
+{"document":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+--e857ff0e07efda4e7ecd922ba82e75eadc478ff5ceab99499c2dac26b7aa
+Content-Disposition: form-data; name="file"; filename="capture.png"
+Content-Type: image/png
+
+‰PNG
+
+replacement pixels
+--e857ff0e07efda4e7ecd922ba82e75eadc478ff5ceab99499c2dac26b7aa--

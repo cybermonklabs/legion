@@ -36,7 +36,7 @@ func Server(t *testing.T, spec Spec) string {
 // handler, or a close of its own beside the one Serve registers.
 func Serve(t *testing.T, spec Spec) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(recordedHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		if spec.Record != nil {
 			spec.Record(r)
 		}

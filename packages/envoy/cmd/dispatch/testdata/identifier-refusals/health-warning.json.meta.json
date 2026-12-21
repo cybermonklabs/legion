@@ -1,0 +1,36 @@
+{
+  "body": {
+    "file": "health-warning.json",
+    "sha256": "6d64f36bdf506f3fe02db3fb88ffd7bedd181e9b552e08c4a2fbe21814fb5505"
+  },
+  "content_type": "application/json (curl -o keeps no headers; the route writes JSON)",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "health-warning.json",
+  "process_settings": "DISPATCH_IDENTITY=header:X-Dispatch-User (trusted), DISPATCH_NATS_DISABLED=1, DISPATCH_SPEC_ROOTS=SPEC-1, ENVOY_URL the in-test registry stand-in, files in Postgres",
+  "seconds": 0.082135989,
+  "shape": {
+    "commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+    "fleet_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+    "idempotency_keys": true,
+    "members": {
+      "commit": "string",
+      "db": "boolean",
+      "decisions_step_owed": "number",
+      "files": "null",
+      "fleet_commit": "string",
+      "github": "null",
+      "idempotency_keys": "boolean",
+      "nats": "null",
+      "ok": "boolean",
+      "outbox_publisher": "boolean",
+      "schema_version": "number",
+      "service_tokens": "null",
+      "signin": "null"
+    },
+    "schema_version": 20261211035406
+  },
+  "substitutions": {
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

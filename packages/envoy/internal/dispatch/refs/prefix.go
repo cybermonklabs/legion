@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // prefixCandidateLimit bounds what one ResolvePrefix read loads, and what ResolvePrefixes loads
@@ -384,6 +385,16 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		}
 		if issueKey == nil && !viewer.Human && !inThread {
 			candidate.FirstLine, candidate.FirstLineTree = "", nil
+			if candidate.DeletedBy != nil {
+				by := *candidate.DeletedBy
+				by.ID = lonecr.Diagnostic(by.ID)
+				if by.Act != nil {
+					act := *by.Act
+					act.Session = lonecr.Diagnostic(act.Session)
+					by.Act = &act
+				}
+				candidate.DeletedBy = &by
+			}
 		}
 		found = append(found, candidate)
 	}
@@ -466,7 +477,11 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 
 func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
 	candidate := Candidate{Kind: "artifact", ID: *document.id}
-	candidate.FirstLine, _ = FirstLine(name, origins)
+	if lonecr.HoldsALoneCR(name) {
+		candidate.FirstLine = lonecr.LoneCRWords
+	} else {
+		candidate.FirstLine, _ = FirstLine(name, origins)
+	}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = parent.Ref
 	}

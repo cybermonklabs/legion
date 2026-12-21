@@ -104,9 +104,6 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 
 	var session *string
 	decoded := len(input.Session) > 0 && json.Unmarshal(input.Session, &session) == nil
-	if decoded && session != nil {
-		warnOfALoneCR(r, "session", *session)
-	}
 	if !decoded || (session != nil && (strings.TrimSpace(*session) == "" || strings.TrimSpace(*session) != *session)) {
 		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID or null")
 		return
@@ -127,6 +124,10 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.RoleHolderForbidden,
 			"only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the "+
 				model.ScopePerson+" scope, can clear its controller")
+		return
+	}
+	if err := loneCRProjectControllerSessionRefusal(session); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Only the project's daemon can advance the revision. A manual clear ignores it.

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,11 +23,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -53,6 +56,7 @@ const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 type runtimeHTTP struct {
 	At                        time.Time `json:"at"`
 	Method, URL, Bearer, Body string
+	Profile                   string `json:"profile,omitempty"`
 	Status                    int
 	Answer                    string
 	AnswerBytes               []byte `json:"answer_bytes,omitempty"`
@@ -154,11 +158,19 @@ type runtimeScenario struct {
 	// ExtraChecks are, by pull request number, more check names and their conclusions in that
 	// pull request's CI record at its head.
 	ExtraChecks map[int]map[string]string
+	// Refuse is, by pull request number, the body GitHub's 405 to a merge of it carries, before any
+	// other refusal: the merge client keeps that body as GitHub sent it, so its carriage returns
+	// reach the refusal's reason.
+	Refuse map[int]string
+	// StackFailure is GitHub's message for each stack merge: its request's first read merges
+	// nothing and answers pending, and the read after answers failed with it.
+	StackFailure string
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
 	root, trace, base, work, bare, workerURL, githubURL, nats, pem, binary string
 	day                                                                    time.Time
+	startedAt                                                              time.Time
 	origin                                                                 *mergewindowtest.Origin
 	database                                                               *store.Store
 	process                                                                *dispatchProcess
@@ -186,6 +198,7 @@ type mergeBotRuntime struct {
 	ready                                                                  chan struct{}
 	commands                                                               []map[string]any
 	assertions                                                             []runtimeAssertion
+	heldStagingClaim                                                       time.Time
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -264,6 +277,7 @@ func runtimeZip(name string, data []byte) []byte {
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *mergeBotRuntime {
 	t.Helper()
 	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, pushed: map[string]string{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	h.startedAt = time.Now().UTC()
 	pulls := scenario.Pulls
 	if pulls == 0 {
 		pulls = 3
@@ -339,6 +353,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		scenario.BeforeChecks(h)
 	}
 	h.database = storetest.Open(t)
+	if err := h.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&h.startedAt); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
@@ -419,6 +436,13 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	proxy := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		record := runtimeHTTP{At: time.Now().UTC(), Method: r.Method, URL: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Body: string(body)}
+		var credential struct {
+			Token      string `json:"token"`
+			FetchToken string `json:"fetch_token"`
+		}
+		if json.Unmarshal(body, &credential) == nil {
+			record.Profile = h.broker.PlaceholderProfile(credential.Token + credential.FetchToken)
+		}
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, "http://"+address+r.URL.RequestURI(), bytes.NewReader(body))
 		if err != nil {
 			t.Error(err)
@@ -448,9 +472,20 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		_, _ = w.Write(answer)
 	}})
 	h.workerURL = proxy.URL
-	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
-	flags = append(flags, h.overlayFlags("server")...)
-	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	flags := h.overlayFlags("server")
+	h.binary = strings.TrimSpace(os.Getenv("MERGE_BOT_RUNTIME_SERVER_BIN"))
+	if h.binary != "" {
+		info, err := os.Stat(h.binary)
+		if err != nil || !filepath.IsAbs(h.binary) || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			t.Fatalf("MERGE_BOT_RUNTIME_SERVER_BIN=%q must name an absolute executable file: %v", h.binary, err)
+		}
+		if len(flags) != 0 {
+			t.Fatal("MERGE_BOT_RUNTIME_SERVER_BIN cannot be combined with a server overlay")
+		}
+	} else {
+		flags = append([]string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}, flags...)
+		h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	}
 	// The case's one Dispatch process slot (dispatchSlots), reserved before the server starts: the
 	// cases run beside other tests, and the server's start waits for no slot.
 	dispatchSlots.reserve(t, 1)
@@ -459,6 +494,15 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	// interval. This changes no interval or transition in the executable.
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, h.repo(), time.Second.Microseconds()); err != nil {
 		t.Fatal(err)
+	}
+	var releaseReconcile, releaseEvaluator func()
+	if scenario.compared() {
+		h.holdDuties([]string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats", "document-compaction", "hnsw-freeze", "suggestion-outcomes", "server-processes", "issue-ask-repair", "text-tree-fill"})
+		releaseReconcile = h.holdDuties([]string{"merge-window-reconcile"})
+		releaseEvaluator = h.holdDuties([]string{"merge-window"})
+		if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_outcome_claims(repo,claimed_at) values($1,now()+interval '1 day')`, h.repo()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.startServer()
 	if scenario.Verification != "" {
@@ -487,7 +531,173 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, h.lastPublished), info.AckFloor.Stream >= h.lastPublished
 	})
 	close(h.ready)
+	// The window's first pass waits for the reconcile's first complete read of the repository: a
+	// pass that came first would judge every head "GitHub not read yet" in some runs and not others.
+	if releaseReconcile != nil {
+		releaseReconcile()
+		testwait.Until(t, "the window reconcile's first complete pass", func() (string, bool) {
+			var read bool
+			err := h.database.Pool.QueryRow(t.Context(), `select exists(select 1 from duty_passes where lease='merge-window-reconcile')
+				and exists(select 1 from merge_window_repositories where repo=$1 and read_at is not null)`, h.repo()).Scan(&read)
+			return fmt.Sprintf("read=%t err=%v", read, err), err == nil && read
+		})
+		releaseEvaluator()
+	}
 	return h
+}
+
+// compared is whether the scenario's run is compared whole with a run of another build: a merge
+// GitHub refuses (Refuse) or a stack merge it fails (StackFailure). Such a run holds every
+// background pass it does not need, so what the two runs differ in is what their builds do.
+func (s runtimeScenario) compared() bool {
+	return len(s.Refuse) != 0 || s.StackFailure != ""
+}
+
+// holdDuties takes each duty lease of names on a connection of its own, as duty.Exclusive takes
+// it, so a pass that tries the lease skips; the answer releases them all.
+func (h *mergeBotRuntime) holdDuties(names []string) func() {
+	h.t.Helper()
+	conn, err := pgx.Connect(h.t.Context(), h.database.Pool.Config().ConnString())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := conn.Close(ctx); err != nil {
+				h.t.Error(err)
+			}
+		})
+	}
+	h.t.Cleanup(release)
+	for _, name := range names {
+		if _, err := conn.Exec(h.t.Context(), `select pg_advisory_lock($1,hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return release
+}
+
+// holdStagingClaim moves the bot's staging claim a day ahead from inside the stand-in's answer to
+// the run's final merge request: the step that reads the answer still ends the landing, and no
+// later step stages the same heads again. It keeps the claim's earlier value, which must not be
+// later than the staging's end.
+func (h *mergeBotRuntime) holdStagingClaim() error {
+	if !h.heldStagingClaim.IsZero() {
+		return fmt.Errorf("the final merge answer repeated after the staging claim was held at %s", h.heldStagingClaim)
+	}
+	return h.database.Pool.QueryRow(h.t.Context(), `with prior as materialized (
+		select claimed_at from merge_bot_staging_claims where repo=$1 for update
+	) update merge_bot_staging_claims c set claimed_at=clock_timestamp()+interval '1 day'
+	from prior where c.repo=$1 returning prior.claimed_at`, h.repo()).Scan(&h.heldStagingClaim)
+}
+
+// runtimeHorizonBound bounds runtimeAwaitHorizon. The server's horizon writes its row at the first
+// observation a second past its last try (horizonPersistEvery, events/horizon.go) and gives that
+// write up to horizonPersistTimeout (2 s); a wake each r4EventLogResetPoll brings the observation
+// within a poll of the earliest it can write. So one try ends within 1 s + 2 s + a poll of the
+// wait's start, and the bound allows a second try after one that fails.
+const runtimeHorizonBound = 2 * (time.Second + 2*time.Second + r4EventLogResetPoll)
+
+// runtimeHorizonOwed names the events of the run's log that the persisted event horizon does not
+// cover, and "" once it stands at the newest. The row stands at an event only while that event
+// still carries the row's safe_at (persistedHorizonSQL, events/horizon.go).
+func runtimeHorizonOwed(ctx context.Context, db r4FactReader) (string, error) {
+	var safe int64
+	if err := db.QueryRow(ctx, `select coalesce((select h.safe from event_horizon h
+		join events e on e.id = h.safe and e.created_at = h.safe_at where h.id = 1), 0)`).Scan(&safe); err != nil {
+		return "", fmt.Errorf("read the persisted event horizon: %w", err)
+	}
+	rows, err := db.Query(ctx, `select id, type from events where id > $1 order by id`, safe)
+	if err != nil {
+		return "", fmt.Errorf("read the events above the persisted event horizon: %w", err)
+	}
+	lacked, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id int64
+		var kind string
+		err := row.Scan(&id, &kind)
+		return fmt.Sprintf("%d (%s)", id, kind), err
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the events above the persisted event horizon: %w", err)
+	}
+	if len(lacked) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("event_horizon stands at safe %d, short of events %s", safe, strings.Join(lacked, ", ")), nil
+}
+
+// runtimeAwaitHorizon waits until the persisted event horizon covers every event of db's log, and
+// fails naming the events it lacks once bound has passed. The horizon writes its row only from an
+// observation, and a run's last event can come within a second of the write before it, so with no
+// later event the row would stay short in some runs and not others. Each poll that finds events
+// lacked sends the notification an event's insert sends (api.EventsChannel; the events_notify
+// trigger, migration 0107, fires on insert alone), which wakes the event log's readers and with
+// them an observation of the horizon.
+func runtimeAwaitHorizon(ctx context.Context, db r4EventLogReaders, bound, poll time.Duration) error {
+	start := time.Now()
+	for {
+		owed, err := runtimeHorizonOwed(ctx, db)
+		if err != nil {
+			return err
+		}
+		if owed == "" {
+			return nil
+		}
+		if time.Since(start) >= bound {
+			return fmt.Errorf("the event horizon did not cover the run's events within %s: %s", bound, owed)
+		}
+		if _, err := db.Exec(ctx, `select pg_notify($1, '')`, api.EventsChannel); err != nil {
+			return fmt.Errorf("wake the event log's readers: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the event horizon: %w", ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// captureRefusal keeps a compared run for runtimeComparison: every table of the database, and the
+// run's generated values by role, which the comparison binds to the other build's. The persisted
+// event horizon must still cover the run's log as the dump is read.
+func (h *mergeBotRuntime) captureRefusal(name string, staging mergebot.Staging) {
+	h.t.Helper()
+	if owed, err := runtimeHorizonOwed(h.t.Context(), h.database.Pool); err != nil {
+		h.t.Fatal(err)
+	} else if owed != "" {
+		h.t.Fatalf("right before the dump, %s", owed)
+	}
+	if err := storetest.WriteDatabaseDump(h.t.Context(), h.database.Pool, filepath.Join(h.trace, "tables.json"), h.startedAt); err != nil {
+		h.t.Fatal(err)
+	}
+	commits := map[string]string{"base": h.base}
+	for _, pull := range h.pulls {
+		commits[fmt.Sprintf("pull-%d", pull.Number)] = pull.Head
+		if pull.MergeCommit != "" {
+			commits[fmt.Sprintf("squash-%d", pull.Number)] = pull.MergeCommit
+		}
+	}
+	for i, commit := range staging.Commits {
+		commits[fmt.Sprintf("staging-%d", i+1)] = commit
+	}
+	buildCommit := os.Getenv("MERGE_BOT_RUNTIME_SERVER_COMMIT")
+	if buildCommit == "" {
+		buildCommit = h.origin.Git(h.t, h.root, "rev-parse", "HEAD")
+	}
+	ca, err := os.ReadFile(h.broker.CAFile)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	runtimeWrite(h.t, filepath.Join(h.trace, "run.json"), runtimeJSON(h.t, map[string]any{
+		"case": name, "role": os.Getenv("MERGE_BOT_RUNTIME_ROLE"), "run_id": os.Getenv("MERGE_BOT_RUNTIME_RUN_ID"),
+		"commits": commits, "staging": staging.ID, "group": staging.Group,
+		"github_url": h.githubURL, "worker_url": h.workerURL, "origin_url": h.origin.URL(),
+		"broker_proxy_url": h.broker.ProxyURL, "broker_ca": string(ca),
+		"binary": h.binary, "build_commit": buildCommit, "day": h.day, "old_claimed_at": h.heldStagingClaim,
+	}))
 }
 
 // seedInactiveIntents journals the writes a live bot owes, which an inactive one must not make:
@@ -525,9 +735,21 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 }
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_BOT_STACKS": h.repo(), "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL,
 		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+	if h.scenario.compared() {
+		maps.Copy(env, map[string]string{
+			"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "24h", "DISPATCH_TEST_CI_RECONCILE_AT_START": "0",
+			"DISPATCH_TEST_REDELIVERY_INTERVAL": "24h", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "24h",
+			"DISPATCH_TEST_RECONCILE_AT_START": "0", "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
+			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "24h", "DISPATCH_TEST_EDIT_NOTICE_QUIET": "24h",
+			"DISPATCH_TEST_PROCESS_HEARTBEAT": "5m",
+		})
+	} else {
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+		env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1h"
+	}
 	env["GOMAXPROCS"] = "4"
 	if !h.scenario.NoRetrySetting {
 		env["DISPATCH_MERGE_BOT_RETRY_RECORD"] = "on"

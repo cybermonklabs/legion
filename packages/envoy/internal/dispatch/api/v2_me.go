@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The refusals of the objects a /api/v2/me route's path names (dispatch://INFRA-4071/spec R7).
@@ -727,7 +728,7 @@ func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if named[write.kind+"/"+write.id] {
-				writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("items names the %s mark on %s twice", write.kind, write.id))
+				writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("items names the %s mark on %s twice", write.kind, lonecr.Diagnostic(write.id)))
 				return
 			}
 			named[write.kind+"/"+write.id] = true
@@ -763,7 +764,7 @@ func markItemWrite(item markItemV2) (markWrite, error) {
 	}
 	value := reflect.New(reflect.TypeOf(arm))
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
-		return markWrite{}, errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, item.ID, err)
+		return markWrite{}, errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, lonecr.Diagnostic(item.ID), err)
 	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
 }
@@ -1140,8 +1141,9 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
-		if input.PinnedItems != nil {
-			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
+		if err := loneCRPinnedItemsRefusal(input.PinnedItems); err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {

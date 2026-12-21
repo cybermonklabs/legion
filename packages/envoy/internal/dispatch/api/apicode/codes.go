@@ -126,8 +126,13 @@ var (
 	AcceptStale                = both("ACCEPT_STALE", http.StatusConflict)
 	AcceptSuperseded           = both("ACCEPT_SUPERSEDED", http.StatusConflict)
 	AcceptWrittenByAgent       = both("ACCEPT_WRITTEN_BY_AGENT", http.StatusConflict)
-	ActorKind                  = both("ACTOR_KIND", http.StatusBadRequest)
-	ActorSessionMismatch       = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden)
+	// ActSessionInput refuses a write whose acting session (`?session=`, or a body actor.id on a
+	// person-scoped write) holds a lone carriage return, a CR no line feed follows. It names the
+	// field and never prints the value; nothing is written, and no Idempotency-Key is claimed or
+	// echoed. A GET or HEAD read keeps its exact lookup of `?session=`.
+	ActSessionInput      = both("ACT_SESSION_INPUT", http.StatusBadRequest)
+	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest)
+	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden)
 	// AdvancesInput refuses an `advances` input no relation can be written from, as
 	// BlockedByInput refuses a blocker list beside it: more ids than the cap holds, an id no
 	// priority row names, a priority whose state is gone, and a relation whose issue does not

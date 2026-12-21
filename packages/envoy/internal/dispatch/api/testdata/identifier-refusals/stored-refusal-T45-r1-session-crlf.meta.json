@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T45-r1-session-crlf.body",
+    "sha256": "a3eb37d41cf7037d3b6f4d942f13a32cd78e1342032faeeebb568d6f16dc473d"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "STEP_INPUT",
+  "fixture": "stored-refusal-T45-r1-session-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T45-r1-session-crlf.headers",
+    "sha256": "f1d04cf526feb82d797b943ac78bac4b88922473db689acf6c17647cf2021f56"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T45-r1-session-crlf",
+  "request": {
+    "bytes": 262,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T45-r1-session-crlf.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/issues/KAEF-1/steps/d3751d16-b389-434e-8adb-c2608eb4e79e",
+    "sha256": "513d241d99f78b271b536a1e312655ecbc19c26e3f3404fecc39d896f7b00e9d",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "PUT /api/v2/issues/{key}/steps/{id}",
+  "seconds": 0.045046919,
+  "shape": {
+    "code": "STEP_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (the request's session)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t45-161-68000a07f78b"
+  },
+  "template": "T45",
+  "variant": "r1-session-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

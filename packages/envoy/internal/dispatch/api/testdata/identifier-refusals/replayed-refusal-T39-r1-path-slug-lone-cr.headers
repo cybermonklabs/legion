@@ -1,0 +1,12 @@
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t39-113-6c9279fc4924
+Idempotency-Replayed: ?1
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:26 GMT
+Content-Length: 97
+

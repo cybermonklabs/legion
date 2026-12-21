@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T46-r1-role-backslash-r.body",
+    "sha256": "3c6d4d507638713ef111236eceb81cfe1fbb4031d21b1be9ccd5817d2189e03f"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "INVALID_ROLE_HOLDER",
+  "fixture": "replayed-refusal-T46-r1-role-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T46-r1-role-backslash-r.headers",
+    "sha256": "81704bf101be22e4af1a0ac1031ece3756c7f8127b2ce574bd2fd2e64a8a2ba0"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T46-r1-role-backslash-r",
+  "request": {
+    "bytes": 127,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T46-r1-role-backslash-r.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/issues/KAEL-1/role-holder-set",
+    "sha256": "c00d480d6bf77900149c5bac98521e48c2bb78406669d64c3f490a1bbe0e1bf2",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "PUT /api/v2/issues/{key}/role-holder-set",
+  "seconds": 0.04911225,
+  "shape": {
+    "code": "INVALID_ROLE_HOLDER",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%s (the request's role)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t46-167-730b3b3e0ecc"
+  },
+  "template": "T46",
+  "variant": "r1-role-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

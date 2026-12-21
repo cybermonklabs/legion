@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // Document approval: a human review pinned to a document version. Approve, or
@@ -598,7 +599,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if readVersion != nil && *readVersion != recorded {
 		writeError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
 			"the review would record version %d of %s, not version %d: read version %d and review it",
-			recorded, artifact.Name, *readVersion, recorded))
+			recorded, lonecr.Diagnostic(artifact.Name), *readVersion, recorded))
 		return
 	}
 	appended := []*model.Event{}
@@ -1200,7 +1201,7 @@ func (s *server) renewApprovalAsk(
 	case waitingOn == "human" && changed:
 		return nil, errorf(apicode.ApprovalWaitsOnHuman,
 			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
-			open.Question)
+			shownApprovalQuestion(open.Question))
 	case waitingOn == "agent":
 		if changed {
 			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewed, summary, s.deps.Origins); err != nil {
@@ -1381,7 +1382,7 @@ func (s *server) verificationDocumentFor(ctx context.Context, q queryer, issueKe
 	}
 	if version == 0 {
 		return model.AskApprovalDocument{}, errorf(apicode.NoVersion,
-			"%s has no settled version to approve yet", verification.Name)
+			"%s has no settled version to approve yet", lonecr.Diagnostic(verification.Name))
 	}
 	return model.AskApprovalDocument{
 		ArtifactID: verification.ID, Name: verification.Name, Version: version, RequestedVersion: version,
@@ -1447,9 +1448,10 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		if artifact.Kind == "image" {
 			stored = "an image"
 		}
+		name := lonecr.Diagnostic(artifact.Name)
 		writeError(w, r, apicode.NotPlanDocument, fmt.Sprintf(
 			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
-			artifact.Name, artifact.Slug, stored, artifact.Name))
+			name, artifact.Slug, stored, name))
 		return
 	}
 	if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
@@ -1487,4 +1489,13 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	s.publish(r.Context(), *reviewEvent)
 	WriteJSON(w, http.StatusCreated, review)
+}
+
+const loneCRApprovalQuestionWords = "a question that holds a lone carriage return"
+
+func shownApprovalQuestion(question string) string {
+	if lonecr.HoldsALoneCR(question) {
+		return loneCRApprovalQuestionWords
+	}
+	return question
 }

@@ -1,0 +1,1 @@
+{"code":"ENVOY_UNAVAILABLE","error":"envoy listener unavailable: GET /v1/interests/cap-p02-layout-sha returned 500: envoy: the interest record of session cap-p02-layout-sha is unreadable: malformed interest record: the chunked record is damaged: its manifest is no write's: {Generation:ABCDEFGHIJKLMNOPQRSTUVWXYZ Chunks:1 Bytes:10 SHA256:SHAAA\rSHABB}"}

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // An issue's attestations are the verdicts its Legion daemon's testing and review steps gave on
@@ -64,11 +65,11 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	}
 	generation, err := strconv.ParseInt(r.PathValue("generation"), 10, 64)
 	if err != nil {
-		return workflowstore.AttestationWrite{}, fmt.Errorf("generation %q is not a whole number: it is the plan's generation, from 1", r.PathValue("generation"))
+		return workflowstore.AttestationWrite{}, fmt.Errorf("generation %q is not a whole number: it is the plan's generation, from 1", lonecr.Diagnostic(r.PathValue("generation")))
 	}
 	place, err := strconv.Atoi(r.PathValue("place"))
 	if err != nil {
-		return workflowstore.AttestationWrite{}, fmt.Errorf("place %q is not a whole number: it is the place of the attesting step in its task, from 1", r.PathValue("place"))
+		return workflowstore.AttestationWrite{}, fmt.Errorf("place %q is not a whole number: it is the place of the attesting step in its task, from 1", lonecr.Diagnostic(r.PathValue("place")))
 	}
 	return workflowstore.AttestationWrite{
 		Issue: r.PathValue("key"), Generation: generation, Task: r.PathValue("task"), Attester: r.PathValue("attester"),

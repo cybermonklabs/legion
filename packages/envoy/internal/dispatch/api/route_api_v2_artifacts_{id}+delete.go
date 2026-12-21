@@ -25,9 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusNoContent},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
-		IDs: v2DocumentIDs(),
+		IDs:     v2DocumentIDs(),
+		LoneCRs: loneCRActQueryRule,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, actSessionInputRefusal,
 			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
 		},

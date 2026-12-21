@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // Ask followers: the sessions an ask's answer, edits, resolution, and replies reach
@@ -123,15 +125,20 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 // followerPathSession is the session a follower route's path names ({session_id}), trimmed: the id
 // the route compares with the caller's own session, and the exact key it follows, unfollows or
 // records a comment thread's choice under, in the row and in the event. A blank id is 400
-// FOLLOWER_INPUT. An id that holds a lone carriage return is warned of (warnOfALoneCR), read before
-// the trim could remove one. ok is false once it has written the refusal. The ask follower routes
-// of both versions and the comment thread's read it here.
+// FOLLOWER_INPUT, even one blank but for a lone carriage return: a write with no key stores nothing
+// of it, and the keyed layer refuses that value for its lone CR before it stores the path under the
+// key (loneCRCheckFollowerOrSubscriber). Any other lone carriage return in the raw path value is
+// refused before trimming. ok is false once it has written the refusal. The ask follower routes of
+// both versions and the comment thread's read it here.
 func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
 	sent := r.PathValue("session_id")
-	warnOfALoneCR(r, "session_id", sent)
 	sessionID := strings.TrimSpace(sent)
 	if sessionID == "" {
 		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+		return "", false
+	}
+	if err := loneCRFollowerRefusal(sent); err != nil {
+		writeAPIError(w, r, err)
 		return "", false
 	}
 	return sessionID, true
@@ -146,36 +153,50 @@ func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) 
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
-	// The session this credential acts as, where it acts as one, is bearerSessionActor's own
-	// answer: the session a broker-issued token proved, else the one the body names, as that call
-	// records it. A credential that acts as the addressed session follows it as it always did,
-	// recorded as that session, since that is its own act and no person's; nothing of what a
-	// session reads back changes.
-	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
-	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
-	case person:
-		// Putting another session on an ask or a thread is the person's act, so it is recorded as
-		// the person with the agent beside them. actingPerson cannot refuse the scope here, which
-		// the caller has just read; it still refuses a `?session=` naming a session other than the
-		// one a broker-issued token proved.
-		acting, ok := s.actingPerson(w, r)
-		if !ok {
-			return model.Actor{}, false
-		}
-		return actSessionFromBody(w, r, acting, named)
-	default:
-		// The body still has to name a session, so a bearer that names none is told that first,
-		// as it always was (400 ACTOR_KIND).
-		if sessionErr != nil {
-			s.writeHandlerError(w, r, sessionErr)
-			return model.Actor{}, false
-		}
+	resolved, ok, denied := s.sessionOrPersonActor(w, r, actor, person, sessionID, named)
+	if denied {
 		writeError(w, r, apicode.FollowerForbidden,
 			"a session may follow or unfollow only itself; acting for another session needs the person scope")
-		return model.Actor{}, false
 	}
+	return resolved, ok
+}
+
+// sessionOrPersonActor is whom a credential that is no person at a browser acts as on a write to
+// the session sessionID's own state, a follow or a subscription: the session it acts as, where
+// that is sessionID, since that is its own act and no person's (bearerSessionActor: the session a
+// broker-issued token proved, else the one named names); otherwise, where person says the
+// credential holds the person scope, its person with the agent named names beside them
+// (actingPerson, actSessionFromBody), since acting on another session is the person's act. It
+// writes each refusal those calls make, and a lone-CR named actor.id that is sessionID itself.
+// denied is true where it wrote nothing because the credential may not act on another session:
+// its caller words that refusal. A bearer that names no session is told that first, as it always
+// was (400 ACTOR_KIND). A lone-CR acting session on the person branch is refused before
+// bearerSessionActor runs, since that call notes the broker session in the access log.
+func (s *server) sessionOrPersonActor(
+	w http.ResponseWriter, r *http.Request, caller model.Actor, person bool, sessionID string, named *model.Actor,
+) (actor model.Actor, ok, denied bool) {
+	loneCRActing := lonecr.HoldsALoneCR(requestSessionSent(r)) || (named != nil && lonecr.HoldsALoneCR(named.ID))
+	if !person || !credentialProvesSession(caller) || caller.ID == sessionID || !loneCRActing {
+		asTheSession, sessionErr := bearerSessionActor(r, caller, named)
+		loneCRActor := errors.Is(sessionErr, errLoneCRActorID)
+		switch {
+		case sessionErr == nil && asTheSession.ID == sessionID:
+			return asTheSession, true, false
+		case loneCRActor && named != nil && named.ID == sessionID, !person && sessionErr != nil && !loneCRActor:
+			s.writeHandlerError(w, r, sessionErr)
+			return model.Actor{}, false, false
+		case !person:
+			return model.Actor{}, false, true
+		}
+	}
+	// actingPerson cannot refuse the scope here, which the caller has just read; it still refuses a
+	// `session` parameter naming a session other than the one a broker-issued token proved.
+	acting, ok := s.actingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false, false
+	}
+	actor, ok = actSessionFromBody(w, r, acting, named)
+	return actor, ok, false
 }
 
 // writeAskFollower puts sessionID on the ask askID's followers, or with follow false takes it off,

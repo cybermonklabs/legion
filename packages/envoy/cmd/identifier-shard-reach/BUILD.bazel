@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "identifier-shard-reach_lib",
+    srcs = [
+        "analysis.go",
+        "classify.go",
+        "evidence.go",
+        "main.go",
+        "model.go",
+        "reach.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/identifier-shard-reach",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/cmd/internal/routegraph",
+        "@com_github_pmezard_go_difflib//difflib",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_binary(
+    name = "identifier-shard-reach",
+    embed = [":identifier-shard-reach_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "identifier-shard-reach_test",
+    srcs = ["main_test.go"],
+    embed = [":identifier-shard-reach_lib"],
+    # The tests load a module of their own, written to their temporary directory, with go list.
+    tools = ["go"],  # keep
+)

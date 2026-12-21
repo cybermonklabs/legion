@@ -36,6 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession,
+		LoneCRs:     loneCRV2MarksRule,
 		Refusals:    markWriteRefusals(),
 	}
 })

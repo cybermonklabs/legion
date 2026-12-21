@@ -1,0 +1,1 @@
+{"actor":{"id":"capture-editor-session","kind":"session"},"ops":[{"find":"before","op":"replace","with":"after"}]}

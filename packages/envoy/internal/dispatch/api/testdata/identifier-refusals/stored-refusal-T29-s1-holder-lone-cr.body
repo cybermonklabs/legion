@@ -1,0 +1,1 @@
+{"claim":{"actor":{"kind":"session","id":"holder-capture-t29\rsession"},"at":"2026-12-13T17:20:24.495752Z"},"code":"ISSUE_CLAIMED","error":"session holder-capture-t29\rsession (capture holder) claimed this issue at 2026-12-13T17:20:24Z and is still running; ask that session to release it, or a human can force the claim"}

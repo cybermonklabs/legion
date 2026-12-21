@@ -1,0 +1,50 @@
+{
+  "body": {
+    "file": "unstored-refusal-T14-r1-job-name-lone-cr.body",
+    "sha256": "415e434aa703174a4df1335cb491d8ee6544fe7d1f192967bd46e7a1c387072f"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DELIVERY_SETTINGS_INPUT",
+  "fixture": "unstored-refusal-T14-r1-job-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "unstored-refusal-T14-r1-job-name-lone-cr.headers",
+    "sha256": "87850e1554077ad86052eea576d14a2064600d5886e41ad57598e481aa0c192b"
+  },
+  "request": {
+    "bytes": 300,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/unstored-refusal-T14-r1-job-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/settings/delivery",
+    "sha256": "b1f21e59b8e774187ddc24418856086ae05fb5c82b6486a166df58a448cbac0c",
+    "user_agent": false
+  },
+  "route": "PUT /api/v2/settings/delivery",
+  "seconds": 0.04896237,
+  "shape": {
+    "code": "DELIVERY_SETTINGS_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (request production job name, trimmed)",
+  "status": 400,
+  "stored_under_key": false,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t14-65-bc9ffd385fe6"
+  },
+  "template": "T14",
+  "variant": "r1-job-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

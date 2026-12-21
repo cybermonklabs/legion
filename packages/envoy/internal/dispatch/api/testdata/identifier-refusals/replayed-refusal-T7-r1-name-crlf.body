@@ -1,0 +1,1 @@
+{"code":"DECISIONS_ARE_NODES","error":"\"decisions\\r\\n.md\" names a decisions document, and decisions are nodes now: write each decision as a `decision` block in the `## Decisions` part of the issue's spec (dispatch://KABU-1/spec), with shaped, from_ask and uncertainty as it needs"}

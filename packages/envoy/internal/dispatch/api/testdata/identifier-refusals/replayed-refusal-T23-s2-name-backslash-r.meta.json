@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T23-s2-name-backslash-r.body",
+    "sha256": "0c55caf0d69054f23c9103d6caa1135ec69095e11afbd8f79e1f4b9f41c1c0d5"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_PROJECT_DOCUMENT",
+  "fixture": "replayed-refusal-T23-s2-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T23-s2-name-backslash-r.headers",
+    "sha256": "eea8fd26eacd7342591413b7220f7140695342d026ded6e536a2c6cc34f86dbd"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T23-s2-name-backslash-r",
+  "request": {
+    "bytes": 59,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T23-s2-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "DELETE",
+    "path": "/api/v2/artifacts/e321de0a-0656-4718-b211-e6b6a628d274",
+    "sha256": "26ad85bfb53ef2081dfc36f9a9fd49b1eacfcb924e08526afa474b719a4020c5",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "DELETE /api/v2/artifacts/{id}",
+  "seconds": 0.0482934,
+  "shape": {
+    "code": "ARTIFACT_PROJECT_DOCUMENT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "slot 2 %s (the project document's stored name)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t23-92-289e6edaf81f"
+  },
+  "template": "T23",
+  "variant": "s2-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

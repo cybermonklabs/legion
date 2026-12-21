@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T21-s1-name-lone-cr.body",
+    "sha256": "34573402edd702668ba7941323470116a331ec991faa80100bddbd43900c6a31"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DOCUMENT_RETIRED",
+  "fixture": "stored-refusal-T21-s1-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T21-s1-name-lone-cr.headers",
+    "sha256": "bd6eb46e8d76ebd34a2b5580692a146fb68967b7d48c9e9cc36e417b3d8b43e4"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T21-s1-name-lone-cr",
+  "request": {
+    "bytes": 123,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T21-s1-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABK-1/artifacts",
+    "sha256": "068993be313eaafd8867b49a646f30492f64107c4624324d36476efde92493dd",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.061322989,
+  "seed": "direct insert into artifact_retirements; the warning build retires a document only through a premortem conversion",
+  "shape": {
+    "code": "DOCUMENT_RETIRED",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %s (the retired document's stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t21-36-c319c3d03611"
+  },
+  "template": "T21",
+  "variant": "s1-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

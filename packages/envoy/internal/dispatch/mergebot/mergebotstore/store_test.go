@@ -31,6 +31,7 @@ var day = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 func openStore(t *testing.T) (*mergebotstore.Store, *store.Pool) {
 	t.Helper()
 	pool := storetest.Open(t).Pool
+	storetest.DumpDatabaseOnCleanup(t, pool)
 	return mergebotstore.New(pool), pool
 }
 

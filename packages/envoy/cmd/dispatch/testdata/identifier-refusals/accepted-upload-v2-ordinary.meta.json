@@ -1,0 +1,99 @@
+{
+  "body": {
+    "file": "accepted-upload-v2-ordinary.body",
+    "sha256": "1bc2207b3bb8e9a984b91e41d1ce9fa9b5e7eb275aa7ae686c704ecc0f77299b"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "accepted-upload-v2-ordinary",
+  "form": "an ordinary name",
+  "generated": [
+    {
+      "column": "artifacts.slug",
+      "field": "artifact.slug"
+    },
+    {
+      "column": "artifacts.id",
+      "field": "artifact.id"
+    },
+    {
+      "column": "artifacts.name",
+      "field": "artifact.name"
+    },
+    {
+      "column": "artifact_versions.number",
+      "field": "artifact.latest_version"
+    },
+    {
+      "field": "artifact.latest_version_at",
+      "time_window": {
+        "from": "2026-12-13T17:20:01.361562Z",
+        "inside": true,
+        "to": "2026-12-13T17:20:01.441317Z"
+      }
+    },
+    {
+      "column": "artifact_versions.number",
+      "field": "artifact.approval.latest_version"
+    },
+    {
+      "column": "artifacts.ref_key",
+      "field": "artifact.ref_key"
+    },
+    {
+      "field": "artifact.created_at",
+      "time_window": {
+        "from": "2026-12-13T17:20:01.361562Z",
+        "inside": true,
+        "to": "2026-12-13T17:20:01.441317Z"
+      }
+    },
+    {
+      "column": "artifact_versions.number",
+      "field": "artifact.version_count"
+    },
+    {
+      "column": "artifact_versions.number",
+      "field": "version.number"
+    },
+    {
+      "field": "version.created_at",
+      "time_window": {
+        "from": "2026-12-13T17:20:01.361562Z",
+        "inside": true,
+        "to": "2026-12-13T17:20:01.441317Z"
+      }
+    }
+  ],
+  "headers": {
+    "file": "accepted-upload-v2-ordinary.headers",
+    "sha256": "ecd165ca106ff0203720328e2f7267a37399b77abacdf3a91ccfa68c1982b56e"
+  },
+  "request": {
+    "bytes": 116,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/accepted-upload-v2-ordinary.request",
+    "idempotency_key": false,
+    "method": "POST",
+    "path": "/api/v2/issues/KAAC-1/artifacts",
+    "sha256": "cc624ec4baef9fc3583dd930c14d3456226ddacc12d9311a0f0e90b7ff5372e3",
+    "user_agent": false
+  },
+  "route": "POST /api/v2/issues/{key}/artifacts",
+  "seconds": 0.077828864,
+  "shape": {
+    "members": {
+      "advice": "object",
+      "artifact": "object",
+      "version": "object"
+    },
+    "status": 201
+  },
+  "status": 201,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

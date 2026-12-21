@@ -1,0 +1,58 @@
+{
+  "body": {
+    "file": "replayed-refusal-T37-s1-more-name-backslash-r.body",
+    "sha256": "56343ceab47b40deb590033e150c9b532ddb99fdc982b495bad5ae66eb712cf4"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SPEC_FORM",
+  "fixture": "replayed-refusal-T37-s1-more-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T37-s1-more-name-backslash-r.headers",
+    "sha256": "727a995efdd665b1585135654dd1c22720229bce2bfc90c559bce89127cf2986"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T37-s1-more-name-backslash-r",
+  "request": {
+    "bytes": 61,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T37-s1-more-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/47ad95e9-8f37-4952-b5f1-05ccf6f4a95c/approval-requests",
+    "sha256": "b6108b9ca9ad0bf0a2c759c83673418d1d222e8917245bc93be160d01003cc60",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.04731655,
+  "shape": {
+    "code": "SPEC_FORM",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string",
+      "findings": "array",
+      "findings_total": "number",
+      "next_step": "string",
+      "refusal": "string"
+    },
+    "status": 409
+  },
+  "slot": "refusal.more's `--artifact %s`: the first finding's stored document name, past 20 findings",
+  "spec_roots": "SPEC-1",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t37-138-fccc91913aa7"
+  },
+  "template": "T37",
+  "variant": "s1-more-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -23,22 +23,19 @@ type mountKey struct{}
 // and the route itself, so the code behind the route keys a behaviour on the route the request
 // reached (R10 of dispatch://INFRA-4071/spec): the route a write's advice
 // names in its log lines (routeName), and whose documents a slug is read among
-// (loadArtifactForRequest). Helpers that hold a request but not its server also use the server's
-// shared caller log and clock here (warnOfALoneCR).
+// (loadArtifactForRequest).
 type mount struct {
 	version apiVersion
 	// route is the route register mounted, and name its full name, "<method> <pattern>"; nil
 	// and "" where a test serves a handler under a version alone (withAPIVersion).
 	route *apiRoute
 	name  string
-	// loneCRs warns through the mounting server's log; zero for a version-only test mount.
-	loneCRs loneCRWarner
 }
 
-// withMountedRoute puts the route, its version and its server's identifier warner on each
-// request. register wraps every route with it, outermost (routeHandler).
-func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, handler)
+// withMountedRoute puts the route and its version on each request. register wraps every route
+// with it, outermost (routeHandler).
+func withMountedRoute(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern}, handler)
 }
 
 // withAPIVersion serves handler with version on the request's context and no route, as a test

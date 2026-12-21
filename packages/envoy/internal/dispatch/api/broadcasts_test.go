@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1089,5 +1091,113 @@ func TestBroadcastReadsLegacyUnpositionedRecipientsByCreatedAtAndID(t *testing.T
 	}
 	if got, want := broadcastRecipientSessionIDs(decodeBody[broadcastResponse](t, read)), []string{"zeta", "alpha"}; !equalStrings(got, want) {
 		t.Fatalf("legacy recipient order = %v, want created_at and id order %v", got, want)
+	}
+}
+
+func TestBroadcastExclusionTitleIsPreparedBeforeRecovery(t *testing.T) {
+	t.Parallel()
+	const sessions = `[
+		{"session_id":"planner","title":"Planner","capabilities":["btw","steer"]},
+		{"session_id":"lone","title":"SIDEAAA\rSIDEBBB","capabilities":["aside"]},
+		{"session_id":"mixed","title":"SIDEAAA\r\r\nSIDEBBB","capabilities":["aside"]},
+		{"session_id":"crlf","title":"SIDECCC\r\nSIDEDDD","capabilities":["aside"]},
+		{"session_id":"lf","title":"SIDECCC\nSIDEDDD","capabilities":["aside"]},
+		{"session_id":"backslash","title":"SIDE\\rEEE","capabilities":["aside"]},
+		{"session_id":"untitled","title":"","capabilities":["aside"]}
+	]`
+	excludedIDs := []string{"lone", "mixed", "crlf", "lf", "backslash", "untitled"}
+	wantTitles := []string{"SIDEAAA\nSIDEBBB", "SIDEAAA\n\r\nSIDEBBB", "SIDECCC\r\nSIDEDDD", "SIDECCC\nSIDEDDD", `SIDE\rEEE`, ""}
+	var registryReads atomic.Int64
+	listener, _ := newBroadcastListener(t, sessions, func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			registryReads.Add(1)
+		}
+		return false
+	})
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	type exclusion = struct {
+		SessionID string `json:"session_id"`
+		Title     string `json:"title"`
+		Reason    string `json:"reason"`
+	}
+	requireTitles := func(t *testing.T, what string, excluded []exclusion) {
+		t.Helper()
+		if len(excluded) != len(excludedIDs) {
+			t.Fatalf("%s excludes %d sessions, want %d", what, len(excluded), len(excludedIDs))
+		}
+		for index, item := range excluded {
+			if item.SessionID != excludedIDs[index] || item.Title != wantTitles[index] || item.Reason != "does not advertise steer" {
+				t.Fatalf("%s excludes %q as %q (%s), want %q as %q", what, item.SessionID, item.Title, item.Reason, excludedIDs[index], wantTitles[index])
+			}
+		}
+	}
+	stored := func(t *testing.T, key string) (recovery, response []byte) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(recovery, 'null'::jsonb), response from request_keys where idempotency_key = $1`, key).Scan(&recovery, &response); err != nil {
+			t.Fatalf("read the key %s: %v", key, err)
+		}
+		return recovery, response
+	}
+	decode := func(t *testing.T, what string, data []byte, into any) {
+		t.Helper()
+		if err := json.Unmarshal(data, into); err != nil {
+			t.Fatalf("decode %s: %v", what, err)
+		}
+	}
+
+	everyone := append([]string{"planner"}, excludedIDs...)
+	created := postBroadcastKeyed(t, handler, map[string]any{"body": "Status?", "delivery": "steer", "session_ids": everyone}, "alice", "titles-1")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("send: status=%d body=%s", created.Code, created.Body.String())
+	}
+	first := decodeBody[broadcastResponse](t, created)
+	if got := sendTargets(first); !equalStrings(got, []string{"planner"}) {
+		t.Fatalf("recipients = %v, want planner alone", got)
+	}
+	requireTitles(t, "the 201", first.Excluded)
+	recovery, response := stored(t, "titles-1")
+	var point broadcastRecovery
+	decode(t, "the recovery point", recovery, &point)
+	recovered := make([]exclusion, 0, len(point.Excluded))
+	for _, item := range point.Excluded {
+		recovered = append(recovered, exclusion(item))
+	}
+	requireTitles(t, "the recovery point", recovered)
+	var answer broadcastResponse
+	decode(t, "the stored answer", response, &answer)
+	requireTitles(t, "the stored answer", answer.Excluded)
+	awaitBroadcastDeliveries(t, handler, first.ID)
+
+	reads := registryReads.Load()
+	repeat := postBroadcastKeyed(t, handler, map[string]any{"body": "Status?", "delivery": "steer", "session_ids": everyone}, "alice", "titles-1")
+	if repeat.Code != http.StatusCreated || !replayed(repeat) {
+		t.Fatalf("repeat: status=%d body=%s, want the broadcast replayed", repeat.Code, repeat.Body.String())
+	}
+	requireTitles(t, "the repeat", decodeBody[broadcastResponse](t, repeat).Excluded)
+	if again := registryReads.Load(); again != reads {
+		t.Fatalf("the repeat read the listener's registry %d times, want none", again-reads)
+	}
+
+	refused := postBroadcastKeyed(t, handler, map[string]any{"body": "Status?", "delivery": "steer", "session_ids": excludedIDs}, "alice", "titles-2")
+	wantSummary := "no selected session can receive this message: SIDEAAA\nSIDEBBB does not advertise steer; SIDEAAA\n\r\nSIDEBBB does not advertise steer; " +
+		"SIDECCC\r\nSIDEDDD does not advertise steer; SIDECCC\nSIDEDDD does not advertise steer; SIDE\\rEEE does not advertise steer; untitled does not advertise steer"
+	var refusal struct{ Code, Error string }
+	decode(t, "the refusal", refused.Body.Bytes(), &refusal)
+	if refused.Code != http.StatusBadRequest || refusal.Code != apicode.BroadcastEmpty.Name() || refusal.Error != wantSummary || lonecr.HoldsALoneCR(refusal.Error) {
+		t.Fatalf("all excluded: status=%d code=%s error=%q, want 400 BROADCAST_EMPTY %q", refused.Code, refusal.Code, refusal.Error, wantSummary)
+	}
+	_, response = stored(t, "titles-2")
+	if !bytes.Equal(response, refused.Body.Bytes()) {
+		t.Fatalf("the stored refusal %q differs from the one answered %q", response, refused.Body.Bytes())
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `
+		update request_keys set recovery = jsonb_set(recovery, '{excluded,0,title}', to_jsonb(E'SIDEAAA\rSIDEBBB'::text))
+		where idempotency_key = 'titles-1'`); err != nil {
+		t.Fatalf("store a raw lone CR in the recovery point: %v", err)
+	}
+	historical := postBroadcastKeyed(t, handler, map[string]any{"body": "Status?", "delivery": "steer", "session_ids": everyone}, "alice", "titles-1")
+	if got := decodeBody[broadcastResponse](t, historical).Excluded; historical.Code != http.StatusCreated || len(got) == 0 || got[0].Title != "SIDEAAA\rSIDEBBB" {
+		t.Fatalf("a recovery point stored with a raw lone CR answered status=%d excluded=%+v, want the title as stored", historical.Code, got)
 	}
 }

@@ -44,7 +44,10 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	warnOfALoneCR(r, "name", input.Name)
+	if err := loneCRSessionGroupNameRefusal(input.Name); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		writeError(w, r, apicode.SessionGroupInput, "name is required")
@@ -109,7 +112,10 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	}
 	update := delivery.SessionGroupUpdate{}
 	if input.Name != nil {
-		warnOfALoneCR(r, "name", *input.Name)
+		if err := loneCRSessionGroupNameRefusal(*input.Name); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		name := strings.TrimSpace(*input.Name)
 		if name == "" {
 			writeError(w, r, apicode.SessionGroupInput, "name must not be blank")
@@ -195,7 +201,10 @@ func sessionGroupID(w http.ResponseWriter, r *http.Request) (string, bool) {
 // sessionGroupSessions trims each session id the field names and drops repeats, refusing a blank
 // one.
 func sessionGroupSessions(w http.ResponseWriter, r *http.Request, field string, values []string) ([]string, bool) {
-	warnOfALoneCR(r, field, values...)
+	if err := loneCRSessionGroupSessionsRefusal(field, values); err != nil {
+		writeAPIError(w, r, err)
+		return nil, false
+	}
 	sessions := make([]string, 0, len(values))
 	for _, value := range values {
 		session := strings.TrimSpace(value)

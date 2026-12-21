@@ -1,0 +1,1 @@
+{"error":"session: the registration's principal is not recorded, and the known-session record may name another: read the known-session record of SESIDAA\rSESIDBB: not a subject NATS accepts: key \"SESIDAA\\rSESIDBB\""}

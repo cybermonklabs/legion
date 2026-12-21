@@ -2,9 +2,13 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -571,6 +575,80 @@ func storedUnreadCause(t *testing.T, r *WindowReconcile, number int, key string)
 		t.Fatal(err)
 	}
 	return cause
+}
+
+// storeWindowCause stores cause as the answer of pull request number's fact, which is unread, as a
+// build before this one could have stored GitHub's text.
+func storeWindowCause(t *testing.T, r *WindowReconcile, number int, fact, cause string) {
+	t.Helper()
+	tag, err := r.pool.Exec(t.Context(), `
+		update pull_request_window_facts set unread_causes = jsonb_set(coalesce(unread_causes, '{}'), array[$2::text], to_jsonb($3::text))
+		where repo = 'acme/widgets' and number = $1 and $2::text = any(unread)`, number, fact, cause)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the answer of #%d's %s: %d rows, %v", number, fact, tag.RowsAffected(), err)
+	}
+}
+
+// windowSnapshotOf is acme/widgets as the evaluator loads it now (Attributor.LoadWindowSnapshot).
+func windowSnapshotOf(t *testing.T, r *WindowReconcile) mergewindow.Snapshot {
+	t.Helper()
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
+	if err != nil {
+		t.Fatalf("load the window's snapshot: %v", err)
+	}
+	return s
+}
+
+// requireWindowInput fails t unless after, a snapshot the evaluator loaded, is before with the
+// answer of pull request number's fact set to cause, or before itself where cause is "". The
+// evaluator judges a repository again only where the input it hashes, the snapshot's JSON
+// (fingerprintOf), changes.
+func requireWindowInput(t *testing.T, step string, before, after mergewindow.Snapshot, number int, fact, cause string) {
+	t.Helper()
+	if cause != "" {
+		before.PullRequests = slices.Clone(before.PullRequests)
+		for i := range before.PullRequests {
+			if p := &before.PullRequests[i]; p.Number == number {
+				p.UnreadCauses = maps.Clone(p.UnreadCauses)
+				if p.UnreadCauses == nil {
+					p.UnreadCauses = map[string]string{}
+				}
+				p.UnreadCauses[fact] = cause
+			}
+		}
+	}
+	want, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("%s: the evaluator loads %s, want %s", step, got, want)
+	}
+}
+
+// requireJudgedOn fails t unless the evaluator judges pull request number Not judged on an unread
+// fact whose words begin with fact, with cause as the answer of the read that left it unread
+// (PullRequestVerdict.Causes; the check run's line prints a cause with each line break a space).
+func requireJudgedOn(t *testing.T, r *WindowReconcile, number int, fact, cause string) {
+	t.Helper()
+	for _, v := range windowEvaluationBy(t, t.Context(), r.pool, windowAttributor()).Heads {
+		for _, p := range v.PullRequests {
+			if p.Number != number {
+				continue
+			}
+			if p.Kind != mergewindow.NotJudged || !slices.ContainsFunc(p.Unread, func(named string) bool {
+				return strings.HasPrefix(named, fact) && p.Causes[named] == cause
+			}) {
+				t.Errorf("the window judges #%d as kind %d, unread %q for %q; want it Not judged on %s for %q", number, p.Kind, p.Unread, p.Causes, fact, cause)
+			}
+			return
+		}
+	}
+	t.Errorf("the window judges no head of #%d", number)
 }
 
 // failedWindowChecksRead is the reason a read of head-7's CI record stores when the record could

@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -37,10 +39,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs: v2CommentIDs(),
 		// The thread's margin record is projected again (projectThreadMark), held to its size bound.
+		LoneCRs: loneCRV2CorrectionRule(func(in commentBodyInput) *model.Actor { return in.Actor }),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, commentBodyMovedRefusal,
-			documentPastSizeBoundRefusal,
+			documentPastSizeBoundRefusal, actSessionInputRefusal,
 		),
 	}
 })

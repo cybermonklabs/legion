@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // An issue's route says where its messages go; whether that reaches anyone is a separate fact,
@@ -448,6 +449,15 @@ func (s *server) listRouteRoster(ctx context.Context) routeRoster {
 		return routeRoster{reason: model.RouteReasonRefilling, retryAfter: refilling.RetryAfter, err: err}
 	case err != nil:
 		return routeRoster{reason: model.RouteReasonUnreachable, err: err}
+	}
+	for index := range sessions {
+		session := &sessions[index]
+		session.Title = lonecr.LoneCRLineFeeds(session.Title)
+		session.Dir = lonecr.LoneCRLineFeeds(session.Dir)
+		if session.TmuxPlace != nil {
+			session.TmuxPlace.WindowName = lonecr.LoneCRLineFeeds(session.TmuxPlace.WindowName)
+			session.TmuxPlace.Layout = lonecr.LoneCRLineFeeds(session.TmuxPlace.Layout)
+		}
 	}
 	return buildRouteRoster(sessions)
 }

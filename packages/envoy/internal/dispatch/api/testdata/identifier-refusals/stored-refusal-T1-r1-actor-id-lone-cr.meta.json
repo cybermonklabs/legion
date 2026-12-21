@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T1-r1-actor-id-lone-cr.body",
+    "sha256": "247913bd034d8f689d263c6afe24de44b8bc29e23b625d96a169fd76bb0cd153"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+  "fixture": "stored-refusal-T1-r1-actor-id-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T1-r1-actor-id-lone-cr.headers",
+    "sha256": "c12a007b4b9c83794047288f1e59e8f13a5f439175ea6ca2acdf8a7eb058c0c1"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T1-r1-actor-id-lone-cr",
+  "request": {
+    "bytes": 335,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T1-r1-actor-id-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAG-1/artifacts",
+    "sha256": "a56836ff36846c1f6aa165120eddd5926faf95c0c83a5927121079b20830dc3c",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.060992159,
+  "shape": {
+    "code": "DOCUMENT_WRITER_NOT_ARCHITECT",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 403
+  },
+  "slot": "Session %s (body actor.id, request, untrimmed)",
+  "status": 403,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t1-6-9285fc53aafb"
+  },
+  "template": "T1",
+  "variant": "r1-actor-id-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

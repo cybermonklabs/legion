@@ -68,6 +68,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,6 +80,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The caller kinds the line names, one per way Dispatch authenticates a request.
@@ -1005,7 +1007,8 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
 // that request, whose line names it as member_of and whose caller, host, address, peer and user
 // agent the member's line repeats. route is the single read's registered pattern and path its
-// escaped path, with no query; written is the member's answer in bytes, and elapsed its own time.
+// escaped path, with no query; the line names path and the caller as a request's own line names
+// them (linePath, lineCaller). written is the member's answer in bytes, and elapsed its own time.
 // The member's store time and its requests to GitHub stay on the request's line, which counted
 // them, so this line carries none.
 // A member that answered below 500 writes no line, and nor does a member of a request its client
@@ -1027,12 +1030,15 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		enclosing = rec.route
 		logger = rec.log()
 	}
+	// A path that cannot be decoded cannot be shown to hold no lone carriage return, and no
+	// request's line names one: net/http refuses such a request before any route reads it.
+	decoded, err := url.PathUnescape(path)
 	attrs := []any{
 		fieldMethod, http.MethodGet,
 		fieldRoute, route,
-		fieldPath, Clip(path),
+		fieldPath, linePath(route, path, decoded, err == nil),
 		fieldCallerKind, kind,
-		fieldCaller, Clip(id),
+		fieldCaller, lineCaller(id),
 		fieldHost, Clip(r.Host),
 		fieldAddress, Clip(auth.ForwardedAddress(r)),
 		fieldPeer, peerAddress(r),
@@ -1060,7 +1066,9 @@ const (
 	// the line has the usual fields, with an anonymous caller and the peer's address.
 	fieldRoute = "route"
 
-	// fieldPath is the request's escaped path (a%2Fb stays a%2Fb), without the query string.
+	// fieldPath is the request's escaped path (a%2Fb stays a%2Fb), without the query string. A path
+	// whose decoded form holds a lone carriage return, or that does not decode, is the route
+	// pattern instead, or "-" where the route is no pattern (linePath).
 	fieldPath = "path"
 
 	// fieldCallerKind is how authentication resolved the caller. The Kind constants distinguish
@@ -1072,7 +1080,8 @@ const (
 	// fieldCaller is the caller's identity: a person's lowercase email, the session ID, the
 	// personal token's owner, the service account's subject (`<issuer name>/<subject>` where the
 	// issuers are named, KindService) or the identity the broker token names (KindBrokerToken).
-	// Shared-token and anonymous callers name nobody.
+	// Shared-token and anonymous callers name nobody. An identity that holds a lone carriage return
+	// is lonecr.LoneCRWords, which names no part of it (lineCaller).
 	fieldCaller = "caller"
 
 	// fieldHost is the Host the client wrote, with its case and port, not a forwarded header.
@@ -1300,9 +1309,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,
-		fieldPath, Clip(r.URL.EscapedPath()),
+		fieldPath, linePath(rec.route, r.URL.EscapedPath(), r.URL.Path, true),
 		fieldCallerKind, kind,
-		fieldCaller, Clip(id),
+		fieldCaller, lineCaller(id),
 		fieldHost, Clip(r.Host),
 		fieldAddress, Clip(address),
 		fieldPeer, peerAddress(r),
@@ -1384,6 +1393,29 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, fieldAborted, true)
 	}
 	rec.log().Info(Message, attrs...)
+}
+
+// linePath is the path field of a line under route: escaped, the path as sent, clipped; or, where
+// decoded, its decoded form, holds a lone carriage return or it cannot be decoded (decodedOK
+// false), route, a pattern that holds no text the caller wrote, or "-" where route is no pattern
+// (RefusedRoute, the router's "unmatched").
+func linePath(route, escaped, decoded string, decodedOK bool) string {
+	if decodedOK && !lonecr.HoldsALoneCR(decoded) {
+		return Clip(escaped)
+	}
+	if strings.HasPrefix(route, "/") {
+		return route
+	}
+	return "-"
+}
+
+// lineCaller is the caller field of a line naming id: id, clipped, or, where id holds a lone
+// carriage return, lonecr.LoneCRWords, which names no part of it.
+func lineCaller(id string) string {
+	if lonecr.HoldsALoneCR(id) {
+		return lonecr.LoneCRWords
+	}
+	return Clip(id)
 }
 
 // wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.

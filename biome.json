@@ -53,6 +53,7 @@
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/cmd/merge-bot-check/testdata/required-set/today.json",
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
+      "!!packages/envoy/cmd/dispatch/testdata/identifier-refusals",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!bazel/testdata/coverage-list",
       "!!tools/bazelci/testdata/.gitignore",

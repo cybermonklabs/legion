@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -267,6 +269,109 @@ func runtimeLand(t *testing.T) {
 			t.Parallel()
 			runtimeLandOpenGatesOnly(t)
 		})
+	}
+	for _, name := range []string{"refused-squash", "failed-stack"} {
+		if runtimeSelect(t, "land", name) {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				runtimeLandRefusal(t, name)
+			})
+		}
+	}
+}
+
+func runtimeLandRefusal(t *testing.T, name string) {
+	role := os.Getenv("MERGE_BOT_RUNTIME_ROLE")
+	binary := os.Getenv("MERGE_BOT_RUNTIME_SERVER_BIN")
+	commit := os.Getenv("MERGE_BOT_RUNTIME_SERVER_COMMIT")
+	if role != "" && role != "B" && role != "H" {
+		t.Fatalf("MERGE_BOT_RUNTIME_ROLE=%q must be B or H", role)
+	}
+	if role == "B" && (binary == "" || len(commit) != 40) {
+		t.Fatal("a B runtime run needs MERGE_BOT_RUNTIME_SERVER_BIN and its 40-character MERGE_BOT_RUNTIME_SERVER_COMMIT")
+	}
+	if binary != "" && role != "B" {
+		t.Fatal("MERGE_BOT_RUNTIME_SERVER_BIN needs MERGE_BOT_RUNTIME_ROLE=B")
+	}
+	prefix := "Required status check\rfailed: "
+	message := prefix + strings.Repeat("a", 511-len(prefix)) + "\r\nend"
+	scenario := runtimeScenario{Name: name, Members: 1, Pulls: 1, Refuse: map[int]string{1: message}}
+	wantReason := "status 405: " + prefix + strings.Repeat("a", 511-len(prefix)) + "\r… (516 bytes)"
+	if name == "failed-stack" {
+		scenario.Members, scenario.Pulls, scenario.Stacked, scenario.Refuse = 2, 2, true, nil
+		scenario.StackFailure = "Required status check\rfailed.\r\nRead the stack run."
+		wantReason = "GitHub failed the stack merge of #2: " + scenario.StackFailure
+	}
+	h := startMergeBotRuntime(t, "land", scenario)
+	s := h.awaitStaging("the refused landing to be discarded", func(s mergebot.Staging) bool {
+		return !s.EndedAt.IsZero() && s.Verdict == mergebot.StagingNotReady
+	})
+	var reason, failure, discarded string
+	var stackRequest string
+	testwait.Until(t, "the failure journal and the window to settle", func() (withOutput[string], bool) {
+		var settled bool
+		err := h.database.Pool.QueryRow(t.Context(), `select
+			s.landing_failure,coalesce(s.discard_reason,''),m.refused_reason,m.stack_request,
+			s.discarded_at is not null and m.action='failure_posted' and m.refused_reason<>''
+			and not exists(select 1 from merge_window_events where decided_at is null)
+			and exists(select 1 from merge_window_passes where repo=s.repo and pending='')
+			and not exists(select 1 from merge_window_post_attempts where unresolved)
+			from merge_bot_stagings s join merge_bot_merges m on m.repo=s.repo and m.staging=s.id
+			where s.repo=$1 and s.id=$2`, h.repo(), s.ID).Scan(&failure, &discarded, &reason, &stackRequest, &settled)
+		return readWith(fmt.Sprintf("failure=%q discard=%q refusal=%q stack=%q settled=%t err=%v", failure, discarded, reason, stackRequest, settled, err), h.process.Output),
+			err == nil && settled && failure != "" && (name != "failed-stack" || stackRequest != "")
+	})
+	h.mu.Lock()
+	claim := h.heldStagingClaim
+	h.mu.Unlock()
+	h.assert("staging-claim-held-in-final-answer", "identifier-runtime", nil, !claim.IsZero() && !claim.After(s.EndedAt), map[string]any{"old_claimed_at": claim, "ended_at": s.EndedAt})
+	stagings := h.stagings()
+	h.assert("one-staging-for-the-case-heads", "identifier-runtime", nil, len(stagings) == 1, stagings)
+	if role != "B" {
+		wantReason = strings.ReplaceAll(strings.ReplaceAll(wantReason, "\rfailed", "\nfailed"), "\r…", "\n…")
+	}
+	h.assert("refusal-retains-only-the-approved-conversion", "identifier-runtime", nil, reason == wantReason, map[string]string{"reason": reason, "want": wantReason})
+	if err := runtimeAwaitHorizon(t.Context(), h.database.Pool, runtimeHorizonBound, r4EventLogResetPoll); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("stop the server: %v", err)
+	}
+	h.process.WaitExit(t, "SIGTERM")
+	h.captureRefusal(name, s)
+}
+
+// TestMergeBotRuntimeHorizonWaitNamesTheEventsItLacks holds the end of a compared run's wait for
+// the event horizon (runtimeAwaitHorizon) to its bound, on a database no Dispatch process serves,
+// so that no wake moves the horizon: a persisted horizon short of the log fails the wait naming
+// the horizon and each event it lacks, and one at the newest event ends the wait at once.
+func TestMergeBotRuntimeHorizonWaitNamesTheEventsItLacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	var first, last int64
+	if err := database.Pool.QueryRow(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('RTHZ', 'RTHZ', 'alice') returning key),
+		written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			select key, n, 'project.updated', '{"kind":"system","id":"runtime-horizon"}', '{}', false from project, generate_series(1, 3) n
+			returning id)
+		select min(id), max(id) from written`).Scan(&first, &last); err != nil {
+		t.Fatalf("seed three events: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into event_horizon (id, safe, safe_at) select 1, id, created_at from events where id = $1`, first); err != nil {
+		t.Fatalf("seed the persisted horizon at the first event: %v", err)
+	}
+	err := runtimeAwaitHorizon(ctx, database.Pool, 300*time.Millisecond, 50*time.Millisecond)
+	want := fmt.Sprintf("the event horizon did not cover the run's events within 300ms: event_horizon stands at safe %d, short of events %d (project.updated), %d (project.updated)", first, first+1, last)
+	if err == nil || err.Error() != want {
+		t.Errorf("a horizon no reader moves must fail the wait at its bound naming the horizon and each event it lacks:\n got %v\nwant %s", err, want)
+	}
+	if _, err := database.Pool.Exec(ctx, `update event_horizon set safe = e.id, safe_at = e.created_at from events e where e.id = $1`, last); err != nil {
+		t.Fatalf("move the persisted horizon to the newest event: %v", err)
+	}
+	if err := runtimeAwaitHorizon(ctx, database.Pool, time.Minute, 50*time.Millisecond); err != nil {
+		t.Errorf("a horizon at the newest event must end the wait at once, got %v", err)
 	}
 }
 

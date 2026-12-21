@@ -107,6 +107,10 @@ var ReadsThroughAHelper = []string{
 	// no other GET route's struct does, as TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument
 	// holds.
 	`server.go: query[asOfParameter]`,
+	// loneCRV1UploadRule's firstValue reads `name` and `actor`, the multipart body fields of the
+	// three /api/v1 upload routes, in r.FormValue's order, the query's value first, so the keyed
+	// layer's rule sees the value those routes' handlers read.
+	`lone_cr_keyed.go: query[key]`,
 }
 
 func run(pass *analysis.Pass) (any, error) {

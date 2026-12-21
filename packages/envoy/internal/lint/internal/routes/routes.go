@@ -120,6 +120,7 @@ var Unmodelled = map[string]map[string]string{
 		"Resumes":                 "that its keyed write commits its steps one by one",
 		"RefuseKey":               "how its keyed write refuses a key",
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
+		"LoneCRs":                 "the lone-CR refusal its keyed layer answers before the key is claimed, which neither keys the route nor changes the handler keyedwrite follows (keyedwrite's unreadFields)",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
@@ -422,6 +423,8 @@ type Declared struct {
 	// none.
 	Query   types.Type
 	Request types.Type
+	// Arms are the types Declaration.Arms name, in its order; nil for a body with no arms.
+	Arms []types.Type
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -710,7 +713,7 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if value, ok := fields[FieldBody]; ok {
 			var kind string
 			var arms []Arm
-			if kind, arms, body, bodyRead = r.body(value); bodyRead {
+			if kind, arms, read.Arms, body, bodyRead = r.body(value); bodyRead {
 				declaration.BodyKind, declaration.Arms = kind, arms
 			} else {
 				unread(FieldBody, value, "a Body that is no requestBody literal naming each field, whose Kind is a constant, whose Type holds a value of a type that is no interface, "+
@@ -911,48 +914,57 @@ func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
 	return scopes, true
 }
 
-// body reads a routeRow's Body: the name of the bodyKind constant its Kind names, its arms, and
-// the type its Type holds; ok is false where it cannot read one of them.
-func (r *reader) body(expression ast.Expr) (kind string, arms []Arm, held types.Type, ok bool) {
+// body reads a routeRow's Body: the name of the bodyKind constant its Kind names, its arms with
+// the type each holds, and the type its Type holds; ok is false where it cannot read one of them.
+func (r *reader) body(expression ast.Expr) (kind string, arms []Arm, armTypes []types.Type, held types.Type, ok bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {
-		return "", nil, nil, false
+		return "", nil, nil, nil, false
 	}
 	fields, ok := keyed(literal)
 	if !ok {
-		return "", nil, nil, false
+		return "", nil, nil, nil, false
 	}
 	if value, named := fields["Kind"]; named {
 		object := r.constantOf(value)
 		if object == nil {
-			return "", nil, nil, false
+			return "", nil, nil, nil, false
 		}
 		kind = object.Name()
 	}
 	if value, named := fields["Type"]; named {
 		if held, ok = r.typeOf(value); !ok {
-			return "", nil, nil, false
+			return "", nil, nil, nil, false
 		}
 	}
 	if value, named := fields["Arms"]; named {
 		listed, ok := r.literalValue(value)
 		if !ok {
-			return "", nil, nil, false
+			return "", nil, nil, nil, false
 		}
-		arms = make([]Arm, 0, len(listed.Elts))
+		type typedArm struct {
+			arm  Arm
+			held types.Type
+		}
+		typed := make([]typedArm, 0, len(listed.Elts))
 		for _, element := range listed.Elts {
 			pair, ok := element.(*ast.KeyValueExpr)
 			if !ok {
-				return "", nil, nil, false
+				return "", nil, nil, nil, false
 			}
 			key := r.pass.TypesInfo.Types[pair.Key].Value
 			arm, ok := r.typeOf(pair.Value)
 			if key == nil || key.Kind() != constant.String || !ok || arm == nil {
-				return "", nil, nil, false
+				return "", nil, nil, nil, false
 			}
-			arms = append(arms, Arm{Value: constant.StringVal(key), Type: types.TypeString(arm, nil)})
+			typed = append(typed, typedArm{Arm{Value: constant.StringVal(key), Type: types.TypeString(arm, nil)}, arm})
 		}
-		slices.SortFunc(arms, func(a, b Arm) int { return strings.Compare(a.Value, b.Value) })
+		slices.SortFunc(typed, func(a, b typedArm) int { return strings.Compare(a.arm.Value, b.arm.Value) })
+		arms = make([]Arm, 0, len(typed))
+		for _, each := range typed {
+			arms = append(arms, each.arm)
+			armTypes = append(armTypes, each.held)
+		}
 	}
-	return kind, arms, held, true
+	return kind, arms, armTypes, held, true
 }

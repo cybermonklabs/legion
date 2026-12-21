@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T46-r1-claim-backslash-r.body",
+    "sha256": "d2024ae88cdae7ad1e4abbfd1b3c87a26feb85e902beddbaa917891785bf54d7"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "INVALID_ROLE_HOLDER",
+  "fixture": "stored-refusal-T46-r1-claim-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-T46-r1-claim-backslash-r.headers",
+    "sha256": "60083af8d74d3d996edba678d5cd1406572a6411401ae922f89f24e1637e503a"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T46-r1-claim-backslash-r",
+  "request": {
+    "bytes": 154,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T46-r1-claim-backslash-r.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/issues/KAEM-1/role-holder-session-set",
+    "sha256": "1e0ade40c8def46e86680cb8066a87b778a4350322bdd61f88e1c08cba8aaef3",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "PUT /api/v2/issues/{key}/role-holder-session-set",
+  "seconds": 0.04449747,
+  "shape": {
+    "code": "INVALID_ROLE_HOLDER",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%s (the request's claim)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t46-168-677ac354e54c"
+  },
+  "template": "T46",
+  "variant": "r1-claim-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

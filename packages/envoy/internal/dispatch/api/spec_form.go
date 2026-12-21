@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The form of The Spec (R49) and its list of terms (R50) as the server holds them. A setting names
@@ -405,13 +406,14 @@ func (r *specFormRefusal) words() specform.Words {
 	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes...)
 }
 
-// Error is the refusal's words, whole.
+// Error is the refusal's words, whole, as its body shows them.
 func (r *specFormRefusal) Error() string {
-	return r.words().String()
+	return r.body("").Error
 }
 
 // body is the refusal's 409 SPEC_FORM body, its code the name the request's version answers
-// apicode.SpecForm with (refusalPair, writeHandlerError).
+// apicode.SpecForm with (refusalPair, writeHandlerError), with the document names it prints shown
+// as a stored one is shown again (specFormWithoutLoneCRNames).
 func (r *specFormRefusal) body(code string) specFormError {
 	words := r.words()
 	body := specFormError{
@@ -425,7 +427,7 @@ func (r *specFormRefusal) body(code string) specFormError {
 	if r.act == specform.ActApproval {
 		body.ChangesReason = specform.ChangesReason(r.plain(), len(r.findings), r.more, r.notes...)
 	}
-	return body
+	return specFormWithoutLoneCRNames(body)
 }
 
 // specFormOf judges the form of documents, each at the version it names, in q. A document in
@@ -725,10 +727,10 @@ func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, v
 	var markdown string
 	err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2`, artifact.ID, version).Scan(&markdown)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
+		return "", errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(artifact.Name), version)
 	}
 	if err != nil {
-		return "", fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
+		return "", fmt.Errorf("read version %d of %s: %w", version, lonecr.Diagnostic(artifact.Name), err)
 	}
 	return markdown, nil
 }
