@@ -429,6 +429,48 @@ func TestALostAncestorBacklogEventStillQueuesTheChildsStop(t *testing.T) {
 	}
 }
 
+// The ancestor bit of an issue in the workflow is compared at the record's own sequence too: an
+// event the engine consumes before it observes the backlog (ownNextChangeWrite,
+// rejectStaleHandover) moves the record's sequence without the bit, so a record level with the
+// reading by sequence can still lack it, and the reconcile applies such a reading (owesApply). A
+// reading older than the record changes nothing of it, a closed issue takes no stop, and a reading
+// that names the bit the record holds, or no bit, is level.
+func TestIssueStaleComparesTheAncestorBitAtTheRecordsOwnSequence(t *testing.T) {
+	t.Parallel()
+	inBacklog, notInBacklog := true, false
+	running := record.Issue{Key: reconcileRunning, Tree: reconcileRunning, Project: "CAPTURE", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, LastDispatchSeq: 7}
+	stopped := running
+	stopped.AncestorInBacklog = true
+	closed := running
+	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
+	reading := func(seq int64, ancestor *bool, status string) dispatch.IssueSummary {
+		return dispatch.IssueSummary{Key: reconcileRunning, Title: reconcileRunning, Status: status, HandedOver: true, LastSeq: seq,
+			AncestorInBacklog: ancestor}
+	}
+	for _, tc := range []struct {
+		name           string
+		recorded       record.Issue
+		summary        dispatch.IssueSummary
+		stale, applies bool
+	}{
+		{"an ancestor moved to backlog at the record's sequence", running, reading(7, &inBacklog, "in_progress"), true, true},
+		{"an ancestor returned at the record's sequence", stopped, reading(7, &notInBacklog, "in_progress"), true, true},
+		{"the bit the record holds, at its sequence", stopped, reading(7, &inBacklog, "in_progress"), false, false},
+		{"a reading that names no bit, at the record's sequence", running, reading(7, nil, "in_progress"), false, false},
+		{"a reading older than the record", running, reading(6, &inBacklog, "in_progress"), false, false},
+		{"a closed issue", closed, reading(7, &inBacklog, record.DoneStatus), false, false},
+		{"a level reading past the record", running, reading(8, &notInBacklog, "in_progress"), false, true},
+	} {
+		if got := issueStale(tc.recorded, tc.summary); got != tc.stale {
+			t.Errorf("%s: issueStale = %t, want %t", tc.name, got, tc.stale)
+		}
+		if got := owesApply(tc.recorded, tc.summary); got != tc.applies {
+			t.Errorf("%s: owesApply = %t, want %t", tc.name, got, tc.applies)
+		}
+	}
+}
+
 // A person's removal of the legion label from a root waiting in the line, whose event the Dispatch
 // consumer created past a gap never delivered, stops the root once the gap's wake has the refresher
 // read every issue: its record loses the label as the delivered event leaves it, so the slot the

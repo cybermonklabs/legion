@@ -135,24 +135,42 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 }
 
 // issueStale says whether recorded, the daemon's copy of an issue, may hold less than summary,
-// Dispatch's reading of it, shows: the reading has run past the record (record.Issue.Behind), and
-// either it shows another status than the one the record last saw Dispatch show (DispatchStatus),
+// Dispatch's reading of it, shows. The reading may show another ancestor in backlog
+// (ancestryStale), whatever their sequences. Or it has run past the record (record.Issue.Behind),
+// and it shows another status than the one the record last saw Dispatch show (DispatchStatus),
 // another legion label (HandedOver) or another parent, compared as the store keeps one
 // (storetext.Text), or the record's own status differs from that Dispatch status. The last is a
 // record whose status a move can change with no difference in the three: a closed issue a person
 // moved away and back while the daemon lost both events shows the same status at both ends, and
-// only the issue's log, which the listing's preparation reads (listedWrite), proves the move. A
-// reading at or below the record's sequence is never stale: the record has applied all it shows. A
-// title, a rank or a priority makes no record stale: none of them starts or stops work.
+// only the issue's log, which the listing's preparation reads (listedWrite), proves the move.
+// Otherwise a reading at or below the record's sequence is never stale: the record has applied all
+// it shows. A title, a rank or a priority makes no record stale: none of them starts or stops work.
 func issueStale(recorded record.Issue, summary dispatch.IssueSummary) bool {
+	if ancestryStale(recorded, summary) {
+		return true
+	}
 	if !recorded.Behind(summary.LastSeq) {
 		return false
 	}
-	if summary.AncestorInBacklog != nil && *summary.AncestorInBacklog != recorded.AncestorInBacklog {
-		return true
-	}
 	return summary.Status != recorded.DispatchStatus || summary.HandedOver != recorded.HandedOver ||
 		storetext.Text(intake.ParentKey(summary.Parent)) != intake.ParentKey(recorded.Parent) || recorded.Status != recorded.DispatchStatus
+}
+
+// ancestryStale says whether summary, a reading no older than recorded (record.ReadSeq), shows
+// another ancestor in backlog than recorded holds, for an issue in the workflow. The bit is
+// compared at the record's own sequence too: an event consumed before the workflow observes the
+// backlog (the engine's ownNextChangeWrite and rejectStaleHandover) moves the record's sequence
+// without the bit, so a record level with the reading by sequence can still lack it. A closed issue
+// takes no stop, so its bit is not compared.
+func ancestryStale(recorded record.Issue, summary dispatch.IssueSummary) bool {
+	return summary.AncestorInBacklog != nil && *summary.AncestorInBacklog != recorded.AncestorInBacklog &&
+		record.InWorkflow(recorded) && !recorded.Outdates(record.ReadSeq, summary.LastSeq)
+}
+
+// owesApply says whether the reconcile applies summary to recorded: the reading has run past the
+// record, or it shows another ancestor in backlog at the record's own sequence (ancestryStale).
+func owesApply(recorded record.Issue, summary dispatch.IssueSummary) bool {
+	return recorded.Behind(summary.LastSeq) || ancestryStale(recorded, summary)
 }
 
 // issueChange is one field of an issue's record the reconcile's transaction changed: the field's
@@ -332,13 +350,14 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		return failed()
 	}
-	// behind is each record the reading has run past, and stale the ones of them whose status,
-	// label or parent the reading changes: the rest are level, and take the reading's sequence.
+	// behind is each record the reading has run past, or whose ancestor in backlog it changes at
+	// the record's own sequence (owesApply), and stale the ones of them whose status, label, parent
+	// or ancestor the reading changes: the rest are level, and take the reading's sequence.
 	stale := map[string]dispatch.IssueSummary{}
 	behind := map[string]dispatch.IssueSummary{}
 	for _, summary := range issues {
 		recorded := records[summary.Key]
-		if recorded == nil || !recorded.Behind(summary.LastSeq) {
+		if recorded == nil || !owesApply(*recorded, summary) {
 			continue
 		}
 		behind[summary.Key] = summary
@@ -398,7 +417,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			}
 		}
 		recorded := records[key]
-		if !recorded.Behind(summary.LastSeq) {
+		if !owesApply(*recorded, summary) {
 			// The row the listing ran past is the row the record holds: Dispatch moved it back, or
 			// an event of it landed between the listing and this read.
 			delete(behind, key)
@@ -425,7 +444,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	if _, _, err := w.reconcileListing(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 		_, isBehind := behind[summary.Key]
 		recorded := records[summary.Key]
-		if !isBehind || recorded == nil || !recorded.Behind(summary.LastSeq) {
+		if !isBehind || recorded == nil || !owesApply(*recorded, summary) {
 			return false
 		}
 		if issueStale(*recorded, summary) {
