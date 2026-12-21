@@ -1192,12 +1192,10 @@ another person:
   next use, whatever the items below say; while Dispatch cannot say what kind of member that
   person is, each secret request, release and new airlock call of the pod is refused
   `503 MEMBER_KIND_UNCHECKABLE`;
-- the pod's requests are its own enrollment's alone. The pod no longer reads or cancels a request
-  of the person's box or of another session of the person, and those sessions no longer read or
-  cancel the pod's requests: each is refused `403 NOT_YOURS`, or `404 NOT_FOUND` for a request of
-  a private project the reading session's credential does not name, and the request stays pending. The
-  pod still reads and cancels its own requests. Putting the entry back gives the pod the person's
-  requests again;
+- the pod and the person's other sessions can no longer read or cancel each other's requests.
+  The broker answers `403 NOT_YOURS`, or `404 NOT_FOUND` if the caller cannot see the request's
+  private project. The pod can still read and cancel its own requests. Restoring the entry
+  restores their shared ownership of requests;
 - a request for a shared secret keeps the Inbox it was listed in when it was made, since the broker
   records the person responsible for a request once, as it makes the request. So a request the pod
   made before the change still waits in the first person's Inbox alone, also after a move, until
