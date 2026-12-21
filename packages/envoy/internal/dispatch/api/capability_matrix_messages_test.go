@@ -64,7 +64,9 @@ func matrixMessageID(number int) string {
 const matrixRecipient = "s1"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "messages",
+	name:    "messages",
+	private: matrixMessagesPrivate,
+	public:  matrixMessages,
 	options: func(t *testing.T) testServerOptions {
 		return testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL}
 	},
@@ -294,7 +296,8 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), nil)},
 	{tool: "dispatch_message", state: "on-a-private-issue",
 		targets: map[string]string{"issue": matrixMessagesPrivate + "-1"}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
+		want:   matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")}),
+		unseen: &matrixUnseenTarget},
 	{tool: "dispatch_message", state: "on-a-missing-issue",
 		targets: map[string]string{"issue": matrixMessagedKey(999)}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
