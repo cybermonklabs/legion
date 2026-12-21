@@ -2186,10 +2186,26 @@ func MergeStates(states ...State) State {
 	}
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}}
+	byApp := map[string]map[string]AppRun{}
 	for _, st := range states {
 		for name, check := range st.Checks {
 			if held, ok := merged.Checks[name]; !ok || checkOrder(check, held) > 0 {
 				merged.Checks[name] = check
+			}
+			if keepsAppRuns(name) && check.AppID != "" && check.CheckRunID != 0 {
+				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove)
+			}
+		}
+		for name, appRuns := range st.ChecksByApp {
+			if !keepsAppRuns(name) {
+				continue
+			}
+			runs := byApp[name]
+			for app, run := range appRuns {
+				runs = foldAppRun(runs, app, run, appRunRanksAbove)
+			}
+			if len(runs) > 0 {
+				byApp[name] = runs
 			}
 		}
 		for id, suite := range st.Suites {
@@ -2229,23 +2245,6 @@ func MergeStates(states ...State) State {
 	// Each App's newest run of a name is the copy of that App's runs of the name that the records
 	// rank highest, kept beside the merged check as a record keeps it (keepAppRuns), so a record
 	// that holds only another App's newer run of the name hides no run of the App another holds.
-	byApp := map[string]map[string]AppRun{}
-	for _, st := range states {
-		fold := func(name string) {
-			if !keepsAppRuns(name) {
-				return
-			}
-			for app, run := range appRunsOf(&st, name) {
-				byApp[name] = foldAppRun(byApp[name], app, run, appRunRanksAbove)
-			}
-		}
-		for name := range st.Checks {
-			fold(name)
-		}
-		for name := range st.ChecksByApp {
-			fold(name)
-		}
-	}
 	for name, runs := range byApp {
 		keepAppRuns(&merged, name, runs)
 	}
@@ -2269,14 +2268,10 @@ func identityOrder(a, b State) int {
 // of one run neither of which carries a time, the one that finished ranks highest, where the
 // listener would keep whichever came last.
 func checkOrder(a, b Check) int {
+	if order := appRunOrder(a.appRun(), b.appRun()); order != 0 {
+		return order
+	}
 	return cmp.Or(
-		cmp.Compare(a.CheckRunID, b.CheckRunID),
-		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
-		concludedOrder(a.Conclusion, b.Conclusion),
-		strings.Compare(a.Conclusion, b.Conclusion),
-		strings.Compare(a.Status, b.Status),
-		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
 		strings.Compare(a.Name, b.Name),
 		strings.Compare(a.AppID, b.AppID),
