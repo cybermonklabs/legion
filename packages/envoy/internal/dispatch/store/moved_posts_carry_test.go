@@ -16,7 +16,7 @@ import (
 // movedPostsBaseMigration is the newest migration of the base this release stands on: a database
 // migrated through it holds the message tables as the base's writers leave them, and every
 // migration of this release sorts above it.
-const movedPostsBaseMigration = 20261220122548
+const movedPostsBaseMigration = 20261220151619
 
 // movedPairsCopiedLater are the pairs the migrations do not carry: the moved posts' windows are
 // carried by the background vector copy, so their pair is compared once that copy runs here.

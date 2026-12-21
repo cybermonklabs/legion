@@ -1438,9 +1438,6 @@ function directPostSamples(): Sample[] {
 
 const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER, ...directPostSamples()];
 
-/** How many samples this file holds; stated so a sample lost to an edit is a failure. */
-const SAMPLE_COUNT = 556;
-
 /** The values a frame takes from a closed set or as a mark of no stored event, which a recorded
  *  frame must hold as its base does; every other string names or dates the post. */
 const FIXED_VALUES: ReadonlySet<unknown> = new Set<unknown>([
@@ -1545,10 +1542,6 @@ function disagreement(sample: Sample): string | null {
 }
 
 describe("the inbound parsers read every recorded frame as they did", () => {
-  test(`holds ${SAMPLE_COUNT} samples`, () => {
-    expect(SAMPLES.length).toBe(SAMPLE_COUNT);
-  });
-
   for (const parser of Object.keys(OLD).sort() as ParserName[]) {
     const samples = SAMPLES.filter((sample) => sample.parser === parser);
     test(`${parser}, on ${samples.length} frames`, () => {

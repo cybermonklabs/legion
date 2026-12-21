@@ -32,4 +32,4 @@ RANK_FIRST_COMMIT=4cf2bd80d2bb68ead8850588867fa1cc707a0461
 # packages/envoy/internal/dispatch/releaseonepin and packages/contracts/fixtures/base-dispatch-frame-schema.json
 # is that commit's file, and TestTheFrozenBaseCopiesNameThePin holds each to it, so moving the pin
 # means copying those files again from the new commit.
-RELEASE_ONE_BASE_COMMIT=f45261b548794f139d0825befb12eac5c5874e7a
+RELEASE_ONE_BASE_COMMIT=860d7196a29f5205f50bfbc2d0ba4ca9e8b414e5

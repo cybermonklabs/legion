@@ -10,6 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func removeMessageIntent(t *testing.T, rig *roleRouteReplies, messageID string) {
+	t.Helper()
+	tag, err := rig.database.Pool.Exec(t.Context(), `
+		delete from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+	`, messageID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove message attempt 1's intent: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+}
+
 // An unpinned message route and an unrelated session do not authorize a reply.
 // A failed unpinned mention is refused too; a pending mention's committed
 // intent permits its addressee to reply before the relay runs.
@@ -31,6 +41,8 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 						t.Fatalf("mark %s attempt failed: rows=%d err=%v", row.id, tag.RowsAffected(), err)
 					}
 				}
+			} else {
+				removeMessageIntent(t, rig, message.ID)
 			}
 			for _, version := range []string{"v1", "v2"} {
 				for _, kind := range []string{"body", "error"} {
@@ -99,6 +111,7 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			message := rig.pendingDirect(t, addressed, "Take this as your turn")
+			removeMessageIntent(t, rig, message.ID)
 			path := "/api/v1/messages/" + message.ID + "/deliveries/1/accept"
 			method := http.MethodPost
 			if version == "v2" {
@@ -189,6 +202,7 @@ func TestUnpinnedReplyDoesNotExpandProvenOrSharedActorAccess(t *testing.T) {
 	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL})
 	rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database}
 	message := rig.pendingDirect(t, addressed, "A message for the named session")
+	removeMessageIntent(t, rig, message.ID)
 	caller := newBrokerCaller(t)
 	const token = "reply-access-proven-token"
 	answer := liveNamedToken(caller.jkt)
@@ -297,6 +311,7 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 		"mentions": []map[string]any{{"target": "session:" + brokerTestSession}},
 	}))
 	rig := &roleRouteReplies{handler: private.handler, database: private.database}
+	removeMessageIntent(t, rig, message.ID)
 	if session, state, reply := rig.messageAttempt(t, message); session != "" || state != "pending" || reply != nil {
 		t.Fatalf("private message attempt = session %q state %q reply %v, want unpinned pending", session, state, reply)
 	}
@@ -358,4 +373,38 @@ func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
 			t.Fatalf("reached role holder's reply: %d %s, want 201", response.Code, response.Body.String())
 		}
 	})
+}
+
+func TestAnUnpinnedMessageReplyRequiresItsOwnCommittedSessionIntent(t *testing.T) {
+	t.Parallel()
+	const addressed, other = "ses_intent_reply", "ses_other_reply"
+	rig := newRoleRouteRepliesPending(t)
+	message := rig.pendingDirect(t, addressed, "Please answer.")
+	setAddressee := func(session string) {
+		t.Helper()
+		tag, err := rig.database.Pool.Exec(t.Context(), `
+			update delivery_intents set addressee = $2
+			where post_kind = 'message' and post_id = $1 and attempt = 1
+		`, message.ID, session)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set attempt 1's intent addressee: rows=%d err=%v", tag.RowsAffected(), err)
+		}
+	}
+	if message.Target == nil || *message.Target != "session:"+addressed {
+		t.Fatalf("route-only control: message target = %v, want the session making the reply", message.Target)
+	}
+	setAddressee(other)
+	replyRefused(t, "the route's session when its intent names another",
+		rig.replyMessage(t, message, addressed, map[string]any{"body": "Not mine."}, false))
+	if session, state, reply := rig.messageAttempt(t, message); session != "" || state != "pending" || reply != nil {
+		t.Fatalf("refusal left session %q in state %q with reply %v, want the unpinned pending attempt", session, state, reply)
+	}
+
+	setAddressee(addressed)
+	if response := rig.replyMessage(t, message, addressed, map[string]any{"body": "Answered."}, false); response.Code != http.StatusCreated {
+		t.Fatalf("the exact intent addressee's reply before the relay: %d %s, want 201", response.Code, response.Body.String())
+	}
+	if session, state, reply := rig.messageAttempt(t, message); session != addressed || state != "sent" || reply == nil {
+		t.Fatalf("the answer left session %q in state %q with reply %v, want a sent attempt pinned to %s", session, state, reply, addressed)
+	}
 }

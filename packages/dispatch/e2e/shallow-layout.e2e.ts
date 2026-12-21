@@ -432,7 +432,11 @@ async function readCorpus(
         viewport,
       }));
       readings.push(...windows.map(({ reading }) => reading));
-      const seeded = await seedView("version", entry.markdown, entry.name).then(
+      // The nested ask is opened by document settlement, not the write that seeds the version.
+      // Seed its header data before either page loads so only their layout is under comparison.
+      const seeded = await seedView("version", entry.markdown, entry.name, {
+        waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
+      }).then(
         (version) => ({ version }),
         (error: unknown) => ({ error })
       );

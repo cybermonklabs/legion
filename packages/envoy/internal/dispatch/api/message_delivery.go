@@ -278,6 +278,29 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs)
 }
 
+// messageIntentNamesSession checks the durable addressee of this attempt, not
+// just the route written on the message. Call it only for an unpinned, pending
+// attempt locked by the caller.
+func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Message, attempt int, session string) (bool, error) {
+	target := messageTarget(message.Target)
+	if named, ok := strings.CutPrefix(target, "session:"); !ok || named != session {
+		return false, nil
+	}
+	kind := model.IntentPostMessage
+	if message.BroadcastID != nil {
+		kind = model.IntentPostBroadcast
+	}
+	var named bool
+	err := tx.QueryRow(ctx, `
+		select exists (
+			select 1 from delivery_intents
+			where post_kind = $1 and post_id = $2 and target = $3
+			  and attempt = $4 and addressee = $5
+		)
+	`, kind, message.ID, target, attempt, session).Scan(&named)
+	return named, err
+}
+
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
 // the message its {id} names, by the session actor, once the route has read its body and resolved
 // who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
@@ -330,6 +353,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		       `+acceptFresh+`
 		from message_deliveries
 		where message_id = $1 and attempt = $2
+		for update
 	`, message.ID, number, actor.ID).Scan(
 		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh,
 	)
@@ -341,8 +365,16 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	ownsAttempt := attemptIsFor(sessionID, actor.ID)
+	if sessionID == "" && state == model.DeliveryStatePending {
+		ownsAttempt, err = messageIntentNamesSession(ctx, tx, message, number, actor.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	switch {
-	case !attemptIsFor(sessionID, actor.ID):
+	case !ownsAttempt:
 		writeError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
 		return
 	case !direct:
@@ -391,10 +423,10 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		update message_deliveries set accepted_at = now(), accepted_as = $3
+		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
 		where message_id = $1 and attempt = $2
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn,
+		message.ID, number, acceptedAsUserTurn, actor.ID,
 	))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -990,13 +1022,29 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			attempt = pinned
 		}
 	}
-	// The session the attempt names answers it, and so does the session that holds the role the
-	// message went to now, while it is live, and a session that replaced the one the attempt
-	// names: a different session that took the role, or that replaced the session, is handed what
-	// that session had not read (lookUpRoleHolderReply).
-	if !attemptIsFor(attempt.SessionID, actor.ID) && !roleReply.allows(messageTarget(message.Target)) {
+	// The attempt's named session or its committed session intent may answer. A
+	// live role holder or a session that replaced the one named can also answer
+	// under the listener's handoff rules (lookUpRoleHolderReply).
+	intentNamesActor := false
+	if attempt.SessionID == "" && attempt.State == model.DeliveryStatePending {
+		intentNamesActor, err = messageIntentNamesSession(r.Context(), tx, message, input.Attempt, actor.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor && !roleReply.allows(messageTarget(message.Target)) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
+	}
+	if intentNamesActor {
+		if _, err := tx.Exec(r.Context(), `
+			update message_deliveries set session_id = $3 where message_id = $1 and attempt = $2
+		`, message.ID, input.Attempt, actor.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		attempt.SessionID = actor.ID
 	}
 	// Acceptance proves the message was the person's own direct message to this session.
 	// Unlike the reply itself, its command outcome cannot come from a replacement session.

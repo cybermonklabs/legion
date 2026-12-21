@@ -11,7 +11,7 @@ package releaseonepin
 
 // PayloadReaderCommit is the commit base_payload_reader.go is copied from and whose frame schema
 // base_payload_schema.go holds.
-const PayloadReaderCommit = "f45261b548794f139d0825befb12eac5c5874e7a"
+const PayloadReaderCommit = "860d7196a29f5205f50bfbc2d0ba4ca9e8b414e5"
 
 // FrameSchema is the frame schema DispatchPayloadIsEvent reads, the text of
 // packages/contracts/fixtures/base-dispatch-frame-schema.json, so a check that reads that file can
