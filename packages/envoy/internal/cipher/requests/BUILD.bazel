@@ -1,5 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel:tree_files.bzl", "tree_files")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "requests",
@@ -68,7 +68,10 @@ tree_files(
     name = "record_writer_files",
     srcs = ["//packages/envoy:tree"],
     exclude_name_suffixes = ["_test.go"],
-    name_suffixes = [".go", ".sh"],
+    name_suffixes = [
+        ".go",
+        ".sh",
+    ],
 )
 
 go_test(
