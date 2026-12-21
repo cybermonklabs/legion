@@ -40,10 +40,10 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
  * stopped, `notifications.envoy.resume.`, which is `SessionResumeSubjectPrefix` in
  * packages/envoy/internal/bus/session_resume.go), and the takeover lane (where the listener records
  * that a session took a role from another, `notifications.envoy.takeover.`, which is
- * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go). The listener alone reads the
- * last three, so no session registers a topic under them, its own included. `@legion/contracts`
- * exports none of those prefixes, so each is written here as the Go constants spell it. This is the
- * listener's own list, `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
+ * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go), and the direct Send
+ * receipt lane (`envoy.private.direct_send.`, `DirectSendReceiptPrefix` in
+ * packages/envoy/internal/bus/direct_send_receipt.go). No session follows these subjects.
+ * The Go list is `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
  */
 const PRIVATE_STREAM_SUBJECTS = [
   `${AGENT_TOPIC_PREFIX}>`,
@@ -53,6 +53,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.kept.>",
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
+  "envoy.private.direct_send.>",
 ];
 
 /** What a controller notice lane ends with; every other subject of that family names an issue. */

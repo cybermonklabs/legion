@@ -1839,6 +1839,12 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
 			return
 		}
+		// Name reserved lanes even when they are outside the public notifications prefix.
+		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")
+			return
+		}
 		if !strings.HasPrefix(request.Topic, bus.NotificationTopicPrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic must begin with "+bus.NotificationTopicPrefix, "topic")
 			return
@@ -1872,21 +1878,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					"cannot publish to "+form+"; the listener alone reports a Legion pod wake", "topic")
 				return
 			}
-		}
-		// A lane of the listener's own is refused, and named in the refusal as the stream itself
-		// spells it, by the one call that covers every one of them (bus.ListenerOwnLaneOf), so a
-		// lane the stream gains is refused and named here with
-		// nothing written out a second time. What each holds says why: the kept lane holds the
-		// copies the listener keeps for a role's next holder and the cursors of its drains, so
-		// a bearer publishing there could rewind a role's drain or put a copy of its own on the
-		// lane; the resume lane holds its record of where a deleted session consumer stopped,
-		// which is where that session's consumer is created again, so one publishing there
-		// would choose where another session's delivery resumes and make it miss every message
-		// stored before that floor or read again what it has read.
-		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+lane+" topics; that lane is the listener's own, holding the copies it keeps for a role's next holder with the cursors of its drains, or its record of where a deleted session consumer stopped, and the listener alone writes it", "topic")
-			return
 		}
 		message, field, bodyExpectsReply := validateMessageBody(request.MessageBody)
 		if message != "" {
