@@ -237,10 +237,15 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 // the merge bot's staging push, private-names succeeded and the run is its first attempt; ci-ok's
 // own steps passed; and ci-ok itself succeeded. A job's result is read from its steps, not from its
 // recorded conclusion alone: a leg whose owed check failed or left no result (the canary of a
-// docker leg, its verdict step, the graph checks) is failed.
+// docker leg, its verdict step, the graph checks) is failed. An admitted job's failed checks fail
+// nothing, and a job with a cancelled or unfinished leg is never admitted, since ci-ok-judge.sh
+// admits only a job whose result is failure.
 func NativeVerdict(n NativeEvidence) Verdict {
 	var v Verdict
 	results := map[string]cievidence.Conclusion{}
+	reasons := map[string][]string{}
+	unadmitted := map[string]bool{}
+	var jobs []string
 	failsGroup := map[string]bool{}
 	for _, check := range RequiredChecks {
 		if check.FailsGroup && check.Runner != nil {
@@ -248,13 +253,18 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		}
 	}
 	for _, job := range n.Jobs {
+		if !slices.Contains(jobs, job.Job) {
+			jobs = append(jobs, job.Job)
+		}
 		result := cievidence.Conclusion(job.Conclusion)
 		switch {
 		case result.Class() == cievidence.ClassPass, result.RanNothing():
 		case result == "":
 			result = cievidence.ConclusionFailure
-			v.Reasons = append(v.Reasons, fmt.Sprintf("%s did not finish", job.name()))
+			unadmitted[job.Job] = true
+			reasons[job.Job] = append(reasons[job.Job], fmt.Sprintf("%s did not finish", job.name()))
 		default:
+			unadmitted[job.Job] = unadmitted[job.Job] || result.Class() == cievidence.ClassCancelled
 			result = cievidence.ConclusionFailure
 		}
 		if job.Job != "ci-ok" {
@@ -262,7 +272,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 			for _, id := range slices.Sorted(maps.Keys(outcomes)) {
 				if o := outcomes[id]; failsGroup[job.Job+"\x00"+id] && (o == Failed || o == Missing) {
 					result = cievidence.ConclusionFailure
-					v.Reasons = append(v.Reasons, fmt.Sprintf("%s: check %s %s", job.name(), id, o))
+					reasons[job.Job] = append(reasons[job.Job], fmt.Sprintf("%s: check %s %s", job.name(), id, o))
 				}
 			}
 		}
@@ -282,16 +292,23 @@ func NativeVerdict(n NativeEvidence) Verdict {
 	staging := n.Event == "push" && strings.HasPrefix(n.HeadBranch, "automation/merge-bot/")
 	for _, job := range n.CiOkNeeds {
 		if job == "private-names" && staging {
+			v.Reasons = append(v.Reasons, reasons[job]...)
 			continue
 		}
 		result, ok := results[job]
 		if !ok {
 			result = cievidence.ConclusionSkipped
 		}
-		if result.Class() == cievidence.ClassPass || result.RanNothing() && targets.Class() == cievidence.ClassPass || result.Class() == cievidence.ClassFail && admitted[job] {
+		if result.Class() == cievidence.ClassPass || result.RanNothing() && targets.Class() == cievidence.ClassPass || result.Class() == cievidence.ClassFail && admitted[job] && !unadmitted[job] {
 			continue
 		}
+		v.Reasons = append(v.Reasons, reasons[job]...)
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: %s ended %s", job, result))
+	}
+	for _, job := range jobs {
+		if !slices.Contains(n.CiOkNeeds, job) {
+			v.Reasons = append(v.Reasons, reasons[job]...)
+		}
 	}
 	if staging && results["private-names"].Class() != cievidence.ClassPass {
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: private-names ended %q on the merge bot's staging push", results["private-names"]))

@@ -141,6 +141,58 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 	}
 }
 
+// ci-ok admits a failed test job where its untouched step said pass, and so does NativeVerdict: the
+// admitted leg's own failed checks then fail no verdict. A failed leg whose untouched step did not
+// say pass stays red, and so does a cancelled leg, which ci-ok-judge.sh admits never.
+func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		untouched string
+		mutate    func(t *testing.T, n *NativeEvidence)
+		// reason is a reason the verdict must give; empty where it is green.
+		reason string
+	}{
+		{name: "a failed leg the untouched step admitted", untouched: "pass"},
+		{name: "a failed leg the untouched step did not admit", untouched: "fail", reason: "ci-ok: test-x86_64 ended failure"},
+		{
+			name:      "a cancelled leg",
+			untouched: "pass",
+			mutate:    func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "test-x86_64", "12").Conclusion = "cancelled" },
+			reason:    "ci-ok: test-x86_64 ended failure",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			n := load(t, redGroup)
+			if n.Untouched != "fail" || jobLeg(t, &n, "test-x86_64", "12").Conclusion != "failure" {
+				t.Fatalf("the red run's untouched step said %q; want fail, over a failed test-x86_64 (12)", n.Untouched)
+			}
+			// The run as ci-ok ends it where it admits the failed leg: its judge step and the job
+			// itself succeed.
+			ci := jobLeg(t, &n, "ci-ok", "")
+			judge := slices.IndexFunc(ci.Steps, func(s NativeStep) bool { return s.Label == "Judge every job of this run" })
+			if judge < 0 {
+				t.Fatal("ci-ok has no step \"Judge every job of this run\"")
+			}
+			ci.Steps[judge].Conclusion = "success"
+			ci.Conclusion = "success"
+			n.Untouched = row.untouched
+			if row.mutate != nil {
+				row.mutate(t, &n)
+			}
+			v := NativeVerdict(n)
+			if row.reason == "" {
+				if !v.Green {
+					t.Fatalf("want green; reasons:\n%s", strings.Join(v.Reasons, "\n"))
+				}
+				return
+			}
+			if v.Green || !slices.Contains(v.Reasons, row.reason) {
+				t.Fatalf("want red for %q; green=%v, reasons:\n%s", row.reason, v.Green, strings.Join(v.Reasons, "\n"))
+			}
+		})
+	}
+}
+
 // A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
 // reads every check ID and every target of both sides.
 func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
