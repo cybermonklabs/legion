@@ -8,20 +8,12 @@ import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { pillShapeClassName } from "../../components/Pill";
 import { badgeSelectBadge } from "../issue/badge-select";
+import { PlannedChanges } from "./PlannedChanges";
 import type { Plan, PlanDraft, PlanRow, RowEdits } from "./plan-rows";
+import { PlanCard } from "./PlanRows";
 
 type EditArtifact =
   paths["/api/v2/artifacts/{id}/edits"]["post"]["requestBody"]["content"]["application/json"];
-
-// E6 red control: replace this binding with the real unmounted PlanCard import.
-// Do not render stand-in markup or apply edits here; the view must do both.
-function PlanCard(_props: {
-  readonly plan: Plan;
-  readonly draft: PlanDraft;
-  readonly onDraftChange: (draft: PlanDraft) => void;
-}): never {
-  throw new Error("E6_PLAN_CARD_VIEW_MISSING: bind the unmounted PlanCard");
-}
 
 function waitingPlan(rows: PlanRow[]): Plan {
   return {
@@ -62,7 +54,12 @@ const plan = waitingPlan([
   update(2, "DEMO-12", { priority: 3 }, { priority: 0 }),
 ]);
 
-function renderCard(plan: Plan, unticked: number[] = [], edits: [number, RowEdits][] = []) {
+function renderCard(
+  plan: Plan,
+  unticked: number[] = [],
+  edits: [number, RowEdits][] = [],
+  rowsOnPage?: readonly PlanRow[]
+) {
   const changes: PlanDraft[] = [];
   function Card() {
     const [draft, setDraft] = useState<PlanDraft>({
@@ -71,15 +68,18 @@ function renderCard(plan: Plan, unticked: number[] = [], edits: [number, RowEdit
       run: plan.run,
       unticked: new Set(unticked),
     });
-    return (
-      <PlanCard
-        draft={draft}
-        onDraftChange={(next) => {
-          changes.push(next);
-          setDraft(next);
-        }}
-        plan={plan}
-      />
+    const props = {
+      draft,
+      onDraftChange(next: PlanDraft) {
+        changes.push(next);
+        setDraft(next);
+      },
+      plan,
+    };
+    return rowsOnPage === undefined ? (
+      <PlanCard {...props} />
+    ) : (
+      <PlannedChanges {...props} rows={rowsOnPage} />
     );
   }
   renderWithQueries(<Card />);
@@ -90,16 +90,16 @@ function card() {
   return within(screen.getByRole("region", { name: "Plan" }));
 }
 
-function drawnRow(wireRow: number) {
-  const row = card()
+function drawnRow(wireRow: number, region = card()) {
+  const row = region
     .getAllByTestId("going-plan-row")
     .find((element) => element.dataset.row === String(wireRow));
   if (row === undefined) throw new Error(`The card did not draw wire row ${wireRow}.`);
   return within(row);
 }
 
-function fieldOf(wireRow: number, field: string) {
-  const line = drawnRow(wireRow)
+function fieldOf(wireRow: number, field: string, region = card()) {
+  const line = drawnRow(wireRow, region)
     .getAllByTestId("going-plan-field")
     .find((element) => element.dataset.field === field);
   if (line === undefined) throw new Error(`Wire row ${wireRow} did not draw ${field}.`);
@@ -121,7 +121,8 @@ afterEach(() => {
   issueSummary?.mockRestore();
 });
 
-test("the standalone waiting card numbers the changes from one and shows the current selection", () => {
+test("the standalone waiting card numbers the changes from one and shows the current selection", async () => {
+  const user = userEvent.setup();
   renderCard(plan, [2]);
 
   expect(card().getByText("Review the proposed changes.")).toBeVisible();
@@ -135,6 +136,11 @@ test("the standalone waiting card numbers the changes from one and shows the cur
   expect(drawnRow(1).getByText(/^(?:Change )?2\.?$/u)).toBeVisible();
   expect(drawnRow(2).getByText(/^(?:Change )?3\.?$/u)).toBeVisible();
   expect(drawnRow(0).getByRole("checkbox")).toBeChecked();
+  expect(drawnRow(1).getByRole("checkbox")).toBeChecked();
+  expect(drawnRow(2).getByRole("checkbox")).not.toBeChecked();
+
+  await user.click(drawnRow(0).getByRole("checkbox"));
+  expect(drawnRow(0).getByRole("checkbox")).not.toBeChecked();
   expect(drawnRow(1).getByRole("checkbox")).toBeChecked();
   expect(drawnRow(2).getByRole("checkbox")).not.toBeChecked();
 });
@@ -189,6 +195,13 @@ test("the proposed priority appears as the P2 badge rather than a raw number", (
   const next = fieldOf(0, "priority").getByTestId("going-plan-next");
   expect(next).toHaveTextContent(/^P2$/u);
   expect(within(next).getByText("P2")).toHaveClass(...badgeSelectBadge.split(" "));
+
+  renderCard(plan, [], [], plan.rows?.slice(0, 1) ?? []);
+  const onPage = within(screen.getByRole("region", { name: "Planned changes" }));
+  expect(onPage.getAllByTestId("going-plan-row").map((row) => row.dataset.row)).toEqual(["0"]);
+  const pagePriority = fieldOf(0, "priority", onPage).getByTestId("going-plan-next");
+  expect(pagePriority).toHaveTextContent(/^P2$/u);
+  expect(within(pagePriority).getByText("P2")).toHaveClass(...badgeSelectBadge.split(" "));
 });
 
 test("a document row shows its sentences before opening the ordered two-block diff", async () => {
