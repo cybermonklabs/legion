@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx/longtxtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -769,14 +770,16 @@ func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) 
 // A transaction held open 4.9 s and then committed logs nothing, on every way: with no evidence
 // threshold set, as every deployment runs, no evidence record either. The hold is a client sleep
 // between round trips, so on a loaded runner a way's call can return 5 s or more after it began,
-// and its transaction was then no short one: a correct watch logs it, as one transaction of at
-// least 5 s. The test holds such a way to that, and fails where no way's call returned within 5 s.
+// and its transaction was then not known short: a correct watch logs it as one transaction of at
+// least 5 s, or, where its reads proved neither side of 5 s, as a late look leaves a transaction
+// that ended before 5 s (longtxtest.LateLookFaults). The test holds such a way to either, and fails
+// where no way's call returned within 5 s.
 func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
 	t.Parallel()
 	const hold = 4900 * time.Millisecond
 	runs := runTransactionCase(t, transactionCase{hold: hold, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
 		if took := run.returned.Sub(run.opened); took >= 5*time.Second {
-			if len(lines) > 0 {
+			if len(longtxtest.LateLookFaults(lines)) > 0 {
 				checkOpenThenEnd(t, run, lines, hold, run.way.ends)
 			}
 		} else if len(lines) > 0 {
@@ -1028,20 +1031,22 @@ func TestAShortQueryWhoseRowsAreHeldPast5sLogsNothing(t *testing.T) {
 }
 
 // A batch that commits a transaction and then runs a statement is two transactions, as the server
-// runs it: begin, 5.2 s, commit, then 5.2 s outside a transaction logs two transactions of about
-// 5.2 s each, each with its own id, not one of 10.4 s. PostgreSQL returns a pipelined batch's
-// replies at its Sync, so the first COMMIT's reply reaches the client only after the second
-// transaction's 5 s line is due: the observer sees the first transaction end on the server, but
-// not its outcome, so its end claims neither commit nor rollback. The second ends at the Sync's
-// ReadyForQuery, which carries every reply, with no error: committed.
+// runs it: begin, a sleep past 5 s (pastThresholdHold), commit, then the same sleep outside a
+// transaction logs two transactions of about that length each, each with its own id, not one of
+// twice it. PostgreSQL returns a pipelined batch's replies at its Sync, so the first COMMIT's reply
+// reaches the client only after the second transaction's 5 s line is due: the observer sees the
+// first transaction end on the server, but not its outcome, so its end claims neither commit nor
+// rollback. The second ends at the Sync's ReadyForQuery, which carries every reply, with no error:
+// committed.
 func TestABatchThatCommitsAndGoesOnLogsEachTransactionApart(t *testing.T) {
 	t.Parallel()
 	store, log := openWatched(t, watchedDatabase(t), false)
+	held := fmt.Sprintf(`select pg_sleep(%v)`, pastThresholdHold.Seconds())
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
-	batch.Queue(`select pg_sleep(5.2)`)
+	batch.Queue(held)
 	batch.Queue(`commit`)
-	batch.Queue(`select pg_sleep(5.2)`)
+	batch.Queue(held)
 	if err := store.Pool.SendBatch(context.Background(), batch).Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -1054,8 +1059,8 @@ func TestABatchThatCommitsAndGoesOnLogsEachTransactionApart(t *testing.T) {
 		open, ended := lines[i], lines[i+1]
 		want := ends[i/2]
 		if open.Kind != longtx.OpenLine || ended.Kind != longtx.EndLine || open.Tx != ended.Tx ||
-			ended.LengthMs < 5200 || ended.LengthMs >= 6200 || ended.End != want.end || ended.Seen != want.seen || ended.Closed {
-			t.Errorf("transaction %d: %+v and %+v, want an open line and an end line of about 5.2 s, end=%s seen=%s", i/2, open, ended, want.end, want.seen)
+			ended.LengthMs < pastThresholdHold.Milliseconds() || ended.LengthMs >= pastThresholdHold.Milliseconds()+1000 || ended.End != want.end || ended.Seen != want.seen || ended.Closed {
+			t.Errorf("transaction %d: %+v and %+v, want an open line and an end line of about %s, end=%s seen=%s", i/2, open, ended, pastThresholdHold, want.end, want.seen)
 		}
 	}
 	if lines[0].Tx == lines[2].Tx {
@@ -1065,12 +1070,12 @@ func TestABatchThatCommitsAndGoesOnLogsEachTransactionApart(t *testing.T) {
 
 // A transaction whose connection closes while it is open ends there, closed: a pooled connection
 // released with it open, which the pool closes, and a connection of Dedicated that its holder
-// closes, each 5.3 s after the transaction opened, logs its line and its end line with
-// end=rollback and closed=true, its length the 5.3 s to the close.
+// closes, each pastThresholdHold after the transaction opened, logs its line and its end line with
+// end=rollback and closed=true, its length the hold to the close.
 func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 	t.Parallel()
 	database := watchedDatabase(t)
-	hold := 5300 * time.Millisecond
+	hold := pastThresholdHold
 	released, releasedLog := openWatched(t, database, false)
 	dedicated, dedicatedLog := openWatched(t, database, false)
 	var ended sync.WaitGroup

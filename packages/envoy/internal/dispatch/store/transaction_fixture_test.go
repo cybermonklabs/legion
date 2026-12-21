@@ -71,7 +71,7 @@ func TestATransactionFixtureNamesItsWayAndTheTransactionItRan(t *testing.T) {
 	var ran sync.WaitGroup
 	for way := range functions {
 		ran.Go(func() {
-			result, err := store.Pool.RunTransactionFixture(ctx, TransactionFixture{Way: way, Hold: 5100 * time.Millisecond})
+			result, err := store.Pool.RunTransactionFixture(ctx, TransactionFixture{Way: way, Hold: pastThresholdHold})
 			if err != nil {
 				t.Errorf("%s: %v", way, err)
 			}

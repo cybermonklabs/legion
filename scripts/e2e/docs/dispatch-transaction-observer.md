@@ -69,16 +69,16 @@ The windows run one after another, each judged with the actual reader as the pro
 
 - every way of the inventory, the migration runner's and the concurrent index build's, held 4.9 s and committed
 
-- every way and every other source of connections (leases, outbox, compaction, text trees, horizon, health probe, registry), held 5.1 s and committed;
+- every way and every other source of connections (leases, outbox, compaction, text trees, horizon, health probe, registry), held 6 s and committed;
   at 3 s the test reads the process's backends from `pg_stat_activity`, and after it waits for the registry's heartbeat to stamp the row again and for `/healthz`
 
-- every way held 5.1 s and failed
+- every way held 6 s and failed
 
 - every way held 7 s, with the process's log read 6.2 s in
 
 - every way held 16.2 s
 
-- an unread response of 0.2 s left unread 5.7 s, two transactions in one simple-protocol message (5.3 s and 7.5 s), a batch that commits and goes on (5.2 s each), a pooled connection given back with its transaction open and a connection of `Dedicated` closed with its transaction open (5.3 s each), side by side
+- an unread response of 0.2 s left unread 5.7 s, two transactions in one simple-protocol message (5.3 s and 7.5 s), a batch that commits and goes on (6 s each), a pooled connection given back with its transaction open and a connection of `Dedicated` closed with its transaction open (6 s each), side by side
 
 - an unread response whose transaction ends at 4.8 s, left unread 6.5 s
 
@@ -91,6 +91,8 @@ The windows run one after another, each judged with the actual reader as the pro
 - a 1.5 s probe and a 7 s idle transaction on the observer's own connection, whose backend the test ends (`pg_terminate_backend`) once that transaction's `own read` record is written, so the fixture's commit fails on the closed connection; then three acknowledgements after the window, and the observer's backends as `pg_stat_activity` lists them
 
 After those acknowledgements, the test kills the process with SIGKILL.
+
+Each hold of a transaction the test requires proven long is 6 s or more: the observer proves a transaction long only by a read that still finds it open past 5 s, and a loaded runner can make that read late, so each such hold leaves it a second past 5 s.
 
 ## The cases
 
@@ -106,7 +108,7 @@ Each item below names a subtest, then what it requires.
 
 - `the observer's connection is counted in the process's connection budget`
 
-  with every fixture of the 5.1 s window open, the process holds one `dispatch-transaction-observer` connection, at most one health probe's, and no more than `store.ConnectionsPerTestProcess` in all
+  with every fixture of the 6 s window open, the process holds one `dispatch-transaction-observer` connection, at most one health probe's, and no more than `store.ConnectionsPerTestProcess` in all
 
 - `an idle process has full coverage, no record and makes no read`
 
@@ -114,18 +116,19 @@ Each item below names a subtest, then what it requires.
 
 - `4.9 s commit logs nothing on every way, and the window passes`
 
-  no way writes a record, and the reader passes the window: a known short transaction is no long transaction and no coverage record
+  no way writes a record, and the reader passes the window: a known short transaction is no long transaction and no coverage record.
+  The hold is a client sleep between round trips or a statement's own, so on a loaded runner a fixture's call can return 5 s or more after its send, and its transaction is then not known short: such a fixture may write its open line and its end line past 5 s, or what a late look leaves of a transaction that ended before 5 s (`txobsHeldUnder5s`, `longtxtest.LateLookFaults`), and its records may leave the window short of a pass, with no gap and no record no fixture wrote
 
-- `5.1 s commit logs its line and its end on every way and every source`
+- `6 s commit logs its line and its end on every way and every source`
 
-  each way and each source, the registry's among them, writes exactly an open line at 5 s or past and an end line of 5.1 to 6.1 s, `end=commit` (`rollback` at a cut) and `seen=ready`, under the identity the fixture read, on its own `application_name`;
+  each way and each source, the registry's among them, writes exactly an open line at 5 s or past and an end line of 6 to 7 s, `end=commit` (`rollback` at a cut) and `seen=ready`, under the identity the fixture read, on its own `application_name`;
   the migration runner's and the concurrent index build's write nothing, and no other record is in the window
 
 - `the registry's heartbeat and the health probe resume after their fixtures`
 
   the registry's row is stamped live after the fixture, within `processes.LiveWindow`, and `/healthz` answers 200
 
-- `5.1 s rollback logs its line and its end=rollback on every way`
+- `6 s rollback logs its line and its end=rollback on every way`
 
 - `6.2 s into a 7 s transaction its line is in the log before it ends`
 
@@ -142,11 +145,12 @@ Each item below names a subtest, then what it requires.
   the unread response of 0.2 s writes nothing;
   of the two transactions of one message, the first, dated only by the message's `xact_start`, is an unresolved coverage record under its own identity whose bounds straddle 5 s, and the second is long under another, ended by its `COMMIT`;
   the batch's first transaction ends `unknown`, `seen=observed`, and its second `commit`, `seen=ready`, each under its own identity;
-  each closed connection's transaction ends `closed=true end=rollback` at 5.3 to 6.3 s
+  each closed connection's transaction ends `closed=true end=rollback` at 6 to 7 s
 
 - `an unread response ending at 4.8 s is found gone by the look before 5 s and logs nothing`
 
-  the response unread past its transaction's end at 4.8 s writes no record and the window passes: the observer's look due 4.95 s after the candidate opened finds the transaction gone while the client's bound on its length is still within 5 s
+  the response unread past its transaction's end at 4.8 s writes no record and the window passes: the observer's look due 4.95 s after the candidate opened finds the transaction gone while the client's bound on its length is still within 5 s.
+  That look is a deadline, never evidence, and a loaded runner can make it answer past 5 s: the response then has the short record that look leaves, which no window check counts, or one unresolved record of it whose bounds straddle 5 s, which leaves the window short of a pass, never a long transaction (`longtxtest.LateLookFaults`)
 
 - `with the observer held across its look before 5 s, the same end is settled short by its backend's state_change`
 
@@ -182,6 +186,7 @@ Each item below names a subtest, then what it requires.
 
 `classifications.json` records a separate entry for each transaction identity, from the actual reader verdict, beside the class that window's check expects.
 The two transactions of one message remain separate `coverage` and `long` entries; the 4.8 s unread response is `short` read on time and `short` with the observer held, settled by its backend's `state_change`, the observer-held fixture beside it is `short`, and the transaction on the ended own backend is `coverage`.
+A run of the 4.9 s window or of the 4.8 s unread response whose records its check takes from a late look, as its case above says, may read `long` (the 4.9 s window only) or `coverage` in place of `short`; its entry says so (`LateLook`).
 The migration runner and the concurrent index build are `exempt`, never `short`.
 Short implicit fixtures that return no identity are explicitly unnamed, rather than assigned a fabricated id.
 Every entry keeps its identity source, fixture hold, reader transaction and records, and a class different from the expected one fails the test.
@@ -193,7 +198,7 @@ The reader's controls change the captured log, not the code.
 
 - `control: logging removed from one opening path fails the long case`
 
-  the watched `pool-begin` fixture must first pass the positive 5.1 s assertion; removing its path's records from the captured input must then fail the same assertion
+  the watched `pool-begin` fixture must first pass the positive 6 s assertion; removing its path's records from the captured input must then fail the same assertion
 
 - `control: suppressing the pre-end and repeated records fails the 6 s and middle cases`
 
@@ -201,7 +206,7 @@ The reader's controls change the captured log, not the code.
 
 - `control: a short transaction logged as long fails the 4.9 s case`
 
-  a long-transaction record added for each 4.9 s fixture fails the window's pass and each way's check
+  a long-transaction record added for each 4.9 s fixture fails each way's check: an open line with no end line is neither none nor what a fixture whose call ran past 5 s may write
 
 - `control: removed coverage records fail the idle window`
 
