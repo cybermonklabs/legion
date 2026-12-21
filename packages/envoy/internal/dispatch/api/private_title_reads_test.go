@@ -13,8 +13,8 @@ import (
 
 const (
 	privateTitleProject = "VAULT"
-	privateTitle = "Private title canary for access checks"
-	publicTitle = "Public title control for access checks"
+	privateTitle        = "Private title canary for access checks"
+	publicTitle         = "Public title control for access checks"
 )
 
 var privateTitleReaders = []struct {
@@ -36,6 +36,14 @@ func revokePrivateTitleMembership(t *testing.T, db *store.Store) {
 	seedExec(t, db, "revoke dan's membership", `delete from project_access where project_key = 'VAULT' and principal_kind = 'person' and principal = 'dan'`)
 }
 
+func createPrivateTitleIssue(t *testing.T, h http.Handler) string {
+	t.Helper()
+	response := dispatchRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": privateTitleProject, "title": privateTitle, "spec": "Private spec",
+	}, "alice")
+	return requireCreatedIssue(t, response).Key
+}
+
 func requirePrivateTitle(t *testing.T, surface, body string, sees bool) {
 	t.Helper()
 	if strings.Contains(body, privateTitle) != sees {
@@ -47,23 +55,23 @@ func TestPrivateTitleGlobalEvents(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	seedPrivateTitleProject(t, rig.handler, rig.database)
-	revokePrivateTitleMembership(t, rig.database)
 	since := eventHead(t, rig.database)
 	clients := make([]*socketClient, len(privateTitleReaders))
 	for i, reader := range privateTitleReaders {
 		clients[i] = rig.openBuild(t, gws.DefaultDialer, "dev", asUser(reader.login)).read()
 		subscribeEvents(t, clients[i], "events", &since)
 	}
-	private := createInteractionIssue(t, rig.handler, privateTitleProject, privateTitle, "Private spec")
+	revokePrivateTitleMembership(t, rig.database)
+	private := createPrivateTitleIssue(t, rig.handler)
 	public := createInteractionIssue(t, rig.handler, "TEST", publicTitle, "Public spec")
 	checkSocket := func(t *testing.T, client *socketClient, sees bool) {
 		t.Helper()
-		seen := false
+		seen, titleSeen := false, false
 		for {
 			frame, event := nextEvent(t, client, "events")
-			if event.IssueKey != nil && *event.IssueKey == private.Key {
+			if event.IssueKey != nil && *event.IssueKey == private {
 				seen = true
-				requirePrivateTitle(t, "WebSocket private issue event", string(frame.Event), sees)
+				titleSeen = titleSeen || strings.Contains(string(frame.Event), privateTitle)
 			}
 			if event.IssueKey != nil && *event.IssueKey == public.Key && strings.Contains(string(frame.Event), publicTitle) {
 				break
@@ -71,6 +79,9 @@ func TestPrivateTitleGlobalEvents(t *testing.T) {
 		}
 		if seen != sees {
 			t.Errorf("WebSocket private issue event present = %t, want %t", seen, sees)
+		}
+		if titleSeen != sees {
+			t.Errorf("WebSocket private issue title present = %t, want %t", titleSeen, sees)
 		}
 	}
 	for i, reader := range privateTitleReaders {
@@ -90,7 +101,7 @@ func TestPrivateTitleGlobalEvents(t *testing.T) {
 					t.Fatalf("public event control: status=%d, body=%s", response.Code, body)
 				}
 				requirePrivateTitle(t, route, body, reader.sees)
-				if strings.Contains(body, private.Key) != reader.sees {
+				if strings.Contains(body, private) != reader.sees {
 					t.Errorf("%s: private issue event present = %t, want %t", route, !reader.sees, reader.sees)
 				}
 			})
@@ -103,15 +114,17 @@ func TestPrivateTitleInboxAndAnswers(t *testing.T) {
 	t.Parallel()
 	h, db := newTestHandlerWithStore(t)
 	seedPrivateTitleProject(t, h, db)
-	issue := createInteractionIssue(t, h, privateTitleProject, privateTitle, "Private spec")
+	issue := createPrivateTitleIssue(t, h)
 	for _, login := range []string{"carol", "dan"} {
 		open := func(question string) string {
 			t.Helper()
-			response := dispatchRequest(t, h, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": question}, "alice")
+			response := dispatchRequest(t, h, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": question}, "alice")
 			if response.Code != http.StatusCreated {
 				t.Fatalf("open ask: %d %s", response.Code, response.Body)
 			}
-			id := decodeBody[struct{ ID string `json:"id"` }](t, response).ID
+			id := decodeBody[struct {
+				ID string `json:"id"`
+			}](t, response).ID
 			response = dispatchRequest(t, h, http.MethodPut, "/api/v1/asks/"+id+"/asked-of", map[string]any{"asked_of": login}, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("hand ask to %s: %d %s", login, response.Code, response.Body)
@@ -144,8 +157,8 @@ func TestPrivateTitleInboxAndAnswers(t *testing.T) {
 				}
 				body := response.Body.String()
 				requirePrivateTitle(t, route, body, reader.sees)
-				if strings.Contains(body, issue.Key) != reader.sees {
-					t.Errorf("%s: private issue row present = %t, want %t", route, !reader.sees, reader.sees)
+				if found := strings.Contains(body, issue) || strings.Contains(body, "Question "); found != reader.sees {
+					t.Errorf("%s: private issue or question present = %t, want %t", route, found, reader.sees)
 				}
 			})
 		}
@@ -160,20 +173,25 @@ func TestPrivateTitleLegionBoard(t *testing.T) {
 	nameLegionDaemon(t, rig.handler, privateTitleProject, "http://legion-vault.internal:13370")
 	seedLegionBoard(t, rig.database, privateTitleProject, time.Now())
 	seedExec(t, rig.database, "private board card title", `update issues set title = $1 where key = 'VAULT-4'`, privateTitle)
+	existing := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("dan")).read()
+	existing.send(t, deliverySubscribe("board", legionView(privateTitleProject)))
+	requirePrivateTitle(t, "Dan's board before revocation", string(existing.snapshot(t, "board").Body), true)
 	revokePrivateTitleMembership(t, rig.database)
-	const route = "/api/v1/projects/VAULT/legion/board"
+	routes := []string{"/api/v1/projects/VAULT/legion/board", "/api/v2/projects/VAULT/legion/board"}
 	for _, reader := range privateTitleReaders {
-		t.Run(reader.login+"/http", func(t *testing.T) {
-			response := dispatchRequest(t, rig.handler, http.MethodGet, route, nil, reader.login)
-			want := http.StatusNotFound
-			if reader.sees {
-				want = http.StatusOK
-			}
-			if response.Code != want {
-				t.Errorf("board status=%d, want %d", response.Code, want)
-			}
-			requirePrivateTitle(t, route, response.Body.String(), reader.sees)
-		})
+		for _, route := range routes {
+			t.Run(reader.login+route, func(t *testing.T) {
+				response := dispatchRequest(t, rig.handler, http.MethodGet, route, nil, reader.login)
+				want := http.StatusNotFound
+				if reader.sees {
+					want = http.StatusOK
+				}
+				if response.Code != want {
+					t.Errorf("board status=%d, want %d", response.Code, want)
+				}
+				requirePrivateTitle(t, route, response.Body.String(), reader.sees)
+			})
+		}
 		t.Run(reader.login+"/socket", func(t *testing.T) {
 			client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser(reader.login)).read()
 			client.send(t, deliverySubscribe("board", legionView(privateTitleProject)))
@@ -192,7 +210,9 @@ func TestPrivateTitleLegionBoard(t *testing.T) {
 			}
 		})
 	}
-	requirePrivateTitleAnonymous(t, rig.handler, route)
+	renameIssue(t, rig.handler, "VAULT-4", "A new title after revocation")
+	existing.refusal(t, "board", "PROJECT_NOT_FOUND")
+	requirePrivateTitleAnonymous(t, rig.handler, routes...)
 }
 
 func requirePrivateTitleAnonymous(t *testing.T, h http.Handler, routes ...string) {
