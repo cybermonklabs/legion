@@ -13,10 +13,11 @@ import {
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { rememberBounded } from "@legion/pi-shared/bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import {
   claudeAgentStreamCommands,
+  claudeStepStreamId,
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
@@ -165,6 +166,20 @@ export interface AgentStreamRunner {
   readonly sessionAdopted: (previous: string, next: string) => void
 }
 
+/** One restore of the transcript while it runs (`restoreTranscript`). */
+interface RestoreAttempt {
+  /** Settles once the restore has applied, failed or been given up. */
+  readonly done: Promise<void>
+  /** The step each row identity noted while this restore applies names, by row uuid: a step named
+   *  while the restore that read its row was still applying is superseded once it has. A row noted
+   *  before the restore began needs no note: while the follower runs, its step stands at or above
+   *  the restore's cut (`ClaudePlacement.restoreCut`); once the follower has stopped, the restore's
+   *  read draws the row under its step from the identity the transcript keeps
+   *  (`ClaudeTranscript.noteRow`). Either way the restore draws no copy of it. A restore given up
+   *  takes its notes with it, so the next one starts with none. */
+  readonly notedSteps: Map<string, string>
+}
+
 /**
  * Publish this session's conversation for the Agents page's live view (INFRA-1026).
  *
@@ -202,8 +217,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let lastStepIndex: number | undefined
   let connection = options.connection
   let nativeTranscript: ClaudeTranscript | undefined
-  let restored = false
-  let restoring: Promise<void> | undefined
+  /** The transcript key the restore drew each response row under that no step identity named then
+   *  (`responseKeys`), once the restore has applied. Until it has, the live view has not restored
+   *  the transcript. It is the read's map alone, so the read itself is not kept. */
+  let restoredKeys: ReadonlyMap<string, string> | undefined
+  let restoring: RestoreAttempt | undefined
   // The link can announce /clear before delivering the queued events that preceded it.
   let observedSession = session
   let turn: BridgeTurn | undefined
@@ -277,7 +295,21 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       return undefined
     },
-    noteRow: (row) => placement.noteRow(row),
+    noteRow: (row) => {
+      placement.noteRow(row)
+      if (row.stepId === undefined) return
+      if (restoredKeys !== undefined) {
+        supersedeRestored(row.uuid, row.stepId)
+      } else if (restoring !== undefined) {
+        rememberBoundedEntry(
+          restoring.notedSteps,
+          row.uuid,
+          row.stepId,
+          AGENT_STREAM_SEEN_ROWS_MAX,
+          droppedNotedStep,
+        )
+      }
+    },
     noticeChildren: (text) => records?.noticeChildren(text),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
@@ -288,8 +320,27 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(paneCards === undefined ? {} : { paneSender: (row: string) => paneCards.senderOf(row) }),
   })
 
+  /** A restore draws a response under its transcript key when no step identity named its row yet:
+   *  a step's first snapshot can reach this process after the restore read the row. Once the row's
+   *  identity names its step and the restore has drawn the copy, the step's frame supersedes that
+   *  copy (`supersede`). */
+  function supersedeRestored(uuid: string, stepId: string): void {
+    const copy = restoredKeys?.get(uuid)
+    if (copy === undefined) return
+    publisher.supersede(framesSubject(), `m:${claudeStepStreamId(stepId)}`, `m:${copy}`)
+  }
+
+  /** The bound drops the oldest step noted while a restore applies (`RestoreAttempt.notedSteps`).
+   *  The restore may have drawn that row under its transcript key, and then the copy stays beside
+   *  the step. */
+  function droppedNotedStep(uuid: string, stepId: string): void {
+    warn(
+      `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row ${uuid} is step ${stepId}: if the restore drew that row under its transcript key, that copy stays beside the step`,
+    )
+  }
+
   function attachTranscript(changed = false): void {
-    restored = false
+    restoredKeys = undefined
     restoring = undefined
     nativeTranscript = undefined
     if (
@@ -311,16 +362,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
       warn,
     })
-    publisher.attachHistory(session, nativeTranscript, () => !restored)
+    publisher.attachHistory(session, nativeTranscript, () => restoredKeys === undefined)
   }
   attachTranscript()
 
   function restoreTranscript(): Promise<void> | undefined {
     const reader = nativeTranscript
-    if (reader === undefined || restored) return undefined
-    if (restoring !== undefined) return restoring
-    const current = (): boolean => !control.stopped && restoring === attempt
-    const attempt: Promise<void> = reader
+    if (reader === undefined || restoredKeys !== undefined) return undefined
+    if (restoring !== undefined) return restoring.done
+    const notedSteps = new Map<string, string>()
+    const current = (): boolean => !control.stopped && restoring?.done === done
+    const done: Promise<void> = reader
       .read()
       .then(async (read) => {
         if (read === undefined || !current()) return
@@ -328,16 +380,19 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         // transcript identity beside the live one.
         const priorTo = placement.restoreCut(read)
         const applied = await publisher.restoreHistory(read, priorTo, current)
-        if (applied && current()) restored = true
+        if (applied && current()) {
+          restoredKeys = read.responseKeys()
+          for (const [uuid, stepId] of notedSteps) supersedeRestored(uuid, stepId)
+        }
       })
       .catch((error: unknown) => {
         if (current()) warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
       })
       .finally(() => {
-        if (restoring === attempt) restoring = undefined
+        if (restoring?.done === done) restoring = undefined
       })
-    restoring = attempt
-    return attempt
+    restoring = { done, notedSteps }
+    return done
   }
   /** What the mod last said of the session's model, its `/config` rows and its commands. They
    *  survive a session id change: the process and its model do not change with the id. */
