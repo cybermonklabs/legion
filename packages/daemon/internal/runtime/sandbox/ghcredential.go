@@ -685,10 +685,10 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 // pod a launch makes. So a kept pod on such a default would refuse every launch until the launch
 // budget ran out: the review App left the default's owner, or every owner, while the pod lived, as
 // when Agent Sandbox makes the pod again from the same Secret after an eviction. A bundle refused
-// for such a default (appauth.ErrDefaultOwnerNotInstalled, or runtime.ErrNoGitHubOwner for an App
-// installed on no owner) is read the same way. Any other failure to read the bundle is returned,
-// as the launch's own write would return it. A pod that is no controller's, or whose Secret
-// records no default, is never replaced for this.
+// for such a default (appauth.ErrDefaultOwnerNotInstalled, which a named default also gets from an
+// App installed on no owner, or runtime.ErrNoGitHubOwner) is read the same way. Any other failure
+// to read the bundle is returned, as the launch's own write would return it. A pod that is no
+// controller's, or whose Secret records no default, is never replaced for this.
 //
 // The bundle is asked for again by the launch's write, under the slot's fence: the leases are the
 // token source's cached ones (appauth.Manager), so the second ask costs only its read of the
