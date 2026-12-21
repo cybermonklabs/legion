@@ -29,6 +29,7 @@ Need 9 is of the open pull requests' heads, the merged ones' final heads, and th
 A need never read is due at its origin plus a grace of 2 minutes (need 6 after a completed job, needs 1 to 3, 7, 8 and 10 after the proof), at once for needs 4 and 5, and for need 9 at the object's own last delivery plus 12 minutes.
 After a read, the need is due again at the read plus the larger of 10 minutes and the time from its origin to the read, at most 6 hours.
 24 hours after its origin, with a read since, the need gives up: no more reads, and the record's reader names the object's `repair_gave_up` gap.
+A completion's proof time is its newest delivery or newest read GitHub answered 200 (`ok_read_at`); a failed read moves only the read time the next wait counts from, so it never moves an origin back.
 
 A pass reads only needs due by the intake's cutoff: the oldest message the intake has not committed, or now when it holds none.
 It reads nothing while `dispatch-ci` holds messages and the intake has committed nothing for 2 minutes.
