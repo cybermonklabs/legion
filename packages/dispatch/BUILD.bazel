@@ -133,9 +133,9 @@ _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
 ]
 
-# The population index's test reads the index this package builds, which only its own target
-# declares, so the harness lane leaves it out rather than running it over a file that is not there.
-_POPULATION_TEST = "e2e/__tests__/population.test.ts"
+# Only Bazel supplies the population index. Keep its test outside e2e/__tests__ so the
+# standalone Bun harness lane does not load it.
+_POPULATION_TEST = "e2e/population.test.ts"
 
 # The lane's deadline, by the rule of e2e/__tests__/bounded-subprocess.ts's bounds (at least three
 # times the largest reading): the lane read 529.1 s and 342.7 s in its two test-arm64 legs of
@@ -211,9 +211,9 @@ bun_test(
 # script and this package's files, which are what it reads.
 bun_test(
     name = "population_test",
-    srcs = ["e2e/__tests__/population.test.ts"],
+    srcs = ["e2e/population.test.ts"],
     before = _SAME_TEST_SCRIPT,
-    bun_args = ["e2e/__tests__/population.test.ts"],
+    bun_args = ["e2e/population.test.ts"],
     data = _LANE_DATA + [
         ":e2e_population",
         "//.github/scripts:dispatch-browser-shard-suite.sh",

@@ -37,7 +37,7 @@ _IDENTITY_TAGS = [
 
 # The projects each lane runs, by stack, as .github/scripts/dispatch-browser-shard-suite.sh
 # selects them: its `case $lane` lists, split by the rule that a `--project=stub*` is the stub
-# stack's and every other project the real stack's. e2e/__tests__/population.test.ts holds this
+# stack's and every other project the real stack's. e2e/population.test.ts holds this
 # table to that script, so the two cannot drift.
 _LANE_PROJECTS = {
     "full": {
