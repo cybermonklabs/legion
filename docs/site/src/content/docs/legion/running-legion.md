@@ -2722,6 +2722,40 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
 
+## Narrow a stopped daemon's GitHub consumer
+
+When a daemon is stopped, its existing GitHub consumer keeps its old filters until the daemon
+starts. Before publishing CI copies, narrow each stopped daemon's consumer in place. Do not delete
+the consumer: its delivery position must stay. Use a NATS CLI connection with the daemon's
+consumer-info and consumer-create permissions on `ENVOY_NOTIFICATIONS`.
+
+Read the consumer's configuration into a private file:
+
+```sh
+umask 077
+nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consumer-info.json &&
+  jq -e '.config | select(type == "object")' consumer-info.json > consumer.json
+```
+
+In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
+two filters per GitHub kind other than `ci`: `notifications.github.<owner>.<repo>.<kind>` and
+`notifications.github.<owner>.<repo>.<kind>.>`.
+Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`, including `stream` for cipher's GitHub Event Streams.
+Preserve watched-workflow filters and all other consumer settings.
+Remove the old singular `filter_subject` if present and put the replacement filters in `filter_subjects`.
+Apply the edited file and confirm the displayed diff:
+
+```sh
+nats consumer edit ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --config consumer.json
+nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json
+```
+
+Read the final `consumer info` output.
+Check that each repository has both filters for every non-`ci` kind, including `<repo>.stream.>`, that watched-workflow filters are unchanged, and that no filter overlaps `notifications.github.*.*.ci.>`.
+A failed or unreadable info request is not a successful check.
+An older daemon can restore its broad filters when it starts, so repeat this check before enabling
+CI copies.
+
 ## Replay or discard a message the intake gave up
 
 The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the
