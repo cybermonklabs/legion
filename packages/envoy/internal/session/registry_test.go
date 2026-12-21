@@ -811,7 +811,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	// stream read wait its bucket read bound, and the new watcher's consumer create its request
 	// wait, each until the test's give-up: on a connection no bus client owns, the bus bounds the
 	// first three by bus.RequestTimeout's 10 s.
-	replacement := bustest.Client(t, url, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	replacement := bustest.Client(t, url, bus.WithRequestWait(untilGiveUp(t)))
 	if err := registry.Rewatch(testwait.Context(t), replacement.Conn); err != nil {
 		t.Fatalf("rewatch registry: %v", err)
 	}
