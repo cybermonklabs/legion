@@ -530,8 +530,9 @@ describe("owner_cases_session", () => {
   const BATCH_SOCKET = "/tmp/rig-pg.planted";
 
   /** Runs infra6680's owner session against the real daemon stand-in. The label and RPC session
-   * are scripted. PROBE_PLAN_ISSUE makes the session call register_plan and read the stand-in's
-   * state and record for that issue. */
+   * are scripted. R's `started` holds the arguments of each process the session starts, a line
+   * each. PROBE_PLAN_ISSUE makes the session call register_plan and read the stand-in's state and
+   * record for that issue. */
   function session(
     arm: string,
     guidance: string,
@@ -608,6 +609,8 @@ describe("owner_cases_session", () => {
       "model_standin=standin/standin-model owner_cases_repo=cybermonklabs/legion owner_cases_branch=main",
       "evidence=$R timeout_hook= rpc_cwd='' rpc_session='' rpc_sessions='' rpc_part_done=()",
       '. "$root/scripts/e2e/lib/rig.sh"',
+      "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
+      `start_process() { printf "%s\\n" "$*" >>"$R/started"; real_start_process "$@"; }`,
       `docker() { if [ "$1" = inspect ] && [ "$4" = "$tag-pg" ] && [ ${postgres} = container ]; then printf "%s\\n" ${BATCH_SOCKET}; else return 1; fi; }`,
       // The label's entries, as TestRigWorld and TestRigLaunch answer. Its world: a start of the
       // subject's architect, a notice of another kind, and the subject's catch-up, whose payload
