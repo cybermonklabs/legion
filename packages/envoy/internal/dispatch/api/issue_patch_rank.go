@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,12 +22,13 @@ const rankMoveAttempts = 3
 // writeIssue is the PATCH's write core (writeIssueAttempt), run again where a move must start
 // over: a move between equal neighbours after a rank key it tried was held, once the attempt has
 // rolled back and the key has been waited for alone (boardrank.WaitKey), and any move after its
-// placement changed under its locks. The request's context bounds the attempts; a held key alone
-// never answers an error.
+// placement changed under its locks. Each attempt also starts over where the issue crossed the
+// backlog boundary under it (attemptAcrossBacklog). The request's context bounds the attempts; a
+// held key alone never answers an error.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
-		return s.writeIssueAttempt(ctx, call)
+		return s.attemptAcrossBacklog(ctx, call)
 	}
 	for _, neighbour := range []*string{move.After, move.Before} {
 		if neighbour != nil {
@@ -48,7 +50,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	changed := 0
 	for {
-		written, err := s.writeIssueAttempt(ctx, call)
+		written, err := s.attemptAcrossBacklog(ctx, call)
 		var contended *boardrank.Contended
 		switch {
 		case errors.As(err, &contended):
@@ -63,6 +65,20 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return written, err
 		}
 	}
+}
+
+// attemptAcrossBacklog is writeIssueAttempt, run again where the attempt found under its owner lock
+// that the issue entered or left backlog, or gained or lost its legion label, after the read that
+// chose its locks (errBacklogMoved): the next attempt chooses them from the issue as it stands.
+// After backlogMoveAttempts such attempts it answers 409 ISSUE_CHANGED, and nothing is written.
+func (s *server) attemptAcrossBacklog(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	for range backlogMoveAttempts {
+		written, err := s.writeIssueAttempt(ctx, call)
+		if !errors.Is(err, errBacklogMoved) {
+			return written, err
+		}
+	}
+	return issueWriteResult{}, errorf(apicode.IssueChanged, "%s kept moving into or out of backlog, or gaining or losing its legion label, while the write read it; read it again", call.key)
 }
 
 // probeEqualMove is the rollout refusal (boardrank.ProbeOlderRelease) of a move that closes the
