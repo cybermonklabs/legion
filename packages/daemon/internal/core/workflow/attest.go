@@ -1042,21 +1042,23 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // finishable, rejoinable or releasable is settled in the same settle, and a sign-off's move, which
 // records the accepted step's head as the task's passed and joined head and can leave a task that
 // needs it with a join no longer current, is followed in the same settle by the pass that joins that
-// task again (CHECK's S4OnMain witness of 2026-12-20 11:55Z), since on a quiet issue no next fact
-// would settle it. One round more than the tasks suffices: a task stands signed off only where its
-// acceptance row completed in this visit (SignedOff), so only the first round's sign-off pass moves a
-// task; a pass that moves a task on lowers the count of tasks that run and wait for their
-// attestation, which no round after the first raises; and the pass after a pass that moves no task
-// changes nothing (the copy's SettleFixpoint.settle_bound). Where every task waits after the first
-// round, its sign-off held the one task it moved at the merge's gate, whose other tasks all wait and
-// keep the gate shut, so the next pass moves no task. Reaching the bound right after a round that
-// changed something leaves a fixpoint too.
+// task again, since on a quiet issue no next fact would settle it. One round more than the tasks
+// suffices: a task stands signed off only where its acceptance row completed in this visit
+// (SignedOff), so only the first round's sign-off pass moves a task; a pass that moves a task on
+// lowers the count of tasks that run and wait for their attestation, which no round after the
+// first raises; and the pass after a pass that moves no task changes nothing (the copy's
+// SettleFixpoint.settle_bound). Where every task waits after the first round, its sign-off held the
+// one task it moved at the merge's gate, whose other tasks all wait and keep the gate shut, so the
+// next pass moves no task. Reaching the bound right after a round that changed something leaves a
+// fixpoint too.
 func (st *stepping) settleAttestations() {
 	for range len(st.s.Tasks) + 1 {
-		effects, done := len(st.effects), doneTasks(st.s.Tasks)
+		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
+		// done counts are read only for a round that added no effect.
+		before, effects := st.s.Tasks, len(st.effects)
 		st.settlePass()
 		st.settleSignOffs()
-		if len(st.effects) == effects && doneTasks(st.s.Tasks) == done {
+		if len(st.effects) == effects && doneTasks(st.s.Tasks) == doneTasks(before) {
 			return
 		}
 	}

@@ -5,8 +5,9 @@ body: |-
     so the refusal the owner reads and the move that follows come from one decision. On every plan
     the core's settle moves a task signed off at its acceptance on, carrying the accepted step's
     report; on a plan that attests the move records the task's passed and joined heads and holds a
-    task that merges at the merge's gate, and the settle runs the attestation settle and the
-    sign-off pass until the pass moves nothing. A move out of the owner's acceptance tells no
+    task that merges at the merge's gate. The settle runs in rounds: each round settles the
+    attestations, then the sign-offs, and the settle stops when a whole round adds no effect and
+    makes no task done. A move out of the owner's acceptance tells no
     phase-finished notice, on an attesting plan too. The refusals keep their codes and their order
     (WAITING_ON_CHILDREN, TASK_NOT_AT_PHASE, SIGNOFF_OUTSIDE_ACCEPTING, TASK_REQUIRED,
     SIGNOFF_JOIN_WAITING, then the first hold on the acceptance).
