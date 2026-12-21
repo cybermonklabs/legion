@@ -1874,14 +1874,20 @@ def memberBusyBlock (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Hand
     (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role) Core.EntrySuperseded
   tellEnded (waitMember X t p (stepAt t p).1 (memberWaitOwe st t p mb c reason fd X.carry) X.«at») told
 
-/-- A member's entry (`enterMember`), by its cause: its acceptance puts a run; else a busy agent holds its start
-(`memberBusyBlock`); else it starts as a step does (`enterReady`), read at its place. -/
+/-- A member's entry by its cause: an accepting member gets its run and owner notice unless that hand-off already
+put the run; a busy member waits (`memberBusyBlock`); any other member starts at its place (`enterReady`). -/
 theorem enterMember_cases (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
     (told : Notice) (fa : Bool) (fd : FailedInput) :
     enterMember st t p mb c reason told fa fd =
       if ((stepAt t p).1.phase == Accepting) = true then
-        tellEnded { st with s.runs := putRun st.s.runs { (default : Run) with
-          task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } told
+        let run : Run := { (default : Run) with
+          task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p }
+        let notice : Notice := { (default : Notice) with
+          to := st.s.owner, kind := "owner-step-start", task := t.id, place := p, role := (stepAt t p).1.role,
+          phase := (stepAt t p).1.phase, why := reason }
+        if fa && decide (run ∈ st.s.runs) then tellEnded st told
+        else (emit (tellEnded { st with s.runs := putRun st.s.runs run } told)
+          { (default : Effect) with kind := EffectNotice, notice := notice }).2
       else if memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true then
         memberBusyBlock st t p mb c reason told fd
       else enterReady st (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) mb c reason told fa fd := by
@@ -1889,6 +1895,13 @@ theorem enterMember_cases (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
   · simp only [ha, ↓reduceIte]
+    split
+    · rfl
+    · have howner : ∀ (q : Stepping), (tellEnded q told).s.owner = q.s.owner := by
+        intro q
+        unfold tellEnded
+        split <;> rfl
+      simp only [howner]
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
     by_cases hb : memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true
     · simp only [hb, ↓reduceIte]
@@ -2060,10 +2073,15 @@ theorem enterMember_starts_at (st : Stepping) (t : Task) (p : Int64) (mb : Bool)
       ∀ e ∈ A, IsStartKind e → e.owe.task = t.id ∧ e.owe.place = p := by
   rw [enterMember_cases]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
-  · simp only [ha, ↓reduceIte]
+  · simp only [ha, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     obtain ⟨tail, t1, t2, -⟩ := tellEnded_shape { st with s.runs := putRun st.s.runs { (default : Run) with
       task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } told
-    exact ⟨tail, t1, fun e he hs => absurd hs (endedTail_not_start t2 e he)⟩
+    refine ⟨tail ++ [_], by simp only [emit, t1, List.append_assoc], fun e he hs => ?_⟩
+    rcases List.mem_append.mp he with he | he
+    · exact absurd hs (endedTail_not_start t2 e he)
+    · have he := List.mem_singleton.mp he
+      subst e
+      exact not_isStartKind_of_kind rfl (by decide) (by decide) (by decide) hs
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
     by_cases hb : memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true
     · simp only [hb, ↓reduceIte]
@@ -2146,7 +2164,7 @@ theorem enterMember_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c
       (enterMember st t p mb c reason told false default).s.agentWaiters.length ≤ st.s.agentWaiters.length + 1 := by
   rw [enterMember_cases]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
-  · simp only [ha, ↓reduceIte]
+  · simp only [ha, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     generalize hY : ({ st with s.runs := putRun st.s.runs { (default : Run) with
       task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } :
         Stepping) = Y
@@ -2157,12 +2175,15 @@ theorem enterMember_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c
     obtain ⟨tail, t1, t2, -, t4, -, t6⟩ := tellEnded_shape Y told
     have htl : tail.length ≤ 1 := by
       rcases t2 with ⟨-, rfl⟩ | ⟨-, n, rfl, -⟩ <;> simp
-    refine ⟨grows_trans (grows_same (by rw [hYe]) hYl) (grows_tellEnded Y told), ?_, ?_, ?_⟩
-    · rw [t1, hYe, List.length_append]
+    refine ⟨grows_trans (grows_trans (grows_same (by rw [hYe]) hYl) (grows_tellEnded Y told))
+      (grows_emit _ _), ?_, ?_, ?_⟩
+    · simp only [emit, t1, hYe, List.length_append, List.length_singleton]
       omega
-    · rw [t6, hYo]
+    · change (tellEnded Y told).s.owed.length ≤ _
+      rw [t6, hYo]
       omega
-    · rw [t4, hYw]
+    · change (tellEnded Y told).s.agentWaiters.length ≤ _
+      rw [t4, hYw]
       omega
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
     by_cases hb : memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true
@@ -2497,9 +2518,11 @@ theorem enterMember_waiters (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (
       st.s.agentWaiters.countP (·.task == T) := by
   rw [enterMember_cases]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
-  · simp only [ha, ↓reduceIte]
+  · simp only [ha, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     obtain ⟨-, -, -, -, t4, -⟩ := tellEnded_shape { st with s.runs := putRun st.s.runs { (default : Run) with
       task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } told
+    change (∀ y ∈ st.s.agentWaiters, y.task ≠ t.id → y ∈ (tellEnded _ told).s.agentWaiters) ∧
+      ∀ T, T ≠ t.id → (tellEnded _ told).s.agentWaiters.countP (·.task == T) = st.s.agentWaiters.countP (·.task == T)
     rw [t4]
     exact ⟨fun y hy _ => hy, fun T _ => rfl⟩
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
@@ -2865,7 +2888,12 @@ theorem mints_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
     Mints st (enterMember st t p mb c reason told false default) := by
   rw [enterMember_cases]
   split
-  · exact mints_trans (mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩) (mints_tellEnded _ told)
+  · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    let run : Run := { (default : Run) with
+      task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p }
+    let q : Stepping := { st with s.runs := putRun st.s.runs run }
+    have hq : Mints st q := mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
+    exact mints_trans (mints_trans hq (mints_tellEnded q told)) (mints_emit (tellEnded q told) _)
   · split
     · exact mints_memberBusyBlock _ _ _ _ _ _ _ _
     · exact mints_enterReady _ _ _ _ _ _ _ _ hm
@@ -3006,9 +3034,10 @@ theorem enterMember_own (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : 
       st.s.agentWaiters.countP (·.task == t.id) + 1 := by
   rw [enterMember_cases]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
-  · simp only [ha, ↓reduceIte]
+  · simp only [ha, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     obtain ⟨-, -, -, -, t4, -⟩ := tellEnded_shape { st with s.runs := putRun st.s.runs { (default : Run) with
       task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p } } told
+    change (tellEnded _ told).s.agentWaiters.countP (·.task == t.id) ≤ _
     rw [t4]
     exact Nat.le_succ _
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
