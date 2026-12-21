@@ -260,7 +260,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // them: nothing writes those columns from this release on, since what a unit was drawn is an
 // assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
 // them but the back-fill of 20261111045636_experiment_assignments, and the copy by hand an
-// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
+// operator runs on a roll forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), so an update this statement makes
 // leaves them at whatever the draw before this release left, and a row it inserts takes the
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutStanding can put back an owed mark

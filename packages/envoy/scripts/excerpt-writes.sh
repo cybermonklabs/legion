@@ -35,7 +35,7 @@
 # builds nothing and writes nothing, so it runs wherever psql reaches the database, an issue pod's
 # own test server included. It exits 0 where the check passes, or where the base schema predates
 # server_process_excerpts_owed_by_document, and 1 where it refuses, printing what it checked.
-# <database url> must carry no password, as the repository's docs/kubernetes.md says ("Reaching
+# <database url> must carry no password, as the repository's docs/kubernetes/reaching-the-daemons-database-by-hand.md says ("Reaching
 # the daemon's database by hand"): bash and psql hold it on their command lines, which every
 # process on the machine can read. libpq takes the password from the file PGPASSFILE names, or
 # from PGPASSWORD.

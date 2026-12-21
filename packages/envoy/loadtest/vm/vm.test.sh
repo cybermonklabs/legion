@@ -1334,7 +1334,7 @@ credential_read() {
 # stub has ended, its own release having removed stub-port, and with the pid file emptied: a
 # restored deployment has no stub running, stub_embed_stop signals no one, and a new stub claims
 # the port at its first check. The stub is a process this test started, so the wait for its end
-# reads its /proc entry by its pid rather than looking for it with ps or pgrep (docs/testing.md);
+# reads its /proc entry by its pid rather than looking for it with ps or pgrep (docs/testing/a-test-that-looks-for-a-process-it-started.md);
 # a zombie, state Z there, has exited and waits only for its parent to reap it.
 restore_up() {
   local pid stat state waited=0
