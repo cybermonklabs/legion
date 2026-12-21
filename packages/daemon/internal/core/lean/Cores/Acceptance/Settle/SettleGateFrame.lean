@@ -130,7 +130,7 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
   simp only [hrun, hcj]
   refine ⟨hRW, hT, ?_⟩
   rw [hAb]
-  simp [SettleKeeps.numbered, SettleKeeps.lastOf]
+  simp [SettleKeeps.numbered, SettleKeeps.lastOf, show gateBase.s.openRuns = [] from rfl]
 
 /-- `gateBase`'s owner, rows, held start, attestation and allocator, which no held move writes. -/
 theorem gate_kept {A : Stepping} (h : RoundsFrame gateBase A) :
@@ -247,7 +247,10 @@ theorem planted_passes_rejected :
     obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
     rw [settleWith_patchedSettle_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hDknown⟩ := gate_later hA hB hC hD
-    have hD0 : returnLacking D = D := by rw [hDknown]; decide +kernel
+    have hD0 : returnLacking D = D := by
+      rw [hDknown]
+      apply returnLacking_none
+      decide +kernel
     rw [hD0] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
     have he : (later out).effects = D.effects := congrArg Prod.snd hS
