@@ -807,20 +807,6 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-// StepTypes is the type stored with each step of p, by task in step order (plan.StepTypes): the type
-// the engine judges the step's attestation at (AttestingStep), which the workflow judges a version
-// at for each step it keeps.
-func (p *StoredPlan) StepTypes() plan.StepTypes {
-	types := make(plan.StepTypes, len(p.Steps))
-	for task, steps := range p.Steps {
-		types[task] = make([]plan.Type, len(steps))
-		for i, step := range steps {
-			types[task][i] = step.Type
-		}
-	}
-	return types
-}
-
 // Block returns what this row stores of the task's block: its id, needs, merges and text. The
 // steps are rows of their own (NamedSteps), and the block's part, `parent` and owner are the plan
 // document's alone, which no row stores.
@@ -2092,4 +2078,18 @@ func (s *planRolesScan) roles(issue string, generation uint64) []PlanRole {
 			Type: plan.Type(s.types[i]), Model: s.models[i], Prompt: s.prompts[i]}
 	}
 	return roles
+}
+
+// StepTypes is the type stored with each step of p, by task in step order (plan.StepTypes): the type
+// the engine judges the step's attestation at (AttestingStep), which the workflow judges a version
+// at for each step it keeps.
+func (p *StoredPlan) StepTypes() plan.StepTypes {
+	types := make(plan.StepTypes, len(p.Steps))
+	for task, steps := range p.Steps {
+		types[task] = make([]plan.Type, len(steps))
+		for i, step := range steps {
+			types[task][i] = step.Type
+		}
+	}
+	return types
 }

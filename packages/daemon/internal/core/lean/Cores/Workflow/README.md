@@ -245,7 +245,7 @@ such row (`Migrated`, [LegacyWaits.lean](LegacyWaits.lean)).
 A plan the loader gives, for any event but the delivery of an owe, of an issue whose merge is still ahead has one sink
 (`OneSink`, [Progress.lean](Progress.lean)): of a state in which a task runs at a place of its line that is no merge
 (`MergeAhead`), exactly one task is needed by no task (`sinks`). It rests on three things, none a count of stored rows.
-Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a plan stores
+Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:855`), and every writer of a plan stores
 exactly a version intake took, or the one task of the default steps, so no writer of this release stores a plan of two
 or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink, and `CarryPlan`
 copies rows into the next generation: the daemon holds such an issue while its change has not merged and no one
