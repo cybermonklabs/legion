@@ -55,7 +55,9 @@
 # postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process ended on SIGINT.
+# pg/data) exits 0, and that process ended on SIGINT; and (v) `stack.sh setup` builds the stack's
+# nats-server on every run, as it builds its other binaries, so a nats-server an earlier setup left
+# in the root's bin is built again, even where it answers the version and module go.mod links.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -831,3 +833,55 @@ if ((rc != 0 || own_status != 130)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres with SIGINT\n'
+
+# (v) setup builds the stack's nats-server on every run, as it builds its other binaries: neither
+# the version a binary prints nor the module its build information names tells what built its
+# bytes, so a nats-server an earlier setup left in the root's bin is built again, though it
+# answers the version and the module the checkout's go.mod links. The case's own go builds each
+# binary setup asks for, answers the reads of the module and of a binary's build information as Go
+# would for that stale server, and records each call; the faked Postgres then stops setup at
+# initdb, the step after the nats-server's.
+nats_case="${temporary_dir}/nats-rebuild"
+nats_src="$nats_case/src"
+nats_go_bin="$nats_case/go/bin"
+mkdir -p "$nats_src/packages/envoy/cmd/dispatch" "$nats_src/packages/envoy/internal/dispatch/store/migrations" \
+  "$nats_case/root/bin" "$nats_go_bin"
+nats_root="$(cd "$nats_case/root" && pwd -P)"
+: >"$nats_src/packages/envoy/internal/dispatch/store/migrations/0001_init.up.sql"
+printf 'module github.com/sjawhar/envoy\n\ngo 1.27.3\n\nrequire (\n\tgithub.com/nats-io/nats-server/v2 v2.15.4\n)\n' \
+  >"$nats_src/packages/envoy/go.mod"
+git init -q "$nats_src"
+cat >"$nats_go_bin/go" <<'EOF'
+#!/usr/bin/env bash
+printf 'go %s\n' "$*" >>"${NATS_CASE_CALLS:?}"
+args=("$@")
+[[ ${args[0]:-} != -C ]] || args=("${args[@]:2}")
+case ${args[*]} in
+  "env GOROOT") printf '%s\n' "${0%/bin/go}" ;;
+  "list -m -f {{.Version}} github.com/nats-io/nats-server/v2") printf 'v2.15.4\n' ;;
+  "list -m "*) printf 'github.com/nats-io/nats-server/v2 v2.15.4\n' ;;
+  "version -m "*) printf '%s: go1.27.3\n\tpath\tgithub.com/nats-io/nats-server/v2\n\tmod\tgithub.com/nats-io/nats-server/v2\tv2.15.4\th1:release=\n' "${args[2]}" ;;
+  "version "*) printf '%s: go1.27.3\n' "${args[1]}" ;;
+  "build -o "*)
+    printf '#!/bin/sh\n# built by this setup\necho "nats-server: v2.15.4"\n' >"${args[2]}"
+    chmod +x "${args[2]}"
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$nats_go_bin/go"
+printf '#!/bin/sh\n# left by an earlier setup\necho "nats-server: v2.15.4"\n' >"$nats_root/bin/nats-server"
+chmod +x "$nats_root/bin/nats-server"
+nats_calls="$nats_case/go-calls"
+: >"$nats_calls"
+rc=0
+out=$(PATH="$nats_go_bin:$PATH" NATS_CASE_CALLS="$nats_calls" LOADTEST_ROOT="$nats_root" LOADTEST_SRC="$nats_src" \
+  bash "$here/stack.sh" setup 2>&1) || rc=$?
+if [[ $out != *"initdb failed"* ]] ||
+  ! grep -qxF "go -C $nats_src/packages/envoy build -o $nats_root/bin/nats-server github.com/nats-io/nats-server/v2" "$nats_calls" ||
+  ! grep -qxF '# built by this setup' "$nats_root/bin/nats-server"; then
+  printf '%s\n--- go calls ---\n%s\n' "$out" "$(<"$nats_calls")" >&2
+  printf 'FAIL: setup (exit %d) did not build the nats-server again over the one an earlier setup left in %s\n' "$rc" "$nats_root/bin" >&2
+  exit 1
+fi
+printf 'PASS: setup builds the nats-server again over the one an earlier setup left\n'

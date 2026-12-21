@@ -942,30 +942,11 @@ cmd_setup() {
     write_build_json "$BIN/envoy-dispatch" "$DISPATCH_SRC/packages/envoy" "$(build_commit)" "$tree" "$dirty" "" "" false
   fi
 
-  local nats_version nats_want nats_have
+  local nats_version
   nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' "$ENVOY_SRC/go.mod")
   [ -n "$nats_version" ] || die "$ENVOY_SRC/go.mod pins no github.com/nats-io/nats-server/v2"
-  # The binary is reused only when it was built from the module $ENVOY_SRC links for nats-server:
-  # its required version and, where go.mod replaces it (the nats-server fork's release), the
-  # replacement module and version. A version string alone cannot tell the fork from the stock
-  # release, since the fork's VERSION is the same 2.15.4.
-  nats_want=$(GOWORK=off go -C "$ENVOY_SRC" list -m \
-    -f '{{.Path}} {{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}' github.com/nats-io/nats-server/v2) ||
-    die "go list could not read the nats-server $ENVOY_SRC links"
-  nats_have=""
-  if [ -x "$BIN/nats-server" ]; then
-    # nats-server's own module is the binary's main module, its `mod` line, followed by its `=>`
-    # line where go.mod replaces it.
-    nats_have=$(go version -m "$BIN/nats-server" 2>/dev/null | awk -v m=github.com/nats-io/nats-server/v2 '
-      $1 == "mod" || $1 == "dep" { d = ($2 == m); if (d) out = $2 " " $3; next }
-      $1 == "=>" && d { out = out " => " $2 " " $3; d = 0; next }
-      { d = 0 }
-      END { print out }')
-  fi
-  if [ "$nats_have" != "$nats_want" ]; then
-    note "building nats-server $nats_want, the module $ENVOY_SRC/go.mod links, into $BIN${nats_have:+ in place of $nats_have}"
-    build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_want, the module $ENVOY_SRC/go.mod links, did not build"
-  fi
+  note "building nats-server $nats_version, the module $ENVOY_SRC/go.mod links, into $BIN"
+  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module $ENVOY_SRC/go.mod links, did not build"
   note "$("$BIN/nats-server" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
