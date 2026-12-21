@@ -27,7 +27,7 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	// separate stationary budget clock.
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	const sessionID = "ses_counted_forms"
 	publish := func(eventID, topic string) {
 		t.Helper()
