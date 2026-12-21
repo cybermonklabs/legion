@@ -38,7 +38,7 @@ lean_cores(
             "//packages/daemon/internal/core/leancopy:leancopy_test",
             "//packages/daemon/internal/core/leanlink:leanlink_test",
         ],
-        "plan-waits": ["//packages/daemon/internal/plan:plan_test_inner"],
+        "plan-waits": ["//packages/daemon/internal/plan:plan_test"],
         "step-daemon": [
             "//packages/daemon/internal/core/daemon:daemon_test",
             "//packages/daemon/internal/core/daemon/leancopy:leancopy_test",
@@ -54,4 +54,65 @@ harness_test(
     name = "entry_test_test",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
+)
+
+harness_test(
+    name = "several_merges_gate_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.GateRules",
+        ":Cores.Workflow.Witnesses.MergedGate",
+        ":Cores.Workflow.RejoinMono",
+        ":Cores.Workflow.MergedGate",
+        ":Cores.Workflow.Faults.GateReadAfterOthers",
+        ":Cores.Acceptance.Settle.SettleGateFrame",
+        ":Cores.Workflow.ProgressCloseRead",
+    ],
+)
+
+harness_test(
+    name = "several_merges_rejoin_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.GateRepair",
+        ":Cores.Workflow.GateInputHeads",
+        ":Cores.Workflow.C5",
+        ":Cores.Workflow.C5Settle",
+        ":Cores.Workflow.Witnesses.MergedGate",
+        ":Cores.Workflow.ProgressCloseRead",
+        ":Cores.Workflow.ProgressCloseCx",
+    ],
+)
+
+harness_test(
+    name = "several_merges_reach_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.Witnesses.GatePassedOnMain",
+    ],
+)
+
+harness_test(
+    name = "several_merges_aux_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.AuxiliaryAttestation",
+        ":Cores.Workflow.GateRepair",
+        ":Cores.Workflow.GateRepairCarrier",
+        ":Cores.Workflow.Witnesses.GatePassedOnMainRepair",
+    ],
+)
+
+harness_test(
+    name = "several_merges_transport_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.GateInputHeads",
+        ":Cores.Workflow.ProgressCloseSettle",
+    ],
 )
