@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -31,7 +32,8 @@ import (
 // specCheckResultInput is the body POST /api/v1/projects/{key}/results takes: what the job ran
 // and what it observed, and nothing about who the job is. Every other member is refused by name.
 type specCheckResultInput struct {
-	// Commit is the commit the job tested, 40 lowercase hex characters; it must be the run's.
+	// Commit is the commit the job tested, a whole commit id (commitid.Valid); it must be the
+	// run's.
 	Commit string `json:"commit" required:"true"`
 	// Check is the id of a check of the spec files at that commit.
 	Check string `json:"check" required:"true"`
@@ -44,7 +46,8 @@ type specCheckResultInput struct {
 
 // specCheckResultsQuery is GET /api/v1/projects/{key}/results's query.
 type specCheckResultsQuery struct {
-	// Commit is the commit whose results the read answers, 40 lowercase hex characters.
+	// Commit is the commit whose results the read answers, 40 lowercase hex characters, or 64 for a
+	// SHA-256 repository.
 	Commit string `query:"commit"`
 	// Check, when given, keeps the results of that check alone.
 	Check string `query:"check"`
@@ -188,8 +191,8 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 			"the body takes commit, check, verdict and observed alone, and names %s: Dispatch reads who wrote a result from its token, never from its body",
 			strings.Join(undeclared, ", "))
 	}
-	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the job tested")
+	if !commitid.Valid(input.Commit) {
+		return errorf(apicode.ResultInput, "commit is the commit the job tested: "+commitid.Words)
 	}
 	if strings.TrimSpace(input.Check) == "" {
 		return errorf(apicode.ResultInput, "check names a check of the spec files at the commit")
@@ -249,8 +252,8 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
-	if !resultCommitSHA.MatchString(commit) {
-		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose results to read")
+	if !commitid.Valid(commit) {
+		writeError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
 		return
 	}
 	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
