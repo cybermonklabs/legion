@@ -711,12 +711,12 @@ func inlineCodeText(nodes []*Node, index int) string {
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each
 // backtick fence: text that begins or ends with a backtick, and text the parser would take a
-// space or a line ending off each end of (codeSpanPadded).
+// space or a line ending off each end of (CodeSpanPadded).
 func inlineCodePadding(value string) bool {
 	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
 		return true
 	}
-	return codeSpanPadded(value)
+	return CodeSpanPadded(value)
 }
 
 // takesCodeLineIndent reports whether the containers around a code span would take columns off the

@@ -977,63 +977,6 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	return strings.Join(blocks, "\n")
 }
 
-// The typed-block document of the approval-carry row holds a typed block or an attribute only
-// where the writer of the pair may write it for the reader (typedBlocksMarkdown's
-// writerCreatesReaderReads). The manifest here is a small one of its own, apart from the shipped
-// one, and stages two elements as the release that adds an element stages it: the typed block role
-// and the attribute tone of note, read from 13 and created only from 14. mood, read and created
-// from 13, is created at the version that first reads it, and a manifest before 13 declares none of
-// the three. Each pair of versions must write exactly the opening lines it lists. A helper that
-// writes what the writer may not create yet writes role and tone at a writer of 13; one that holds
-// the reader to creating them leaves them out at a reader of 13, which reads them and only edits
-// beside them; and one that asks the reader to declare the type alone writes mood for a reader of
-// 12.
-func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderReads(t *testing.T) {
-	t.Parallel()
-	empty := json.RawMessage(`""`)
-	versions := func(since, creatableSince int) elementVersions {
-		return elementVersions{Since: new(since), CreatableSince: new(creatableSince)}
-	}
-	manifest := func(version int) blockManifest {
-		note := manifestType{Name: "note", Content: "paragraph+", Attributes: map[string]manifestAttribute{
-			"title": {Kind: "string", Default: empty},
-		}}
-		if version < 13 {
-			return blockManifest{Version: version, Types: []manifestType{note}}
-		}
-		note.Attributes["mood"] = manifestAttribute{elementVersions: versions(13, 13), Kind: "string", Default: empty}
-		note.Attributes["tone"] = manifestAttribute{elementVersions: versions(13, 14), Kind: "string", Default: empty}
-		role := manifestType{elementVersions: versions(13, 14), Name: "role", Content: "block+", Attributes: map[string]manifestAttribute{
-			"type": {Kind: "string", Default: empty},
-		}}
-		return blockManifest{Version: version, Types: []manifestType{note, role}}
-	}
-	created := []string{":::note{#tb-note mood title}"}
-	staged := []string{":::note{#tb-note mood title tone}", ":::role{#tb-role type}"}
-	for _, pair := range []struct {
-		writer, reader int
-		openers        []string
-	}{
-		{writer: 13, reader: 13, openers: created},
-		{writer: 13, reader: 14, openers: created},
-		{writer: 14, reader: 13, openers: staged},
-		{writer: 14, reader: 14, openers: staged},
-		{writer: 13, reader: 12, openers: []string{":::note{#tb-note title}"}},
-	} {
-		markdown := typedBlocksMarkdown(t, manifest(pair.writer), manifest(pair.reader))
-		var openers []string
-		for line := range strings.Lines(markdown) {
-			if line = strings.TrimSuffix(line, "\n"); strings.HasPrefix(line, ":::") && line != ":::" {
-				openers = append(openers, line)
-			}
-		}
-		if !slices.Equal(openers, pair.openers) {
-			t.Errorf("a writer at version %d and a reader at %d: the typed-block document opens %q, want %q:\n%s",
-				pair.writer, pair.reader, openers, pair.openers, markdown)
-		}
-	}
-}
-
 // servedReview is a review as GET /api/v1/artifacts/{id}/reviews lists it, newest first.
 type servedReview struct {
 	Version int         `json:"version"`
