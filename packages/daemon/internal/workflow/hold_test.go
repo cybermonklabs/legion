@@ -34,7 +34,7 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
-	if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	var gotPhase phase.Phase
@@ -125,7 +125,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
 
-			if _, err := intake.ApplyFact(ctx, pool, "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
 			}
 			var gotPhase phase.Phase
@@ -151,7 +151,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, pool, "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Held || reason != "escalated" {
@@ -161,7 +161,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
 		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Planning || reason != "" {
@@ -188,7 +188,7 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1, Status: "testing", Rank: "U"}, phase.Held)
-			if _, err := intake.ApplyFact(context.Background(), pool, "architect", "escalate",
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "architect", "escalate",
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: tc.reason},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("escalate: %v", err)
@@ -217,10 +217,10 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, pool, "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("move the root to backlog: %v", err)
 	}
 	var held bool
@@ -244,13 +244,13 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	root, from := "LEGION-208", phase.Implementing
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, pool, "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate the child: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "escalated" {
 		t.Fatalf("in a running tree the state reads the child's phase %s hold reason %q, want held and escalated", got, reason)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("move the root to backlog: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "" {
@@ -279,7 +279,7 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Testing)
 
-	if _, err := intake.ApplyFact(ctx, pool, "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the tester's failed claim: %v", err)
 	}
 	var gotPhase phase.Phase
@@ -294,7 +294,7 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 		t.Fatalf("notice rows after the child's failed claim = %+v, want none", got)
 	}
 
-	if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Done}
@@ -315,7 +315,7 @@ func TestARetryInALingeringTreeKeepsTheHoldAndItsReason(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
 		Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Held)
 
-	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	var gotPhase phase.Phase
@@ -416,7 +416,7 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
-	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	task := startTask(t, pool, claim.RoleImplementer)
@@ -467,12 +467,11 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			// The counts three review rounds that requested changes, one conflict round and two
-			// tester fails leave, the third counted round reaching review_round_cap 3 (recordPass,
-			// recordRound), on the root's one task (seedReturnCounts). Each release must leave every
-			// one of them, the pass among them, where it found it.
-			counted := record.ReturnCounts{Pass: 6, Rounds: 4, ConflictRounds: 1,
-				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
+			// The counts three reviews that requested changes and two tester fails leave, on the
+			// root's one task (seedReturnCounts). Each release must leave every one of them, the
+			// pass among them, where it found it.
+			counted := record.ReturnCounts{Pass: 6,
+				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 			seedReturnCounts(t, pool, root, counted)
 			todo := func(seq int64, own bool) intake.DispatchIssue {
 				fact := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
@@ -548,7 +547,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	// all, whoever reads it (R1) — so the review round below is the one row left.
 	t.Run("a hold from reviewing whose round is decided", func(t *testing.T) {
 		pool := migratedPool(t)
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		apply := applyFacts(t, pool, engine)
 		// The reviewer completed, its claim then failed, and its approval landed while the issue
 		// was held: the release finds both halves of the round in and ends it in accepting.
 		seedReview(t, pool, "green")
@@ -556,10 +556,10 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		// release below decides the round rather than the merge state.
 		apply("merge-state", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-		apply("reviewer-completed", intake.HandoffComplete{Generation: 1, Issue: root, Role: claim.RoleReviewer, Claim: reviewClaim,
+		complete(t, pool, engine, "reviewer-completed", intake.HandoffComplete{Generation: 1, Issue: root, Role: claim.RoleReviewer, Claim: reviewClaim,
 			Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
 		apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleReviewer})
-		apply("approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("the review", headOne)})
+		apply("approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)})
 		if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Reviewing {
 			t.Fatalf("the root after the review = %#v, want it still held from reviewing: a held round decides nothing", held)
 		}
@@ -613,11 +613,10 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			// The counts three review rounds that requested changes, one conflict round and two
-			// tester fails leave, the third counted round reaching review_round_cap 3 (recordPass,
-			// recordRound), on the root's one task (seedReturnCounts).
-			counted := record.ReturnCounts{Pass: 6, Rounds: 4, ConflictRounds: 1,
-				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
+			// The counts three reviews that requested changes and two tester fails leave, on the
+			// root's one task (seedReturnCounts).
+			counted := record.ReturnCounts{Pass: 6,
+				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 			seedReturnCounts(t, pool, root, counted)
 			if tc.claims {
 				seedPhaseWorker(t, pool, root, claim.RoleArchitect, "")
@@ -668,8 +667,8 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 // made (releaseHeldRoot, retryPhase). It opens no new generation: the root keeps its generation and
 // its one slot. The counts of its returns, on its one task where the workflow keeps them
 // (record.Store.ReturnCounts), stand as the hold left them until a review round settles,
-// and the round's move back raises them by one pass, one move back under reviewing-implementing
-// (recordPass) and one review round (recordRound). The round settles in one of two places.
+// and the round's move back raises them by one pass and one move back under
+// reviewing-implementing (recordPass). The round settles in one of two places.
 //
 // In the first case the reviewer left its round open, so the release settles nothing and starts the
 // reviewer again, and the counts stand after it. The review that requests changes comes after the
@@ -690,13 +689,12 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
-	// The counts one conflict round and three review rounds that requested changes leave, the
-	// third counted round reaching review_round_cap 3 (recordPass, recordRound); the settled round
-	// is a fourth counted one, which tells the cap no second time.
-	before := record.ReturnCounts{Pass: 4, Rounds: 4, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 3}, CapTold: 3}
-	raised := record.ReturnCounts{Pass: 5, Rounds: 5, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 4}, CapTold: 3}
+	// The counts three reviews that requested changes leave (recordPass); the settled review is a
+	// fourth, counted as the three before it were.
+	before := record.ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"reviewing-implementing": 3}}
+	raised := record.ReturnCounts{Pass: 5, BackwardMoves: map[string]int{"reviewing-implementing": 4}}
 	changesRequested := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne,
-		Author: testReviewApp, Body: reviewBody("Name the rollback path.", headOne)}
+		Author: testReviewApp, Body: "Name the rollback path.", Submitted: reviewerSubmitted(headOne)}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
 	// The claim's failure dates the hold at testEngine's fixed clock. A review recorded while
@@ -805,13 +803,12 @@ func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	return *got
 }
 
-// phaseCounts is role's phases row of issue with its rounds, conflict rounds, moves back and cap
-// mark alone, the pass left out.
+// phaseCounts is role's phases row of issue with its moves back alone, the pass left out.
 func phaseCounts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	got := record.PhaseRow{Issue: issue, Role: role}
-	if err := pool.QueryRow(t.Context(), "select rounds, conflict_rounds, backward_moves, cap_told from phases where issue = $1 and role = $2",
-		issue, string(role)).Scan(&got.Rounds, &got.ConflictRounds, &got.BackwardMoves, &got.CapTold); err != nil {
+	if err := pool.QueryRow(t.Context(), "select backward_moves from phases where issue = $1 and role = $2",
+		issue, string(role)).Scan(&got.BackwardMoves); err != nil {
 		t.Fatalf("read the %s's phases row of %s: %v", role, issue, err)
 	}
 	return got
@@ -889,7 +886,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			}
 
 			for n := 0; n < max(tc.failures, 1); n++ {
-				if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
+				if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
 					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
 				}

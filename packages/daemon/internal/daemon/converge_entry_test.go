@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // sweptStart is one supervise start row the entry sweep left: its id, which a second run writing
@@ -112,13 +114,13 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 		t.Fatalf("the start rows of %s before the sweep = %+v, want none: the row's own premise", member.Key, starts)
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
-		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
+		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
 	}
+	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	admission := admit.New(records, engine, 1, sweepProject, log)
+	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	swept := func() (n int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select count(*) from processed_events
@@ -129,7 +131,7 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	}
 
 	// The sweep loop runs on one hold mark, as workflowRuntime.run starts it
-	// (store.ForConcurrentWorker(running)), and every sweep the loop applies reuses that mark, one
+	// (pg.Worker(running, pg.ClassSupervise)), and every sweep the loop applies reuses that mark, one
 	// after another on the loop's goroutine, so the pool's guard sees each sweep as it does in
 	// production: on an unmarked context the guard refuses nothing, so a sweep that asked the pool
 	// for a second connection while it held one would pass this test and be refused in production
@@ -138,7 +140,7 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	// mark is clear whenever its next sweep begins.
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { w.tickEntrySweep(store.ForConcurrentWorker(sweeping)); close(done) }()
+	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the sweep to send the entry's work", func() bool { return len(sweptStarts(t, pool, member.Key)) == 1 })
 	first := sweptStarts(t, pool, member.Key)[0]
 	stop()
@@ -148,7 +150,7 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	// from these three calls rather than from a period that now applies nothing.
 	applied := swept()
 	for i := range 3 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i+1)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
 	}
 
 	want := sweptStart{id: first.id, role: claim.RoleTester, task: task, entry: entry}
@@ -246,7 +248,7 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	raise(entry)
 
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
@@ -263,7 +265,7 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 
 	// On a hold mark of its own, as the sweep runs in production (the first test of this file).
 	for i := range 3 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
 	}
 
 	if n := swept(); n != 0 {
@@ -274,7 +276,7 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	}
 
 	raise(entry + 1)
-	w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(4*time.Second))
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(4*time.Second))
 
 	if n := swept(); n != 1 {
 		t.Fatalf("the sweep over a role behind its entry applied %d facts, want the one that closes the difference", n)
@@ -367,7 +369,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	testerEntry(entry)
 
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
@@ -384,7 +386,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 
 	// On a hold mark of its own, as the sweep runs in production (the first test of this file).
 	for i := range 3 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
 	}
 
 	if n := swept(); n != 0 {
@@ -395,7 +397,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	}
 
 	testerEntry(entry + 1)
-	w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(4*time.Second))
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(4*time.Second))
 
 	if n := swept(); n != 1 {
 		t.Fatalf("the sweep over the role of the issue's own phase behind its entry applied %d facts, want the one that closes the difference", n)

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -215,7 +216,7 @@ func (r *podUpdateRig) drain() *outboxPublisher {
 	r.t.Helper()
 	publisher := &outboxPublisher{}
 	runner := &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION",
-		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now}
+		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	for range 6 {
 		if err := runner.RunOnce(r.ctx); err != nil {
 			r.t.Fatalf("run the outbox: %v", err)
@@ -726,7 +727,7 @@ func TestReconcileOrphansSweepsForSilentPhaseWorkers(t *testing.T) {
 	rig.s.plan.orphanSweep = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(rig.ctx)
 	defer cancel()
-	go rig.s.reconcileOrphans(store.ForConcurrentWorker(ctx))
+	go rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise))
 
 	testwait.Eventually(t, "the orphan sweep to tell the workflow of the silent phase worker", func() bool {
 		return len(rig.starts()) > 0
@@ -869,9 +870,9 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 // half would write is exactly what an architect must never get for a worker that is busy.
 //
 // A second sweep adds neither notice nor row: the fact's identity is the claim token, its launch
-// and the moment of the report (workerBackgroundEventID), a session whose report reached the
-// daemon sends none of a later moment until it takes a turn or its reading changes, and a
-// duplicate applies nothing. That is R6 of dispatch://INFRA-3163.
+// and the moment the stretch of reports that each said the work runs began
+// (workerBackgroundEventID), which no later report of the same work moves, and a duplicate applies
+// nothing. That is R6 of dispatch://INFRA-3163.
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -967,13 +968,98 @@ func TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody(t *testing.T)
 	}
 }
 
-// The work the report named ended and other work began, so the session sent a new reading: that
-// is a report of its own, and once it has stood past the bound the architect is told again. It
-// is what the fact's identity rests on (workerBackgroundEventID): keyed on the claim's last
-// step, which a worker waiting on background work does not move either, this second telling
-// would be read as the first one's duplicate and the architect would hear nothing of the job
-// that is hanging now.
-func TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves(t *testing.T) {
+// A session reports at the end of every turn and on each change of what it reads, so a job that
+// runs for hours leaves a report a few minutes old at every sweep. The background bound is counted
+// from the first report of the stretch that has said the work runs at every report since
+// (supervise.Claim's ActivityBackgroundSince), so a worker whose session reports its job running
+// every ten minutes is named to its architect once that job has run past the bound, as one
+// deployment's implementer, which reported every 10 to 25 minutes for hours, never was: a bound
+// read against the newest report is never reached. The notice names the moment the stretch began,
+// and the sweeps after it add nothing, since the stretch and so the fact's identity are the same.
+// The worker is told whether its agent is silent or takes a turn before each report, as an agent
+// whose session reports at every turn's end does: such an agent is never past the silence bound,
+// and the sweep judges its background work all the same.
+//
+// The control is the same reports with the work stopping two hours in: the session says nothing
+// runs, and a minute later reports work running again. That report starts a stretch of its own,
+// so nothing is told at the first stretch's start plus the bound, and the architect is told once
+// the second stretch has run past the bound, of that stretch.
+func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.T) {
+	t.Parallel()
+	const every = 10 * time.Minute
+	for _, tc := range []struct {
+		name string
+		// stops is how long after the first report the session says nothing runs, zero for never.
+		stops time.Duration
+		// steps has the worker's agent step before each report, as a turn whose end sends it.
+		steps bool
+	}{
+		{name: "work reported running every ten minutes"},
+		{name: "work reported running at the end of a turn every ten minutes", steps: true},
+		{name: "work that stops and starts again", stops: 2 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := aBackgroundStalledWorker(t)
+			worker := claim.RoleImplementer
+			rig.goesQuiet(worker)
+			first := rig.reportsBackgroundWork(worker, "async-job")
+			since, stopped := first, false
+			// quietPastFirst is whether a sweep past the first stretch's start plus the bound
+			// wrote nothing, which the control holds to: the stretch began again at the stop.
+			quietPastFirst := false
+			for told := 0; told < 3; {
+				rig.clock.advance(every)
+				if tc.steps {
+					rig.stepped(worker)
+				}
+				if tc.stops > 0 && !stopped && !rig.clock.Now().Before(first.Add(tc.stops)) {
+					stopped = true
+					rig.reportsNothingRunning(worker)
+					rig.clock.advance(time.Minute)
+					since = rig.reportsBackgroundWork(worker, "subagent")
+				} else {
+					rig.reportsBackgroundWork(worker, "async-job")
+				}
+				rig.sweepForSilence()
+
+				now, notices := rig.clock.Now(), rig.silenceNotices()
+				if !since.Add(podUpdateBackground).Before(now) {
+					if len(notices) != 0 {
+						t.Fatalf("the sweep at %s wrote %+v, want nothing: the stretch that began at %s has run %s, not past the %s bound",
+							now, notices, since, now.Sub(since), podUpdateBackground)
+					}
+					quietPastFirst = quietPastFirst || first.Add(podUpdateBackground).Before(now)
+					continue
+				}
+				if len(notices) != 1 || notices[0].Kind != "worker-background-stalled" ||
+					!strings.Contains(notices[0].Reason, since.Format(time.RFC3339)) {
+					t.Fatalf("the sweep at %s left %+v, want the one worker-background-stalled notice of the stretch that began at %s: the work has run %s, past the %s bound",
+						now, notices, since, now.Sub(since), podUpdateBackground)
+				}
+				told++
+			}
+			if tc.stops > 0 && !quietPastFirst {
+				t.Fatalf("no sweep past %s, the first stretch's start plus the bound, found the stretch that began again inside its own bound", first.Add(podUpdateBackground))
+			}
+			if got := rig.starts(); len(got) != 0 {
+				t.Fatalf("the supervise rows of %s = %+v, want none: a worker whose session says work of its own runs is told of and never prompted",
+					podUpdateIssue, got)
+			}
+		})
+	}
+}
+
+// One stretch of background work is one telling, whatever readings the session sends while it
+// runs, and a stretch that begins after the session said nothing runs is a telling of its own
+// (workerBackgroundEventID). The work the first notice named goes on under another kind, so the
+// session sends a new reading that still says work runs: that is the same stretch, and the
+// architect is told nothing more, however long it runs. Then the work ends, the session says so,
+// and other work begins: once that stretch has run past the bound, the architect is told of it. A
+// fact keyed on the claim's last step, which a worker waiting on background work does not move
+// either, would read that second telling as the first one's duplicate, and the architect would
+// hear nothing of the job that is hanging now.
+func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
 	worker := claim.RoleImplementer
@@ -984,11 +1070,22 @@ func TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves(t *testing
 	rig.sweepForSilence()
 
 	if notices := rig.silenceNotices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, first.Format(time.RFC3339)) {
-		t.Fatalf("the first sweep wrote %+v, want the one notice of the report made at %s", notices, first.Format(time.RFC3339))
+		t.Fatalf("the first sweep wrote %+v, want the one notice of the stretch that began at %s", notices, first.Format(time.RFC3339))
 	}
 	// The drain tells the architect that first notice and finishes its row, so what the outbox
-	// holds after it is the second report's notice alone.
+	// holds after it is what the sweeps below write alone.
 	rig.drain()
+	rig.reportsBackgroundWork(worker, "subagent")
+	rig.clock.advance(podUpdateBackground + time.Minute)
+
+	rig.sweepForSilence()
+
+	if told := rig.silenceNotices(); len(told) != 0 {
+		t.Fatalf("a new reading of the same stretch left %+v in the outbox, want nothing: the stretch that began at %s was told already",
+			told, first.Format(time.RFC3339))
+	}
+	rig.reportsNothingRunning(worker)
+	rig.clock.advance(time.Minute)
 	second := rig.reportsBackgroundWork(worker, "subagent")
 	rig.clock.advance(podUpdateBackground + time.Minute)
 
@@ -996,7 +1093,7 @@ func TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves(t *testing
 
 	told := rig.silenceNotices()
 	if len(told) != 1 || !strings.Contains(told[0].Reason, second.Format(time.RFC3339)) {
-		t.Fatalf("the second report left %+v in the outbox, want the one notice of the report made at %s: a reading that moved is a telling of its own",
+		t.Fatalf("the second stretch left %+v in the outbox, want the one notice of the stretch that began at %s: a stretch that began again is a telling of its own",
 			told, second.Format(time.RFC3339))
 	}
 	if !strings.Contains(told[0].Reason, "subagent") {

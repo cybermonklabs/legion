@@ -7,8 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // LateCountLine is the message the daemon logs when it writes onto a step's record the calls it
@@ -60,7 +60,7 @@ func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, me
 	for _, end := range ends {
 		awaited = append(awaited, end.Generation)
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		e.log.Warn(message, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
 			"awaited", awaited, "bound", record.LateCountKept, "reason", reason)
 	})

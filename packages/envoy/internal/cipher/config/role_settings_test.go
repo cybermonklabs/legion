@@ -141,6 +141,9 @@ var settingRoles = map[string]settingRole{
 		"a BROKER_SESSION_HANDOVERS entry takes a session name from it",
 	),
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
+	"BROKER_KMS_APP_SECRETS":          givesNone("a Cloud KMS key version for each secret"),
+	"BROKER_GITHUB_APP_OPERATIONS":    givesNone("a secret and an App id for each caller name, whose account BROKER_API_ACCOUNTS gives"),
+	"BROKER_GITHUB_APP_REPOSITORIES":  givesNone("repositories for each account BROKER_API_ACCOUNTS lists"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
 	"BROKER_DIRECTORY_ACCOUNT":        givesNone("a Google account the group read mints for"),
 	"BROKER_SIGNIN_DEVICE_AUDIENCE":   givesNone("an audience"),
@@ -151,6 +154,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": givesNone("a Google account's projects"),
 
 	"BROKER_API_ACCOUNTS":                   givesARole("a BROKER_API_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_INTROSPECTORS":         givesNone("narrows which BROKER_API_ACCOUNTS callers read an exchange entry's tokens back, and whether the NATS auth service admits them at the hub, naming accounts other settings list already, and gives none a role"),
 	"BROKER_EXCHANGE_GITHUB_ISSUER":         givesNone("an issuer"),
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE":       givesNone("an audience"),
 	"BROKER_EXCHANGE_K8S_AUDIENCE":          givesNone("an audience"),
@@ -181,12 +185,19 @@ var settingRoles = map[string]settingRole{
 	"BROKER_NATS_HOLD_READ":         givesNone("a switch"),
 	"BROKER_NATS_HOLD_SIGNING_KEYS": givesNone("public keys"),
 	// Load's int.
-	"BROKER_NATS_HOLD_POOL_SIZE": givesNone("a number of connections"),
-	"BROKER_NATS_ACCOUNT":        givesNone("the hub account admitted clients are placed in"),
+	"BROKER_NATS_HOLD_POOL_SIZE":    givesNone("a number of connections"),
+	"BROKER_NATS_ACCOUNT":           givesNone("the hub account admitted clients are placed in"),
+	"BROKER_NATS_CLICKHOUSE_ISSUER": givesNone("a public key, which admits a NATS user JWT it signed and no Kubernetes account"),
 
 	"BROKER_POD_REGISTRARS":            givesARole("a BROKER_POD_REGISTRARS entry names it as its registrar"),
 	"BROKER_POD_REGISTRATION_AUDIENCE": givesNone("an audience"),
 	"BROKER_POD_OPERATORS":             givesNone("the mapping itself"),
+	"BROKER_PERSON_ROSTER_GROUPS":      givesNone("namespaces and their roster groups; an account a setting names is that setting's, whatever namespace it is in (podperson.Persons.Rostered)"),
+	"BROKER_PERSON_POD_ISSUER":         givesNone("an issuer's name"),
+	"BROKER_PERSON_POD_API":            givesNone("the cluster's API server's URL"),
+	"BROKER_PERSON_POD_ACCOUNT":        givesNone("a Google account the cluster read mints for"),
+	"BROKER_PERSON_CONTAINERS":         givesNone("the kinds of a person's container"),
+	"BROKER_PERSON_DOMAIN":             givesNone("a domain name"),
 
 	// Load's ints.
 	"BROKER_LEASE_SECONDS":               givesNone("a number of seconds"),

@@ -28,7 +28,7 @@ import (
 // (keepStream) about the server it writes to, which a deployed program reads off its connection
 // (serverDefaultsAnUnsetCap): that this server caps a stream carrying no consumer cap at a
 // default of its own, rather than leaving such a stream unlimited. Every server a test of this
-// package runs in process is the module's nats-server, v2.15.1 (go.mod), which caps such a
+// package runs in process is the module's nats-server, v2.15.4 (go.mod), which caps such a
 // stream at JSDefaultMaxConsumersPerStream, 1000, so a test of anything but the cap hands this.
 // A test of the cap itself names a server version and reads the answer from the predicate
 // (TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne).
@@ -575,9 +575,9 @@ func TestEnsureStreamWithConfigReplacesTheLegacyRoleLaneCatchAll(t *testing.T) {
 	}
 }
 
-// Several deployments ensure one stream: the listener and Dispatch run from one image but deploy
-// separately, and a rollback or a restart during a rollout starts a binary compiled with a
-// different subject list. Whichever starts must leave every subject the other still needs.
+// Several shared listeners ensure one stream. A rollback or a restart during a rollout starts a
+// binary compiled with a different subject list. Whichever starts must leave every subject the
+// other still needs.
 func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -1084,7 +1084,7 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 		Config:  *streamCfg,
 		Created: time.Date(2026, 10, 27, 9, 30, 0, 123456789, time.UTC),
 	}}
-	for _, start := range []string{"the listener", "Dispatch's server"} {
+	for _, start := range []string{"the listener", "the provisioning step"} {
 		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 			t.Fatalf("%s starts: %v", start, err)
 		}

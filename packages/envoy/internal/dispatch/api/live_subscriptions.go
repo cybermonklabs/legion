@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A live socket's subscriptions. Each subscribe frame names its subscription by a sub id of the
@@ -120,7 +120,7 @@ type liveKind struct {
 	// having started nothing, or starts the subscription's goroutine and returns at once. The
 	// goroutine writes the subscription's frames, each naming sub, through stream until ctx ends.
 	// ctx ends when the socket does, however it ends, before the socket waits for stop, and it
-	// carries a pool mark of the subscription's own (store.ForConcurrentRead), so it may read the
+	// carries a pool mark of the subscription's own (poolguard.ForConcurrentRead), so it may read the
 	// database beside the socket's other subscriptions; resume is nil when the page sent none.
 	start func(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError)
 }
@@ -236,7 +236,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	if held != nil {
 		s.endLive(socket, sub, held)
 	}
-	ctx, err := store.ForConcurrentRead(socket.ctx)
+	ctx, err := poolguard.ForConcurrentRead(socket.ctx)
 	if err != nil {
 		// The read loop holds no pooled connection, so this is a bug, not the page's frame.
 		slog.Error("dispatch: live socket could not mark a subscription's context for the pool", "error", err)

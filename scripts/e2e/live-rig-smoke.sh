@@ -47,8 +47,8 @@
 #                                 LEGION_E2E_MODEL_BASE_URL (an issue pod's ANTHROPIC_BASE_URL when
 #                                 unset), model LEGION_E2E_MODEL (the driver's default when unset).
 #                                 model.txt in the evidence names the model the run took.
-#   LEGION_E2E_NATS_BIN           the nats-server to run; when unset, the run installs
-#                                 lib/live-daemon-proof.sh's pin with `go install`.
+#   LEGION_E2E_NATS_BIN           the nats-server to run; when unset, the run builds
+#                                 lib/live-daemon-proof.sh's pin.
 #   LIVE_RIG_SMOKE_EVIDENCE_DIR   the evidence directory, kept and printed (default a fresh one
 #                                 under TMPDIR, or /tmp when it is unset); lib/live-rig.sh names
 #                                 its files.

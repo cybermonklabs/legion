@@ -64,6 +64,8 @@ const (
 	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
 	// read request open it by.
 	CIStateBucket = cievidence.BucketName
+	// Merge-state identities must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
@@ -108,16 +110,17 @@ const (
 // them: the interest and role-claim buckets (internal/store), the session registry and the
 // known-session store (internal/session), the Legion agent registry (internal/legionagents), the
 // CI state bucket, which only a listener with the GitHub webhook route opens (internal/cistore),
-// and the spent-proof bucket, which every listener opens at its start so an edge listener, whose
-// grant creates no bucket, finds it (cmd/listener/brokerauth.go). The listener's keeper raises
-// each of them (WithKeptBuckets), and envoy-infra grants the listener and the host each one's
-// calls (packages/envoy/infra/core/permissions.go), so a bucket named here is both kept and
-// granted.
+// the merge-state bucket, which that listener opens too and Dispatch's merge-state reader writes
+// (internal/mergestate), and the spent-proof bucket, which every listener opens at its start so an
+// edge listener, whose grant creates no bucket, finds it (cmd/listener/brokerauth.go). The
+// listener's keeper raises each of them (WithKeptBuckets), and envoy-infra grants the listener and
+// the host each one's calls (packages/envoy/infra/core/permissions.go), so a bucket named here is
+// both kept and granted.
 // A bucket named here is granted to the host and Dispatch users too; the note on that file's
 // ListenerBuckets loop (listenerGrant) says where what that widens is written down.
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
-	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
+	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
 // CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
@@ -125,10 +128,10 @@ func ListenerBuckets() []string {
 // store (internal/session), and the CI state bucket (internal/cistore). No program of a
 // deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
 // is lost when it is deleted and created again, and its writer was told it landed, so the operator
-// alone creates them, with `envoy-infra buckets`: its create, recreate and check only once every
-// writer has ended (CreateCopiedBucket), and its break-glass create while writers run, since that
-// creates only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing
-// to a create. Each call returns a fresh slice.
+// alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
+// only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
+// create. `recreate`, which would delete a bucket, refuses until a `recreate` that runs inside
+// the writer hold, `envoy-infra hold`, replaces the refusal. Each call returns a fresh slice.
 func CopiedBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
 }
@@ -301,6 +304,13 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
+// Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
+// (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
+// none, so the listener whose user holds the session consumers' calls creates it at its start when
+// it is absent (EnsureClickHouseDurable), and never updates it.
+const ClickHouseDurable = "clickhouse-notifications"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
@@ -914,8 +924,8 @@ const streamGenerationKey = "dispatch.stream-generation"
 // that is refused its own (`maximum consumers limit reached`, code 10026) and falls back to core
 // delivery. Before 2.15 a stream with no cap has no limit at all: v2.10.29 normalises a deployed
 // 0 to -1 (server/stream.go:1227) and checks the cap only while it is positive
-// (server/consumer.go around 808). The hubs run 2.15 (the VM hub 2.15.1, the clustered hub
-// 2.15.3), where the default of 1000 is the failure this cap answers.
+// (server/consumer.go around 808). The clustered hub runs 2.15 (2.15.4), where the default of
+// 1000 is the failure this cap answers.
 //
 // That 1000 is what the version gate stands for: serverDefaultsAnUnsetCap reads "nats-server 2.15
 // or later" and this binary takes it to mean "a stream with no cap is capped at 1000". An

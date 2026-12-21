@@ -2605,11 +2605,47 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 // commitPullsFake is the GitHub a read-time read-through reads (readThroughGitHub): it answers
 // GET /repos/{owner}/{repo}/commits/{sha}/pulls from the body its test set last, so a test can
 // open a pull request between two reads, and counts every such ask per repository, so a test can
-// show what one read of an issue's results spent.
+// show what one read of an issue's results spent. It also counts every request it is sent, on
+// any path (sent), and answers a pull request's commit list from listsCommits's body, an empty
+// page until a test sets one.
 type commitPullsFake struct {
-	mu     sync.Mutex
-	asked  map[string]int
-	answer func(repo, sha string) string
+	mu         sync.Mutex
+	asked      map[string]int
+	answer     func(repo, sha string) string
+	commitList func(repo, number string) string
+	requests   int
+}
+
+// listsCommits sets what GET /repos/{owner}/{repo}/pulls/{number}/commits answers from now on:
+// the JSON array of the pull request's commits.
+func (f *commitPullsFake) listsCommits(body func(repo, number string) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commitList = body
+}
+
+// sent is how many requests the stand-in has been sent so far, on every path.
+func (f *commitPullsFake) sent() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests
+}
+
+func (f *commitPullsFake) record(*http.Request) {
+	f.mu.Lock()
+	f.requests++
+	f.mu.Unlock()
+}
+
+func (f *commitPullsFake) serveCommitList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	list := f.commitList
+	f.mu.Unlock()
+	if list == nil {
+		fmt.Fprint(w, `[]`)
+		return
+	}
+	fmt.Fprint(w, list(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("number")))
 }
 
 // answers sets what GET /repos/{owner}/{repo}/commits/{sha}/pulls answers from now on: the JSON
@@ -2653,13 +2689,27 @@ func openPullAt(number int, issueKey string) func(repo, sha string) string {
 
 // readThroughGitHub is resultsGitHub's twin for the read-time read-through: a Dispatch holding
 // an App key, the server its handler mounts — whose commitPulls cache a test moves — and the
-// GitHub it reads. The App is installed on repos and on nothing else, every repository it can
-// read answers `main` as its default branch (so a commit heading no pull request is
-// `other_commit` rather than `unknown`), each pull request's commit messages are an empty
-// page, and one commit's pull requests are the fake's, which counts the asks.
+// GitHub it reads (readThroughStandIn).
 func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Store, *server, *commitPullsFake) {
 	t.Helper()
-	pemText := fixtureAppPEM(t)
+	standIn := newReadThroughStandIn(t, repos...)
+	handler, database, served := standIn.process(t, nil)
+	return handler, database, served, standIn.fake
+}
+
+// readThroughStandIn is the GitHub readThroughGitHub reads and the App key it holds, which more
+// than one Dispatch process can read (process). The App is installed on repos and on nothing
+// else, every repository it can read answers `main` as its default branch (so a commit heading
+// no pull request is `other_commit` rather than `unknown`), each pull request's commit messages
+// are the fake's (an empty page until a test sets one), and one commit's pull requests are the
+// fake's, which counts the asks.
+type readThroughStandIn struct {
+	pem, upstream string
+	fake          *commitPullsFake
+}
+
+func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
+	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
 		installed[repo] = true
@@ -2682,15 +2732,37 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	return readThroughStandIn{
+		pem:      fixtureAppPEM(t),
+		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
+		fake:     fake,
+	}
+}
+
+// process is a Dispatch process holding the stand-in's App key and reading its GitHub, on
+// database, or on a database of its own where database is nil: a process whose claims, GitHub
+// client and default-branch cache start empty, as another pod's do.
+func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
+	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
+		githubAPIBase: s.upstream,
+		store:         database,
 	})
-	return handler, database, served, fake
+	return handler, database, served
+}
+
+// forgetCommitPullReads rewinds every hold of a read-through of a commit's pull requests to none,
+// in served's process and for every process on its database: server.commitPulls to its zero value,
+// and every commit_pull_reads row deleted. It is what the clock does on its own once every claim's
+// and every settle's span has passed, without the test waiting for it.
+func forgetCommitPullReads(t *testing.T, served *server) {
+	t.Helper()
+	served.commitPulls = delivery.CommitPullReads{}
+	if _, err := served.deps.Store.Pool.Exec(t.Context(), `delete from commit_pull_reads`); err != nil {
+		t.Fatalf("forget the answered reads every process holds: %v", err)
+	}
 }
 
 // INFRA-1240 at the surface a reviewer reads. A `before_merge` result is recorded at a commit
@@ -2724,10 +2796,10 @@ func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	// The pull request opens at that head, and no event reaches Dispatch.
 	fake.answers(openPullAt(91, issue.Key))
 	// The read-through the first read spent holds the next one off for
-	// delivery.CommitPullReadStaleAfter, so the cache is rewound to its zero value, an empty one:
+	// delivery.CommitPullReadStaleAfter, so the holds are rewound to none (forgetCommitPullReads):
 	// what the clock does on its own between a reviewer's refetches, without the test waiting for
 	// it.
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	read := readResults(t, handler, issue.Key)
 	stands := standsAt(t, read, "k1", recorded.Result.ID,
@@ -2835,7 +2907,7 @@ func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			issue.Key+" the work", repo, newHeadCommit, repo)
 	})
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	for _, read := range []struct {
 		name  string
@@ -2954,9 +3026,9 @@ func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, child.Key, resultBody("k1", "pass", headCommit, nil)))
 	// GitHub would name that pull request again, so a call that was spent would show as an ask;
-	// and the cache, rewound to its zero value, holds no read off.
+	// and the holds, rewound to none (forgetCommitPullReads), hold no read off.
 	fake.answers(openPullAt(98, child.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 	spent := fake.asks("acme/widgets")
 
 	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,
@@ -2992,7 +3064,7 @@ func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 		}
 		return `[]`
 	})
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	read := readResults(t, handler, issue.Key)
 	standsAt(t, read, "k3", sibling.Result.ID,
@@ -3030,7 +3102,7 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 		}
 		return `[]`
 	})
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 	spent := fake.asks("acme/widgets")
 
 	read := readResults(t, handler, parent.Key)
@@ -3055,7 +3127,7 @@ func TestACheckWithOneResultAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k3", "pass", headCommit, nil)))
 	fake.answers(openPullAt(91, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	standsAt(t, readResults(t, handler, issue.Key), "k3", recorded.Result.ID,
 		"one result at the head of a pull request opened after it was recorded",
@@ -3081,7 +3153,7 @@ func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
 
 	// The new pull request, opened from that same head.
 	fake.answers(openPullAt(91, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 
 	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
 		"a result at the head of a pull request opened after a closed one", model.CommitAtBasis, false)
@@ -3104,7 +3176,7 @@ func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 	// GitHub would name a pull request for either commit and nothing holds a read-through off,
 	// so a read that asked would show as an ask.
 	fake.answers(openPullAt(93, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 	spent := fake.asks("acme/widgets")
 
 	read := readResultsAt(t, handler, issue.Key, mergeCommit)

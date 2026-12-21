@@ -22,7 +22,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
+      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -99,7 +99,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 22
@@ -164,6 +164,65 @@ jobs:
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
 
+  # why: .github/ci-notes/dispatch-browser.md#layout-job
+  layout:
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#layout-job
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    # why: .github/ci-notes/dispatch-browser.md#layout-budget
+    timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - *setup_bazel
+      # why: .github/ci-notes/dispatch-browser.md#one-install
+      - *publish_install
+      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      # why: .github/ci-notes/dispatch-browser.md#alone-postgres
+      - name: Read the lanes' PostgreSQL and time its provider
+        run: .github/scripts/dispatch-browser-postgres.sh 4
+      - name: Browser-test the complete nesting-layout specs
+        # why: .github/ci-notes/dispatch-browser.md#layout-budget
+        timeout-minutes: 15
+        run: >-
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE
+          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_layout
+      # why: .github/ci-notes/dispatch-browser.md#alone-blobs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-blob-alone-chromium-layout-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/leg-report
+      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
+      - name: What the run left behind
+        if: always()
+        run: .github/scripts/dispatch-browser-alone-record.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-record-alone-chromium-layout-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-e2e-record
+      # why: .github/ci-notes/dispatch-browser.md#alone-traces
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-test-results-alone-chromium-layout-${{ github.run_attempt }}
+          path: packages/dispatch/e2e/test-results
+          if-no-files-found: ignore
+
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
     runs-on: ubuntu-24.04
@@ -176,13 +235,12 @@ jobs:
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
+      # The Go version go.work names, for the Go cache key below: setup-bazel puts Bazel's Go SDK
+      # of that version on PATH, after this restore.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        name: Read the Go version go.work names
+        run: bash .github/actions/setup-bazel/go-version.sh --output
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-cache
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
@@ -195,7 +253,17 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
+      # The setup_bazel anchor's inputs and host-go, in a step of its own since Actions reads no YAML
+      # merge key: its host go builds the previous build below.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          host-go: 'true'
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
       # why: .github/ci-notes/dispatch-browser.md#previous-release
@@ -278,91 +346,64 @@ jobs:
   verified-github:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#verified-github-budget
-    timeout-minutes: 35 # 4 + 14 min plus 135 + 120 + 32 + 32 + 296 s = 28 min 15 s.
+    timeout-minutes: 35 # 14 min plus 135 + 32 + 296 s = 21 min 43 s.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#one-install
-      - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
-      # why: .github/ci-notes/dispatch-browser.md#chromium-install
-      - name: Install Playwright Chromium
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
-      # why: .github/ci-notes/dispatch-browser.md#postgres-image
-      - name: Pull the verified GitHub stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
       # why: .github/ci-notes/dispatch-browser.md#verified-github-environment
       - name: Browser-test verified GitHub snippets, accounts and shared cache
         timeout-minutes: 14 # Kept below the 15-min row estimate: the 62 rows took 253 s.
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         run: >-
           bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           //packages/dispatch:e2e_verified_github
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
+      - name: Find the target's test outputs
+        id: outputs
+        if: failure()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_verified_github/test.outputs" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-verified-github-test-results-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ steps.outputs.outputs.dir }}
 
   # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
   multiprocess-witness:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-    timeout-minutes: 37 # 4 + 21 min plus 135 + 120 + 32 + 32 + 296 s = 35 min 15 s.
+    timeout-minutes: 37 # 21 min plus 135 + 32 + 296 s = 28 min 43 s.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#one-install
-      - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      - name: Install Playwright Chromium
-        # why: .github/ci-notes/dispatch-browser.md#chromium-install
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
-      - name: Pull the two-process witness stack's Postgres image
-        # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
       - name: Browser-test the two-process witness rows against two server processes
         timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess_witness
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
+      - name: Find the target's test outputs
+        id: outputs
+        if: failure()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_multiprocess_witness/test.outputs" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-multiprocess-witness-test-results-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ steps.outputs.outputs.dir }}
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
@@ -461,8 +502,8 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#report-merge
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
-    needs: [shard, alone, multiprocess, verified-github, multiprocess-witness, embedder, visual]
-    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped') }}
+    needs: [shard, alone, layout, multiprocess, verified-github, multiprocess-witness, embedder, visual]
+    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped' || needs.layout.result != 'skipped') }}
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
@@ -534,3 +575,4 @@ jobs:
           .github/scripts/dispatch-browser-verdict.sh "${{ needs.shard.result }}"
           "${{ needs.alone.result }}" "${{ needs.multiprocess.result }}"
           "${{ needs.visual.result }}" "${{ needs.verified-github.result }}"
+          "${{ needs.layout.result }}"

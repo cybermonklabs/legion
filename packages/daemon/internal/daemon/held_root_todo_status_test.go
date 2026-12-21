@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A root whose plan has no acceptance step is held before its retro for the issue beneath it, and
@@ -55,7 +57,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			records := record.NewStore()
 			now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Linger: time.Hour, Clock: func() time.Time { return now }}, quietLogger())
+				Linger: time.Hour, Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			parent := rootKey
 			root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
@@ -64,7 +66,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
 				Title: "child", Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 				Rank: "B", LastDispatchSeq: 1, HandedOver: true}
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 				version := record.PlanVersion{Issue: rootKey, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 					GivenBy: mustClaimToken(t, rootKey, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
 				task := record.PlanTask{Issue: rootKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
@@ -95,7 +97,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			}
 			board := &boardDispatch{status: "needs_review"}
 			runner := &outbox{pool: pool, records: records, dispatch: board, dispatchProject: "LEGION",
-				handlers: []intake.Handler{engine, admission}, log: quietLogger()}
+				handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			apply := func(id string, fact intake.DispatchIssue) {
 				t.Helper()
 				if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {

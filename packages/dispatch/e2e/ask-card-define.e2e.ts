@@ -147,9 +147,23 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   expect(messages).not.toContain(SIDE_QUESTION);
 
   // The tester answers at 5 seconds, inside the side question's 60: the answer comes beside the
-  // record's, under the tester's name.
-  // The side question's answer is read on a clock the claim names: five seconds after the press.
-  await page.waitForTimeout(5_000);
+  // record's, under the tester's name. The 5 seconds are the server's, read from the definition's
+  // own time, as the popover's wait is (`until`), and no page clock moves the server's reading: so
+  // the definition is dated 5 seconds back rather than waited out, as the 61-second row below dates
+  // its own. The answer goes once the popover has read the definition again and found it still
+  // waiting, so what it shows next is what a later read brought.
+  const reread = await page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === `/api/v1/definitions/${id}`
+  );
+  expect(
+    await reread.json(),
+    "the popover read the definition again while the side question waited"
+  ).toMatchObject({ agent: { state: "waiting" } });
+  await sql(
+    `UPDATE definitions SET created_at = created_at - interval '5 seconds' WHERE id = ${sqlLiteral(id)}`
+  );
   await replyToMessageDelivery(id, { attempt: 1, body: AGENT_MEANING }, tester);
   const agent = popover(page).locator('[data-define-agent="answered"]');
   await expect(agent).toContainText(AGENT_MEANING);
@@ -186,8 +200,8 @@ async function sideQuestions() {
 }
 
 for (const surface of SURFACES) {
-  // SLOW(>=2s): a seed, a page, a definition, the tester's answer five seconds after it, and the
-  // Agents page.
+  // SLOW(>=2s): a seed, a page, a definition, the popover's next read of it, the tester's answer,
+  // and the Agents page.
   test(`Define on the ${surface} answers beside the words, and the asking agent's answer comes beside it`, async ({
     browser,
   }) => {

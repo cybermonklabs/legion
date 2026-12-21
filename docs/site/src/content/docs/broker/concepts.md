@@ -30,7 +30,7 @@ pod for itself. An enrollment has one of two kinds:
 | Kind | What it is | Who holds its key | Who enrolls it |
 | --- | --- | --- | --- |
 | `session` | An agent session on a machine a person logged in: running directly on the machine, or in a container on it (a **box**). | For a session on the machine, the machine's helper, in memory; for a box, the container, in `key.pem` under `AGENT_SECRETS_KEY_DIR`. | The machine's helper: when the session registers with `agent-secrets register`, or, for a box, when whoever starts the container runs `agent-secrets enroll --helper` ([run an agent in a container](/legion/broker/guides/run-an-agent-in-a-container/)). |
-| `pod` | A Kubernetes pod: a Legion worker pod, or one an operator launches by hand. | The pod, in its key directory. | The Legion daemon, which proves the pod with a projected service-account token that the broker verifies against the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, one issuer for each cluster; or the pod itself, with `agent-secrets enroll --pod`, when its ServiceAccount is one `BROKER_SERVICE_LOGINS` names. An enrollment's runtime id must be the pod UID of the token presented with it, which the broker verifies against that issuer and refuses otherwise, so a pod enrolling itself enrols the pod whose token it holds. While the broker cannot read the token's issuer, it answers `503 ISSUER_UNAVAILABLE` with `Retry-After`, which decides nothing about the pod, and the daemon tries the enrollment again once that wait has passed. |
+| `pod` | A Kubernetes pod: a Legion worker pod, or one an operator launches by hand. | The pod, in its key directory. | The Legion daemon, which proves the pod with a projected service-account token that the broker verifies against the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, one issuer for each cluster; or the pod itself, with `agent-secrets enroll --pod`, when its ServiceAccount is one `BROKER_SERVICE_LOGINS` names or it is [a person's pod](#a-persons-pod) of a role namespace. An enrollment's runtime id must be the pod UID of the token presented with it, which the broker verifies against that issuer and refuses otherwise, so a pod enrolling itself enrols the pod whose token it holds. While the broker cannot read the token's issuer, it answers `503 ISSUER_UNAVAILABLE` with `Retry-After`, which decides nothing about the pod, and the daemon tries the enrollment again once that wait has passed. |
 
 A machine holding a Google identity token enrols a `session` too: it trades that token at the
 broker's token exchange, which answers a Dispatch access token and the machine login that trade
@@ -63,7 +63,8 @@ service, and Dispatch records its writes under that account. An entry of that se
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
 `legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
-records, its plans and its role-holder publications. No other token the exchange mints holds
+records, its plans, its role-holder publications and its project's one outage issue. No other
+token the exchange mints holds
 `legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
@@ -83,8 +84,54 @@ documents, comments and asks. That includes a project's architecture at
 `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
 No setting holds a read entry to some projects.
 
-Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
-subject. That includes a pod's token under any other entry, an account entry that names no person
+### A daemon acting for a registered session
+
+A Legion daemon can trade its own ordinary broker access token as the RFC 8693 `actor_token` at
+the in-cluster `POST /v1/oauth/token`.
+The subject is a session name, not a bearer credential, under
+`subject_token_type=urn:envoy:params:oauth:token-type:registered-session`.
+The daemon proves the key its own token is bound to with the existing DPoP proof.
+The edge refuses every grant that carries an actor token, an actor token type or the
+registered-session subject token type.
+
+The broker retains the verified pod account in the permanent `pod_session_registrars` binding, beside the URL of the issuer whose token verified it, as `BROKER_K8S_OIDC_ISSUER` gives that issuer.
+It writes that evidence only when a verified registration is applied; an ignored lower generation
+or a refused registration changes none of it.
+At each trade, the current exchange entries must still identify the actor's own account as the
+daemon of exactly one project and give the verified subject account that same project.
+The subject account's current entry must also name the stored issuer, read as that issuer's current name, as the subject pod's own trade requires of its token: the same account name in another cluster is another ServiceAccount.
+So renaming an issuer keeps the stored evidence's meaning, and a stored issuer the entry no longer names, or the broker no longer trusts, is refused `DELEGATION_SUBJECT_ISSUER_NOT_NAMED`.
+The ordinary session-name claim still belongs to the subject account, never the daemon account.
+The subject's current entry supplies its person or service identity; the daemon's person does not
+become the subject's owner.
+The broker checks the subject's person hold, project visibility and fixed session name as it
+checks them for the subject pod's own trade.
+The hold and visibility checks finish before issuance opens a transaction.
+The transaction locks the permanent registration and refuses issuance if its verified account no longer identifies the subject principal those checks admitted, or its verified issuer changed.
+
+The issued token has `sub` and `session` equal to the subject and
+`act: {"sub":"legion-daemon:<PROJECT>"}`.
+Its project scope is `delegated`, its project list contains that one project, and its OAuth scope
+is empty.
+It lives for at most the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, has no refresh
+token or launcher credential, and cannot be refreshed, exchanged again or used to delegate.
+Dispatch serves its session reads and text-only answer replies, comments, messages and comment-thread
+resolution in that project, plus replies to messages delivered to the subject's own projectless
+conversation.
+The Envoy listener serves only a direct send from the subject to a nonempty session target.
+Services that have not opted into this token profile refuse it whole.
+
+Release, expiry and sweep of the transient pod registration stop the pod's own exchanges but leave
+the permanent evidence and the daemon's delegation authority intact.
+An older registration with no retained account or issuer is refused `DELEGATION_SUBJECT_EVIDENCE_MISSING` until the daemon successfully registers the session again with a verified pod token, and so is a registration whose issuer the broker could not name.
+No live-pod lookup, guessed account or issuer, or session-name claim fills that missing evidence.
+
+### Read-only trades
+
+Any platform-identity trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`),
+whatever its subject.
+Registered-session delegation accepts no `scope` field.
+Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
 machine's Google identity, a person's sign-in and a machine login. A job entry's trade that asks
 for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
@@ -172,17 +219,17 @@ login
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)), or its
 lease lapses. The login that made a `pod` enrollment of another account's pod ends it while its
 credential authenticates, whatever `BROKER_SERVICES` and `BROKER_SERVICE_ENROLLERS` say. A
-credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. On this release one
-ServiceAccount holds one live login credential, so each later login of a Legion daemon's account,
-after a restart, after its login reached its expiry, or from a replaced daemon pod, is that login.
-From the release that drops that one-credential index, each pod's login holds a credential of its
-own, and another token login of the same ServiceAccount and service ends the enrollment only while
-`BROKER_SERVICES` binds the pod's account to that service or to one `BROKER_SERVICE_ENROLLERS`
-lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every other service login is refused
-`NOT_ENROLLING_CREDENTIAL` — a login of another account or service, a service's login that a person
-approved, which carries no subject, and, from that release, another login of the same account and
-service once its service no longer launches the pod's account — and a person's login is refused
-`OPERATOR_MISMATCH`. Unless such a login ends it, that pod's enrollment ends with its lease or with
+credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. Each pod's login
+holds a credential of its own: each later login from the same pod, after a restart of the
+daemon's process or after its login reached its expiry, is that login, and the login of a
+replaced daemon pod, another token login of the same ServiceAccount and service, ends the
+enrollment only while `BROKER_SERVICES` binds the pod's account to that service or to one
+`BROKER_SERVICE_ENROLLERS` lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every
+other service login is refused `NOT_ENROLLING_CREDENTIAL` — a login of another account or
+service, a service's login that a person approved, which carries no subject, and another login of
+the same account and service once its service no longer launches the pod's account — and a
+person's login is refused `OPERATOR_MISMATCH`. Unless such a login ends it, that pod's enrollment
+ends with its lease or with
 the machine login that made it. From the moment the lease lapses, its next renewal is refused
 `ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`.
 The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
@@ -219,9 +266,8 @@ Every `session` enrollment records an **operator**: the person whose machine it 
 operator is the person who approved the machine login that enrolled it, never a value the launcher
 chooses. A `pod` enrollment records the service account the pod's projected token proved. It
 records no operator when a service's login enrolled it, since the Legion daemon logs in as a
-service with its own Kubernetes token rather than as a person. A pod whose account
-`BROKER_POD_OPERATORS` maps to a person records that person as its operator as well
-([a person's pod](#a-persons-pod)).
+service with its own Kubernetes token rather than as a person. [A person's pod](#a-persons-pod)
+records its person as its operator as well.
 
 ### A sign-in's renewal
 
@@ -305,8 +351,13 @@ a person, which looks each second. A grant is lost, and a request cancelled, if 
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
 one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed and each trade that failed; one stopped by
-SIGTERM or SIGINT writes no line.
+directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
+it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
+also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
+exits, so the sign-in's renewers are read from that directory rather than from every process on
+the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
+and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+act on a pid from that directory.
 
 ### When no broker is serving
 
@@ -447,6 +498,18 @@ Where the environment gives no `HOME`, as for a system unit that names no `User=
 sign-ins and the machine cache are under the home the password database gives the process's user
 (`/root` for root).
 
+The Oh My Pi and Claude Code plugins' own client of the broker, which trades a session's
+Dispatch and Envoy token, reads the sign-in client from the same file, under the same rules,
+where the session's environment names none: `AGENT_SECRETS_SIGNIN_CLIENT_ID` and
+`AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE` both from the file, and `AGENT_SECRETS_SIGNIN_ISSUER`
+from the environment where it names one, else from the file. So a session renews its person's
+sign-in with the client `agent-secrets` uses in it. An environment that names one of the two
+client settings and not the other is refused as before, never completed from the file, and one
+that names both reads no file. The plugins read the broker and the machine identity from the
+environment alone, and the file only under the `HOME` the environment names. A session started
+with no sign-in client, on a machine whose file names none either, trades its person at its
+next try once the file names one, with no restart.
+
 `agent-secrets identity` answers by its exit status alone, as it always has: 0 for a launcher's
 key directory or a helper session, 1 otherwise, asking nothing of the network. `agent-secrets
 identity --source` walks the chain, registering nothing, and prints the source a command would
@@ -504,10 +567,12 @@ token instead, and no person approves it: the broker verifies the token as it ve
 refuses one that lives longer than an hour from its issue, and issues the credential when the
 token's account is one `BROKER_SERVICE_LOGINS` names for that service and the token's issuer is
 one that entry names
-([Operate](/legion/broker/operate/#what-to-run)). Each such account holds one credential, which
-every login moves to the login's key and to the token's expiry, at most an hour away, so the
-service logs in again before then and at every restart; a running daemon proves the same key at
-each login, and a restart brings a new one. A device-code login that names a service is refused
+([Operate](/legion/broker/operate/#what-to-run)). Each pod of such an account holds a credential
+of its own, which each login from that pod moves to the login's key and to the token's expiry, at
+most an hour away, so the service logs in again before then and at every restart; a running
+daemon proves the same key at each login, and a restart brings a new one. A login from a token
+bound to no pod, such as one `kubectl create token` mints, moves the account's one credential
+bound to no pod. A device-code login that names a service is refused
 `SERVICE_LOGS_IN_WITH_TOKEN`.
 
 A person's launcher credential lapses `BROKER_LAUNCHER_CREDENTIAL_SECONDS` after its approval or
@@ -534,9 +599,9 @@ expires, and a service's token login, which names no approver. A service whose t
 revoked logs in again with its token at
 its next call, under a new credential, which enrolls the pods it launches next; a pod the revoke
 ended stays without secrets until it is replaced. To stop it logging in, remove its account from
-`BROKER_SERVICE_LOGINS` and redeploy the broker. A token login of an account that
-`BROKER_POD_OPERATORS` maps to a person is that person's own and no service's: the page lists it
-to that person alone, and only that person may revoke it ([a person's pod](#a-persons-pod)).
+`BROKER_SERVICE_LOGINS` and redeploy the broker. The token login of
+[a person's pod](#a-persons-pod) is that person's own and no service's: the page lists it to that
+person alone, and only that person may revoke it.
 
 A credential enrolls sessions only for its own operator: an enrollment naming anyone else is refused
 `OPERATOR_MISMATCH`. Where `BROKER_PROJECT_ACCESS_URL` is set, a machine login or a pod login
@@ -573,7 +638,7 @@ failed), only the person a grant names as its approver ends it through the broke
 since a revoke only takes access away. Every revoke through a group or as anyone is then refused
 `503 MEMBER_KIND_UNCHECKABLE`, whatever session holds the grant. A grant on a person's session can
 still be ended by that person, its operator, asking Dispatch nothing; a grant on a session that acts
-for no person (a service's pod, a person's pod `BROKER_POD_OPERATORS` no longer maps, or a machine's
+for no person (a service's pod, a person's pod that acts for its person no more, or a machine's
 own session) nobody but its named approver ends through the broker until Dispatch answers. What
 remains for a pod's grant meanwhile is cluster access: delete the pod. Its grants then end when its
 lease lapses unrenewed (`BROKER_LEASE_SECONDS`), except that a session that names a session id
@@ -624,6 +689,8 @@ marked with tags or annotations:
   (`BROKER_SERVICES` or `BROKER_VM_SERVICES`).
 - **`tier`** is `agent` or `human`.
 - **`type`** is absent for a stored secret. It is `github-app` for a GitHub App key,
+  `github-app-kms` for a GitHub App whose key exists only as a Cloud KMS key version
+  ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)),
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
@@ -643,7 +710,7 @@ marked with tags or annotations:
   stored ([Rolling back](/legion/broker/operate/#what-it-depends-on)). `agent-secrets` writes a
   type only through a broker whose settings answer `secret_type_tag: true`.
   `secret retag NAME --type none` removes both classifier names and the rollback guard.
-- **`github-owners`** is required on a `github-app` or `github-installations` secret, and read on
+- **`github-owners`** is required on a `github-app`, `github-app-kms` or `github-installations` secret, and read on
   no other type. It lists the GitHub accounts the broker hands installation tokens over for,
   separated by spaces
   (`acme-org ada`) and compared without regard to case, a form both stores hold.
@@ -651,7 +718,7 @@ marked with tags or annotations:
   An entry may hold an underscore, which GitHub's sign-up form refuses, because a managed user's login ends in `_<shortcode>` (`mona-cat_octo`).
   A public App can be installed by any account, so an
   installation on an account the list does not
-  name gets no token. A `github-app` or `github-installations` secret without the tag, or with one
+  name gets no token. A `github-app`, `github-app-kms` or `github-installations` secret without the tag, or with one
   that names no account, is refused `github-owners-missing`.
 - **`requesters`** is optional. It names the only people, groups and services that may ask for the
   secret at all: people by the lowercase email they sign in with, Google groups as `group:` and the
@@ -671,15 +738,24 @@ marked with tags or annotations:
   ask and the owner approves each request; an agent-tier one may not, and neither may a secret the
   deployment binds to a `dev-<name>` account, at either tier, since that token is one person's own.
   Set the list with `agent-secrets secret create|retag --requesters "<email> <service>"`.
-- **`scopes`** is optional, read on a `google-service-account` secret and refused on any other
-  type (`scopes-type`). It lists the OAuth scopes the minted token carries, each the part of a
-  Google scope after `https://www.googleapis.com/auth/`, separated by spaces
-  (`cloud-platform bigquery`). A secret without it mints the `cloud-platform` scope alone, which
-  is what every such secret minted before the tag existed. The list is in the fingerprint of the
-  secret by its own name and of each profile of it with no `google` block of its own, so a changed
-  list, or the tag added or taken off, ends each live grant decided under the old one at its next
-  release, and the session asks again: a grant never mints at scopes it was not decided under. The
-  names are the short ones because an AWS tag value holds at most 256
+- **`scopes`** is optional, read on a `google-service-account` secret and on a `google-login`
+  secret whose owner is a person, and refused on any other secret (`scopes-type`). It lists OAuth
+  scopes, each the part of a Google scope after `https://www.googleapis.com/auth/`, separated by
+  spaces (`cloud-platform bigquery`). On a `google-service-account` secret it is the scopes the
+  minted token carries, and a secret without it mints the `cloud-platform` scope alone, which
+  is what every such secret minted before the tag existed. On a person's `google-login` secret it
+  is the scopes that person's login was consented for: each time the broker mints a token from the
+  login, it reads the token back at Google's tokeninfo endpoint, and releases it only when the
+  token carries exactly those scopes (Google's `email` counts as `userinfo.email`, `profile` as
+  `userinfo.profile`, and `openid`, which reaches no API, may come beside a declared userinfo scope)
+  and acts as the secret's owner. Any other token is refused and given to
+  nobody, so a read login (`cloud-platform.read-only`) never serves a token that also carries
+  `cloud-platform`, and a login consented by another Google account never acts in the owner's
+  name. A `google-login` secret without the tag is minted unchecked. The list is in the
+  fingerprint of the secret by its own name and of each profile of it with no `google` block of
+  its own, so a changed list, or the tag added or taken off, ends each live grant decided under the
+  old one at its next release, and the session asks again: a grant never mints at scopes it was
+  not decided under. The names are the short ones because an AWS tag value holds at most 256
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
@@ -765,10 +841,12 @@ In Secret Manager these fields are annotations rather than labels because a labe
 hold an email (`@` and `.` are outside its alphabet), and the broker compares the owner with a
 Dispatch login byte for byte. An annotation holds the email as it is.
 
-People and agents write the secrets and their tags, not the broker: `agent-secrets secret` creates
-and changes them under whatever cloud credential its environment gives it, in both stores, and the
-store's IAM decides what that credential may change
-([manage a secret](/legion/broker/guides/manage-a-secret/)).
+People and agents write the secrets and their tags: `agent-secrets secret` creates and changes them
+under whatever cloud credential its environment gives it, in both stores, and the store's IAM
+decides what that credential may change
+([manage a secret](/legion/broker/guides/manage-a-secret/)). The one secret the broker writes is a
+person's container, which the person stores through the broker
+([A person's container](#a-persons-container)).
 
 A `requesters` list is read before owner and tier. Where a secret carries one, a session whose
 person it does not name, and a pod whose service it does not name, is denied
@@ -776,11 +854,10 @@ person it does not name, and a pod whose service it does not name, is denied
 is a group, and admits a session whose person the group lists, as the broker last read it
 ([A group's secret](#a-groups-secret)). Of the rest, an entry holding an `@` is a
 person and is matched against the session's person alone; one holding none is a service and is
-matched against the service the broker verified alone. A pod acts for no person unless
-`BROKER_POD_OPERATORS` maps its account to one, and then it has no service
-([a person's pod](#a-persons-pod)). A session has no service. So each is matched only by an entry
-of its own sort, and a person whose login reads like a service name matches no service entry. A
-secret with no list is every session's to ask for.
+matched against the service the broker verified alone. A pod acts for no person unless it is
+[a person's pod](#a-persons-pod), and then it has no service. A session has no service. So each is
+matched only by an entry of its own sort, and a person whose login reads like a service name
+matches no service entry. A secret with no list is every session's to ask for.
 
 A `dispatch-project` tag is read next, still before owner and tier. Where the tag names a private
 project, a session or pod whose credential does not name that project is denied
@@ -803,11 +880,11 @@ Who gets it then follows from those two tags alone:
 | A service's, `tier=agent` | Granted at once. | Denied; no one can approve it. |
 
 A session is its owner's own when its operator is the owner and one of two things holds: the owner
-approved the machine login it enrolled under, or it is a pod whose account `BROKER_POD_OPERATORS`
-maps to the owner ([a person's pod](#a-persons-pod)). Any other pod is not the owner's own, whether
-it acts for no person or for the person its account is mapped to, so its request for the owner's
-agent-tier secret goes to the owner for approval. For a group's secret, a member's own session, in
-that same sense, is the owner's own, while the broker's read of the group lists that member.
+approved the machine login it enrolled under, or it is [a person's pod](#a-persons-pod) that acts
+for the owner. Any other pod is not the owner's own, whether it acts for no person or for the
+person its account is mapped to, so its request for the owner's agent-tier secret goes to the owner
+for approval. For a group's secret, a member's own session, in that same sense, is the owner's own,
+while the broker's read of the group lists that member.
 
 Every row that sends a secret for approval needs the request to carry a reason: a request with
 none is denied instead of being put to a person
@@ -893,20 +970,21 @@ A reread reads the one secret from
 the store (on AWS, `DescribeSecret`, which shows a write at once; on Google Secret Manager,
 `GetSecret`, which Google documents as eventually consistent, so a reread made right after a write
 can still find the old state, usually for seconds) and serves it, or stops serving it,
-as it finds it; a read of the whole namespace for as long as the store's listing may lag after (five minutes on
-AWS Secrets Manager, six hours on Google Secret Manager, whose metadata Google documents as
-eventually consistent for up to a few hours) reads that secret again alone, so a listing that has not caught up never undoes it (`Current.Refresh` in
+as it finds it; a read of the whole namespace within a window after (five minutes on AWS Secrets
+Manager, as long as its listing may lag; six hours on Google Secret Manager, the window the broker's
+Google driver chooses, since Google documents its metadata as eventually consistent, usually for
+minutes and possibly for a few hours, and states no maximum) reads that secret again alone, so a listing that has not caught up never undoes it (`Current.Refresh` in
 `packages/envoy/internal/cipher/policy/current.go`). A reread that finds a secret as the broker
 already serves it, or no secret under a name the broker was not serving, changed nothing, and is
 not read again — which is the one case that
 promise does not cover: a secret created and then deleted before any read served it is anchored by
 nothing, so the next read of the namespace can serve it from a listing that shows the creation and
-not the deletion, for up to that lag after the delete, and a request for it is granted while a
+not the deletion, for as long as the listing lags after the delete, and a request for it is granted while a
 grant's read of its value is refused `SECRET_NOT_IN_STORE`. A change nothing rereads, such
 as a tag edited in the AWS console, takes effect within about ten minutes on AWS: at the next read
 of the namespace, or the one after, since Secrets Manager's listing can lag a change by up to five
 minutes. On Google Secret Manager it usually takes effect at the next read of the namespace too,
-but Google bounds its listing's lag only at a few hours, so a change made any other way than
+but Google states no maximum for its listing's lag, only that it may take a few hours, so a change made any other way than
 `agent-secrets secret` (`gcloud`, the console) should be
 followed by a reread. A read that fails (Secrets Manager or KMS out of reach) is logged when the
 failures start and again when a read succeeds, and the policy from the last good read stays in
@@ -1012,7 +1090,7 @@ at each release and each reuse, whatever the version ([A group's secret](#a-grou
 
 ### GitHub App access words
 
-For a dotted `github-app` secret whose first label is `github`, such as `github.legion`, the
+For a dotted `github-app` or `github-app-kms` secret whose first label is `github`, such as `github.legion`, the
 broker creates five names by appending an access word, for example `github.legion.read`. You do
 not add these names to the profiles file. Each inherits the App's owner, tier, requesters and
 `github-owners` accounts.
@@ -1087,28 +1165,78 @@ The proxy reads a grant again when a token is within five minutes of expiry. Wit
 profile in the grant, continued use causes another read about every four minutes and the broker
 mints the grant's other GitHub tokens again too. Request an `app` profile in a grant of its own.
 
-### A GitHub profile held to its project's repositories
+### A GitHub App key in Cloud KMS
 
-A profile of a `github-app` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
-Such a profile names no repository of its own: each request names the repositories it wants with `--target ACCOUNT/REPOSITORY`, once for each repository of one of the profile's accounts.
-Each repository must be one the issues of a project the requesting credential names resolve to, as Dispatch answers it (`BROKER_PROJECT_REPOSITORIES_URL`, [Operate](/legion/broker/operate/#what-it-depends-on)), compared without regard to case.
-The credential's projects are the ones a session's enrollment names, the one a pod's or a machine's exchange entry maps it to, or a job entry's list.
+A `github-app-kms` secret is a GitHub App whose private key exists only as a Cloud KMS key
+version, which the broker asks to sign and never reads.
+Its value names the App and that key version, and no key:
+`{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`.
+The value holds those two fields alone, each once and in that case.
+A value that holds `private_key`, in any case, is refused `value-malformed`, and so is any other field.
 
-The broker asks Dispatch afresh, and keeps no answer, at each request, before anybody is asked and before the check mint; at each approval, before it grants; and at each release, before it mints.
-It refuses, `400 TARGET_REFUSED`, before anybody is asked and with nothing written:
+Neither field is secret, so the value does not choose what Cloud KMS signs: the deployment's
+`BROKER_KMS_APP_SECRETS` binds each such secret, by its name, to one key version
+([Operate](/legion/broker/operate/)).
+A secret the setting binds to no key version, and one whose value names another version than the
+bound one, are refused `value-malformed` at a pod's first read of them, and a release of one fails
+with `502 MINT_FAILED` (`class=binding`) before anything is signed.
+Without the binding, anyone who may write a secret could copy the App's value into a secret of
+their own and have the broker sign as the App for it.
 
-- a request with no target, or with the account form `--target ACCOUNT`, which would reach every repository the installation does;
-- a request of a credential that names no project;
-- a target naming a repository no issue of those projects resolves to, which the refusal names.
+The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over the SHA-256 digest of the token's signing input, with the key version the value names.
+Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
+The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
+A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS and the key version, and nothing is sent to GitHub.
+A call Cloud KMS answered is named by its gRPC code; a Cloud KMS client the broker could not make in time is named by that cause, such as the deadline.
+No other way to sign exists.
 
-An approval given once Dispatch has stopped listing a repository of the request's target is refused the same way and grants nothing.
-A release of a grant whose target names such a repository answers `400 TARGET_REFUSED` (`403 TARGET_REFUSED` at the airlock's proxy) and mints nothing; the grant stays live and releases again once Dispatch lists the repository.
-While Dispatch cannot answer, and on a broker with no `BROKER_PROJECT_REPOSITORIES_URL`, each request, approval and release of such a profile is refused `503 PROJECT_ACCESS_UNAVAILABLE`, deciding and releasing nothing.
-The token the release asks GitHub for names exactly the target's repositories, and one GitHub answers wider than that is revoked and released to nobody (`502 MINT_FAILED`).
+The broker keeps one signed token for each App, and reuses it for up to eight minutes, a minute inside its nine-minute expiry.
+A value that names another key version discards the token at once.
+When GitHub answers `401` to a reused token, the broker signs one new token and sends the call again; a `401` to that token, or to a token just signed, fails the release.
 
-Any other string in `github.repositories` is refused, by the boot and by `profiles check` alike.
-The form is refused beside `"value": "app"`, and on a profile of a `github-installations` source (`profile-block-mismatch`), whose tokens were minted ahead of any request and cannot be cut to the repositories one names.
-Adding or removing the form changes the profile's fingerprint, which ends the grants made under the other entry; a profile of a list, or of no repositories, keeps the fingerprint it had.
+A broker pod checks a binding, an App and a key version, when the binding becomes the App's current one in that pod: at the first read of a value that names it, at the pod's first load or at a later version of the secret, it has Cloud KMS sign once and asks GitHub's `GET /app` with that token.
+While the binding stays current, the pod reuses that check, and the token while it is under eight minutes old; a value that names another key version starts a new binding, which is checked again, even when it names a key version checked before, and two releases that start a binding at once can each check it.
+Where GitHub answers another App than `app_id`, the pod refuses the secret `value-malformed`, naming the App GitHub answered.
+Where Cloud KMS or GitHub cannot be asked, the pod logs that the value could not be read and checks again at its next load; the release checks the binding itself before its first call meanwhile.
+The check that passes logs `broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs`, with the secret, the App and the key version, and its token is the one the first release carries.
+Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs one `github app kms binding` line with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page shows its keys, so the key version can be matched to one of them. The line carries no key material, and a pod writes it at its boot and at each binding change.
+Where Cloud KMS does not give the public key within ten seconds, the pod logs `broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it` at WARN instead, with the key version and the error, and serves the secret all the same: `GET /app` is what proves the key version is the App's.
+
+A `github-app-kms` source serves installation tokens as a `github-app` source does.
+It serves no profile whose `github.value` is `app` (`profile-block-mismatch`), since no App JSON Web Token leaves the broker.
+A broker of a release before this type refuses such a secret as `type-unknown`.
+
+### GitHub App operations
+
+A few reads and one write of GitHub's API take the App's own JSON Web Token and no installation token: the App itself, its installations, and its webhook's deliveries.
+A service that needs them asks the broker to make them, `POST /v1/github/app-operations`, and never holds the App's key or a token signed with it.
+The broker signs the token itself, with the key a `github-app` value holds, a new one for each operation, or through Cloud KMS for a `github-app-kms` one, reusing the release's token and its eight-minute reuse, and sends GitHub one fixed request for each of seven operations:
+
+| Operation | Request to GitHub | Arguments |
+| --- | --- | --- |
+| `getApp` | `GET /app` | none |
+| `listInstallations` | `GET /app/installations` | `page` from 1, `per_page` 1 to 100 |
+| `getInstallation` | `GET /app/installations/{installation_id}` | `installation_id` from 1 |
+| `getRepositoryInstallation` | `GET /repos/{owner}/{repo}/installation` | `owner` a GitHub login, `repo` a repository's name |
+| `listHookDeliveries` | `GET /app/hook/deliveries` | `per_page` 1 to 100, and the `cursor` the page before named |
+| `getHookDelivery` | `GET /app/hook/deliveries/{delivery_id}` | `delivery_id` from 1 |
+| `redeliverHookDelivery` | `POST /app/hook/deliveries/{delivery_id}/attempts`, with no body | `delivery_id` from 1 |
+
+The body is `{"operation": …}` and that operation's own arguments.
+It names no URL, App, header, permission or payload to sign: a field the body does not declare, an argument of another operation and one out of its range are each `400 APP_OPERATION_INVALID`, before anything is signed or sent.
+No operation mints an installation token, changes the App or its webhook, or answers the App's JSON Web Token.
+
+The caller is a service listed in `BROKER_API_ACCOUNTS`, calling with its own identity token, under a name that holds the App operations: `dispatch` may make all seven, since it sweeps the webhook's failed deliveries, and `legion-daemond`, the daemons' service, the first four alone.
+A listed caller under another name is `403 ACCOUNT_LACKS_POWER`, an account `BROKER_API_ACCOUNTS` does not list is `403 ACCOUNT_NOT_LISTED`, and an operation outside the caller's own is `403 APP_OPERATION_NOT_PERMITTED`.
+`BROKER_GITHUB_APP_OPERATIONS` binds each caller to the stored `github-app` or `github-app-kms` secret its operations are made as and the App id that secret must name, as `dispatch=WIDGETS_APP:123456`; the request never chooses either, and a value rewritten to name another App, or a `github-app-kms` value naming a key version `BROKER_KMS_APP_SECRETS` does not bind to that secret, makes no operation (`503 APP_BINDING_MISMATCH`), before the operation's token is signed or anything is sent.
+`BROKER_GITHUB_APP_REPOSITORIES` holds an account to the repositories its operations may name, as `system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*`: `getRepositoryInstallation` for a repository outside the list is `403 APP_REPOSITORY_NOT_PERMITTED`, before anything is signed.
+It is the account's and not the caller name's, because every project's daemon calls as `legion-daemond` and each may name only its own project's repositories; an account it names no list for keeps its operations unscoped.
+
+The answer is GitHub's: its status, its body and the headers a caller pages and waits by (`Content-Type`, `Link`, `Retry-After`, every `X-RateLimit-*` and `X-GitHub-Request-Id`), marked `Cipher-Upstream: github`.
+A `404` or a rate-limited `403` of GitHub's is such an answer, counted served, and the broker adds nothing to its body.
+Every failure of the broker's own is its refusal, with its code and no `Cipher-Upstream`: a caller with no binding, a binding the policy cannot make, no token because Cloud KMS signed none (`503 KMS_UNAVAILABLE`: no other key signs in its place, and the operation was not sent), no token for another cause (`502 APP_JWT_UNSIGNED`: the key signed none, or GitHub's `GET /app` did not answer the check of a new binding, and the operation was not sent), a request GitHub gave no answer to (`502 UPSTREAM_UNAVAILABLE`, which GitHub may or may not have acted on), and an answer that did not arrive whole or passed 4 MiB (`502 GITHUB_ANSWER_INCOMPLETE`); each names how the call failed and never quotes what GitHub sent.
+The broker follows no redirect and sends each request once; where GitHub answers `401` to a token Cloud KMS signed earlier, a read is sent once more with a new token, or answered GitHub's `401` where no new token can be signed, and a redelivery is not sent again, so the next operation signs a new one.
+The Envoy module's `cipherappops` package is a Go client of the route, for a caller outside the broker.
 
 ### A private project's secrets
 
@@ -1224,8 +1352,10 @@ it. The model judge grants no private project's request
 approval asks Dispatch again, afresh and not from the 30 seconds of answers the broker keeps,
 before it is written, so a project that turned private while the judge was reading, or a session
 that took the request over and names a private project, leaves the request to a person. Its
-refusal's write asks Dispatch nothing, so a refusal is final whatever project the request belongs
-to; the checks that lead to it read Dispatch as every check does. A signed-out sign-in names no
+refusal reads no project rule, so a refusal stands whatever project the request belongs to; it
+asks Dispatch only the states of the projects its keys are tagged with and, for a refusal a check
+of the run made, what kind of member the session's person is, and the checks that lead to it read
+Dispatch as every check does. A signed-out sign-in names no
 approver to the provider for any record, since the page reads no record before a person signs in,
 and a record the person may not see answers as an id no record has before any sign-in starts,
 **Sign in as someone else** (`?switch=1`) included.
@@ -1241,6 +1371,27 @@ The login it makes with its own projected token carries the person as its operat
 its enrollment (`machine.Service.TokenLogin`, `enroll.Service.PersonPodLogin`). A token of the account
 that is bound to no pod, such as one `kubectl create token` mints, logs in for no person and
 enrolls nothing.
+
+A deployment can also serve people's pods with no setting that names any person or account
+([Operate](/legion/broker/operate/#what-to-run)). Their pods run in role namespaces of one cluster,
+such as `engineering` and `research`, each pod as its namespace's one ServiceAccount,
+`agent-session`, and each carries its person on the label `agent-session/owner`: the part of the
+person's email before its @, in `BROKER_PERSON_DOMAIN`. `BROKER_PERSON_ROSTER_GROUPS` names each
+role namespace with the Google group whose members are that role's people. A pod of such a
+namespace that runs as its `agent-session` account, which no setting names, logs in under the one
+login service `person`, which no setting names either, and enrolls with `agent-secrets enroll
+--pod` and no `--service`; any other account of the namespace is no person's pod's. At its login
+the broker asks the cluster's API
+server whether it still accepts the pod's token, so a deleted pod's token stops working, and reads
+the pod the token is bound to: the person its owner label names, whom the namespace's roster group
+must list, is the login's operator. Its enrollment and each renewal ask the cluster again, and each
+signed call of the pod and each decision about its requests ask the roster again, so once the
+roster drops the person the pod acts for nobody until the roster lists them again. Its session is
+named for the pod's UID, `pod/<UID>`, never for its name, which whoever creates the pod chooses: no
+other pod, of any person, holds that session, though every person's pod of the namespace runs as
+one account. Its grants are bound to the UID, so a replacement pod is a new session and asks the
+person again for each human-tier secret. A token of another cluster, or one bound to no pod, is no
+person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
@@ -1267,21 +1418,39 @@ nothing is enrolled, and a pod naming none enrolls
 as the person's session does. Only a person's pod names projects: any other pod naming one is
 refused `400 PROJECTS_NEED_A_PERSON`.
 
-The pod's login enrolls that pod alone and names no session, so it never takes over a session of
-the person's box. The routes that list and revoke the person's machine logins and grants refuse the
-login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a service calls as
-itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page lists the login to
-the person alone, and only that person may revoke it. The pod logs in again with its own token
-under a new credential, so a revoke ends what the login enrolled and does not keep the pod out.
+Such a pod also trades its projected token at the token exchange for a Dispatch token that acts as
+its person, the token the person's own machine login gets on a dev box: the project scope `person`,
+the projects its trade names, each one Dispatch says the person sees, and the session its trade
+names, such as the agent's own session id. The exchange asks the cluster and the roster as the
+login does, through the one decision of whom the pod acts for, so a deleted pod's token and a
+person the roster drops trade for nothing. The broker holds that session name for the person, as it
+holds the names of the person's machine logins, so the trade needs no pod-session registration.
+Envoy reads the token as the person's own (`person:<email>`), as it reads the person's dev box
+token, so a session moved from the person's box into a pod, or between the person's pods, keeps its
+Dispatch name, the listener's message handover and its replies. A restricted member's pod gets no
+such token, and while Dispatch cannot say what kind of member the person is, or the cluster cannot
+be asked, the trade is refused `temporarily_unavailable`. The token records no credential creation
+time. Dispatch takes it as the person's agent and not as the person: it refuses the token the
+answer, the approval, the decline and the hand-on to another person of that person's ask, and the
+close of another session's approval request, `403 PERSON_POD_TOKEN`, since each is the person's
+own decision, and the person makes it from their own box.
 
-The broker reads the setting at each decision about the pod, not only when the pod enrolled
-(`requests.Machine.requester`). When the deployment takes the account out of the setting, or maps
-it to another person, the pod's enrollment acts for no person from its next call. A grant the pod
-got at once because it was the person stops releasing and is not reused, a grant a person approved
-still releases, and a grant of a secret whose `requesters` names the person ends for good. It also
-names no list of its own from then on, only its account's `BROKER_EXCHANGE_ACCOUNTS` project while
-that entry names the issuer the pod enrolled under, as any pod of no person does, so a grant of a
-private project's secret that its list named ends for good at its next release.
+The pod's login enrolls that pod alone, and the pod states no session name, so it never takes over
+a session of the person's box. The routes that list and revoke the person's machine logins and
+grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
+service calls as itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page
+lists the login to the person alone, and only that person may revoke it, also while a roster
+refuses them. The pod logs in again with its own token under a new credential, so a revoke ends
+what the login enrolled and does not keep the pod out.
+
+The broker reads `BROKER_POD_OPERATORS` at each decision about a pod it maps, not only when the pod
+enrolled (`requests.Machine.requester`). When the deployment takes the account out of the setting,
+or maps it to another person, the pod's enrollment acts for no person from its next call. A grant
+the pod got at once because it was the person stops releasing and is not reused, a grant a person
+approved still releases, and a grant of a secret whose `requesters` names the person ends for good.
+It also names no list of its own from then on, only its account's `BROKER_EXCHANGE_ACCOUNTS`
+project while that entry names the issuer the pod enrolled under, as any pod of no person does, so
+a grant of a private project's secret that its list named ends for good at its next release.
 The enrollment's own record keeps the person it was made for, so the grant log names them.
 Their **Live grants** lists a grant of the pod only where its recorded approver is that person or a group the broker lists them in, and names no operator on it, since the pod no longer acts for them.
 They end a grant of the pod only as its approver, as a member of its approver group, or, where its approver is `anyone`, as any full member who may see it may, and their revoke withholds nothing from the pod.
@@ -1295,6 +1464,31 @@ before it, and the pod's requests and releases are refused `503 MEMBER_KIND_UNCH
 Dispatch cannot say what kind of member that person is and the broker last kept them as no full
 member.
 [Operate](/legion/broker/operate/#what-to-run) says what else a removal or a move does.
+
+### A person's container
+
+A deployment can let each person store their own credentials without any grant on the store:
+`BROKER_PERSON_CONTAINERS` declares the kinds of container, and `BROKER_PERSON_DOMAIN` the domain
+whose people own them ([Operate](/legion/broker/operate/#what-to-run)). A container is named
+`<kind>.<the part of the person's email before its @>`, such as `githubtoken.ada` for
+`ada@example.com`, and each kind says its type (a stored value, `github-app` or `google-login`),
+the tiers a person may store it at, and, for a `google-login` kind, the scopes each login of it is
+consented for, which the broker holds each minted token to (the `scopes` tag above).
+
+The person runs `agent-secrets container set <kind>.<you>` from their own shell, outside every
+agent session, under their machine's login (`PUT /v1/operator/containers/{name}`, a launcher proof
+the machine's helper signs). The broker writes the container with its own store credential, the
+person as its owner, the kind as its `proxy` tag, the kind's type and lists, and the tier the
+person chose, or adds the value to the person's container where there is one, and serves it at
+once. It refuses a person's pod login (`PERSON_POD_LOGIN`) and a service's login, a kind it does
+not declare, a tier the kind does not offer, a value the kind's type cannot be minted from, and,
+as `NOT_YOUR_CONTAINER`, another person's container, a person of another domain and a namespace
+the profiles file declares. It takes no secret over: a secret of the name that another owns, or of
+another type, is refused `CONTAINER_HELD`. No answer quotes the value.
+
+A container goes behind its kind, so each container kind is also a kind of the profiles file, a
+word of the letters a to z, and the broker refuses to start on a container kind the file does not
+declare, or on a store it does not write (only Google Secret Manager and the memory store are).
 
 ### A group's secret
 
@@ -1385,11 +1579,13 @@ The broker evaluates every name
   once is granted there as everywhere.
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
-- A **type secret** has `type=github-app`, `type=github-installations`, `type=google-login`,
-  `type=azure-login`, `type=google-service-account` or `type=anthropic-federation`, and a current
-  stored value. A GitHub App value holds an App identifier and private key.
+- A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
+  `type=google-login`, `type=azure-login`, `type=google-service-account` or
+  `type=anthropic-federation`, and a current stored value. A GitHub App value holds an App
+  identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
+  version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
-  To use the App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token).
+  To use a `github-app` App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token); a `github-app-kms` App's never leaves the broker.
   An installation-token release holds one token for each account in effect: the profile's
   `github.accounts` or the request's target. The profile's repositories or the target narrow
   those tokens. The release is a JSON object of installations, or that one account's bare token
@@ -1465,6 +1661,28 @@ The broker evaluates every name
   the profile's token itself, for the grant's target and with the same cut, keeps it until five
   minutes before it expires, and puts it in place of the placeholder only in the requests its kind
   and its own `allow` allow.
+  A `"value": "token"` profile of a `github-app` or `github-app-kms` secret behind the airlock mints
+  one token for each scope, and each broker pod keeps it: the exact stored value the release reads
+  (so the App and its key, or its Cloud KMS key version), for a `github-app-kms` value the secret
+  that holds it too, since its value holds no secret and `BROKER_KMS_APP_SECRETS` binds the key
+  version to that one secret, the account, the repositories and the permissions. Every release of such a scope, a
+  session's or the proxy's, for any grant, still runs every check of its own grant and writes its
+  own `grant.used` row, and is then served the scope's token while at least five minutes of it are
+  left; the release that finds less mints the next one. So the proxy's calls of every grant of one
+  scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
+  validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
+  revokes no token other grants are served, only a mint a reread dropped while it ran that no
+  other release took, and its proxy refuses any call with one to `/installation/token`,
+  GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. When GitHub answers
+  401 to a call the proxy carried with such a token, the broker asks GitHub once whether the token
+  still works (`GET /installation/repositories?per_page=1`) and, when that is refused too, drops
+  the token, so the next call of each grant of the scope is served one minted anew: what recovers
+  the scope after its App is uninstalled and installed again, which ends every token of the old
+  installation. A token GitHub minted moments ago is not checked for ten seconds, and one a check
+  did not drop is not checked again for a minute. While a held token lives, a release is served it
+  whatever a new mint would answer now (a suspended installation, a repository the installation no
+  longer reaches, lower installation permissions, an App key deleted at GitHub): the token's calls
+  get what GitHub answers that token, and the check acts on 401 alone.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key
   for them: `{"shapeVersion": 1, "installations": {"<account login>": {"installation_id": 42,
@@ -1643,7 +1861,11 @@ The broker evaluates every name
   same session while one is pending (the same names and the same lifetime, or none) joins it
   rather than asking twice, and any other request naming one of its secrets, with or without
   `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The one exception
+  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
+  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
+  waits: its decision is the command's where this machine's note of it says it asks for the same
+  names and target, made by any session of the same sign-in, and otherwise the command asks once
+  it is decided. The one exception
   is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
@@ -1700,7 +1922,9 @@ name takes none of that session's grants. A pod enrolled under a login that prov
 carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
-under its service account alone, the principal its own token exchange claims it under.
+under its service account alone. A listed pod's own token exchange claims the name under that same
+account; a person's pod's claims it under its person, and the two never meet, because its
+enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
@@ -1805,8 +2029,8 @@ replacement pod of the role; and the machine itself, by the subject its credenti
 machine's own session.
 Every project's daemon logs in as the same service under an account of its own, so a daemon whose
 pod states another project's claim token is another owner and takes nothing of that claim's.
-A pod that states no claim is its own pod's, and each slot of it, one role process of an issue pod,
-is its own slot's, so the roles of one pod read none of each other's requests.
+A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
+pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
 (`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
 (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):
@@ -1823,12 +2047,12 @@ that box's session named the project, and the next pod of a claim cancels it onl
 maps to the project.
 An enrollment that records no owner, every one made before the broker recorded owners, reads and
 cancels its own requests alone.
-A pod that `BROKER_POD_OPERATORS` maps to a person records that person as its owner, as the
-person's box does ([a person's pod](#a-persons-pod)).
-The broker reads the setting each time it compares owners, and the pod keeps that owner only while
-the setting maps its account to that person.
-After the deployment takes the account out of the setting, or maps it to another person, the pod
-reads and cancels its own requests alone, and the person's sessions read and cancel none of them.
+[A person's pod](#a-persons-pod) records its person as its owner, as the person's box does.
+The broker asks each time it compares owners whether the pod still acts for that person: whether
+`BROKER_POD_OPERATORS` still maps its account to them or, for a pod of a role namespace, whether the
+namespace's roster group lists them.
+Once it does not, the pod reads and cancels its own requests alone, and the person's sessions read
+and cancel none of them.
 
 Reading and cancelling is all the owner adds for a person and for a machine: their grants still
 follow the session that asked, so a person's other session sees the request but never takes its
@@ -1965,7 +2189,7 @@ credential of it may go and how it goes in, for every secret of the kind:
 
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
-pair under a kind that lists `sign` and not `swap`; `github-app`, `github-installations`,
+pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`, `github-installations`,
 `google-login`, `google-service-account` and `anthropic-federation` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
@@ -2089,7 +2313,8 @@ for each name, a placeholder, the placeholder of each slot of the value, the hos
 and the variables its kind declares. A placeholder is the kind's `placeholder_prefix`, else
 `agent-secrets-placeholder-`, and 32 letters and digits, minted for that one grant and name. The
 file is the deployment's own, and the broker reads it once at start, so a change to it rolls the
-brokers; `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>]
+brokers; `envoy-broker profiles check <file> [--against <old file> [--config <new descriptor>
+--against-config <old descriptor>]] [--secrets-json <file>]
 [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
@@ -2108,6 +2333,11 @@ broker holds it to at start; without `--cluster-ranges` it says which address it
 against the ranges.
 With `--against` it also lists, under `widens`, each served name whose `allow` the change widens,
 and each host it adds to a name.
+With `--against` it also compares the two files' `generation`s and, given both descriptors
+(`envoy-broker policy-config descriptor`), the two policy configurations: at an equal generation,
+a file whose bytes differ or a configuration that changed exits 1, a lower generation exits 1, and
+a run without the two descriptors exits 3 at an equal generation, since it cannot know whether the
+configuration changed ([Ordering a profiles change](/legion/broker/operate/#ordering-a-profiles-change)).
 With `--secrets-json` (the list `gcloud secrets list --format='json(name,annotations,expireTime)'`
 prints for the agent secrets, in which a secret with an `expireTime` is scheduled for deletion and
 is left out, as the load's list leaves it out) it reads each secret's `proxy` and `proxy-narrowed`
@@ -2273,7 +2503,7 @@ and headers, and the kind's and the profile's methods and paths, decide whether 
 A request is handled for one name of one grant: the password's own grant when the request carries
 one of its placeholders, and otherwise the first other live grant of the enrollment, in grant ID
 order, that binds the host and whose placeholder the request carries. A placeholder of another
-grant of the session is therefore swapped on the same connection. A `github-app` or
+grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder for each account its App is installed on, and
 the proxy swaps the token of the account the request's path names when the grant holds it:
 `/repos/{owner}/…`, `/orgs/{owner}` and `/users/{owner}` on an API host, and git's
@@ -2537,23 +2767,28 @@ project hides from the person the call names, `404 NOT_FOUND`, as for an id no r
 `503 PROJECT_ACCESS_UNAVAILABLE` where Dispatch does not answer. Those routes read no record for a
 caller the broker has not authenticated: one with no ServiceAccount token, or one it does not
 accept, is refused alike for every record id, so it learns nothing of which records exist.
-The page prints, for each profile a request asks for, its source and the hosts its kind lets its
-credential reach, and for each stored secret it asks for by its own name behind a kind, that
-name, its kind, the kind's hosts and the requests the kind allows. An approval is bound to what
-its page printed too: the page's forms carry the fingerprint of each profile, and of each such
-secret, it printed, and an approval is refused `403 PROFILE_CHANGED`, deciding nothing, when one
-it names has another fingerprint by then, as a profiles roll, a retag or an edit of the kind's
-`allow` between the page and the click leaves it. Opened again, the page prints the name as the
-broker now serves it, and its approval grants that. A person Dispatch calls a restricted member,
-who decides no secret request, is refused as one before that check, so their approval says nothing
-of a profile.
+The page prints each requested name's effective scope and grant lifetime from one policy snapshot.
+It includes profiles, unproxied OAuth scopes, and a bound kind's hosts and headers.
+Each form carries a signed `scope_digest` for every record it offers to decide.
+An approval or denial applies only if that digest still matches inside the decision's transaction.
+A changed scope leaves that record pending, writes no decision, grant or audit row, and answers
+with a `303` redirect naming `refused=<record>:SCOPE_CHANGED`.
+Open the request again to read its current scope before deciding.
+Each record has its own transaction, so an unchanged record in the same form can still commit.
+An edited digest, or a form with no `scope_digest`, which a page made by a broker that signs none carries, gets `403 PAGE_TOKEN_INVALID` and decides nothing.
+The judge binds its approval or denial to the scope it read before its model call in the same way.
+A restricted member is refused before the scope check discloses anything about a profile.
+Each decision also commits only under the policy revision the brokers last committed: a pod whose
+policy is behind loads it once and decides again, and one still behind answers
+`503 POLICY_STALE`, naming the records the form decided and the ones it did not
+([Operate](/legion/broker/operate/#the-revision-fence)).
 
 A broker that signs nobody in, `BROKER_SIGNIN=off`
 ([Operate](/legion/broker/operate/#a-broker-that-signs-nobody-in)), serves no such page, so no
 request waits on it: every request that would reach a person is denied at once
 ([Requests and grants](#requests-and-grants)), and one a broker with sign-in on left pending is
-ended by the broker's next sweep: expired, as a rule, if its deadline has passed, and otherwise
-denied.
+ended by the next sweep of a pod at the committed policy head: expired, as a rule, if its deadline
+has passed, and otherwise denied ([The revision fence](/legion/broker/operate/#the-revision-fence)).
 
 The broker checks the signed-in person against the record's approver: anyone else gets a page
 saying who may decide it, with a link to sign in as someone else, and no buttons. A request for a
@@ -2568,17 +2803,17 @@ names the approver `anyone`: anyone who signs in to the broker may decide it, an
 broker records the email of whoever did. It waits in the Inbox of the person responsible for the
 agent that asked, which the broker records when the request is made, in this order: the session's
 operator (the person of an `agent-secrets login` sign-in, the person who approved its machine
-login, or, for [a person's pod](#a-persons-pod), its person while `BROKER_POD_OPERATORS` still maps
-the pod's account to that person); for a fleet machine's own session, the person its
-`BROKER_VM_EXCHANGE_ACCOUNTS` entry names; for a Legion worker pod, the assignee of the Dispatch
-issue its claim names, which the broker reads at `BROKER_JUDGE_DISPATCH_URL` and stops waiting for
-after three seconds. Where none of these names a person — a pod with no claim that acts for no
-person (a person's pod too, once the setting drops its account or maps it to another person), a
-broker with no judge settings, a Dispatch that did not answer in time, an issue nobody is assigned
-to, a machine whose fleet names nobody — it waits in every person's Inbox, so no request waits
-where nobody sees it. Where that person may not see the request, because it belongs to a private
-project they are not on, from when it was made or since, it waits in the Inbox of everyone who may
-see it, for as long as Dispatch answers within the list's two seconds for such requests
+login, or, for [a person's pod](#a-persons-pod), its person while the pod still acts for that
+person); for a fleet machine's own session, the person its `BROKER_VM_EXCHANGE_ACCOUNTS` entry
+names; for a Legion worker pod, the assignee of the Dispatch issue its claim names, which the
+broker reads at `BROKER_JUDGE_DISPATCH_URL` and stops waiting for after three seconds. Where none
+of these names a person — a pod with no claim that acts for no person (a person's pod too, once it
+acts for its person no more), a broker with no judge settings, a Dispatch that did not answer in
+time, an issue nobody is assigned to, a machine whose fleet names nobody — it waits in every
+person's Inbox, so no request waits where nobody sees it. Where that person may not see the
+request, because it belongs to a private project they are not on, from when it was made or since,
+it waits in the Inbox of everyone who may see it, for as long as Dispatch answers within the list's
+two seconds for such requests
 ([A private project's secrets](#a-private-projects-secrets)). A Dispatch read that failed or ran
 out of its three seconds is logged at WARN, naming the issue
 ([Health and logs](/legion/broker/operate/#health-and-logs)), so a broker that cannot read Dispatch
@@ -2722,17 +2957,36 @@ each request it creates.
 Every run ends the request one of three ways:
 
 - **Grant**: the judge's approval, below.
-- **Refusal**, which is final: a `deny` verdict, a policy that now denies a key, or a key withheld
-  from the session. The request is denied under the judge's actor, and the agent reads
-  `the model judge refused this request: <reason>. This request will not be granted. Tell whoever
-  gave you this work.`; `agent-secrets` exits 77. Nothing tells the agent to try again. A refusal
-  grants nothing, so its write asks Dispatch nothing, and a refusal the checks reached stands
-  while Dispatch cannot answer.
+- **Refusal**, which is final: a `deny` verdict, or a policy that now denies a key. The broker
+  makes the judge's checks again under the policy in force when it writes the refusal, as it does
+  for an approval. A `deny` verdict on a request they still let the judge decide is denied under
+  the judge's actor, and the agent reads `the model judge refused this request: <reason>. This
+  request will not be granted. Tell whoever gave you this work.`; `agent-secrets` exits 77.
+  Nothing tells the agent to try again. Where that policy itself denies a key — its `requesters`
+  tag does not list the session, it belongs to a private project the session does not name, or
+  Dispatch calls the session's person a restricted member — the request is denied under
+  `broker:policy`, with that reason. A refusal the run's own policy check made is denied so
+  whatever the reason that policy denies a key for, withheld or not: those three, a service's own
+  secret asked for by any other session, which the agent reads as `the current policy no longer
+  allows <NAME>`, and a project-channels secret outside the airlock asked for by a session that
+  names a private project (`project-channels-need-airlock`). One such key denies the request
+  whatever its other keys are, so the refusals the broker writes nothing for, below, are of a
+  request no key of which is denied so. A refusal reads no project rule, so
+  it stands whatever project the request belongs to; it asks Dispatch only the states of the
+  projects its keys are tagged with, and of the projects the session names for a project-channels
+  key, and, for a refusal a check of the run made, what kind of member the session's person is.
 - **Hand-over**, when the judge cannot decide: any other check fails, the model cannot be reached,
-  gives no verdict or does not answer within the 20 seconds, or a Dispatch read fails. The request
-  goes to its person once, as an ordinary card on the broker page. A run the broker lost, when it
-  stopped serving mid-run, writes nothing, and the request reaches its person when the two minutes
-  end. On a broker that runs no judge, a judge key's request is its person's from the start.
+  gives no verdict or does not answer within the 20 seconds, or a Dispatch read fails. So does a
+  refusal the broker writes nothing for: one for a key withheld from the session that the policy
+  in force gives its approver, since the judge settles no such key and that approver may still
+  approve it ([Approvals](#approvals)); one for a key a person approves every release of; one for
+  a key whose `requesters` tag names a group the broker has not read in the last two hours, which
+  a fresh read may show to list the session's person; one for a key the run's policy check found
+  denied that the policy in force no longer denies; one for a request the judge's checks, made
+  again, no longer let it decide; and one whose reads of Dispatch fail. The request goes to its
+  person once, as an ordinary card on the broker page. A run the broker lost, when it stopped
+  serving mid-run, writes nothing, and the request reaches its person when the two minutes end. On
+  a broker that runs no judge, a judge key's request is its person's from the start.
 
 For a request the judge decides, a lifetime longer than a judge key's seconds, or than 15 minutes,
 is refused when the request is written, naming the `--ttl` that would do, and the judge is never

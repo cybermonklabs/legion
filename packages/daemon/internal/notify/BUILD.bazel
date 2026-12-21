@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/listenerwire:__pkg__",  # keep
     ],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",

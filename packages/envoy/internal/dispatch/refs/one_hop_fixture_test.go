@@ -92,6 +92,17 @@ type fixtureDocument struct {
 // fixtureBlock is one block a fixture document holds: its id and its type.
 type fixtureBlock struct{ id, kind string }
 
+// fixtureItemBlockRow is the row of the blocks table of kind (oneHopTables' columns) for the block
+// blockID of the item itemID, at position, of type part, whose excerpt is words: a message's
+// blocks carry made_at where a comment's and an ask's carry changed_revision.
+func fixtureItemBlockRow(kind ItemKind, itemID, blockID string, position int, part, words string, at time.Time) []any {
+	node := itemBlockNodeID(kind, itemID, blockID)
+	if kind == ItemMessage {
+		return []any{itemID, blockID, node, position, part, "sha", words, at, at}
+	}
+	return []any{itemID, blockID, node, position, part, "sha", words, 1, at}
+}
+
 // relatedRows gathers the rows one field of the references read must answer, by the node at the
 // far end: each with the distinct kinds of its links and the lowest via of their near ends.
 type relatedRows map[[2]string]*relatedRow
@@ -255,13 +266,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		}
 		add(tables.items, id.String(), issueKey, edgesFixtureActor, words)
 		for position, part := range parts {
-			blockID := "b" + strconv.Itoa(position+1)
-			node := itemBlockNodeID(kind, id.String(), blockID)
-			if kind == ItemMessage {
-				add(tables.blocks, id.String(), blockID, node, position, part, "sha", words, at, at)
-			} else {
-				add(tables.blocks, id.String(), blockID, node, position, part, "sha", words, 1, at)
-			}
+			add(tables.blocks, fixtureItemBlockRow(kind, id.String(), "b"+strconv.Itoa(position+1), position, part, words, at)...)
 		}
 		names[[2]string{string(kind), id.String()}] = words
 		return id

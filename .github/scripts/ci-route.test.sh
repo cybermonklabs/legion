@@ -8,9 +8,13 @@
 # start are exactly the route's jobs, and that a refusal fails the script and starts no work job.
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
-# negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
-# refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, and every job of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
+# negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, a merge
+# group's re-run attempt is held to run its checks as attempt 1 does, ci-ok's refusal of the merge
+# bot's re-run attempt is evaluated over
+# every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
+# failure and on no cancelled run, every job of ci.yaml is in ci-ok's needs or exempt by name,
+# with why, and no job of any workflow but ci.yaml's ci-ok has a plain name `ci-ok` or `ci-ok (…`,
+# the job id `ci-ok` with no name, or a name expression that holds `ci-ok`. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -20,11 +24,11 @@
 # entry says no docker) runs only the leg's own steps, and leg 1 of test-arm64 the graph checks'
 # setup and the checks too, whatever restores' docker says; a leg with empty=false runs its setup,
 # and the check of the test Docker's contract exactly where docker is true, in test-arm64 and
-# test-x86_64 alone. The merge
-# bot's dispatch, on its two refs, takes the group route, posts private-names (dispatch) on its
-# first attempt, carries its intent in the run's title, and is never cancelled. On every route that
-# writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
-# (ci-targets/targets.py's started_jobs), which the readers of a run's evidence owe artifacts by.
+# test-x86_64 alone. The merge bot's staging push, a push of its automation/merge-bot/ branch,
+# takes the group route, posts private-names on its first attempt, and is never cancelled; a push
+# of any other branch is refused. On every route that writes a manifest, the test jobs the
+# conditions start are exactly the manifest's `started` jobs (ci-targets/targets.py's
+# started_jobs), which the readers of a run's evidence owe artifacts by.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
 # pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
@@ -35,6 +39,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,8 +49,8 @@ import yaml
 
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
-from workflow_expressions import (Evaluator, evaluated_env, expression_of, interpolate, resolved_matrix,  # noqa: E402
-                                  runs, truthy)
+from workflow_expressions import (Evaluator, Refused, Unknown, evaluated_env, expression_of,  # noqa: E402
+                                  interpolate, resolved_matrix, runs, truthy, workflow_inputs)
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -53,7 +58,7 @@ CI_TEXT = CI_PATH.read_text()
 ROUTE = SCRIPTS / "ci-route.sh"
 
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser"}
-EVERY_JOB = WORK_JOBS | {"targets", "pr-title", "ci-ok"}
+EVERY_JOB = WORK_JOBS | {"gate", "targets", "pr-title", "ci-ok"}
 ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB, "full": EVERY_JOB,
               "release": {"targets", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
@@ -69,21 +74,16 @@ def targets_module():
 
 # Each test job's most legs, read from targets.py, the one place they are written.
 MOST = {job: most for job, (_, most) in targets_module().JOBS.items()}
-MERGE_BOT_PREFIXES = ("refs/heads/automation/merge-bot/", "refs/heads/gh-readonly-queue/main/")
-INTENT = "0193b6c4-1111-7000-8000-000000000001"
+MERGE_BOT_PREFIX = "refs/heads/automation/merge-bot/"
+STAGING_REF = f"{MERGE_BOT_PREFIX}0193b6c4-1111-7000-8000-000000000001/1"
 RUN_ID = "46000000001"
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
-# ALL's clauses for the train and for the merge bot's dispatch, as each job of ci.yaml writes them,
-# and private-names' arm for the bot's first attempt, which the broken copies take out.
+# ALL's clause for the train, as each job of ci.yaml writes it, which the broken copies take out.
 TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
                 "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
-BOT_CLAUSE = ("((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
-              "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
-              "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
-PRIVATE_NAMES_BOT = ("(github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && "
-                     "(inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
-                     "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
-                     "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
+# private-names' condition, which the broken copies narrow and widen.
+PRIVATE_NAMES_IF = ("    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && "
+                    "github.run_attempt == '1')) || github.event_name == 'schedule'")
 
 
 def legs_needs(counts):
@@ -119,24 +119,41 @@ def dispatch_inputs(document, event, given):
     return values
 
 
+HELD = "merge-window:held"
+HEAD_SHA = "d" * 40
+
+
 class Case:
     def __init__(self, name, event, ref, *, actor="someone", inputs=None, draft=False, attempt="1",
-                 route=None, job=None, refusal=None):
+                 route=None, job=None, refusal=None, action=None, label=None):
         self.name, self.event, self.ref, self.actor = name, event, ref, actor
         self.inputs, self.draft, self.attempt = inputs or {}, draft, attempt
         self.route, self.job, self.refusal = route, job, refusal
+        # A pull request's event action, synchronize where a case names none, and the label of a
+        # labeled or unlabeled event.
+        self.action = action or ("synchronize" if event == "pull_request" else None)
+        self.label = label
 
     @property
     def bot(self):
-        """The merge bot's dispatch that ci-route.sh admits: its group route on one of its refs."""
-        return self.event == "workflow_dispatch" and self.route == "group" and self.ref.startswith(MERGE_BOT_PREFIXES)
+        """The merge bot's staging push that ci-route.sh admits: the group route on its branch."""
+        return self.event == "push" and self.route == "group" and self.ref.startswith(MERGE_BOT_PREFIX)
+
+    @property
+    def other_label(self):
+        """A run of a labeled or unlabeled event of another label than the merge window's."""
+        return self.action in ("labeled", "unlabeled") and self.label != HELD
 
     def context(self, document):
         # The event fields alone: a job `if:` that reads any other context is unresolved.
+        pull = self.event == "pull_request"
         return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
                            "run_attempt": self.attempt, "run_id": RUN_ID, "sha": "c" * 40,
-                           "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None,
-                                                      "number": 42 if self.event == "pull_request" else None}}},
+                           "event": {"action": self.action,
+                                     "label": {"name": self.label},
+                                     "pull_request": {"draft": self.draft if pull else None,
+                                                      "number": 42 if pull else None,
+                                                      "head": {"sha": HEAD_SHA if pull else None}}}},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
     def environment(self):
@@ -157,21 +174,34 @@ def needs_of(job):
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-def started(document, case, refused):
+def targets_outputs(document):
+    """targets' outputs as a job that needs it reads them: every one unresolved, so a condition
+    that read one fails here."""
+    return {name: Unknown(f"needs.targets.outputs.{name} is no event field") for name in document["jobs"]["targets"]["outputs"]}
+
+
+def started(document, case, refused, tests=""):
     """Each job's result as the run would leave it: a job starts where its needs and its `if:` let
-    it, and `targets` fails on a refused route; every other job that starts succeeds."""
-    results = {}
-    context = case.context(document)
+    it, and `targets` fails on a refused route; every other job that starts succeeds. tests is
+    targets' tests output: `none` where the pull request's gate tests nothing. As GitHub does, a
+    job with no status function in its `if:` reads success() over every job up its needs chain, not
+    its direct needs alone, so a job skipped anywhere up the chain skips it too."""
+    results, ancestors = {}, {}
     for name, job in document["jobs"].items():
-        need_results = [results[need] for need in needs_of(job)]
+        ancestors[name] = set(needs_of(job)).union(*(ancestors[need] for need in needs_of(job)))
+        chain = [results[ancestor] for ancestor in ancestors[name]]
+        needs = {need: {"result": results[need], "outputs": {"tests": tests} if need == "gate"
+                        else targets_outputs(document) if need == "targets" else {}}
+                 for need in needs_of(job)}
+        context = {**case.context(document), "needs": needs}
         text = job.get("if")
         expression = expression_of(text) if isinstance(text, str) else None
         condition = expression if expression is not None else (text if isinstance(text, str) else "")
         if text is None or not STATUS.search(condition):
-            go = all(result == "success" for result in need_results) and runs(job, Evaluator(context), name)
+            go = all(result == "success" for result in chain) and runs(job, Evaluator(context), name)
         else:
-            evaluator = Evaluator(context, failure=any(result == "failure" for result in need_results))
-            evaluator.status["success"] = all(result == "success" for result in need_results)
+            evaluator = Evaluator(context, failure=any(result == "failure" for result in chain))
+            evaluator.status["success"] = all(result == "success" for result in chain)
             go = runs(job, evaluator, name)
         results[name] = "skipped" if not go else ("failure" if name == "targets" and refused else "success")
     return results
@@ -185,10 +215,10 @@ def job_rows(job, context, where):
     return rows
 
 
-def started_jobs(document, case, counts):
+def started_jobs(document, case, counts, tests=""):
     """How many jobs the run starts, with each test job at counts' legs: one for each matrix row of
     each job that starts."""
-    results = started(document, case, case.refusal is not None)
+    results = started(document, case, case.refusal is not None, tests)
     context = {**case.context(document), "needs": legs_needs(counts)}
     total = 0
     for name, job in document["jobs"].items():
@@ -201,6 +231,18 @@ def started_jobs(document, case, counts):
 CASES = [
     Case("pull request", "pull_request", "refs/pull/42/merge", route="pull_request"),
     Case("draft pull request", "pull_request", "refs/pull/42/merge", draft=True, route="pull_request"),
+    Case("pull request opened", "pull_request", "refs/pull/42/merge", action="opened", route="pull_request"),
+    Case("pull request ready for review", "pull_request", "refs/pull/42/merge", action="ready_for_review",
+         route="pull_request"),
+    # The merge window's label gates the tests (dispatch://INFRA-7964/spec#b-r-ci-gate): a run of its
+    # labeled or unlabeled event starts every job a push run starts, and targets decides; a run of
+    # another label's event starts none.
+    *[Case(f"pull request {action} {HELD}", "pull_request", "refs/pull/42/merge", action=action, label=HELD,
+           route="pull_request") for action in ("labeled", "unlabeled")],
+    *[Case(f"pull request {action} another label", "pull_request", "refs/pull/42/merge", action=action,
+           label="ci:extra", route="pull_request") for action in ("labeled", "unlabeled")],
+    Case("draft pull request labeled another label", "pull_request", "refs/pull/42/merge", draft=True,
+         action="labeled", label="ci:extra", route="pull_request"),
     Case("merge group", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", route="group"),
     Case("merge group re-run", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", attempt="2",
          route="group"),
@@ -208,6 +250,10 @@ CASES = [
     Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="sjawhar-agent[bot]", attempt="2", route="group"),
     Case("schedule", "schedule", "refs/heads/main", route="full"),
+    Case("train with daily-comparison", "workflow_dispatch", "refs/heads/force-march/daily-1",
+         actor="sjawhar-agent[bot]", inputs={"daily-comparison": True}, route="group"),
+    Case("named test-arm64 with daily-comparison", "workflow_dispatch", "refs/heads/feature",
+         inputs={"job": "test-arm64", "daily-comparison": True}, route="named", job="test-arm64"),
     Case("bypass check's dispatch of main", "workflow_dispatch", "refs/heads/main",
          inputs={"migration-base": "1" * 40}, route="full"),
     Case("release at a tag", "workflow_dispatch", "refs/tags/legion-envoy-v1.2.3",
@@ -242,45 +288,22 @@ CASES = [
     Case("main spelled in another case", "workflow_dispatch", "refs/heads/Main", refusal="which is not refs/heads/main"),
     Case("train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/t", actor="sjawhar",
          refusal="which is not refs/heads/main"),
-    Case("an event ci.yaml does not run on", "push", "refs/heads/main", refusal="not on push"),
-    # The merge bot's dispatch (#9216): merge-bot-staging true, migration-base and the intent, a
-    # UUID, on its staging ref and on a merge group's ref, naming no job.
-    *[Case(f"merge bot staging on {where}", "workflow_dispatch", ref, actor="merge-bot[bot]",
-           inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT},
-           route="group")
-      for where, ref in (("its staging ref", f"refs/heads/automation/merge-bot/{INTENT}/1"),
-                         ("a merge group's ref", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"))],
-    # #9216's contract: the intent only beside merge-bot-staging true, and a UUID; a staging only
-    # with migration-base, the main commit it was built on.
-    Case("merge bot intent without staging", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]", inputs={"migration-base": "3" * 40, "merge-bot-intent": INTENT},
-         refusal="merge-bot-intent needs merge-bot-staging true"),
-    Case("merge bot intent that is no UUID", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]",
-         inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": "not-a-uuid"},
-         refusal="merge-bot-intent 'not-a-uuid' is not a UUID"),
-    Case("merge bot staging without migration-base", "workflow_dispatch",
-         f"refs/heads/automation/merge-bot/{INTENT}/1", actor="merge-bot[bot]",
-         inputs={"merge-bot-staging": True, "merge-bot-intent": INTENT},
-         refusal="merge-bot-staging needs migration-base"),
-    Case("merge bot staging re-run", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]", attempt="2",
-         inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT}, route="group"),
-    Case("merge bot staging on another ref", "workflow_dispatch", "refs/heads/feature",
-         inputs={"merge-bot-staging": True, "merge-bot-intent": INTENT},
-         refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
-    Case("merge bot intent on main", "workflow_dispatch", "refs/heads/main", inputs={"merge-bot-intent": INTENT},
-         refusal="merge-bot-intent is the merge bot's, which dispatches only refs under"),
-    Case("merge bot staging on the train's ref", "workflow_dispatch", "refs/heads/force-march/train-1",
-         actor="sjawhar", inputs={"merge-bot-staging": True},
-         refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
-    Case("merge bot staging beside a job", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         inputs={"merge-bot-staging": True, "job": "test-arm64"},
-         refusal="merge-bot-staging is the merge bot's group route, which starts every job; dispatch it without job 'test-arm64'"),
-    Case("merge bot staging beside two-builds-previous", "workflow_dispatch",
-         f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}",
-         inputs={"merge-bot-staging": True, "two-builds-previous": "legion-envoy-v1.2.2"},
-         refusal="merge-bot-staging is the merge bot's group route; dispatch it without two-builds-previous"),
+    Case("an event ci.yaml does not run on", "workflow_run", "refs/heads/main", refusal="not on workflow_run"),
+    # The merge bot's staging push: its numbered branch, which ci.yaml's push trigger names alone.
+    Case("merge bot staging push", "push", STAGING_REF, actor="legion-implementer[bot]", route="group"),
+    Case("merge bot staging push re-run", "push", STAGING_REF, actor="legion-implementer[bot]", attempt="2",
+         route="group"),
+    # ci-route.sh and every job's condition read the bot's prefix alone: a push with an id in upper
+    # case after it, or with no id, is the bot's staging push too.
+    Case("merge bot staging push of an upper-case id", "push",
+         MERGE_BOT_PREFIX + STAGING_REF.removeprefix(MERGE_BOT_PREFIX).upper(), actor="legion-implementer[bot]",
+         route="group"),
+    Case("merge bot staging push with no id", "push", f"{MERGE_BOT_PREFIX}1", actor="legion-implementer[bot]",
+         route="group"),
+    # A push of any other branch, which the trigger does not name: ci-route.sh refuses it as well.
+    Case("a push of main", "push", "refs/heads/main", refusal="not of refs/heads/main"),
+    Case("a push of a merge group's branch", "push", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}",
+         refusal="alone, not of refs/heads/gh-readonly-queue/main/"),
 ]
 
 
@@ -304,18 +327,26 @@ def mismatches(document, case):
             faults.append(f"a refused route starts work jobs {sorted(begun & WORK_JOBS)}")
         return faults
     want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job}) - {"pr-title"}
+    # The gate starts on every pull_request run, a draft's too, and on no other event.
+    if case.event != "pull_request":
+        want.discard("gate")
     if case.event == "pull_request" and case.draft:
-        want = {"ci-ok"}
-    # pr-title runs on every event but a dispatch, where none of its steps checks anything, so a
-    # release or named dispatch starts only its route's jobs. It admits drafts for their quality
-    # report; its text check has its own step condition.
-    if case.event != "workflow_dispatch":
+        want = {"gate", "ci-ok"}
+    # pr-title runs on every event but a dispatch, where none of its steps checks anything, and the
+    # merge bot's staging push, which no pull request's text is the change of, so a release or named
+    # dispatch starts only its route's jobs. It admits drafts for their quality report; its text
+    # check has its own step condition.
+    if case.event not in ("workflow_dispatch", "push"):
         want.add("pr-title")
-    # private-names keeps its own condition too: a merge group's first attempt, the scheduled run
-    # and the merge bot's dispatch's first attempt.
-    if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
-            (case.bot and case.attempt == "1"):
+    # A run of another label's event starts nothing, a draft's neither.
+    if case.other_label:
+        want = set()
+    # private-names keeps its own condition too: every attempt of a merge group, the merge bot's
+    # staging push's first attempt, and the scheduled run.
+    if case.event == "merge_group" or (case.event == "push" and case.attempt == "1") or case.event == "schedule":
         want.add("private-names")
+    if case.event == "schedule" or case.inputs.get("daily-comparison"):
+        want.add("daily-report")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
     return faults
@@ -357,7 +388,7 @@ class Routes(unittest.TestCase):
         # A draft starts no targets job, so it writes no manifest; a refused route starts nothing.
         module = targets_module()
         document = load(CI_TEXT)
-        written = [case for case in CASES if not case.refusal and not case.draft]
+        written = [case for case in CASES if not case.refusal and not case.draft and not case.other_label]
         self.assertEqual({case.route for case in written}, set(module.ROUTES))
         for case in written:
             with self.subTest(case=case.name):
@@ -370,7 +401,7 @@ class Routes(unittest.TestCase):
         for name in ("named test-browser on a branch", "release at a tag"):
             self.assertEqual(self.manifest_faults(load(CI_TEXT), cases[name], module.started_jobs), [], name)
         # test-browser's condition forgets its named dispatch: the manifest still says it started.
-        document = mutate(("|| inputs.job == 'test-browser' }}", "}}"))
+        document = mutate(("|| inputs.job == 'test-browser') }}", ") }}"))
         self.assertEqual(self.manifest_faults(document, cases["named test-browser on a branch"], module.started_jobs),
                          ["the conditions start [], the manifest says ['test-browser']"])
         # started_jobs forgets that the release route starts test-x86_64 alone.
@@ -379,14 +410,17 @@ class Routes(unittest.TestCase):
                          ["the conditions start ['test-x86_64'], the manifest says "
                           "['test-arm64', 'test-browser', 'test-x86_64']"])
 
-    def graph_check_invocations(self, document, case, counts=MOST):
-        """Evaluate admitted jobs and matrix rows, using the real validator step's outputs.
+    def graph_check_invocations(self, document, case, counts=MOST, tests=""):
+        """Evaluate admitted jobs and matrix rows, using the real validator step's outputs. tests is
+        targets' `tests` output, `none` where the pull request's gate tests nothing.
 
         Other steps succeed; only the validator runs, so the proof invokes no graph check.
         """
-        results = started(document, case, case.refusal is not None)
+        results = started(document, case, case.refusal is not None, tests)
         # Each test job's matrix is the legs targets wrote; by default every job at its most legs.
-        context = {**case.context(document), "needs": legs_needs(counts)}
+        needs = legs_needs(counts)
+        needs["gate"] = {"result": "success", "outputs": {"tests": tests}}
+        context = {**case.context(document), "needs": needs}
         validator = next(step for step in document["jobs"]["targets"]["steps"]
                          if "ci-route.sh" in str(step.get("run", "")))
         with tempfile.TemporaryDirectory(prefix="ci-route-graph-") as directory:
@@ -425,13 +459,34 @@ class Routes(unittest.TestCase):
         document = load(CI_TEXT)
         for case in CASES:
             with self.subTest(case=case.name):
-                if case.refusal or (case.event == "pull_request" and case.draft):
+                if case.refusal or (case.event == "pull_request" and case.draft) or case.other_label:
                     expected = []
                 elif case.route == "release" or (case.route == "named" and case.job != "test-arm64"):
                     expected = [("targets", None, GRAPH_COMMAND)]
                 else:
                     expected = [("test-arm64", 1, GRAPH_COMMAND)]
                 self.assertEqual(self.graph_check_invocations(document, case), expected)
+
+    def test_a_run_whose_gate_tests_nothing_starts_no_test_job(self):
+        # Every decision of the pull request's gate but test makes targets' tests output `none`:
+        # no test job starts, so no leg runs, no service starts and no graph check runs; targets,
+        # pr-title and ci-ok still run.
+        document = load(CI_TEXT)
+        case = next(case for case in CASES if case.name == "pull request")
+        tiny = {job: 1 for job in TEST_JOBS}
+        self.assertEqual({name for name, result in started(document, case, False, "none").items() if result != "skipped"},
+                         {"gate", "targets", "pr-title", "ci-ok"})
+        self.assertEqual(started_jobs(document, case, MOST, "none"), 4)
+        self.assertEqual(self.graph_check_invocations(document, case, tiny, tests="none"), [])
+        self.assertEqual(self.graph_check_invocations(document, case, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
+        # A route other than a pull request's has no gate, so its tests output is empty and every job starts.
+        group = next(case for case in CASES if case.name == "merge group")
+        self.assertEqual(started_jobs(document, group, MOST), Shape.STARTED["merge group"])
+        # The control: test-arm64 without the gate starts its legs, and the graph checks, on a run
+        # that tests nothing.
+        broken = mutate(("  test-arm64:\n    needs: [gate, targets]\n    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (",
+                         "  test-arm64:\n    needs: [gate, targets]\n    if: ${{ !cancelled() && needs.targets.result == 'success' && ("))
+        self.assertEqual(self.graph_check_invocations(broken, case, tiny, tests="none"), [("test-arm64", 1, GRAPH_COMMAND)])
 
     def test_missing_and_duplicate_graph_check_placements_are_caught(self):
         for job, leg, case_name in (("test-arm64", 1, "pull request"), ("targets", None, "release at a tag")):
@@ -457,7 +512,7 @@ class Routes(unittest.TestCase):
         held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
         for label, replacements, case_name, expected, broken in (
             ("test-arm64 forgets its named dispatch",
-             [("|| inputs.job == 'test-arm64' }}", "}}")],
+             [("|| inputs.job == 'test-arm64') }}", ") }}")],
              "named test-arm64 on a branch", [arm], []),
             ("the leg gate omits only merge groups",
              [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
@@ -471,11 +526,11 @@ class Routes(unittest.TestCase):
                "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
              "pull request", [arm], [targets, arm]),
             ("a second targets gate duplicates only release",
-             [('      # These routes admit no arm64 leg: keep the same graph command here without widening their\n',
+             [("      # Routes with no arm64 leg run the graph checks here; no job condition reads this step.\n",
                '      - name: Duplicate the graph checks on release\n'
                "        if: ${{ steps.route.outputs.route == 'release' }}\n"
                f'        run: {GRAPH_COMMAND}\n'
-               '      # These routes admit no arm64 leg: keep the same graph command here without widening their\n')],
+               "      # Routes with no arm64 leg run the graph checks here; no job condition reads this step.\n")],
              "release at a tag", [targets], [targets, targets]),
         ):
             with self.subTest(label=label):
@@ -488,37 +543,29 @@ class Routes(unittest.TestCase):
     def test_broken_copies_are_caught(self):
         for label, replacements, case_name in (
             ("test-arm64 forgets its named dispatch",
-             [("|| inputs.job == 'test-arm64' }}", "}}")], "named test-arm64 on a branch"),
+             [("|| inputs.job == 'test-arm64') }}", ") }}")], "named test-arm64 on a branch"),
             ("test-x86_64 forgets the release",
-             [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}",
-               "|| inputs.job == 'test-x86_64' }}")], "release at a tag"),
+             [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}",
+               "|| inputs.job == 'test-x86_64') }}")], "release at a tag"),
             ("ci-ok without the train",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {BOT_CLAUSE}) }}")], "train by sjawhar"),
-            ("ci-ok without the merge bot's dispatch",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {TRAIN_CLAUSE}) }}")],
-             "merge bot staging on its staging ref"),
-            ("test-browser without the merge bot's dispatch",
-             [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser' }}", "|| inputs.job == 'test-browser' }}")],
-             "merge bot staging on a merge group's ref"),
-            ("private-names on every merge-group attempt",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule'")], "merge group re-run"),
+             [(f"|| {TRAIN_CLAUSE}) }}", ") }}")], "train by sjawhar"),
+            ("pr-title on the merge bot's staging push",
+             [("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push' && ",
+               "    if: github.event_name != 'workflow_dispatch' && ")], "merge bot staging push"),
+            ("private-names on a merge group's first attempt alone",
+             [(PRIVATE_NAMES_IF, "    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'")],
+             "merge group re-run"),
+            ("private-names on every attempt of the merge bot's push",
+             [(PRIVATE_NAMES_IF, "    if: (github.event_name == 'merge_group' || github.event_name == 'push') || github.event_name == 'schedule'")],
+             "merge bot staging push re-run"),
             ("private-names off the scheduled run",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
-            ("private-names off the merge bot's dispatch",
-             [(f" || {PRIVATE_NAMES_BOT}\n", "\n")], "merge bot staging on its staging ref"),
-            ("private-names on the merge bot's re-run",
-             [(f" || {PRIVATE_NAMES_BOT}\n",
-               f" || {PRIVATE_NAMES_BOT.replace(' && github.run_attempt == ' + repr('1'), '', 1)}\n")],
-             "merge bot staging re-run"),
-            ("the route step drops the merge bot's intent",
-             [("          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n", "")], "merge bot intent that is no UUID"),
-            ("the route step drops migration-base",
-             [("          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n",
-               "          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n")], "merge bot staging on its staging ref"),
+             [(PRIVATE_NAMES_IF, "    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1'))")],
+             "schedule"),
+            ("private-names off the merge bot's staging push",
+             [(PRIVATE_NAMES_IF, "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'")],
+             "merge bot staging push"),
             ("a test job that reads a job's output",
-             [("|| inputs.job == 'test-arm64' }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '' }}")],
+             [("|| inputs.job == 'test-arm64') }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '') }}")],
              "pull request"),
         ):
             with self.subTest(label=label):
@@ -567,15 +614,17 @@ class Routes(unittest.TestCase):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
-    def test_browser_accounting_skips_drafts_but_runs_on_ready_group_and_schedule(self):
+    def test_browser_accounting_skips_drafts_and_untested_runs_but_runs_on_ready_group_and_schedule(self):
+        # A pull request's run whose gate tests nothing ran no browser leg, so it owes no row.
         document = load(CI_TEXT)
         step = next(step for step in document["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Account for every browser target's rows")
-        for name, expected in (("draft pull request", False), ("pull request", True),
-                               ("merge group", True), ("schedule", True)):
+        for name, tests, expected in (("draft pull request", "none", False), ("pull request", "", True),
+                                      ("pull request", "none", False), ("merge group", "", True), ("schedule", "", True)):
             case = next(case for case in CASES if case.name == name)
-            with self.subTest(case=name):
-                self.assertEqual(runs(step, Evaluator(case.context(document)), name), expected)
+            with self.subTest(case=name, tests=tests):
+                needs = {"gate": {"result": "success", "outputs": {"tests": tests}}}
+                self.assertEqual(runs(step, Evaluator({**case.context(document), "needs": needs}), name), expected)
 
 
 def quality_kind(job, step):
@@ -600,6 +649,8 @@ def quality_kind(job, step):
     if job in {"targets", "pr-title"} and action == "./.github/actions/setup-bun":
         return "setup-bun"
     if job == "pr-title":
+        if "fetch-main-history.sh" in command:
+            return "history"
         if "edited-migrations-base.sh" in command:
             return "base"
         if action == "actions/setup-go":
@@ -607,14 +658,16 @@ def quality_kind(job, step):
     return None
 
 
-def walked_steps(document, case, name, *, failed=(), cancelled=False):
-    """Evaluate the real step conditions in order; only the named external operations fail."""
+def walked_steps(document, case, name, *, failed=(), cancelled=False, variables=None):
+    """Evaluate the real step conditions in order; only the named external operations fail.
+    variables are the repository variables (vars) the run reads; None reads every one as unset."""
     results = started(document, case, case.refusal is not None)
     if results[name] == "skipped":
         return [], False
     history, active, failure = {}, [], False
     for index, step in enumerate(document["jobs"][name].get("steps") or []):
-        evaluator = Evaluator({**case.context(document), "steps": history},
+        evaluator = Evaluator({**case.context(document), "steps": history,
+                               **({"vars": variables} if variables is not None else {})},
                               failure=failure, cancelled=cancelled)
         condition = str(step.get("if", ""))
         admitted = (evaluator.status["success"] or STATUS.search(condition)) and runs(
@@ -622,9 +675,13 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False):
         kind = quality_kind(name, step)
         if admitted:
             active.append((index, kind, step))
-            refused = step.get("name") == "Refuse a re-run attempt of a merge-group run"
+            refused = step.get("name") == "Refuse a re-run attempt of a merge-bot staging run"
             outcome = "failure" if kind in failed or refused else "success"
-            failure |= outcome == "failure" and step.get("continue-on-error") is not True
+            # continue-on-error is a boolean or an expression, as GitHub reads it.
+            spared = step.get("continue-on-error", False)
+            if isinstance(spared, str):
+                spared = truthy(interpolate(spared, evaluator))
+            failure |= outcome == "failure" and spared is not True
         else:
             outcome = "skipped"
         if "id" in step:
@@ -639,16 +696,39 @@ class QualityReport(unittest.TestCase):
     def trace(self, document, case, **kwargs):
         return [kind for _, kind, _ in walked_steps(document, case, "pr-title", **kwargs)[0] if kind]
 
+    def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
+        # QUALITY_REPORT=off runs no report, so pr-title uploads no artifact, and
+        # quality-report-post.yaml, finding none, posts no check.
+        document = load(CI_TEXT)
+        for name in ("pull request", "draft pull request"):
+            case = next(case for case in CASES if case.name == name)
+            text = [] if case.draft else ["title"]
+            with self.subTest(case=name, variables="off"):
+                self.assertEqual(self.trace(document, case, variables={"QUALITY_REPORT": "off"}),
+                                 ["history", *text, *[kind for kind in self.REPORT if kind != "upload"]])
+            for variables in (None, {}, {"QUALITY_REPORT": "on"}):
+                with self.subTest(case=name, variables=variables):
+                    self.assertEqual(self.trace(document, case, variables=variables),
+                                     ["history", *text, *self.REPORT])
+
     def assert_placement(self, document, case):
         for name, job in document["jobs"].items():
             if name == "pr-title":
                 continue
             self.assertEqual([quality_kind(name, step) for step in job.get("steps") or []
                               if quality_kind(name, step)], [], name)
-        if case.event == "pull_request":
-            expected = self.REPORT if case.draft else ["title", *self.REPORT]
-        elif case.event in {"merge_group", "push"} and case.attempt == "1":
-            expected = ["title"]
+        # The one fetch of history comes first wherever pr-title reads history: a pull request's
+        # report reads its base, and a merge group's text check, on every attempt, reads the
+        # group's range.
+        if case.other_label:
+            expected = []
+        elif case.event == "pull_request":
+            expected = ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
+        elif case.event == "merge_group" or (case.event == "workflow_run" and case.attempt == "1"):
+            # A merge group checks its entries' text, on every attempt; the refused event's pr-title
+            # job starts as every job's does there (its route is refused in targets). The merge
+            # bot's staging push starts no pr-title.
+            expected = ["history", "title"]
         else:
             expected = []
         self.assertEqual(self.trace(document, case), expected, case.name)
@@ -663,8 +743,27 @@ class QualityReport(unittest.TestCase):
     def test_failed_title_does_not_suppress_report(self):
         document = load(CI_TEXT)
         case = next(case for case in CASES if case.name == "pull request")
-        self.assertEqual(self.trace(document, case, failed={"title"}), ["title", *self.REPORT])
+        self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.REPORT])
         self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
+
+    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
+        # On a pull request the fetch feeds the report alone, which never fails the job; on a
+        # merge group the text check reads the group's range from it, so a failed fetch fails the
+        # job before the check runs on a history it could not read.
+        document = load(CI_TEXT)
+        pull = next(case for case in CASES if case.name == "pull request")
+        active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
+        self.assertFalse(failure)
+        self.assertIn("title", [kind for _, kind, _ in active])
+        group = next(case for case in CASES if case.event == "merge_group" and case.attempt == "1")
+        active, failure = walked_steps(document, group, "pr-title", failed={"history"})
+        self.assertTrue(failure)
+        self.assertNotIn("title", [kind for _, kind, _ in active])
+        # The control: without its continue-on-error a pull request's failed fetch would fail it.
+        step = next(step for step in document["jobs"]["pr-title"]["steps"]
+                    if quality_kind("pr-title", step) == "history")
+        step.pop("continue-on-error")
+        self.assertTrue(walked_steps(document, pull, "pr-title", failed={"history"})[1])
 
     def test_report_and_setup_failures_do_not_fail_a_valid_title(self):
         document = load(CI_TEXT)
@@ -755,9 +854,9 @@ class QualityGoCache(unittest.TestCase):
                 active.append(("restore", index, step))
             elif re.search(r"(?m)^\s*go\s", str(step.get("run", ""))):
                 active.append(("go", index, step))
-        self.assertEqual([kind for kind, _, _ in active],
-                         ["restore", "go"] if case.event == "pull_request" else [], case.name)
-        if case.event == "pull_request":
+        report = case.event == "pull_request" and not case.other_label
+        self.assertEqual([kind for kind, _, _ in active], ["restore", "go"] if report else [], case.name)
+        if report:
             _, restore_index, _ = active[0]
             _, go_index, build = active[1]
             setup_index = next(index for index, step in enumerate(steps)
@@ -818,24 +917,96 @@ class Shape(unittest.TestCase):
         documents = {"ci.yaml": load(CI_TEXT)}
         for file, document in documents.items():
             for job_name, job in document["jobs"].items():
-                yield f"{file} job {job_name}", job.get("if")
+                yield f"{file} job {job_name}", job.get("if"), True
                 for index, step in enumerate(job.get("steps") or []):
-                    yield f"{file} job {job_name} step {index}", step.get("if")
+                    yield f"{file} job {job_name} step {index}", step.get("if"), False
 
-    def test_no_condition_reads_a_job_output(self):
-        for where, condition in self.conditions():
-            self.assertNotRegex(str(condition or ""), r"needs\.[A-Za-z0-9_-]+\.outputs", where)
+    GATE = "!cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && ("
 
-    def test_job_outputs_are_read_by_timeout_minutes_and_the_leg_matrix_alone(self):
+    def test_the_test_jobs_start_off_a_pull_request_where_the_gate_is_skipped(self):
+        # Off a pull request the gate job is skipped, and GitHub's implicit success() reads every
+        # job up the needs chain, so a test job starts after targets only through its own status
+        # function: !cancelled() and targets' own success.
         document = load(CI_TEXT)
-        readers = set()
+        cases = [case for case in CASES if case.name in ("merge group", "schedule", "merge bot staging push",
+                                                         "bypass check's dispatch of main")]
+        self.assertEqual(len(cases), 4)
+        for case in cases:
+            with self.subTest(case=case.name):
+                results = started(document, case, False)
+                self.assertEqual(results["gate"], "skipped")
+                self.assertEqual({job for job in WORK_JOBS if results[job] == "success"}, WORK_JOBS)
+        # The control: test-x86_64's condition without its status function starts it on no such run.
+        broken = load(CI_TEXT)
+        broken["jobs"]["test-x86_64"]["if"] = broken["jobs"]["test-x86_64"]["if"].replace(
+            "!cancelled() && needs.targets.result == 'success' && ", "")
+        for case in cases:
+            with self.subTest(control=case.name):
+                self.assertEqual(started(broken, case, False)["test-x86_64"], "skipped")
+
+    def test_no_condition_reads_a_job_output_but_the_gates_tests(self):
+        # A job's `if:` reads the event alone, since ci-ok counts a job its own `if:` skipped as
+        # passed; the test jobs' also read the gate's tests output, first, as a whole, so a run that
+        # tests nothing starts no leg, and ci-ok judges the gate's decision for it. One step reads
+        # it too: targets' no-tests, which records that the run tests nothing.
+        document = load(CI_TEXT)
+        for where, condition, is_job in self.conditions():
+            text = str(condition or "")
+            job = where.split()[2]
+            if is_job and job in TEST_JOBS:
+                self.assertTrue(text.startswith("${{ " + self.GATE) and text.endswith(") }}"), where)
+                text = text.replace(self.GATE, "(", 1)
+            if not is_job and job == "ci-ok":
+                text = text.replace("needs.gate.outputs.tests != 'none'", "")
+            self.assertNotRegex(text, r"needs\.[A-Za-z0-9_-]+\.outputs", where)
+        self.assertLessEqual(set(TEST_JOBS), set(document["jobs"]))
+
+    def test_job_outputs_are_read_by_the_test_jobs_targets_and_ci_ok_alone(self):
+        document = load(CI_TEXT)
+        readers = {"targets": set(), "gate": set()}
         for name, job in document["jobs"].items():
             for key, value in job.items():
-                if "needs.targets.outputs" in json.dumps(value):
-                    self.assertIn(key, ("timeout-minutes", "strategy"), f"job {name}'s {key} reads targets' outputs")
-                    readers.add((name, key))
-        self.assertEqual(readers, {(job, key) for job in TEST_JOBS for key in ("timeout-minutes", "strategy")})
-        self.assertEqual(set(document["jobs"]["targets"]["outputs"]), {"legs", "timeouts"})
+                for producer in readers:
+                    if f"needs.{producer}.outputs" in json.dumps(value):
+                        self.assertIn(key, ("timeout-minutes", "strategy", "if", "name", "steps", "outputs"),
+                                      f"job {name}'s {key} reads {producer}' outputs")
+                        readers[producer].add((name, key))
+                if key == "steps":
+                    for step in value:
+                        for step_key, step_value in step.items():
+                            if "needs.targets.outputs" in json.dumps(step_value):
+                                self.assertEqual(step_key, "timeout-minutes", f"job {name}'s step {step.get('name')}")
+                                readers["targets"].add((name, f"step {step.get('name')}"))
+        self.assertEqual(readers["targets"], {(job, key) for job in TEST_JOBS for key in
+                                              ("timeout-minutes", "strategy", "steps",
+                                               "step Run this leg's ordinary bazel test",
+                                               "step Run the daily pair from nothing and compare it")})
+        self.assertEqual(readers["gate"], {(job, "if") for job in TEST_JOBS} | {("ci-ok", "name"), ("ci-ok", "steps")})
+        self.assertEqual(set(document["jobs"]["targets"]["outputs"]),
+                         {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts"})
+
+    def test_each_test_step_reads_its_own_legs_limit(self):
+        # The test step's timeout-minutes is the ordinary-timeouts value of its own job and leg, and
+        # the daily step's the daily-timeouts value, each a number below the job's own limit, so a
+        # stalled run ends `failure` before the job is cut.
+        document = load(CI_TEXT)
+        limits = {f"{job}-{leg}": 40 + leg for job in TEST_JOBS for leg in (1, 2)}
+        steps = {key: value - 20 for key, value in limits.items()}
+        dailies = {key: value - 30 for key, value in limits.items()}
+        needs = {"targets": {"result": "success", "outputs": {
+            "legs": json.dumps({job: [1, 2] for job in TEST_JOBS}), "timeouts": json.dumps(limits),
+            "ordinary-timeouts": json.dumps(steps), "daily-timeouts": json.dumps(dailies)}}}
+        for job in TEST_JOBS:
+            for leg in (1, 2):
+                evaluator = Evaluator({"github": {"job": job}, "matrix": {"leg": leg}, "needs": needs})
+                own = interpolate(document["jobs"][job]["timeout-minutes"], evaluator)
+                named = {step.get("name"): step for step in document["jobs"][job]["steps"]}
+                step = named["Run this leg's ordinary bazel test"]
+                daily = named["Run the daily pair from nothing and compare it"]
+                with self.subTest(job=job, leg=leg):
+                    self.assertEqual((own, interpolate(step["timeout-minutes"], evaluator),
+                                      interpolate(daily["timeout-minutes"], evaluator)),
+                                     (limits[f"{job}-{leg}"], steps[f"{job}-{leg}"], dailies[f"{job}-{leg}"]))
 
     def image_faults(self, document):
         """What builds, ships or waits for the listener image outside the image leg's prepare step
@@ -857,7 +1028,7 @@ class Shape(unittest.TestCase):
         document = load(CI_TEXT)
         self.assertEqual(self.image_faults(document), set())
         for name in ("test-arm64", "test-x86_64", "test-browser"):
-            self.assertEqual(needs_of(document["jobs"][name]), ["targets"], name)
+            self.assertEqual(needs_of(document["jobs"][name]), ["gate", "targets"], name)
         # The controls: the layout this replaced, its job, a need on it and its download, each named.
         document["jobs"]["smoke-image"] = {"needs": "targets", "runs-on": "ubuntu-24.04",
                                            "steps": [{"run": "bash .github/scripts/ci-smoke-image.sh produce"}]}
@@ -877,14 +1048,19 @@ class Shape(unittest.TestCase):
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 37, "draft pull request": 2, "merge group": 38, "merge group re-run": 37,
-        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 38,
+        "pull request": 38, "draft pull request": 3, "merge group": 38, "merge group re-run": 38,
+        "pull request opened": 38, "pull request ready for review": 38,
+        f"pull request labeled {HELD}": 38, f"pull request unlabeled {HELD}": 38,
+        "pull request labeled another label": 0, "pull request unlabeled another label": 0,
+        "draft pull request labeled another label": 0,
+        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
+        "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging on its staging ref": 37, "merge bot staging on a merge group's ref": 37,
-        "merge bot staging re-run": 36,
+        "merge bot staging push": 37, "merge bot staging push re-run": 36,
+        "merge bot staging push of an upper-case id": 37, "merge bot staging push with no id": 37,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
@@ -903,7 +1079,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(started_jobs(document, case, {**MOST, "test-x86_64": MOST["test-x86_64"] + 1}),
                          self.STARTED["pull request"] + 1)
         # A tiny pull request: one leg a class, two of them empty.
-        self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 6)
+        self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 7)
 
     def test_browser_container_allows_sandbox_namespaces(self):
         options = load(CI_TEXT)["jobs"]["test-browser"]["container"]["options"]
@@ -939,14 +1115,93 @@ class Shape(unittest.TestCase):
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
-        # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
-        # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
+        # private-names is needed too: the verdict judges it wherever it ran, ci-ok posts only once the
+        # scan ended, and the merge bot reads ci-ok alone, so its staging push's verdict requires the
+        # public scan (rule 13).
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names"})
-        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names"})
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
+
+    @staticmethod
+    def workflow_documents():
+        return {path.name: load(path.read_text()) or {} for path in sorted((REPO / ".github/workflows").iterdir())
+                if path.suffix in (".yaml", ".yml")}
+
+    @staticmethod
+    def verdict_name_carriers(documents):
+        """Each (file, job) whose name's text can carry the verdict's name: a plain name, the job's id where it
+        names none, that is `ci-ok` or starts `ci-ok (`, or a name expression that holds `ci-ok`. It reads every
+        workflow file on purpose, those that run only when another calls them too, though GitHub prefixes their
+        checks with the caller's job. A name built another way, by format() or from a matrix value, is not read."""
+        found = set()
+        for file, document in documents.items():
+            for job_id, job in (document.get("jobs") or {}).items():
+                name = str((job or {}).get("name", job_id))
+                if ("${{" in name and "ci-ok" in name) or name == "ci-ok" or name.startswith("ci-ok ("):
+                    found.add((file, job_id))
+        return found
+
+    def test_no_job_but_ci_yamls_verdict_can_carry_its_name(self):
+        # main's ruleset and the merge bot read the check run named ci-ok: a second job that can carry
+        # the name posts a verdict that judged nothing, and under always() posts one on a cancelled run
+        # too.
+        documents = self.workflow_documents()
+        self.assertIn("pr-title.yaml", documents)
+        self.assertEqual(self.verdict_name_carriers(documents), {("ci.yaml", "ci-ok")})
+
+        # The controls: an added job named ci-ok (plainly, by its id, or with a suffix), an added job whose
+        # name expression yields ci-ok, and an existing job's name expression changed to yield it.
+        def added(file, job_id, job):
+            changed = {name: dict(document) for name, document in documents.items()}
+            changed[file]["jobs"] = {**changed[file]["jobs"], job_id: job}
+            return changed
+        controls = {
+            "plain name": (added("pr-title.yaml", "verdict", {"name": "ci-ok", "runs-on": "x"}),
+                           ("pr-title.yaml", "verdict")),
+            "job id, no name": (added("pr-title.yaml", "ci-ok", {"runs-on": "x"}), ("pr-title.yaml", "ci-ok")),
+            "plain name with a suffix": (added("ci.yaml", "verdict", {"name": "ci-ok (merge)", "runs-on": "x"}),
+                                         ("ci.yaml", "verdict")),
+            "added name expression": (added("ci.yaml", "verdict", {
+                "name": "${{ github.event_name == 'push' && 'ci-ok' || 'verdict' }}", "runs-on": "x"}),
+                ("ci.yaml", "verdict")),
+            "changed name expression": ({**documents, "ci.yaml": mutate(("'private-names (not run)'", "'ci-ok'"))},
+                                        ("ci.yaml", "private-names")),
+        }
+        for label, (changed, carrier) in controls.items():
+            with self.subTest(control=label):
+                self.assertEqual(self.verdict_name_carriers(changed), {("ci.yaml", "ci-ok"), carrier})
+
+    @staticmethod
+    def ci_ok_names_on_dispatch(document):
+        """For each admitted dispatch on which ci-ok starts: its ref, and the name ci-ok posts there."""
+        names = []
+        for case in CASES:
+            if case.event != "workflow_dispatch" or case.refusal is not None:
+                continue
+            if started(document, case, False)["ci-ok"] == "skipped":
+                continue
+            context = {**case.context(document), "needs": gate_needs("", "")}
+            names.append((case.name, case.ref, interpolate(document["jobs"]["ci-ok"]["name"], Evaluator(context))))
+        return names
+
+    def test_only_a_dispatch_of_main_posts_a_plain_ci_ok(self):
+        # main's ruleset reads the plain name ci-ok: a dispatch of main posts it as the bypass verdict on
+        # main's tip, and every other dispatch, the train's among them, posts ci-ok (dispatch), so its
+        # branch-tree result is never read as a pull request's.
+        names = self.ci_ok_names_on_dispatch(load(CI_TEXT))
+        self.assertLessEqual({"refs/heads/main", "refs/heads/force-march/train-1", "refs/heads/force-march/daily-1"},
+                             {ref for _, ref, _ in names})
+        for case, ref, name in names:
+            with self.subTest(case=case):
+                self.assertEqual(name, "ci-ok" if ref == "refs/heads/main" else "ci-ok (dispatch)", ref)
+        # The control: a name with no dispatch arm posts a plain ci-ok on the train's dispatch.
+        broken = mutate(("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || ",
+                         ""))
+        self.assertIn(("refs/heads/force-march/train-1", "ci-ok"),
+                      {(ref, name) for _, ref, name in self.ci_ok_names_on_dispatch(broken)})
 
     # The jobs of ci.yaml that ci-ok does not need, each with why. The old catalog harness's
     # every-job-has-a-class, whose lasting duty is this: a job either decides the verdict or says
@@ -977,19 +1232,46 @@ class Shape(unittest.TestCase):
                 dropped["jobs"]["ci-ok"]["needs"].remove(name)
                 self.assertEqual(self.verdict_faults(dropped), [f"{name} is neither in ci-ok's needs nor exempt"])
 
+    # ci-ok needs private-names, and private-names runs on a merge group's first attempt and on the
+    # merge bot's staging push, so on both ci-ok starts only once the scan has ended: no verdict
+    # posts while the scan still runs.
+    PRIVATE_NAMES_WAIT = {"ci-ok needs private-names": True, "private-names runs": True, "ci-ok runs": True}
+
+    def private_names_wait(self, document, name):
+        case = next(case for case in CASES if case.name == name)
+        results = started(document, case, False)
+        return {"ci-ok needs private-names": "private-names" in needs_of(document["jobs"]["ci-ok"]),
+                "private-names runs": results["private-names"] == "success",
+                "ci-ok runs": results["ci-ok"] == "success"}
+
+    def assert_ci_ok_waits_for_private_names(self, name):
+        self.assertEqual(self.private_names_wait(load(CI_TEXT), name), self.PRIVATE_NAMES_WAIT)
+        # The control: ci-ok without the need is named.
+        dropped = load(CI_TEXT)
+        dropped["jobs"]["ci-ok"]["needs"].remove("private-names")
+        self.assertEqual(self.private_names_wait(dropped, name),
+                         {**self.PRIVATE_NAMES_WAIT, "ci-ok needs private-names": False})
+
+    def test_ci_ok_waits_for_private_names_on_a_merge_group(self):
+        self.assert_ci_ok_waits_for_private_names("merge group")
+
+    def test_ci_ok_waits_for_private_names_on_the_merge_bots_staging_push(self):
+        self.assert_ci_ok_waits_for_private_names("merge bot staging push")
+
 
 def leg_own(step):
-    """A step a leg whose part is empty still runs: its checkout, its selection's download, its
-    evidence's upload, ci-leg.sh's subcommands, which decide an empty part themselves, and
-    group-held.sh's checks that the queue still holds the run's group."""
+    """A step a leg whose part is empty still runs: its checkout, its one fetch of history, which
+    validate reads the change base in, its selection's download, its evidence's upload,
+    ci-leg.sh's subcommands, which decide an empty part themselves, and group-held.sh's checks
+    that the queue still holds the run's group."""
     action = str(step.get("uses", "")).split("@")[0]
     run = str(step.get("run", ""))
-    return "ci-leg.sh" in run or "group-held.sh" in run or action in (
+    return "ci-leg.sh" in run or "group-held.sh" in run or run == ".github/scripts/fetch-main-history.sh" or action in (
         "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
 
 
 def graph_step(step):
-    """The graph checks and the two steps that set up their Go and Bazel on an empty test-arm64 leg 1."""
+    """The graph checks and the step that sets up their Bazel and host go on an empty test-arm64 leg 1."""
     return "graph-checks.sh" in str(step.get("run", "")) or str(step.get("name", "")).endswith("for the graph checks")
 
 
@@ -1030,9 +1312,10 @@ class EmptyLegs(unittest.TestCase):
                         self.assertEqual([step.get("name") or step.get("uses") for step in ran
                                           if not leg_own(step) and not (graph and graph_step(step))], [])
                         owed = [step for step in steps
-                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
+                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
+                                and "inputs.daily-comparison" not in str(step.get("if", ""))]
                         self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
-                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
+                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 2 if graph else 0)
 
     def test_a_leg_with_tests_runs_its_setup(self):
         document = load(CI_TEXT)
@@ -1052,6 +1335,51 @@ class EmptyLegs(unittest.TestCase):
                     self.assertIn("Set up Bazel", [step.get("name") for step in ran])
                     # The graph checks' own setup runs only on an empty leg 1: a leg with tests set up already.
                     self.assertEqual([step["name"] for step in ran if str(step.get("name", "")).endswith("for the graph checks")], [])
+
+    def graph_runs(self, document, job, variables):
+        steps = document["jobs"][job]["steps"]
+        reader = next(step for step in steps
+                      if step.get("name") == "Read whether this leg runs a test that reads the build graph")
+        writer = next(step for step in steps
+                      if step.get("name") == "Write the build graph for this leg's tests that read it")
+        case = next(case for case in CASES if case.name == "pull request")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            selection = root / "ci-targets"
+            selection.mkdir()
+            (selection / "selection.json").write_text(json.dumps({
+                "legs": {job: {"2": {"labels": ["//fixture:graph_test"], "env_inherit": variables}}}}))
+            output = root / "output"
+            output.touch()
+            text = interpolate(str(reader["run"]), Evaluator({"matrix": {"leg": 2}}))
+            result = subprocess.run(["bash", "-e", "-c", text], cwd=work, capture_output=True, text=True,
+                                    env={**os.environ, "GITHUB_JOB": job, "RUNNER_TEMP": work,
+                                         "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        context = {**case.context(document), "matrix": {"leg": 2},
+                   "steps": {"restores": {"outcome": "success", "outputs": {"empty": "false"}},
+                             reader["id"]: {"outcome": "success", "outputs": outputs}}}
+        self.assertTrue(runs(reader, Evaluator(context), f"{job} graph read"))
+        self.assertLess(steps.index(reader), steps.index(writer))
+        return runs(writer, Evaluator(context), f"{job} graph write")
+
+    def test_a_leg_writes_a_graph_only_when_its_selection_names_the_graph_variable(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for variables, wanted in ((["CI_SIZE_GRAPH", "GITHUB_EVENT_NAME"], True),
+                                      (["CI_SIZE_GRAPH_X"], False), ([], False)):
+                with self.subTest(job=job, variables=variables):
+                    self.assertEqual(self.graph_runs(document, job, variables), wanted)
+
+    def test_graph_writing_gated_on_empty_alone_is_caught(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            writer = next(step for step in document["jobs"][job]["steps"]
+                          if step.get("name") == "Write the build graph for this leg's tests that read it")
+            writer["if"] = "steps.restores.outputs.empty != 'true'"
+            with self.subTest(job=job):
+                self.assertTrue(self.graph_runs(document, job, []))
 
     def test_a_setup_step_without_the_empty_condition_is_caught(self):
         document = load(CI_TEXT)
@@ -1097,23 +1425,52 @@ class EmptyLegs(unittest.TestCase):
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
 
 
-class MergeBotDispatch(unittest.TestCase):
-    def test_the_run_title_carries_the_intent_alone(self):
+class FreshPacking(unittest.TestCase):
+    def test_selector_receives_the_same_fresh_input_as_the_test_step(self):
+        document = load(CI_TEXT)
+        selector = next(step for step in document["jobs"]["targets"]["steps"] if step.get("id") == "select")
+        ordinary = next(step for step in document["jobs"]["test-arm64"]["steps"]
+                        if "ci-leg.sh ordinary" in str(step.get("run", "")))
+        self.assertEqual(selector.get("env", {}).get("CI_LEG_FRESH"),
+                         ordinary["env"]["CI_LEG_FRESH"])
+        self.assertEqual(selector["env"]["CI_LEG_FRESH"], "${{ inputs.fresh }}")
+        del selector["env"]["CI_LEG_FRESH"]
+        self.assertNotEqual(selector["env"].get("CI_LEG_FRESH"), ordinary["env"]["CI_LEG_FRESH"])
+
+
+class DailyPair(unittest.TestCase):
+    def spellings(self, document, case):
+        evaluator = Evaluator(case.context(document))
+        daily = next(step for step in document["jobs"]["test-arm64"]["steps"]
+                     if "ci-leg.sh daily" in str(step.get("run", "")))
+        return {"CI_DAILY_PAIR": evaluated_env(document, evaluator)["CI_DAILY_PAIR"] == "true",
+                "the daily step": runs(daily, evaluator, "the daily step"),
+                "daily-report": runs(document["jobs"]["daily-report"], evaluator, "daily-report")}
+
+    def test_the_three_agree_on_every_case(self):
         document = load(CI_TEXT)
         for case in CASES:
             with self.subTest(case=case.name):
-                title = interpolate(document["run-name"], Evaluator(case.context(document)))
-                intent = case.inputs.get("merge-bot-intent")
-                self.assertEqual(title, f"merge-bot check {intent}" if intent else "")
+                want = case.event == "schedule" or bool(case.inputs.get("daily-comparison"))
+                self.assertEqual(self.spellings(document, case), dict.fromkeys(
+                    ("CI_DAILY_PAIR", "the daily step", "daily-report"), want))
+        broken = mutate(("        if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
+                         "|| inputs.daily-comparison == true) }}",
+                         "        if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}"))
+        case = next(case for case in CASES if case.name == "train with daily-comparison")
+        self.assertEqual(self.spellings(broken, case),
+                         {"CI_DAILY_PAIR": True, "the daily step": False, "daily-report": True})
 
+
+class MergeBotPush(unittest.TestCase):
     def concurrency(self, document, case):
         evaluator = Evaluator(case.context(document))
         return (interpolate(document["concurrency"]["group"], evaluator),
                 truthy(interpolate(document["concurrency"]["cancel-in-progress"], evaluator)))
 
-    def test_the_merge_bots_dispatch_is_never_cancelled(self):
-        # A run of its own group, never cancelled: the bot binds the lowest run carrying its intent,
-        # and a later copy on the same ref must not cancel it.
+    def test_the_merge_bots_staging_push_is_never_cancelled(self):
+        # A run of its own group, never cancelled: the bot binds the lowest push run of its branch,
+        # and nothing else may cancel it.
         document = load(CI_TEXT)
         for case in CASES:
             if case.refusal:
@@ -1124,57 +1481,285 @@ class MergeBotDispatch(unittest.TestCase):
                     self.assertEqual((group, cancel), (f"ci-merge-bot-{RUN_ID}", False))
                 else:
                     self.assertNotIn("merge-bot", group)
-        # The controls: without its group, or with the cancel the branch dispatches have, a later
-        # dispatch of the same ref would cancel the bot's run.
-        case = next(case for case in CASES if case.name == "merge bot staging on its staging ref")
+        # The control: without its group, two pushes at one commit would share the commit's group.
+        case = next(case for case in CASES if case.name == "merge bot staging push")
         self.assertEqual(self.concurrency(mutate(
-            ("(inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || ", "")),
-            case), (f"ci-{case.ref}", False))
-        self.assertEqual(self.concurrency(mutate(
-            (" && !inputs.merge-bot-staging && !inputs.merge-bot-intent", "")), case), (f"ci-merge-bot-{RUN_ID}", True))
+            ("github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || ", "")), case), (f"ci-{'c' * 40}", False))
+
+    def test_ci_yaml_runs_on_a_push_of_the_bots_branches_alone(self):
+        triggers = load(CI_TEXT).get("on", load(CI_TEXT).get(True)) or {}
+        self.assertEqual(triggers.get("push"), {"branches": ["automation/merge-bot/**"]})
+        self.assertNotIn("merge-bot", load(CI_TEXT)["run-name"])
+        self.assertNotIn("merge-bot-staging", (triggers.get("workflow_dispatch") or {}).get("inputs") or {})
 
 
 class Verdict(unittest.TestCase):
-    def script(self):
-        step = next(step for step in load(CI_TEXT)["jobs"]["ci-ok"]["steps"]
+    def script(self, document=None):
+        step = next(step for step in (document or load(CI_TEXT))["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Judge every job of this run")
         self.assertEqual(step["run"], ".github/scripts/ci-ok-judge.sh")
+        self.assertEqual(step["env"]["NEEDS"], "${{ toJSON(needs) }}")
         self.assertEqual(step["env"]["UNTOUCHED"], "${{ steps.untouched.outputs.verdict }}")
+        self.assertEqual(step["env"]["DECISION"], "${{ needs.gate.outputs.decision }}")
+        self.assertEqual(step["env"]["CHECK"], "${{ needs.gate.outputs.check }}")
+        self.assertEqual(step["env"]["WHY"], "${{ needs.gate.outputs.why }}")
         return (REPO / step["run"]).read_text()
 
-    def verdict(self, results, text=None, event="pull_request", staging="", untouched=""):
+    def verdict(self, results, text=None, event="pull_request", untouched="", decision="", why="", check="", ref=""):
         needs = {name: {"result": result, "outputs": {}} for name, result in results.items()}
+        return self.judged(json.dumps(needs), text, event=event, untouched=untouched, decision=decision, why=why,
+                           check=check, ref=ref)
+
+    def judged(self, needs, text=None, event="pull_request", untouched="", decision="", why="", check="", ref=""):
+        """The judge run with NEEDS exactly as given; None leaves it unset."""
         with tempfile.TemporaryDirectory(prefix="ci-route-verdict-") as directory:
             script = Path(directory) / "ci-ok-judge.sh"
             script.write_text(self.script() if text is None else text)
-            return subprocess.run(["bash", str(script)],
-                                  env={**os.environ, "NEEDS": json.dumps(needs), "GITHUB_EVENT_NAME": event,
-                                       "MERGE_BOT_STAGING": staging, "UNTOUCHED": untouched},
-                                  capture_output=True, text=True)
+            env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "UNTOUCHED": untouched,
+                   "DECISION": decision, "CHECK": check, "WHY": why,
+                   "GITHUB_STEP_SUMMARY": str(Path(directory) / "summary")}
+            env.pop("NEEDS", None)
+            if needs is not None:
+                env["NEEDS"] = needs
+            return subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
 
     def broken(self, old, new):
         text = self.script()
         self.assertIn(old, text)
         return text.replace(old, new)
 
-    def test_a_staging_dispatch_requires_private_names_and_no_other_run_reads_it(self):
+    @staticmethod
+    def verdict_starts(document, case, **status):
+        """Whether ci-ok's own `if:` starts it on a run in that status: failure=True, a job it needs
+        failed; cancelled=True, the run was cancelled."""
+        return runs(document["jobs"]["ci-ok"], Evaluator(case.context(document), **status), f"ci-ok {case.name}")
+
+    @staticmethod
+    def judge_starts(document, case, **status):
+        """Whether ci-ok's step "Judge every job of this run" runs after earlier steps in that status."""
+        step = next(step for step in document["jobs"]["ci-ok"]["steps"]
+                    if step.get("name") == "Judge every job of this run")
+        return runs(step, Evaluator(case.context(document), **status), f"ci-ok judge {case.name}")
+
+    JOB_IF = "${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name"
+    JUDGE_IF = "- name: Judge every job of this run\n        if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}\n"
+
+    def test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does(self):
+        # A cancelled run starts no ci-ok on a runner, which held the next run of its group until it
+        # ended; a run whose job failed or was skipped still starts it, so a failed router or test
+        # fails the verdict. A merge group is the exception: main's queue builds one entry at a time
+        # and waits up to 180 minutes for ci-ok, so a merge group cancelled by hand still starts
+        # ci-ok and its judge step, which fail it within minutes.
+        document = load(CI_TEXT)
+        admitted = [case for case in CASES if started(document, case, case.refusal is not None)["ci-ok"] != "skipped"]
+        self.assertTrue(any(case.event == "pull_request" for case in admitted))
+        self.assertTrue(any(case.event == "merge_group" for case in admitted))
+        for case in admitted:
+            with self.subTest(case=case.name):
+                self.assertTrue(self.verdict_starts(document, case, failure=True))
+                self.assertTrue(self.judge_starts(document, case, failure=True))
+                merge_group = case.event == "merge_group"
+                self.assertEqual(self.verdict_starts(document, case, cancelled=True), merge_group)
+                self.assertEqual(self.judge_starts(document, case, cancelled=True), merge_group)
+        merge_groups = [case for case in admitted if case.event == "merge_group"]
+        others = [case for case in admitted if case.event != "merge_group"]
+        # Every other admitted route is held to no start on a cancelled run above, the merge bot's
+        # staging push among them: the bot pushes a cancelled staging again.
+        self.assertLessEqual({"merge bot staging push", "pull request", "train by sjawhar", "schedule"},
+                             {case.name for case in others})
+        # The controls. The job under always(), as #9174 left it, starts on every cancelled run.
+        broken = mutate((self.JOB_IF, "${{ always() && !(github.event.label.name"))
+        self.assertTrue(all(self.verdict_starts(broken, case, cancelled=True) for case in others))
+        # The job without its merge_group term starts on no cancelled merge group.
+        broken = mutate((self.JOB_IF, "${{ !cancelled() && !(github.event.label.name"))
+        self.assertFalse(any(self.verdict_starts(broken, case, cancelled=True) for case in merge_groups))
+        # The judge step: without its merge_group term it skips on a cancelled merge group; under
+        # success() it skips after a failed job; under always() it runs on every cancelled run.
+        for replacement, status, cases, expect in (
+                ("${{ !cancelled() }}", {"cancelled": True}, merge_groups, False),
+                ("success()", {"failure": True}, admitted, False),
+                ("always()", {"cancelled": True}, others, True)):
+            with self.subTest(judge=replacement):
+                broken = mutate((self.JUDGE_IF, self.JUDGE_IF.replace(
+                    "${{ github.event_name == 'merge_group' && always() || !cancelled() }}", replacement)))
+                self.assertTrue(all(self.judge_starts(broken, case, **status) == expect for case in cases))
+
+    LEG_STEPS = ("Keep the ordinary run's evidence", "Keep this leg's evidence", "Judge this leg",
+                 "Warn that this leg's evidence was not kept")
+    # The warning step is the host legs' alone; test-browser's upload fails its leg, so it needs none.
+    WARNING = "Warn that this leg's evidence was not kept"
+    WARNING_JOBS = ("test-arm64", "test-x86_64")
+
+    @staticmethod
+    def leg_steps_run(document, upload="failure", **status):
+        """Whether each test job's evidence, upload, verdict and warning steps run in a pull
+        request's leg after earlier steps in that status, by (job, step); the warning reads the
+        upload step's outcome, `upload`."""
+        case = next(case for case in CASES if case.name == "pull request")
+        context = case.context(document)
+        evaluator = Evaluator({**context, "steps": {**context.get("steps", {}), "upload": {"outcome": upload}}},
+                              **status)
+        return {(job, step["name"]): runs(step, evaluator, f"{job} {step['name']}")
+                for job in TEST_JOBS for step in document["jobs"][job]["steps"]
+                if step.get("name") in Verdict.LEG_STEPS}
+
+    def test_a_cancelled_leg_keeps_no_evidence_and_a_failed_one_does(self):
+        # They keep a failed test's evidence and verdict, but a cancelled leg runs none of them: each
+        # would hold the newer run of the group until it ended.
+        document = load(CI_TEXT)
+        after_failure = self.leg_steps_run(document, failure=True)
+        self.assertEqual(len(after_failure),
+                         len(TEST_JOBS) * (len(self.LEG_STEPS) - 1) + len(self.WARNING_JOBS), after_failure)
+        self.assertTrue(all(after_failure.values()), after_failure)
+        self.assertFalse(any(self.leg_steps_run(document, cancelled=True).values()))
+        # The warning is the host legs' alone, and it names no artifact that the upload kept.
+        self.assertEqual({job for (job, name) in after_failure if name == self.WARNING}, set(self.WARNING_JOBS))
+        after_upload = self.leg_steps_run(document, upload="success")
+        self.assertEqual({key for key, go in after_upload.items() if not go},
+                         {(job, self.WARNING) for job in self.WARNING_JOBS})
+        # The controls: each step back under always() runs on a cancelled run, in every test job.
+        # The upload carries `id: upload` on the host legs, and test-browser has an upload step of
+        # its own, so both of its places go back.
+        cancelled_if, always_if = "        if: ${{ !cancelled() }}\n", "        if: always()\n"
+        places = {name: [(f"        name: {name}\n", cancelled_if, always_if)] for name in self.LEG_STEPS}
+        places["Keep this leg's evidence"] = [
+            ("        name: Keep this leg's evidence\n        id: upload\n", cancelled_if, always_if),
+            ("      - name: Keep this leg's evidence\n", cancelled_if, always_if)]
+        places[self.WARNING] = [(f"        name: {self.WARNING}\n",
+                                 "        if: ${{ !cancelled() && steps.upload.outcome != 'success' }}\n",
+                                 "        if: always() && steps.upload.outcome != 'success'\n")]
+        for name in self.LEG_STEPS:
+            with self.subTest(step=name):
+                broken = mutate(*[(head + old, head + new) for head, old, new in places[name]])
+                ran = self.leg_steps_run(broken, cancelled=True)
+                jobs = self.WARNING_JOBS if name == self.WARNING else TEST_JOBS
+                self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in jobs})
+
+    NEEDS_REFUSED = "::error::ci-ok fails: NEEDS, the results of the jobs ci-ok needs, is not a non-empty JSON object"
+
+    def test_a_needs_that_is_no_non_empty_object_fails_before_any_job_is_judged(self):
+        # An empty NEEDS or an empty object would judge no job and pass, so a step whose NEEDS evaluated to
+        # nothing would pass every run; every other NEEDS that is not one non-empty object gets the same error.
+        for needs in ("", "{}", "null", "[]", None, '{} {"targets": {"result": "success"}}'):
+            with self.subTest(needs=needs):
+                ran = self.judged(needs)
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertIn(self.NEEDS_REFUSED, ran.stdout)
+        # The control: the judge without its refusal passes an empty NEEDS and an empty object.
+        broken = self.broken("""if ! jq -se 'length == 1""", "if false && ! jq -se '.")
+        for needs in ("", "{}"):
+            with self.subTest(control=needs):
+                self.assertEqual(self.judged(needs, broken).returncode, 0)
+
+    def test_the_judge_step_hands_it_every_needed_jobs_result(self):
+        self.script()
+        # The control: a copy of ci.yaml whose step hands the judge anything but toJSON(needs) is refused.
+        for changed in ("${{ toJSON(needs.targets) }}", "${{ toJSON(steps) }}", "''"):
+            with self.subTest(needs=changed):
+                document = mutate(("NEEDS: ${{ toJSON(needs) }}", f"NEEDS: {changed}"))
+                with self.assertRaises(AssertionError):
+                    self.script(document)
+
+    # The refs each event's run carries, off the merge bot's staging push.
+    OTHER_REFS = (("merge_group", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"), ("pull_request", "refs/pull/42/merge"),
+                  ("workflow_dispatch", "refs/heads/main"), ("schedule", "refs/heads/main"))
+
+    def test_a_scan_its_own_condition_skipped_fails_nothing_off_the_staging_push(self):
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        for event, ref in self.OTHER_REFS:
+            with self.subTest(event=event):
+                self.assertEqual(self.verdict({**every, "private-names": "skipped"}, event=event, ref=ref).returncode, 0)
+
+    # The runs off the staging push where the scan runs: a merge group's first attempt and the
+    # scheduled run.
+    SCANNED_REFS = (OTHER_REFS[0], OTHER_REFS[3])
+
+    def failed_scan_faults(self, text=None):
+        """Each run where the scan ran and ended failed or cancelled that the judge (text, or the real
+        one) does not fail by naming private-names."""
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        faults = []
+        for event, ref in self.SCANNED_REFS:
+            for result in ("failure", "cancelled"):
+                ran = self.verdict({**every, "private-names": result}, text, event=event, ref=ref)
+                if ran.returncode != 1 or "::error::ci-ok fails: private-names did not succeed" not in ran.stdout:
+                    faults.append((event, result))
+        return faults
+
+    def test_a_failed_scan_fails_the_verdict_wherever_it_ran(self):
+        self.assertEqual(self.failed_scan_faults(), [])
+
+    def test_the_failed_scan_row_holds_on_a_judge_that_reads_private_names(self):
+        # The control for the row above: a judge without the exclusion meets its check, and one that
+        # leaves private-names out of the jobs it judges is named on every run.
+        exclusion = ' | select(.key != "private-names")'
+        anchor = ".targets.result as $targets | to_entries[]"
+        reads = self.script().replace(exclusion, "")
+        self.assertIn(anchor, reads)
+        self.assertEqual(self.failed_scan_faults(reads), [])
+        self.assertEqual(self.failed_scan_faults(reads.replace(anchor, anchor + exclusion, 1)),
+                         [(event, result) for event, _ in self.SCANNED_REFS for result in ("failure", "cancelled")])
+
+    def test_a_failed_private_names_fails_the_verdict_wherever_it_ran(self):
+        # main's ruleset requires ci-ok, not the scan's own check run, so ci-ok fails wherever the scan
+        # ran and failed, whatever the event: a merge group's first attempt, the scheduled run and the
+        # merge bot's staging push.
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}
-        self.assertEqual(self.verdict(every, event="workflow_dispatch", staging="true").returncode, 0)
-        for result in ("failure", "skipped", "cancelled"):
-            with self.subTest(result=result):
-                ran = self.verdict({**every, "private-names": result}, event="workflow_dispatch", staging="true")
+        ran_on = (*self.SCANNED_REFS, ("push", STAGING_REF))
+        for event, ref in ran_on:
+            self.assertEqual(self.verdict(every, event=event, ref=ref).returncode, 0, event)
+            for result in ("failure", "cancelled"):
+                with self.subTest(event=event, result=result):
+                    ran = self.verdict({**every, "private-names": result}, event=event, ref=ref)
+                    self.assertEqual(ran.returncode, 1)
+                    self.assertIn("::error::ci-ok fails: private-names did not succeed", ran.stdout)
+        # A pull request's run, where the scan skipped by its own condition, still passes.
+        self.assertEqual(self.verdict({**every, "private-names": "skipped"}, event="pull_request").returncode, 0)
+        # The control: a copy that leaves private-names out of the jobs it judges passes each run
+        # whose scan failed but the staging push's.
+        broken = self.broken("'.targets.result as $targets | to_entries[]\n",
+                             "'.targets.result as $targets | to_entries[] | select(.key != \"private-names\")\n")
+        for event, ref in self.SCANNED_REFS:
+            self.assertEqual(self.verdict({**every, "private-names": "failure"}, broken, event=event,
+                                          ref=ref).returncode, 0, event)
+
+    def test_the_staging_push_requires_private_names_to_have_run_and_passed(self):
+        # The merge bot reads ci-ok alone, so on its staging push ci-ok fails unless the scan ran and
+        # succeeded: absent, skipped, failed or cancelled. A scan that ran and did not succeed fails as
+        # every other job does, and one that did not run fails by the staging rule.
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        self.assertEqual(self.verdict({**every, "private-names": "success"}, event="push", ref=STAGING_REF).returncode, 0)
+        for scan in ("skipped", None, "failure", "cancelled"):
+            with self.subTest(scan=scan):
+                results = every if scan is None else {**every, "private-names": scan}
+                ran = self.verdict(results, event="push", ref=STAGING_REF)
                 self.assertEqual(ran.returncode, 1)
-                self.assertIn(f"private-names ended {result}; a merge-bot staging dispatch requires its public scan",
+                self.assertIn("::error::ci-ok fails: private-names did not succeed" if scan in ("failure", "cancelled")
+                              else f"private-names ended {scan or 'absent'}; a merge-bot staging push requires its public scan",
                               ran.stdout)
-                # Off the staging dispatch the verdict reads none of it, whatever it ended.
-                for event, staging in (("merge_group", ""), ("pull_request", ""), ("workflow_dispatch", "false"),
-                                       ("schedule", "")):
-                    self.assertEqual(self.verdict({**every, "private-names": result}, event=event,
-                                                  staging=staging).returncode, 0, (event, staging))
-        # The control: a copy whose step drops the staging rule passes a staging run whose scan failed.
+        # The control: a copy whose judge drops the staging rule passes a staging push whose scan skipped.
         broken = self.broken('[ "$staging" = false ] ||', "true ||")
-        self.assertEqual(self.verdict({**every, "private-names": "failure"}, broken, event="workflow_dispatch",
-                                      staging="true").returncode, 0)
+        self.assertEqual(self.verdict({**every, "private-names": "skipped"}, broken, event="push",
+                                      ref=STAGING_REF).returncode, 0)
+
+    def test_a_re_run_attempt_of_the_staging_push_reads_the_scan_attempt_1_left(self):
+        # GitHub re-runs failed jobs and the jobs that need them, and a job it leaves keeps attempt 1's
+        # result, which the re-run jobs read (docs.github.com, "Re-running workflows and jobs"). The
+        # scan runs on attempt 1 alone, so a re-run attempt's ci-ok reads one of two things.
+        document = load(CI_TEXT)
+        rerun = next(case for case in CASES if case.name == "merge bot staging push re-run")
+        self.assertFalse(runs(document["jobs"]["private-names"], Evaluator(rerun.context(document)), rerun.name))
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        # A failed-jobs re-run after attempt 1's scan passed leaves the scan, whose kept success the
+        # rule passes.
+        self.assertEqual(self.verdict({**every, "private-names": "success"}, event="push", ref=STAGING_REF).returncode, 0)
+        # A failed-jobs re-run after attempt 1's scan failed re-runs it, and so does a re-run of every
+        # job: on attempt 2 it skips, and the rule fails the unscanned run.
+        ran = self.verdict({**every, "private-names": "skipped"}, event="push", ref=STAGING_REF)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("private-names ended skipped; a merge-bot staging push requires its public scan", ran.stdout)
+        # Either way ci-ok's first step fails every re-run attempt of the push
+        # (test_ci_ok_refuses_a_merge_groups_re_run_attempt), so no reading of attempt 2 lands a group.
 
     def test_every_job_passed_or_skipped_by_its_own_condition(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
@@ -1239,31 +1824,622 @@ class Verdict(unittest.TestCase):
                 with self.subTest(case=case.name, results=results):
                     self.assertEqual(runs(step, Evaluator(context), case.name), group and failed)
 
-    def test_ci_ok_refuses_a_merge_groups_re_run_attempt(self):
-        # A failed-only re-run keeps the jobs attempt 1 passed, so ci-ok itself fails any attempt but
-        # the first of a merge group, the queue's or the merge bot's, before it judges anything.
+    def test_a_merge_groups_re_run_attempt_is_checked_and_the_bots_is_refused(self):
+        # A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry: no
+        # step of pr-title or ci-ok that reads the attempt runs on a merge group's attempt 2. The
+        # merge bot reads attempt 1 of its staging run alone, so ci-ok's first step refuses its
+        # re-run attempts (.github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict).
+        refusal = "Refuse a re-run attempt of a merge-bot staging run"
+
+        def attempt_steps(document, case):
+            context = case.context(document)
+            context["needs"] = {job: {"result": "success", "outputs": {}} for job in EVERY_JOB - {"ci-ok"}}
+            return [f"{job}: {step.get('name') or step.get('id')}" for job in ("pr-title", "ci-ok")
+                    for step in document["jobs"][job]["steps"]
+                    if "github.run_attempt" in str(step.get("if", "")) and runs(step, Evaluator(context), case.name)]
+
         document = load(CI_TEXT)
+        group = next(case for case in CASES if case.name == "merge group re-run")
+        bot = next(case for case in CASES if case.name == "merge bot staging push re-run")
+        self.assertEqual(attempt_steps(document, group), [])
+        self.assertEqual(attempt_steps(document, bot), [f"ci-ok: {refusal}"])
         steps = document["jobs"]["ci-ok"]["steps"]
-        step = next(step for step in steps if step.get("name") == "Refuse a re-run attempt of a merge-group run")
+        step = next(step for step in steps if step.get("name") == refusal)
         self.assertEqual(steps.index(step), 0)
         for case in CASES:
             if case.refusal:
                 continue
             with self.subTest(case=case.name):
-                want = case.attempt != "1" and (case.event == "merge_group" or case.bot)
-                self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), want)
+                self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), case.attempt != "1" and case.bot)
         ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={**os.environ, "RUN_ATTEMPT": "2"},
                              capture_output=True, text=True)
         self.assertEqual(ran.returncode, 1)
-        self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-group run", ran.stdout)
-        # The control: the condition without the bot's dispatch lets the bot's re-run pass.
-        bot = next(case for case in CASES if case.name == "merge bot staging re-run")
-        broken = mutate(("(github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && "
-                         "(inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1'",
-                         "github.event_name == 'merge_group' && github.run_attempt != '1'"))
-        step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
-                    if step.get("name") == "Refuse a re-run attempt of a merge-group run")
-        self.assertFalse(runs(step, Evaluator(bot.context(broken)), bot.name))
+        self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-bot staging run", ran.stdout)
+        # The controls: the refusal of every merge-group attempt, as before, fails the group's
+        # re-run; and the condition without the bot's push lets the bot's re-run pass.
+        bot_only = "github.event_name == 'push' && github.run_attempt != '1'"
+        broken = mutate((bot_only, "(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt != '1'"))
+        self.assertEqual(attempt_steps(broken, group), [f"ci-ok: {refusal}"])
+        broken = mutate((bot_only, "github.event_name == 'merge_group' && github.run_attempt != '1'"))
+        self.assertEqual(attempt_steps(broken, bot), [])
+        # And pr-title's refusal of a group's re-run attempt, as main held it, is seen.
+        broken = load(CI_TEXT)
+        broken["jobs"]["pr-title"]["steps"].insert(0, {
+            "name": "Refuse a re-run attempt of a merge-group run", "run": "exit 1",
+            "if": "${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}"})
+        self.assertEqual(attempt_steps(broken, group), ["pr-title: Refuse a re-run attempt of a merge-group run"])
+
+
+def step_conditions(document, case, overrides=None):
+    """What the case's attempt 1 runs below the jobs: each job's key with whether it starts, and in
+    each job it starts, each step of each matrix row, and each step of a local composite action such
+    a step uses, keyed by where it is, with whether it runs (True or False) or the refusal its `if:`
+    met, a value the fixture does not hold, which two events meet alike unless the condition reads
+    the event. overrides replaces a file's text."""
+    overrides = overrides or {}
+
+    def read(path):
+        return load(overrides[path] if path in overrides else (REPO / path).read_text())
+
+    results = started(document, case, False)
+    base = {**case.context(document), "needs": legs_needs(MOST)}
+    found = {}
+
+    def walk_steps(prefix, steps, context):
+        seen = {}
+        for index, step in enumerate(steps or []):
+            label = step.get("name") or step.get("id") or str(step.get("uses", "")).split("@")[0] or f"step {index + 1}"
+            seen[label] = seen.get(label, 0) + 1
+            key = f"{prefix} / {label}" + (f" #{seen[label]}" if seen[label] > 1 else "")
+            try:
+                found[key] = runs(step, Evaluator(context), key)
+            except Refused as refused:
+                found[key] = f"refused: {refused}"
+            uses = str(step.get("uses", ""))
+            if found[key] is True and uses.startswith("./.github/actions/"):
+                path = next(p for p in (f"{uses[2:]}/action.yml", f"{uses[2:]}/action.yaml")
+                            if p in overrides or (REPO / p).exists())
+                action = read(path)
+                given = {}
+                for name, value in (step.get("with") or {}).items():
+                    try:
+                        given[str(name)] = interpolate(value, Evaluator(context))
+                    except Refused as refused:
+                        # A value no event decides, such as a secret: both events read the same mark.
+                        given[str(name)] = f"<{refused}>"
+                defaults = {str(name): (spec or {}).get("default", "") for name, spec in (action.get("inputs") or {}).items()}
+                walk_steps(f"{key} ({uses[2:]})", (action.get("runs") or {}).get("steps"),
+                           {**context, "inputs": {**defaults, **given}})
+
+    def walk_job(prefix, job, context):
+        try:
+            rows = job_rows(job, context, prefix)
+        except AssertionError:
+            rows = [{}]
+        for number, row in enumerate(rows, 1):
+            walk_steps(f"{prefix}[{number}]", job.get("steps"), {**context, "matrix": row})
+
+    for name, job in document["jobs"].items():
+        found[f"ci.yaml {name}"] = results[name] != "skipped"
+        if found[f"ci.yaml {name}"]:
+            walk_job(f"ci.yaml {name}", job, base)
+    return found
+
+
+class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
+    """The merge bot's attempt-1 staging push runs every job, matrix row, step and composite-action
+    step a merge group's attempt 1 runs, but MERGE_GROUP_ONLY, each with why the staging push does
+    without it.
+    Routes holds which jobs each route starts; this holds what runs inside them."""
+
+    MERGE_GROUP_ONLY = {
+        "ci.yaml pr-title": "pr-title checks a pull request's text; a staging push is no pull request's, and "
+                            "the window holds pr-title at each member's head (main's ruleset requires it)",
+    }
+    GROUP = "merge group"
+    BOT = ("merge bot staging push",)
+
+    def gaps(self, document, overrides=None):
+        group = step_conditions(document, next(case for case in CASES if case.name == self.GROUP), overrides)
+        missing = {}
+        for name in self.BOT:
+            bot = step_conditions(document, next(case for case in CASES if case.name == name), overrides)
+            missing[name] = sorted(key for key, value in group.items() if value is True and bot.get(key) is not True)
+        return group, missing
+
+    def unexcused(self, keys):
+        return [key for key in keys
+                if not any(key == owner or key.startswith((owner + " ", owner + "[")) for owner in self.MERGE_GROUP_ONLY)]
+
+    def test_the_bots_push_runs_what_a_merge_group_runs(self):
+        group, missing = self.gaps(load(CI_TEXT))
+        # An instrument that read nothing proves nothing: the walk reaches the steps of ci.yaml's
+        # jobs and of the composite actions they use.
+        steps = [key for key in group if " / " in key]
+        self.assertGreater(len(steps), 100, len(steps))
+        self.assertTrue(any("(.github/actions/" in key for key in group))
+        for name, keys in missing.items():
+            with self.subTest(push=name):
+                self.assertEqual(self.unexcused(keys), [])
+                for owner in self.MERGE_GROUP_ONLY:
+                    self.assertIn(owner, keys, f"{owner} is excused but the push runs it")
+
+    def test_a_planted_merge_group_only_gate_is_named(self):
+        # A step of ci.yaml's test legs gated to merge groups: the walk names it for the bot's push.
+        ci_plant = mutate(("name: Keep the ordinary run's evidence\n        if: ${{ !cancelled() }}",
+                           "name: Keep the ordinary run's evidence\n        if: ${{ !cancelled() && github.event_name == 'merge_group' }}"))
+        _, missing = self.gaps(ci_plant)
+        for name, keys in missing.items():
+            self.assertIn("ci.yaml test-arm64[1] / Keep the ordinary run's evidence", self.unexcused(keys), name)
+
+
+RECOVERY = REPO / "packages/envoy/internal/dispatch/mergebot/staging_recovery.go"
+
+
+def setup_steps(text):
+    """staging_recovery.go's stagingSetupSteps: the steps whose failure alone runs a staging again."""
+    block = re.search(r"^var stagingSetupSteps = \[\.\.\.\]string\{\n(.*?)^\}", text, re.S | re.M)
+    if block is None:
+        raise AssertionError("staging_recovery.go holds no stagingSetupSteps list")
+    return re.findall(r'^\t"([^"\\]*)",$', block.group(1), re.M)
+
+
+def listed_name(step, context):
+    """A step's name in GitHub's jobs listing: its own name, else `Run ` and its action without the
+    pinned ref (StagingSetupStep drops the ref too), else `Run ` and its script's first line."""
+    if "name" in step:
+        return str(interpolate(step["name"], Evaluator(context)))
+    if "uses" in step:
+        return "Run " + str(step["uses"]).split("@")[0]
+    return "Run " + str(step.get("run", "")).strip().splitlines()[0]
+
+
+def started_steps(document, case):
+    """The step names GitHub lists in the jobs the case's attempt 1 starts: each step that runs on
+    some matrix row, or whose `if:` reads what the fixture does not hold, such as an earlier step's
+    output. The runner adds its own steps no workflow names: Set up job and Complete job to every
+    job, Initialize containers and Stop containers to a job with services or a container, and
+    `Post <step>` after a step whose action has a post hook. The action's own file says which do,
+    so every step that uses an action gets its Post step here; placement places it where its step
+    is, as StagingSetupStep reads it."""
+    results = started(document, case, False)
+    base = {**case.context(document), "needs": legs_needs(MOST)}
+    names = set()
+
+    def walk(where, job, context):
+        names.update(("Set up job", "Complete job"))
+        if job.get("services") or job.get("container"):
+            names.update(("Initialize containers", "Stop containers"))
+        try:
+            rows = job_rows(job, context, where)
+        except AssertionError:
+            rows = [{}]
+        for row in rows:
+            row_context = {**context, "matrix": row}
+            for step in job.get("steps") or []:
+                try:
+                    ran = runs(step, Evaluator(row_context), where)
+                except Refused:
+                    ran = True
+                if ran:
+                    names.add(listed_name(step, row_context))
+                    if "uses" in step:
+                        names.add("Post " + listed_name(step, row_context))
+
+    for name, job in document["jobs"].items():
+        if results[name] != "skipped":
+            walk(f"ci.yaml {name}", job, base)
+    return names
+
+
+class StagingSetupSteps(unittest.TestCase):
+    """recoveryOf runs a staging again when its jobs failed only in setup steps (staging_recovery.go's
+    stagingSetupSteps), and a job that failed in any other step is the group's own failure. Every
+    step the merge bot's staging push runs, the runner's own included, is placed in exactly one of
+    the two: in stagingSetupSteps when it prepares the runner, its tools, caches, images or service,
+    reads what the run already selected, or uploads evidence earlier steps wrote, so its failure
+    comes from outside the members' change; else in WORK. A `Post <step>` is placed where its step
+    is. A step added to ci.yaml fails here until it is placed, and a list entry that names no step
+    the push runs fails too."""
+
+    WORK = {
+        # targets: the route, the base and the selection.
+        "Refuse a run no route admits", "Find the commit this run's change is measured against",
+        "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
+        "Check the graph, its inputs, the image triggers and the Go test name lists",
+        # private-names.
+        "Check no file names the private deployment repository, company or internal host",
+        # The graph route's test legs, from the leg's own selection check to its verdict.
+        "Validate this leg's selection", "Prepare this leg's tests", "Write and freeze this leg's runtime.bazelrc",
+        "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Judge this leg",
+        # ci-ok. Its refusal of a merge group's re-run attempt never runs on attempt 1; its reading
+        # of failed legs against the group's change is a judgement, as its verdict is.
+        "Account for every browser target's rows", "Judge the failed test legs against the group's change",
+        "Judge every job of this run",
+    }
+    BOT = ("merge bot staging push",)
+    maxDiff = None
+
+    def placement(self, document, setup):
+        ran = set()
+        for name in self.BOT:
+            ran |= started_steps(document, next(case for case in CASES if case.name == name))
+        # A Post step is the cleanup half of its step, placed with it (StagingSetupStep).
+        ran = {name.removeprefix("Post ") for name in ran}
+        setup = set(setup)
+        return {"unplaced": sorted(ran - setup - self.WORK), "in both": sorted(setup & self.WORK),
+                "setup the push never runs": sorted(setup - ran), "work the push never runs": sorted(self.WORK - ran)}
+
+    def test_every_step_of_the_push_is_setup_or_work(self):
+        setup = setup_steps(RECOVERY.read_text())
+        # An instrument that read nothing proves nothing: the list parsed, and the walk reached
+        # the test legs and GitHub's service start.
+        self.assertGreater(len(setup), 20, setup)
+        self.assertEqual(len(setup), len(set(setup)), "stagingSetupSteps repeats an entry")
+        ran = started_steps(load(CI_TEXT), next(case for case in CASES if case.name == self.BOT[0]))
+        self.assertTrue({"Validate this leg's selection", "Run this leg's ordinary bazel test", "Initialize containers",
+                         "Complete job", "Post Run actions/checkout"} <= ran, ran)
+        self.assertEqual(self.placement(load(CI_TEXT), setup),
+                         {"unplaced": [], "in both": [], "setup the push never runs": [], "work the push never runs": []})
+
+    def test_a_new_step_a_dead_entry_and_a_doubly_placed_step_are_named(self):
+        setup = setup_steps(RECOVERY.read_text())
+        planted = mutate(("      - &validate\n",
+                          "      - name: Install the planted tool\n        run: \"true\"\n"
+                          "      - name: Use the planted action\n        uses: acme/planted@v1\n      - &validate\n"))
+        self.assertEqual(self.placement(planted, setup)["unplaced"], ["Install the planted tool", "Use the planted action"])
+        faults = self.placement(load(CI_TEXT), [*setup, "Install Playwright Chromium", "Judge this leg"])
+        self.assertEqual(faults["setup the push never runs"], ["Install Playwright Chromium"])
+        self.assertEqual(faults["in both"], ["Judge this leg"])
+
+
+def gate_module():
+    spec = importlib.util.spec_from_file_location("ci_gate", SCRIPTS / "ci-targets/gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GATE = gate_module()
+
+
+def gate_verdicts(gate=GATE):
+    """Each (decision, check) the gate's policy gives, from one fixture of each row of its table:
+    a run that tests, and every way a run tests nothing."""
+    head, other = HEAD_SHA, "e" * 40
+
+    def state(labels=(), review=gate.APPROVED):
+        return {"head": head, "labels": list(labels), "review_decision": review, "draft": False, "state": "OPEN"}
+
+    passed = {"verdicts": [{"run": 7, "conclusion": "success"}], "runs": []}
+    testing = {"verdicts": [], "runs": [{"id": 8, "status": "in_progress", "decision": "test"}]}
+    rows = [("push", head, False, state(), gate.NO_RUNS), ("push", head, True, state(), gate.NO_RUNS),
+            ("push", other, False, state(), gate.NO_RUNS), ("push", head, False, state([gate.HELD_LABEL]), passed),
+            ("push", head, False, state([gate.HELD_LABEL]), gate.NO_RUNS), ("held-label", head, False, state(), passed),
+            ("held-label", head, False, state(), testing), ("push", head, False, state(review="REVIEW_REQUIRED"), gate.NO_RUNS)]
+    return [gate.decide_run(kind, event_head, draft, read, runs)[:2] for kind, event_head, draft, read, runs in rows]
+
+
+def gate_needs(decision, check):
+    """The needs of ci-ok on a pull request whose gate decided `decision` and named `check`: every
+    job succeeded."""
+    tests = "" if decision in ("", "test") else "none"
+    needs = {job: {"result": "success", "outputs": {}} for job in EVERY_JOB - {"ci-ok"} | {"private-names"}}
+    needs["gate"]["outputs"] = {"decision": decision, "check": check, "tests": tests, "why": f"the gate decided {decision}"}
+    needs["targets"]["outputs"] = {"tests": tests}
+    return needs
+
+
+class Gate(unittest.TestCase):
+    """The pull request's gate (dispatch://INFRA-7964/spec#b-r-ci-gate and INFRA-6469's approval
+    gate) as ci.yaml wires it: each run's concurrency group, the gate job that reads, decides and
+    cancels first, the names ci-ok posts, and the one invariant that a head enters the merge queue
+    on no ci-ok that ran no test."""
+
+    def concurrency(self, document, case):
+        evaluator = Evaluator(case.context(document))
+        return (interpolate(document["concurrency"]["group"], evaluator),
+                truthy(interpolate(document["concurrency"]["cancel-in-progress"], evaluator)))
+
+    def groups(self, document):
+        cases = {case.name: case for case in CASES}
+        return {name: self.concurrency(document, cases[name]) for name in (
+            "pull request", "pull request opened", "pull request ready for review", f"pull request labeled {HELD}",
+            f"pull request unlabeled {HELD}", "pull request labeled another label", "merge group")}
+
+    def test_each_pull_request_run_is_grouped_by_its_head(self):
+        push = (f"ci-42-{HEAD_SHA}", True)
+        self.assertEqual(self.groups(load(CI_TEXT)), {
+            "pull request": push, "pull request opened": push, "pull request ready for review": push,
+            f"pull request labeled {HELD}": (f"ci-42-{HEAD_SHA}-held", True),
+            f"pull request unlabeled {HELD}": (f"ci-42-{HEAD_SHA}-held", True),
+            "pull request labeled another label": (f"ci-42-label-{RUN_ID}", False),
+            "merge group": ("ci-" + "c" * 40, False)})
+        # The closed pull request's workflow joins its head's push group, which it cancels.
+        closed = load((REPO / ".github/workflows/tests-closed.yaml").read_text())
+        evaluator = Evaluator(next(case for case in CASES if case.name == "pull request").context(load(CI_TEXT)))
+        self.assertEqual(interpolate(closed["concurrency"]["group"], evaluator), push[0])
+        # The control: the group of the pull request's number alone, as before, puts the label runs
+        # and every head in one group, where a late run of one cancels the run another needs.
+        broken = mutate(("format('{0}-{1}', github.event.pull_request.number, github.event.label.name && "
+                         "(github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) "
+                         "|| format('label-{0}', github.run_id)) || github.event.pull_request.head.sha)",
+                         "github.event.pull_request.number"))
+        self.assertEqual(len({group for group, _ in list(self.groups(broken).values())[:6]}), 1)
+
+    def test_another_labels_run_starts_nothing(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or not case.other_label:
+                continue
+            with self.subTest(case=case.name):
+                self.assertEqual({name for name, outcome in started(document, case, False).items() if outcome != "skipped"},
+                                 set())
+
+    def name_of_ci_ok(self, document, decision, check, case_name="pull request"):
+        case = next(case for case in CASES if case.name == case_name)
+        return interpolate(document["jobs"]["ci-ok"]["name"],
+                           Evaluator({**case.context(document), "needs": gate_needs(decision, check)}))
+
+    def judged(self, decision, check, text=None):
+        """The real judge over a pull request's run whose every job succeeded and whose gate
+        decided `decision` and named `check`; text, a planted copy of the judge."""
+        results = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        return Verdict().verdict(results, text, decision=decision, check=check, why=f"the gate decided {decision}")
+
+    def admitting(self, document, judge=None, verdicts=None):
+        """Each (decision, check) of a run that tests nothing on which the run would leave a passing
+        check named ci-ok: the head could enter the merge queue on a ci-ok that ran no test.
+        tested-before re-posts the pass of the head's newest verdict that tested, so it is no
+        untested head."""
+        return [(decision, check) for decision, check in (verdicts or gate_verdicts())
+                if decision not in ("test", "tested-before") and self.name_of_ci_ok(document, decision, check) == "ci-ok"
+                and self.judged(decision, check, judge).returncode == 0]
+
+    def test_no_decision_that_tests_nothing_leaves_a_passing_ci_ok(self):
+        document = load(CI_TEXT)
+        verdicts = gate_verdicts()
+        self.assertEqual(verdicts, [
+            ("test", "ci-ok"), ("draft", GATE.NOT_TESTED["draft"]), ("stale", "ci-ok"), ("held", "ci-ok"),
+            ("held", GATE.NOT_TESTED["held"]), ("tested-before", "ci-ok"), ("testing-now", "ci-ok (run 8 tests this head)"),
+            ("unapproved", GATE.NOT_TESTED["unapproved"])])
+        self.assertEqual(self.admitting(document), [])
+        # A run whose gate gave no decision (cancelled before it, or failed) posts no ci-ok either.
+        self.assertEqual(self.name_of_ci_ok(document, "", ""), "ci-ok (not decided: the gate gave no decision)")
+        self.assertEqual(self.name_of_ci_ok(document, "", "", "merge group"), "ci-ok")
+        # The controls: ci-ok's name that ignores the gate's check, and a judge that passes a plain
+        # ci-ok the gate failed, each leave a passing ci-ok on a head no test ran on.
+        ignoring = mutate(("(needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)')", "'ci-ok'"))
+        self.assertEqual([decision for decision, _ in self.admitting(ignoring)],
+                         ["draft", "held", "testing-now", "unapproved"])
+        judge = Verdict().broken('    if [ "${CHECK:-ci-ok}" = ci-ok ]; then', "    if false; then")
+        self.assertEqual([decision for decision, _ in self.admitting(document, judge)], ["stale", "held"])
+
+    def test_a_hold_fails_ci_ok_only_over_a_standing_pass(self):
+        # A hold over a head whose ci-ok passed fails the plain ci-ok, so that pass does not admit
+        # the head to the queue while held; a hold over a head with no pass posts no ci-ok, so no
+        # failure stands for a head that was not tested.
+        document = load(CI_TEXT)
+        verdicts = dict(enumerate(gate_verdicts()))
+        over_pass, no_pass = verdicts[3], verdicts[4]
+        self.assertEqual((self.name_of_ci_ok(document, *over_pass), self.judged(*over_pass).returncode), ("ci-ok", 1))
+        self.assertEqual((self.name_of_ci_ok(document, *no_pass), self.judged(*no_pass).returncode),
+                         (GATE.NOT_TESTED["held"], 0))
+
+    def test_the_judge_reads_each_decision(self):
+        for decision, check, status, line in (
+                # The title leads the message as well, so the job log, which carries the message
+                # alone, and the annotation both hold the text the roles' skill names.
+                ("held", "ci-ok", 1, "::error title=Not tested: the merge window holds this pull request::Not tested: the merge "
+                                     "window holds this pull request. ci-ok fails, gate decision held: "),
+                ("stale", "ci-ok", 1, "::error title=Not tested: a newer head exists::Not tested: a newer head exists. ci-ok "
+                                      "fails, gate decision stale: "),
+                ("held", GATE.NOT_TESTED["held"], 0, f"::notice title={GATE.NOT_TESTED['held']}::"),
+                ("unapproved", GATE.NOT_TESTED["unapproved"], 0, f"::notice title={GATE.NOT_TESTED['unapproved']}::"),
+                ("draft", GATE.NOT_TESTED["draft"], 0, f"::notice title={GATE.NOT_TESTED['draft']}::"),
+                ("testing-now", "ci-ok (run 8 tests this head)", 0, "::notice title=ci-ok (run 8 tests this head)::"),
+                ("tested-before", "ci-ok", 0, "::notice::ci-ok judges this run's jobs: "),
+                ("test", "ci-ok", 0, None), ("", "", 0, None),
+                ("shrugged", "ci-ok", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. "),
+                ("shrugged", "", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. ")):
+            with self.subTest(decision=decision, check=check):
+                ran = self.judged(decision, check)
+                self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
+                if line:
+                    self.assertIn(line, ran.stdout)
+        # tested-before still judges the jobs: a failed pr-title fails it.
+        results = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"pr-title": "failure"}
+        self.assertEqual(Verdict().verdict(results, decision="tested-before", check="ci-ok").returncode, 1)
+        # The control: the judge's line before the title led its message carries the title only
+        # as the annotation's, so the job log a role reads would not name the hold.
+        old = Verdict().broken("::$title. ci-ok fails, gate decision", "::ci-ok fails, gate decision")
+        held = self.judged("held", "ci-ok", old)
+        self.assertEqual(held.returncode, 1)
+        self.assertNotIn("::Not tested: the merge window holds this pull request. ci-ok fails", held.stdout)
+
+    def test_the_gate_job_reads_decides_and_cancels_first_and_alone_holds_the_writes(self):
+        document = load(CI_TEXT)
+        jobs = document["jobs"]
+        gate = jobs["gate"]
+        self.assertEqual(list(jobs)[0], "gate")
+        self.assertEqual(gate["permissions"], {"contents": "read", "pull-requests": "read", "actions": "write"})
+        self.assertEqual(jobs["targets"]["permissions"], {"contents": "read"})
+        self.assertNotIn("needs", jobs["targets"])
+        self.assertEqual({job: jobs[job]["needs"] for job in TEST_JOBS}, {job: ["gate", "targets"] for job in TEST_JOBS})
+        self.assertEqual([step.get("run") or step.get("uses", "").split("@")[0] for step in gate["steps"]],
+                         ["actions/checkout", ".github/scripts/ci-targets/gate.sh", "actions/upload-artifact"])
+        self.assertEqual(gate["steps"][2]["with"]["name"], "ci-gate-${{ github.run_attempt }}")
+        self.assertNotIn("overwrite", gate["steps"][2]["with"])
+        self.assertEqual(set(gate["outputs"]), {"tests", "decision", "check", "why"})
+        tokened = [(name, step.get("id") or step.get("name")) for name, job in jobs.items()
+                   for step in job.get("steps") or [] if "GH_TOKEN" in (step.get("env") or {})]
+        self.assertIn(("gate", "gate"), tokened)
+        self.assertNotIn("targets", {name for name, _ in tokened})
+        self.assertEqual([step for step in jobs["targets"]["steps"] if "no-tests" in str(step.get("run", ""))], [])
+        # The gate starts on every pull_request run, a draft's too, and on no other route.
+        for case in CASES:
+            if case.refusal:
+                continue
+            with self.subTest(case=case.name):
+                outcome = started(document, case, False)["gate"]
+                self.assertEqual(outcome != "skipped", case.event == "pull_request" and not case.other_label)
+
+    def test_a_run_whose_gate_tests_nothing_starts_four_jobs(self):
+        # gate, targets, pr-title and ci-ok, and no leg of a test job, whatever the selection.
+        case = next(case for case in CASES if case.name == "pull request")
+        self.assertEqual(started_jobs(load(CI_TEXT), case, MOST, "none"), 4)
+
+    def test_a_cancelled_pull_request_run_starts_no_ci_ok(self):
+        # A run that a newer head or a hold cancelled is no verdict of its head, so on a pull
+        # request ci-ok starts only while the run is not cancelled; a job always() starts after the
+        # cancel reads cancelled() false in its steps, so no step could fail it. A merge group keeps
+        # always(), so a cancelled merge group still posts its failed verdict (and no other route
+        # starts ci-ok on a cancelled run, test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does).
+        prefix = "(github.event_name == 'merge_group' && always() || !cancelled())"
+
+        def starts(document, event, cancelled):
+            case = next(case for case in CASES if case.event == event and not case.refusal and not case.draft)
+            return runs(document["jobs"]["ci-ok"], Evaluator({**case.context(document), "needs": {}}, cancelled=cancelled), "ci-ok")
+
+        document = load(CI_TEXT)
+        self.assertEqual({(event, cancelled): starts(document, event, cancelled)
+                          for event in ("pull_request", "merge_group") for cancelled in (False, True)},
+                         {("pull_request", False): True, ("pull_request", True): False,
+                          ("merge_group", False): True, ("merge_group", True): True})
+        # The control: ci-ok on always() alone starts on a cancelled pull request's run.
+        self.assertTrue(starts(mutate((prefix, "always()")), "pull_request", True))
+
+    def test_the_trigger_starts_a_run_on_each_event_the_gate_decides(self):
+        def types(document):
+            return (document.get("on") or document.get(True))["pull_request"]["types"]
+        self.assertEqual(types(load(CI_TEXT)), [*GATE.PUSH_ACTIONS, *GATE.LABEL_ACTIONS])
+        # The control: without labeled and unlabeled no label run starts, so a hold stops no run.
+        broken = mutate(("types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]",
+                         "types: [opened, reopened, synchronize, ready_for_review]"))
+        self.assertNotEqual(types(broken), [*GATE.PUSH_ACTIONS, *GATE.LABEL_ACTIONS])
+
+    ROWS = None
+
+    def step_outputs(self):
+        """Each row run through the real gate.sh (pr-state.sh, gate.py decide, cancel-runs.sh) over
+        the stand-in GitHub that gate.test.sh uses (ci-targets/fake-gh.py), as the gate step runs:
+        the step outputs it appends to GITHUB_OUTPUT."""
+        if Gate.ROWS is None:
+            head, other, held, me = HEAD_SHA, "e" * 40, GATE.HELD_LABEL, 900
+            # action, label, event head, draft, labels now, review now, other runs (id, status),
+            # verdicts (run, conclusion), records (run, decision).
+            rows = [("synchronize", None, head, False, [], "APPROVED", [], [], []),
+                    ("synchronize", None, head, True, [], "APPROVED", [], [], []),
+                    ("synchronize", None, other, False, [], "APPROVED", [], [], []),
+                    ("synchronize", None, head, False, [held], "APPROVED", [(7, "completed")], [(7, "success")], [(7, "test")]),
+                    ("synchronize", None, head, False, [held], "APPROVED", [], [], []),
+                    ("unlabeled", held, head, False, [], "APPROVED", [(7, "completed")], [(7, "success")], [(7, "test")]),
+                    ("unlabeled", held, head, False, [], "APPROVED", [(8, "in_progress")], [], [(8, "test")]),
+                    ("synchronize", None, head, False, [], "REVIEW_REQUIRED", [], [], [])]
+            outputs = []
+            for action, label, event_head, draft, labels, review, others, verdicts, records in rows:
+                with tempfile.TemporaryDirectory(prefix="ci-route-gate-") as directory:
+                    files = Path(directory)
+                    fake = files / "fake"
+                    (files / "bin").mkdir()
+                    shutil.copy(SCRIPTS / "ci-targets/fake-gh.py", files / "bin/gh")
+                    (files / "bin/gh").chmod(0o755)
+                    for run, decision in records:
+                        (fake / "artifacts" / str(run) / "ci-gate-1").mkdir(parents=True)
+                        (fake / "artifacts" / str(run) / "ci-gate-1" / "gate.json").write_text(
+                            json.dumps({"run_id": str(run), "run_attempt": "1", "decision": decision}))
+                    fake.mkdir(exist_ok=True)
+                    (fake / "state.json").write_text(json.dumps({"data": {"repository": {"pullRequest": {
+                        "headRefOid": head, "isDraft": draft, "state": "OPEN", "reviewDecision": review,
+                        "labels": {"totalCount": len(labels), "nodes": [{"name": name} for name in labels]}}}}}))
+                    mine = {"head_repository": {"full_name": "o/r"}, "pull_requests": [{"number": 42}], "run_attempt": 1}
+                    (fake / "runs.json").write_text(json.dumps({"workflow_runs": [
+                        {"id": run, "head_sha": head, "status": status, **mine}
+                        for run, status in [(me, "in_progress"), *others]]}))
+                    (fake / "checks.json").write_text(json.dumps({"check_runs": [
+                        {"app": {"id": 15368}, "status": "completed", "conclusion": conclusion,
+                         "details_url": f"https://github.com/o/r/actions/runs/{run}/job/1"} for run, conclusion in verdicts]}))
+                    payload = {"action": action, "pull_request": {"number": 42, "draft": draft,
+                                                                  "head": {"sha": event_head, "ref": "feature/x"}}}
+                    if label:
+                        payload["label"] = {"name": label}
+                    (files / "event.json").write_text(json.dumps(payload))
+                    subprocess.run(["bash", str(SCRIPTS / "ci-targets/gate.sh")], check=True, capture_output=True, text=True,
+                                   env={**os.environ, "PATH": f"{files / 'bin'}:{os.environ['PATH']}", "FAKE_DIR": str(fake),
+                                        "FAKE_CALLS": str(files / "calls"), "GH_TOKEN": "t", "GITHUB_REPOSITORY": "o/r",
+                                        "GH_RETRY_SECONDS": "0", "GITHUB_EVENT_PATH": str(files / "event.json"),
+                                        "GITHUB_RUN_ID": str(me), "GITHUB_RUN_ATTEMPT": "1", "RUNNER_TEMP": str(files),
+                                        "GITHUB_OUTPUT": str(files / "output"), "TMPDIR": str(files)})
+                    outputs.append(dict(line.split("=", 1) for line in (files / "output").read_text().splitlines()))
+            Gate.ROWS = outputs
+        return Gate.ROWS
+
+    def wired(self, document, step_outputs):
+        """The needs of the jobs after the gate, resolved through ci.yaml's own outputs: the gate
+        step's outputs through `jobs.gate.outputs`, and those through `jobs.targets.outputs`."""
+        gate_outputs = {name: interpolate(expression, Evaluator({"steps": {"gate": {"outcome": "success",
+                                                                                   "outputs": step_outputs}}}))
+                        for name, expression in document["jobs"]["gate"]["outputs"].items()}
+        needs = {job: {"result": "success", "outputs": {}} for job in EVERY_JOB - {"ci-ok"} | {"private-names"}}
+        needs["gate"]["outputs"] = gate_outputs
+        selected = {"outcome": "success", "outputs": {"legs": "{}", "timeouts": "{}"}}
+        needs["targets"]["outputs"] = {
+            name: interpolate(expression, Evaluator({"steps": {"select": selected, "empty": selected},
+                                                     "needs": {"gate": needs["gate"]}}))
+            for name, expression in document["jobs"]["targets"]["outputs"].items()}
+        return needs
+
+    def untested_passes(self, document):
+        """Each decision of a run that tests nothing, through the wiring, that starts a test job,
+        leaves a passing check named ci-ok, or posts a failed check named ci-ok where no earlier
+        pass needs failing (a draft, an approval missing, another run testing the head, a hold over
+        no pass): only an older head and a hold over a pass may post a plain ci-ok, failed."""
+        case = next(case for case in CASES if case.name == "pull request")
+        step = next(step for step in document["jobs"]["ci-ok"]["steps"] if step.get("name") == "Judge every job of this run")
+        faults = []
+        for outputs in self.step_outputs():
+            decision = outputs["decision"]
+            if decision in ("test", "tested-before"):
+                continue
+            needs = self.wired(document, outputs)
+            context = {**case.context(document), "needs": needs}
+            begun = {name for name, outcome in started(document, case, False, needs["gate"]["outputs"]["tests"]).items()
+                     if outcome != "skipped"}
+            if begun & WORK_JOBS:
+                faults.append((decision, "starts", sorted(begun & WORK_JOBS)))
+            name = interpolate(document["jobs"]["ci-ok"]["name"], Evaluator(context))
+            env = {key: interpolate(value, Evaluator(context)) for key, value in step["env"].items()
+                   if key in ("DECISION", "CHECK", "WHY")}
+            judged = Verdict().verdict({job: "success" for job in EVERY_JOB - {"ci-ok"}}, decision=env["DECISION"],
+                                       check=env["CHECK"], why=env["WHY"])
+            if name == "ci-ok":
+                if judged.returncode == 0:
+                    faults.append((decision, "passes ci-ok"))
+                elif not (decision == "stale" or decision == "held" and outputs["check"] == "ci-ok"):
+                    faults.append((decision, "posts a failed ci-ok"))
+        return faults
+
+    def test_the_gate_reaches_the_test_jobs_and_ci_ok_through_the_wiring(self):
+        self.assertEqual([(outputs["decision"], outputs["check"]) for outputs in self.step_outputs()], [
+            ("test", "ci-ok"), ("draft", GATE.NOT_TESTED["draft"]), ("stale", "ci-ok"), ("held", "ci-ok"),
+            ("held", GATE.NOT_TESTED["held"]), ("tested-before", "ci-ok"), ("testing-now", "ci-ok (run 8 tests this head)"),
+            ("unapproved", GATE.NOT_TESTED["unapproved"])])
+        self.assertEqual(self.untested_passes(load(CI_TEXT)), [])
+        # The controls: ci-ok's decision wired to an output the gate never writes lets a hold and an
+        # older head pass ci-ok; targets' tests wired to the selection starts every test job; and
+        # ci-ok named and judged without the gate's check (the draft runs before the gate named
+        # it) posts a failed plain ci-ok for a draft, a hold over no pass, another run's test and
+        # a missing approval.
+        verdictless = mutate(("decision: ${{ steps.gate.outputs.decision }}", "decision: ${{ steps.gate.outputs.verdict }}"))
+        self.assertEqual(self.untested_passes(verdictless), [("stale", "passes ci-ok"), ("held", "passes ci-ok")])
+        selectless = mutate(("tests: ${{ steps.gate.outputs.tests }}", "tests: ${{ steps.gate.outputs.test }}"))
+        self.assertEqual({fault[0] for fault in self.untested_passes(selectless) if fault[1] == "starts"},
+                         {"draft", "stale", "held", "testing-now", "unapproved"})
+        checkless = mutate(("(needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)')", "'ci-ok'"),
+                           ("CHECK: ${{ needs.gate.outputs.check }}", "CHECK: ''"))
+        self.assertEqual(self.untested_passes(checkless), [("draft", "posts a failed ci-ok"), ("held", "posts a failed ci-ok"),
+                                                          ("testing-now", "posts a failed ci-ok"),
+                                                          ("unapproved", "posts a failed ci-ok")])
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

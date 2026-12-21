@@ -32,7 +32,10 @@ const root = path.resolve(here, "../../../..");
 const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
-const nats = process.env.LEGION_TEST_NATS_URL;
+// Under bazel test, the target's nats_jetstream service names its one server first in
+// LEGION_TEST_NATS_URLS (bazel/go/services.bzl); outside Bazel, LEGION_TEST_NATS_URL names a running
+// server, which must run JetStream for the rig to take it (controller-p0-services.ts).
+const nats = process.env.LEGION_TEST_NATS_URLS?.split(",")[0] || process.env.LEGION_TEST_NATS_URL;
 const docker = Bun.which("docker");
 const services = controllerP0Services(
   postgres,
@@ -44,7 +47,7 @@ const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
   !podServices &&
     docker === null &&
-    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL, or Docker)",
+    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URLS or LEGION_TEST_NATS_URL, or Docker)",
 ].filter(Boolean);
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
@@ -621,6 +624,7 @@ done`,
           "listener_up",
           "listener_answers",
           "start_dispatch",
+          "start_broker",
           "lock_services",
           "given_services",
           "safe_url",
@@ -631,6 +635,7 @@ done`,
           "connections_needed",
           "services_up",
           "services_down",
+          "batch_pg_url",
           "own_dispatch",
           "seed_ts",
           "service_value",

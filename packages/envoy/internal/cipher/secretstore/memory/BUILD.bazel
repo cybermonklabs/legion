@@ -27,6 +27,7 @@ go_test(
     name = "memory_test",
     srcs = [
         "backend_test.go",
+        "broker_writer_test.go",
         "create_test.go",
         "create_unix_test.go",
         "file_bounds_test.go",

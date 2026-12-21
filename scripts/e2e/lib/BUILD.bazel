@@ -1,19 +1,19 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
 # --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
 # is a target of its own (bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the
 # worker image's Dockerfile. unread-proc.test.ts uses sudo to make mount and PID namespaces, so the
-# target stays outside the sandbox. source-scan.ts builds its parser with the host go: a `go
-# install` of the shfmt module version it pins, which the checksum database verifies. That go reads
-# the leg's module and build caches and fetches what they lack (--config=ci passes GOCACHE,
-# GOMODCACHE and GOPROXY), so source-scan.test.ts and start-settings.test.ts need the host go and
-# the module proxy, which also keeps the target outside the sandbox. They also read the shell
-# libraries the e2e scripts source from other packages (exec-env.sh, clients.sh).
+# target stays outside the sandbox. source-scan.ts fetches its parser, the shfmt release
+# .github/ci-tools.yaml pins, with .github/scripts/fetch-ci-tool.sh, which holds it to the row's
+# sha256, so source-scan.test.ts and start-settings.test.ts need GitHub's release assets or the
+# row's copy in ghcr.io, which also keeps the target outside the sandbox. fetch-ci-tool.sh reads
+# .github/ci-tools.yaml with the declared PyYAML. They also read the shell libraries the e2e
+# scripts source from other packages (exec-env.sh, clients.sh).
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -21,13 +21,15 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["worker-tar.test.ts"],
     ),
-    before = GEN_API,
     bun_args = ["--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
         "//:reads_scripts_e2e_lib",
+        # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
+        # fetch_nats_release that same row, and source-scan.ts the shfmt row.
+        "//.github/scripts:fetch_ci_tool",
         # daemon-go-job.test.ts reads the Postgres service's max_connections from its command.
         "//.github/scripts:postgres-service-settings.sh",
         "//docs/site:reads_scripts_e2e_lib",
@@ -50,6 +52,7 @@ bun_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    overlay = API_GENERATED,
     script = "test:e2e-lib",
     tags = [
         "cpu:8",
@@ -57,6 +60,7 @@ bun_test(
         "requires-network",
         "requires-userns",
     ],
+    tools = ["pyyaml"],
 )
 
 # Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
@@ -82,7 +86,6 @@ bun_test(
 # scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
-    before = GEN_API,
     command = [
         "bun",
         "x",
@@ -93,21 +96,26 @@ bun_script_test(
     ],
     # The drivers' imports outside these packages: scripts/e2e/codegraph-text.ts imports the
     # worker image's forbidden-text plugin and pi-shared's OMP harness and natives, the live
-    # stop drivers import claude-envoy's mod protocol and Claude rows, and
-    # scripts/e2e/typed-block-parity.ts imports the proof editor's strict reader.
+    # stop drivers import claude-envoy's mod protocol and Claude rows,
+    # scripts/e2e/typed-block-parity.ts imports the proof editor's strict reader, and
+    # completion-head.ts, issue-branch-after-merge.ts and dispatch-broker-clients.ts import
+    # pi-legion's and pi-envoy's manifests.
     data = glob(["**"]) + [
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon:docker/omp-plugins/codegraph-text-forbidden.ts",
         "//packages/dispatch:e2e_files",
+        "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:package.json",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/pi-shared:test_support",
         "//packages/proof-editor:reads_scripts_e2e_lib",
         "//scripts:e2e_files",
     ],
     directory = "",
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the gofmt check of this directory's standalone Go file
@@ -135,17 +143,26 @@ filegroup(
 )
 
 # The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
-# that script holds (//packages/envoy/scripts:dev_stack_test).
+# that script holds (//packages/envoy/scripts:dev_stack_test), and the port-file reader that
+# packages/envoy/scripts/card-questions.sh sources beside it, which its harness holds
+# (//packages/envoy/scripts:card_questions_test).
 filegroup(
     name = "reads_envoy_scripts",
-    srcs = ["held-port.py"],
+    srcs = [
+        "held-port.py",
+        "port-file.sh",
+    ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
-# The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test).
+# The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test), and the
+# nats-server build packages/envoy/loadtest/stack.sh sources.
 filegroup(
     name = "reads_envoy_loadtest",
-    srcs = ["proof-wait.sh"],
+    srcs = [
+        "nats-server.sh",
+        "proof-wait.sh",
+    ],
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )
 
@@ -182,13 +199,18 @@ exports_files(
     ],
 )
 
-# PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper, its readiness
-# script and its lifecycle harness.
+# PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper and its readiness
+# script.
 # keep
 exports_files(
     ["process-tree.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["kind-sandbox.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

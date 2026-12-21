@@ -141,6 +141,7 @@ fixture() {
     "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
+    "$root/packages/envoy/internal/eventstoreimage" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
     "$root/tools/quality/internal/tools" "$root/bazel/images"
@@ -221,6 +222,12 @@ FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
 FROM build
 YAML
+  # The merge window worker's image: a Go build stage on the golang row and a runtime stage.
+  cat > "$root/packages/envoy/docker/merge-window.Dockerfile" <<YAML
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM $REGISTRY@$NATS
+YAML
   cat > "$root/packages/envoy/infra/host/heldportwrapper/Dockerfile" <<'YAML'
 ARG BASE
 FROM ${BASE} AS base
@@ -234,6 +241,7 @@ YAML
   for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
     packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
+    packages/envoy/internal/eventstoreimage/main.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
 package testimage
@@ -372,9 +380,11 @@ run_check() {
 # the stand-in, answering the digest's Nth try with the Nth answer and every try after them with
 # the last. Sets `out` and `status` as run_check does, and `tries` to how many times the check
 # asked the stand-in about the digest.
+# Like run_check, it stages the tree first, so every run reads the tree a checkout holds.
 run_flaky() {
   local root=$1 digest=$2
   shift 2
+  stage "$root"
   rm -rf "$work/answers"
   mkdir "$work/answers"
   printf '%s\n' "$@" > "$work/answers/$digest"
@@ -898,11 +908,15 @@ root=$(fixture runner-spelling-in-a-step)
 sed -i "s|run: docker pull $REGISTRY@$NATS|run: docker pull $RUNNER_REGISTRY@$NATS|" "$root/.github/workflows/ci.yaml"
 run_check tree "$root"
 check "a step's docker pull naming ghcr.io:443 passes: the runner logs in for no step" "$(is "$status" 0)"
+# Under that spelling a step's digest is still the package's: one no row holds passes the tree
+# mode (rule 5), and the package mode reads it (rule 9).
 root=$(fixture runner-spelling-in-a-step-unknown-digest)
 sed -i "s|run: docker pull $REGISTRY@$NATS|run: docker pull $RUNNER_REGISTRY@$UNKNOWN|" "$root/.github/workflows/ci.yaml"
 run_check tree "$root"
-check "under that spelling a step's digest is still held to the rows" \
-  "$(is "$status:$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')" 1:true)"
+check "under that spelling a step's digest no row holds passes the tree mode" "$(is "$status" 0)"
+MISSING=$UNKNOWN run_check package "$root"
+check "and the package mode reads it, under that spelling too" \
+  "$(is "$status:$(contains "$out" "names $REGISTRY@$UNKNOWN, which the package does not hold: a manifest HEAD answered 404")" 1:true)"
 root=$(fixture other-port-in-a-step)
 sed -i "s|run: docker pull $REGISTRY@$NATS|run: docker pull ghcr.io:5000/cybermonklabs/legion/ci@$NATS|" "$root/.github/workflows/ci.yaml"
 run_check tree "$root"
@@ -942,44 +956,127 @@ check "an unreadable image supplied through an expression fails" "$(is "$status"
 check "names the action input and asks for a digest" \
   "$(contains "$out" "ci.yaml:14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
 
-echo "case: rule 6 — a reference whose digest no row holds"
+echo "case: a reference outside a Dockerfile whose digest no row holds"
+# A row's digest moves when its image moves, and the package keeps the digest it left under the
+# tag it had, so a branch that pinned the old digest still pulls it. The tree mode holds such a
+# reference to the package and to a digest, not to a current row; the package mode reads that the
+# package holds it (rule 9).
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 run_check tree "$root"
-check "a digest outside the file fails" "$(is "$status" 1)"
-check "names the file to add it to" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
-check "and the line to edit" "$(contains "$out" "nats-server.ts:1:")"
+check "a digest outside the file passes" "$(is "$status" 0)"
 
-# A job's container is read from the parsed YAML, like a service's image, and rule 6 reads its
-# digest against the rows whatever kind of row holds it.
+# The same string on another registry: the scan of a TypeScript source is what reads it.
+root=$(fixture source-third-party)
+sed -i "1s|$REGISTRY|docker.io/library/nats|" "$root/packages/envoy-client/test/nats-server.ts"
+run_check tree "$root"
+check "a TypeScript string on another registry fails" "$(is "$status" 1)"
+check "names the string and its line" \
+  "$(contains "$out" "nats-server.ts:1: this string names docker.io/library/nats")"
+
+# A job's container is read from the parsed YAML, like a service's image, and is held to the
+# package and a digest the same way.
 root=$(fixture container-digest-unknown)
 browser_job "$root" "$UNKNOWN"
 run_check tree "$root"
-check "a container on a digest outside the file fails" "$(is "$status" 1)"
-check "names the container it read" \
-  "$(contains "$out" "this job's container image names a digest no row of .github/ci-images.yaml holds")"
+check "a container on a digest outside the file passes" "$(is "$status" 0)"
 
-echo "case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION"
-# A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. A
-# FROM moved onto that row before the ARG would build its stage with a Go the worker's toolchain
-# stage never downloads, so every reference is read against the ARG.
-root=$(fixture golang-from-off-the-arg)
-golang_next_row "$root"
-sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
+root=$(fixture container-tag-only)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  browser:
+    runs-on: ubuntu-24.04
+    container:
+      image: $RUNNER_REGISTRY:browser-60718293
+    steps:
+      - run: bun test
+YAML
 run_check tree "$root"
-check "a FROM on the other golang row fails" "$(is "$status" 1)"
-check "names the row and the Go it copies" \
-  "$(contains "$out" 'the row for docker.io/library/golang:1.26.3-alpine on line .*, which copies Go 1.26.3-alpine')"
-check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.25.0')"
+check "a container named by a tag alone fails" "$(is "$status" 1)"
+check "names the container it read" \
+  "$(contains "$out" "this job's container image is $RUNNER_REGISTRY:browser-60718293, which names tag browser-60718293")"
+
+echo "case: rule 6 — a FROM whose digest no row holds"
+# Rule 7 and .github/scripts/check-bun-version.sh read a base image's Go or Bun release from its
+# row. A FROM on a digest no row holds says no release, so it would build with one no check read:
+# the package still serves the Go 1.27.1 copy whose row #2811 deleted.
+root=$(fixture from-digest-unknown)
+sed -i "s|$GOLANG|$UNKNOWN|" "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "a FROM on a digest no row holds fails" "$(is "$status" 1)"
+check "says which checks read the row" \
+  "$(contains "$out" "this FROM names a digest no row of .github/ci-images.yaml holds")"
 check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
 
-root=$(fixture golang-from-moved-with-the-arg)
-golang_next_row "$root"
-sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
-sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
-  "$root/packages/daemon/docker/worker.Dockerfile"
+echo "case: the merge window worker's Dockerfile is in CI's reach"
+# //packages/envoy:merge_window_image builds it in a test-x86_64 leg of ci.yaml and
+# release-envoy-listener.yaml releases it, so its FROM lines are held to the package and a digest
+# like every other image a CI job fetches.
+root=$(fixture merge-window-tag-only)
+sed -i "s|FROM $REGISTRY@$NATS|FROM $REGISTRY:nats-2.10-0a1b2c3d|" \
+  "$root/packages/envoy/docker/merge-window.Dockerfile"
 run_check tree "$root"
-check "the ARG and the FROM moved together passes" "$(is "$status" 0)"
+check "a FROM named by a tag alone fails" "$(is "$status" 1)"
+check "names the file and the line" \
+  "$(contains "$out" "merge-window.Dockerfile:3: this FROM is $REGISTRY:nats-2.10-0a1b2c3d, which names tag")"
+
+echo "case: rule 7 — a FROM on a golang row at another version than ARG GO_VERSION"
+# A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. Its
+# second moves the ARG and every FROM, and keeps the row they leave. A FROM on either row is read
+# against the ARG: one moved before the ARG and one left behind after it both build with a Go the
+# worker's toolchain stage never downloads, and one moved with the ARG passes.
+for variant in moved-early left-behind moved-together; do
+  root=$(fixture "golang-from-$variant")
+  golang_next_row "$root"
+  case "$variant" in
+    moved-early) from=$GOLANG_NEXT arg=1.25.0 copies=1.26.3 ;;
+    left-behind) from=$GOLANG arg=1.26.3 copies=1.25.0 ;;
+    moved-together) from=$GOLANG_NEXT arg=1.26.3 copies= ;;
+  esac
+  sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/Dockerfile"
+  if [ "$variant" = moved-together ]; then
+    sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile"
+  fi
+  sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=$arg|" "$root/packages/daemon/docker/worker.Dockerfile"
+  run_check tree "$root"
+  if [ -z "$copies" ]; then
+    check "$variant: the ARG and every FROM moved together passes" "$(is "$status" 0)"
+    continue
+  fi
+  check "$variant: a FROM on the golang row the ARG does not name fails" "$(is "$status" 1)"
+  check "$variant: names the row and the Go it copies" \
+    "$(contains "$out" "the row for docker.io/library/golang:$copies-alpine on line .*, which copies Go $copies-alpine")"
+  check "$variant: and the ARG it disagrees with" "$(contains "$out" "pins ARG GO_VERSION=$arg")"
+  check "$variant: and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
+done
+
+# Rule 7 reads a FROM alone: a stage builds with its row's Go. A job's container outside a
+# Dockerfile builds nothing, so a bump's second commit, which moves the ARG and every FROM and keeps
+# the row they leave, leaves such a container on the kept row passing; and the FROM left behind on
+# that same row, the control, still fails.
+for variant in container-on-kept-row from-on-kept-row; do
+  root=$(fixture "golang-$variant")
+  golang_next_row "$root"
+  sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile" \
+    "$root/packages/envoy/docker/merge-window.Dockerfile"
+  sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|" "$root/packages/daemon/docker/worker.Dockerfile"
+  if [ "$variant" = container-on-kept-row ]; then
+    browser_job "$root" "$GOLANG"
+  else
+    sed -i "1s|$GOLANG_NEXT|$GOLANG|" "$root/packages/envoy/docker/Dockerfile"
+  fi
+  run_check tree "$root"
+  case "$variant" in
+    container-on-kept-row)
+      check "a container on the golang row the ARG left passes" "$(is "$status" 0)"
+      check "and rule 7 names nothing" "$(is "$(contains "$out" 'which copies Go')" false)"
+      ;;
+    from-on-kept-row)
+      check "a FROM on the golang row the ARG left fails" "$(is "$status" 1)"
+      check "naming the row and the ARG" \
+        "$(contains "$out" "packages/envoy/docker/Dockerfile:1: .*which copies Go 1.25.0-alpine, and .* pins ARG GO_VERSION=1.26.3")"
+      ;;
+  esac
+done
 
 # The same rows, with Docker Hub's implicit `library/` left out of the golang upstreams:
 # docker.io/golang:1.25.0-alpine and docker.io/library/golang:1.25.0-alpine are one image. Rule
@@ -1002,9 +1099,11 @@ check "names that row and the Go it copies" \
 check "and rule 3 reads the pinned row under its short spelling" \
   "$(is "$(contains "$out" 'no row copies library/golang')" false)"
 
-echo "case: rules 4 and 6 — an oci.pull of MODULE.bazel is a reference like any other"
-# rules_oci fetches <image>@<digest>, and a requires-docker test loads what it fetched, so the
-# pull is held to a row as a FROM is. A row that moves to a new digest leaves a pull that did not
+echo "case: rules 4, 6 and 11 — an oci.pull of MODULE.bazel is a reference held to a row"
+# rules_oci fetches <image>@<digest>, and a requires-docker test loads what it fetched under its
+# loader's tag, which rule 11 holds to the row of the pull's digest. So a pull names a row's
+# digest, even where a pin elsewhere in CI's reach keeps that digest (a pin may name a digest no
+# current row holds; a pull may not). A row that moves to a new digest leaves a pull that did not
 # move on a digest no row holds.
 root=$(fixture pull-digest-unknown)
 sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
@@ -1014,6 +1113,15 @@ check "names the pull and its line" \
   "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
 check "and leaves the loader's tag alone, having no row to hold it to" \
   "$(is "$(contains "$out" 'tags.bzl')" false)"
+
+root=$(fixture pull-digest-pinned)
+sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
+run_check tree "$root"
+check "a pull on a digest no row holds fails though a pin names it" "$(is "$status" 1)"
+check "names the pull and its line" \
+  "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
+check "and leaves the pin itself alone" "$(is "$(contains "$out" 'nats-server.ts')" false)"
 
 root=$(fixture pull-other-registry)
 sed -i "s|image = \"$REGISTRY\"|image = \"docker.io/library/nats\"|" "$root/MODULE.bazel"
@@ -1081,6 +1189,42 @@ check "fails" "$(is "$status" 1)"
 check "names the file that is gone" "$(contains "$out" 'bazel/images/tags.bzl:1: this file is gone')"
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
+echo "case: rule 12 — a constant a loader's test holds its tag to, left on another digest"
+# testpg starts the image its constant Image names outside Bazel, and under Bazel refuses a loaded
+# tag that does not end in the start of Image's digest. Rule 9 lets Image keep any digest the
+# package holds, so a loader that moves without it passes rule 11 and fails its test.
+# as_pgvector_loader <root>: renames the fixture's loader to the one LOADED_CONSTANTS holds to
+# testpg.go's Image.
+as_pgvector_loader() {
+  sed -i "s|\"ci_nats\"|\"ci_pgvector_textsearch\"|; s|ci_nats_linux_amd64|ci_pgvector_textsearch_linux_amd64|" \
+    "$1/MODULE.bazel"
+  sed -i "s|:ci_nats\"|:ci_pgvector_textsearch\"|" "$1/bazel/images/tags.bzl"
+}
+root=$(fixture loaded-constant-kept)
+as_pgvector_loader "$root"
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy/internal/testpg/testpg.go"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the constant, its line and the loader's tag" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:3: Image is $REGISTRY@$UNKNOWN, and //bazel/images:ci_pgvector_textsearch loads its image under $REGISTRY:nats-2.10-0a1b2c3d, whose digest starts with 0a1b2c3d")"
+check "and the digest to write" \
+  "$(contains "$out" "Write $REGISTRY@$NATS, the digest of the oci.pull ci_pgvector_textsearch")"
+
+root=$(fixture loaded-constant-moved)
+as_pgvector_loader "$root"
+run_check tree "$root"
+check "the constant at its tag's digest passes" "$(is "$status" 0)"
+check "and is counted" \
+  "$(contains "$out" "1 constant(s) a loader's test holds its tag to name that tag's digest")"
+
+root=$(fixture loaded-constant-gone)
+as_pgvector_loader "$root"
+printf 'package testpg\n' > "$root/packages/envoy/internal/testpg/testpg.go"
+run_check tree "$root"
+check "a file with no such constant fails" "$(is "$status" 1)"
+check "naming the file and the constant" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:1: the test of //bazel/images:ci_pgvector_textsearch holds its loaded tag to this file's constant Image, and the file assigns Image no string literal")"
+
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
@@ -1090,24 +1234,66 @@ check "and says what copies it" "$(contains "$out" "image-publish.yaml's ci-imag
 
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
-check "a 404 on a digest no row holds changes nothing" "$(is "$status" 0)"
+check "a 404 on a digest no row or pin names changes nothing" "$(is "$status" 0)"
+
+echo "case: rule 9 — a pin whose digest the package does not hold"
+# A reference outside a Dockerfile may name a digest no row holds, so the package mode reads each
+# such digest too. A job that pulls it may run only after the merge, on a schedule or by hand, and
+# its own pull would say so too late.
+root=$(fixture pin-not-published)
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
+MISSING=$UNKNOWN run_check package "$root"
+check "a pin ghcr.io answers 404 for fails" "$(is "$status" 1)"
+check "names the pin, its line and the status" \
+  "$(contains "$out" "packages/envoy-client/test/nats-server.ts:1: this string names $REGISTRY@$UNKNOWN, which the package does not hold: a manifest HEAD answered 404")"
+
+root=$(fixture pin-published)
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
+run_check package "$root"
+check "a pin the package holds passes" "$(is "$status" 0)"
+check "and is counted" "$(contains "$out" "1 pinned digest(s) no row holds, each of them in the package")"
+
+# Only a 404 says the package lacks a pin's manifest. A refusal says nothing about it, so the pin
+# is one the check could not read, never one the package lacks.
+root=$(fixture pin-refused)
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
+run_flaky "$root" "$UNKNOWN" 403
+check "a pin ghcr.io refuses with 403 fails" "$(is "$status" 1)"
+check "as a pin it could not read" \
+  "$(contains "$out" "nats-server.ts:1: this string names $REGISTRY@$UNKNOWN, which could not be read: a manifest HEAD answered 403")"
+check "naming the check to run again" "$(contains "$out" "Run //.github/scripts:check_ci_images_package again")"
+check "and never as a pin the package lacks" "$(is "$(contains "$out" 'which the package does not hold')" false)"
+
+# The package mode reads the pins of every file of CI's reach. A file it cannot read is a pin it
+# did not check, so it says so rather than pass.
+root=$(fixture pin-file-gone)
+rm "$root/packages/envoy-client/test/nats-server.ts"
+run_check package "$root"
+check "a reach file that is gone fails the package mode" "$(is "$status" 1)"
+check "naming it" "$(contains "$out" "packages/envoy-client/test/nats-server.ts:1: CI's reach names this file, and it is gone")"
+
+root=$(fixture pin-file-not-yaml)
+printf 'jobs: [unclosed\n' >> "$root/.github/workflows/ci.yaml"
+run_check package "$root"
+check "a reach workflow that is not valid YAML fails the package mode too" "$(is "$status" 1)"
+check "naming it" "$(contains "$out" ".github/workflows/ci.yaml:1: this file is not valid YAML")"
 
 echo "case: a matrix flag can select one literal service image or no service"
-for variant in pinned unpinned opaque; do
+for variant in pinned third-party opaque; do
   root=$(fixture "conditional-service-$variant")
   case "$variant" in
     pinned) expr="\${{ matrix.model.postgres && '$RUNNER_REGISTRY@$NATS' || '' }}" ;;
-    unpinned) expr="\${{ matrix.model.postgres && '$RUNNER_REGISTRY@$UNKNOWN' || '' }}" ;;
+    third-party) expr="\${{ matrix.model.postgres && 'docker.io/library/nats@$NATS' || '' }}" ;;
     opaque) expr="\${{ matrix.model.postgres && matrix.model.image || '' }}" ;;
   esac
   sed -i "s~image: $RUNNER_REGISTRY@$NATS~image: ${expr//&/\\&}~" "$root/.github/workflows/ci.yaml"
   run_check tree "$root"
   case "$variant" in
     pinned) check "the pinned literal passes" "$(is "$status" 0)" ;;
-    unpinned)
-      check "an unlisted digest fails" "$(is "$status" 1)"
-      check "the service literal is checked against the image rows" \
-        "$(contains "$out" "the nats service's image names a digest no row of .github/ci-images.yaml holds")"
+    third-party)
+      check "a literal on another registry fails" "$(is "$status" 1)"
+      check "the service literal is checked like any other reference" \
+        "$(contains "$out" "the nats service's image names docker.io/library/nats, and every image a CI job fetches is a copy in $REGISTRY")"
       ;;
     opaque)
       check "any other expression fails" "$(is "$status" 1)"
@@ -1261,6 +1447,7 @@ done = subprocess.run([check, "package"], env=env, capture_output=True, text=Tru
 sys.stdout.write(done.stdout + done.stderr)
 sys.exit(done.returncode)
 PY
+stage "$root"
 proxy_log="$work/proxy.log"
 set +e
 out=$(python3 "$work/proxy.py" "$root/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
@@ -1365,6 +1552,20 @@ YAML
 run_check tree "$root"
 check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
+
+echo "case: FROM scratch, the empty base, which pulls nothing"
+# Docker reserves the name scratch for an empty base: a stage FROM it fetches no image, so it is no
+# reference. merge-window.Dockerfile starts such a stage, which a build replaces with a named
+# context of the stage's name.
+root=$(fixture from-scratch)
+cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
+FROM scratch AS empty
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM build
+YAML
+run_check tree "$root"
+check "passes" "$(is "$status" 0)"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
 # A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which

@@ -2,6 +2,7 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
@@ -146,6 +147,7 @@ export function MarkdownPreview({
       rawHtml: "text",
       references,
       taskComments,
+      wholeText,
     }
   );
   // The whole text for a pointer reader is the one plain-text projection, where a reference
@@ -158,6 +160,9 @@ export function MarkdownPreview({
     fullTitle ? markdown : undefined,
     { source, surface, taskComments }
   );
+  // A collapsed comment card draws no byline: in the Conversation tab's first card, its preview
+  // is the box that holds the card's first text (`components/turn-first-screen.ts`).
+  const firstScreen = useTurnFirstScreen();
 
   return (
     <span
@@ -167,6 +172,7 @@ export function MarkdownPreview({
       data-markdown-preview=""
       ref={root}
       title={title?.text}
+      {...firstScreen}
     >
       {reads}
       {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}

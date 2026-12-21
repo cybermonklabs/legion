@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -34,7 +35,7 @@ func CloneStore(t testing.TB, prefix string) *store.Store {
 // ClonePool opens a clone with the daemon's pool configuration, including its text rule.
 func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	t.Helper()
-	config, err := store.PoolConfig(Clone(t, prefix))
+	config, err := pg.PoolConfig(Clone(t, prefix))
 	if err != nil {
 		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
@@ -43,6 +44,14 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 		t.Fatalf("open a pool on the cloned database: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	return pool
+}
+
+// Counted routes a raw fixture pool through the daemon's counted hand-out.
+func Counted(pool store.TxPool) store.TxPool {
+	if raw, ok := pool.(*pgxpool.Pool); ok {
+		return store.NewPool(raw)
+	}
 	return pool
 }
 

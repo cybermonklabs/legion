@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The delivery hub's side of GET /ws/live (LEGION-690). The socket keeps no view state of its own.
@@ -74,7 +74,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 			return false
 		}
 		// Read before the hub's lock, which no database read is made under.
-		oldest, err := delivery.OldestChangeSeq(store.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
+		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
@@ -544,7 +544,7 @@ func signal(wake chan struct{}) {
 // readContext is a context for one of g's reads of the shared pool, which ends with g and is marked
 // so the pool refuses it a second connection.
 func (g *hubGeneration) readContext() context.Context {
-	return store.WithTransactionTracking(g.ctx)
+	return poolguard.WithTransactionTracking(g.ctx)
 }
 
 func (h *deliveryHub) note(n deliveryHubNote) {

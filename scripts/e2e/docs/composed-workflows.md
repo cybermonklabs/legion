@@ -37,11 +37,9 @@ Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for
 
 The previous Dispatch build creates and migrates the reader case's database.
 The production build migrates it forward before the case's first step.
-The `issue` attribute is readable from schema 17 and creatable only from the version after the one the production build serves.
-The reader case first refuses a new issue attribute at the served version.
-It restarts the same production server with the existing `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_CREATE_STAGED=1` hooks to model the later document writer.
-It then restarts without those hooks.
-The evidence records that test writer separately from unchanged production writer captures.
+The `issue` attribute is readable from schema 17, and the production build creates it.
+The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
+The evidence records that writer beside the unchanged pinned producer's captures.
 The reader preserves the exact `issue` kind and value, `steps`, text and ids through actual HTTP version blocks, the daemon's client and CLI listing.
 Public admission creates the owner.
 The real `register_plan` handler then refuses the retained declaration without starting the child.
@@ -83,3 +81,4 @@ The removal controls apply one patch to a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 A build failure is not a successful control.
 Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

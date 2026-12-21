@@ -354,13 +354,16 @@ func (c *Client) windowTime() clock.Clock {
 // attempt's connect timeout (connectTimeout), or the hub's authorization timeout while its auth
 // service holds the CONNECT. A call kept waiting longer is answered as a reconnect in progress: an
 // intake's stop goes on without it (internal/dispatch/delivery), and a read of a connection's state
-// that a caller's ctx bounds is answered as one once ctx has ended too (readWithin). On a box loaded
-// enough to keep such a call waiting this long, the caller answers a loss it need not have, which
-// costs it what a loss costs and holds it no longer.
+// that a caller's ctx bounds is answered as one once ctx has ended too (readWithin). A loaded box,
+// or a write, can keep such a call waiting this long on a connection nats.go never lost, so the
+// read a request under a caller's lock makes of the connection's status (upWithinLockWait,
+// ConnectionUp) answers then from what nats.go last reported of the connection rather than as a
+// reconnect: nats.go reports a reconnect before its attempt takes the lock.
 const ConnLockWait = 100 * time.Millisecond
 
 // current reports whether the window's connection is still in the life the window pinned: nats.go
-// has reported it neither reconnecting, disconnected nor closed since (connLife). It reads no state
+// has reported it neither reconnecting, disconnected nor closed since, a failed reconnect
+// handshake's reconnecting aside (connLife). It reads no state
 // of nats.go's and takes no lock but pinning, so a reconnect's handshake and a write to a slow socket
 // that hold nats.go's connection lock change nothing here: a healthy connection stays current, and
 // one nats.go has reported lost is lost at once. A window pinned after a reconnect landed, and before

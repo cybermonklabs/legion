@@ -166,7 +166,7 @@ test("matching aliases share jobs and successes, preserving authored search mark
     expect(root.textContent).toBe("const x = 1");
     expect(root.querySelector("mark")?.textContent).toBe("x =");
     expect(root.querySelector("mark .proof-code-token")?.textContent).toBe("x =");
-    expect(drawnSources.get(root.firstChild as Node)).toBe(source);
+    expect(drawnSources.get(source.firstChild as Node)).toBe(code);
     const cached = body("const x = 1");
     const cancelCached = drawCodeHighlights(cached);
     expect(colours(cached)).toEqual(["const x = 1"]);
@@ -224,34 +224,49 @@ test("unknown languages never create a worker and valid plain output is cached",
   cancelCached();
 });
 
-for (const [kind, build, tag] of [
-  ["code block", body, "PRE"],
-  ["compact-preview code", preview, "CODE"],
-] as const) {
-  test(`a focused ${kind} keeps the focus once its colours arrive`, () => {
-    const root = build("focused");
-    const source = root.firstElementChild as HTMLElement;
-    source.tabIndex = 0;
-    document.body.append(root);
-    const cancel = drawCodeHighlights(root);
-    try {
-      source.focus();
-      expect(document.activeElement).toBe(source);
-      const worker = FakeWorker.created[0];
-      worker.reply({ ready: true });
-      succeed(worker, 0);
-      const focused = document.activeElement as HTMLElement;
-      expect(focused).not.toBe(document.body);
-      expect(focused).not.toBe(source);
-      expect(focused.tagName).toBe(tag);
-      expect(root.contains(focused)).toBe(true);
-      expect(colours(focused)).toEqual(["focused"]);
-    } finally {
-      cancel();
-      root.remove();
-    }
-  });
-}
+test("a focused code block stays the element the reader is on once its colours arrive", () => {
+  const root = body("focused");
+  const source = root.firstElementChild as HTMLElement;
+  source.tabIndex = 0;
+  document.body.append(root);
+  const cancel = drawCodeHighlights(root);
+  try {
+    source.focus();
+    expect(document.activeElement).toBe(source);
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    expect(root.firstElementChild).toBe(source);
+    expect(document.activeElement).toBe(source);
+    expect(colours(source)).toEqual(["focused"]);
+  } finally {
+    cancel();
+    root.remove();
+  }
+});
+
+test("a focused compact-preview code keeps the focus once its colours arrive", () => {
+  const root = preview("focused");
+  const source = root.firstElementChild as HTMLElement;
+  source.tabIndex = 0;
+  document.body.append(root);
+  const cancel = drawCodeHighlights(root);
+  try {
+    source.focus();
+    expect(document.activeElement).toBe(source);
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    const focused = document.activeElement as HTMLElement;
+    expect(focused).not.toBe(source);
+    expect(focused.tagName).toBe("CODE");
+    expect(root.contains(focused)).toBe(true);
+    expect(colours(focused)).toEqual(["focused"]);
+  } finally {
+    cancel();
+    root.remove();
+  }
+});
 
 test("colouring a code block leaves the focus on a control outside it", () => {
   const root = body("beside");
@@ -266,7 +281,7 @@ test("colouring a code block leaves the focus on a control outside it", () => {
     const worker = FakeWorker.created[0];
     worker.reply({ ready: true });
     succeed(worker, 0);
-    expect(root.firstElementChild).not.toBe(source);
+    expect(root.firstElementChild).toBe(source);
     expect(colours(root)).toEqual(["beside"]);
     expect(document.activeElement).toBe(button);
   } finally {
@@ -292,12 +307,11 @@ test("a selection from a paragraph into a code block keeps both its ends as the 
     const worker = FakeWorker.created[0];
     worker.reply({ ready: true });
     succeed(worker, 0);
-    const colored = root.lastElementChild as HTMLElement;
-    expect(colored).not.toBe(source);
+    expect(root.lastElementChild).toBe(source);
     expect(colours(root)).toEqual(["const x = 1"]);
     expect(selection.anchorNode).toBe(said);
     expect(selection.anchorOffset).toBe(5);
-    expect(colored.contains(selection.focusNode)).toBe(true);
+    expect(source.contains(selection.focusNode)).toBe(true);
     expect(selection.toString()).toBe(selected);
   } finally {
     selection.removeAllRanges();
@@ -306,7 +320,10 @@ test("a selection from a paragraph into a code block keeps both its ends as the 
   }
 });
 
-test("a scrolled code block keeps its sideways scroll once its colours arrive", () => {
+// A key's scroll can still be animating as the colours arrive. The box keeps that scroll only if
+// it stays the same element: a copy would start again at the scroll read at the swap, and the
+// animation would go on in the detached box.
+test("a scrolled code block stays the box the reader scrolls, with its sideways scroll, once its colours arrive", () => {
   const root = body("const wide = 1");
   const source = root.firstElementChild as HTMLElement;
   document.body.append(root);
@@ -317,11 +334,9 @@ test("a scrolled code block keeps its sideways scroll once its colours arrive", 
     const worker = FakeWorker.created[0];
     worker.reply({ ready: true });
     succeed(worker, 0);
-    const colored = root.firstElementChild as HTMLElement;
-    expect(colored).not.toBe(source);
-    expect(colored.tagName).toBe("PRE");
-    expect(colours(colored)).toEqual(["const wide = 1"]);
-    expect(colored.scrollLeft).toBe(40);
+    expect(root.firstElementChild).toBe(source);
+    expect(colours(source)).toEqual(["const wide = 1"]);
+    expect(source.scrollLeft).toBe(40);
   } finally {
     cancel();
     root.remove();

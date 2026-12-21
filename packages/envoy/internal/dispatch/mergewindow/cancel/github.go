@@ -45,7 +45,7 @@ var activeStatuses = []string{"requested", "pending", "waiting", "queued", "in_p
 var queueBranch = strings.TrimPrefix(QueueRefPrefix, "refs/heads/")
 
 // runItem is one workflow run as GitHub's run listing and run read answer it, limited to what the
-// decision reads (mergegroupcancel.Run).
+// decision reads (mergegroupcancel.Run) and the workflow file of the run (Path).
 type runItem struct {
 	ID           int64     `json:"id"`
 	HeadBranch   string    `json:"head_branch"`
@@ -54,6 +54,7 @@ type runItem struct {
 	CreatedAt    time.Time `json:"created_at"`
 	Event        string    `json:"event"`
 	DisplayTitle string    `json:"display_title"`
+	Path         string    `json:"path"`
 	Actor        *struct {
 		Login string `json:"login"`
 	} `json:"actor"`
@@ -179,22 +180,21 @@ func (p *pass) listWindow(ctx context.Context, kind string, q runQuery, since, u
 	return append(older, newer...), nil
 }
 
-// readRun is run id as GitHub answers its read, and false where GitHub knows no such run (404).
-func (p *pass) readRun(ctx context.Context, id int64) (mergegroupcancel.Run, bool, error) {
-	body, status, _, err := p.get(ctx, "run_read", p.repoPath()+"/actions/runs/"+strconv.FormatInt(id, 10))
+func (p *pass) readRun(ctx context.Context, kind string, id int64) (runItem, bool, error) {
+	body, status, _, err := p.get(ctx, kind, p.repoPath()+"/actions/runs/"+strconv.FormatInt(id, 10))
 	switch {
 	case err != nil:
-		return mergegroupcancel.Run{}, false, fmt.Errorf("read run %d: %w", id, err)
+		return runItem{}, false, fmt.Errorf("read run %d: %w", id, err)
 	case status == http.StatusNotFound:
-		return mergegroupcancel.Run{}, false, nil
+		return runItem{}, false, nil
 	case status != http.StatusOK:
-		return mergegroupcancel.Run{}, false, fmt.Errorf("read run %d: GitHub answered %d", id, status)
+		return runItem{}, false, fmt.Errorf("read run %d: GitHub answered %d", id, status)
 	}
 	var item runItem
 	if err := json.Unmarshal(body, &item); err != nil || item.ID != id {
-		return mergegroupcancel.Run{}, false, fmt.Errorf("read run %d: GitHub's answer names another run or does not decode", id)
+		return runItem{}, false, fmt.Errorf("read run %d: GitHub's answer names another run or does not decode", id)
 	}
-	return item.run(), true, nil
+	return item, true, nil
 }
 
 // readRef is branch's commit as GitHub's REST ref read answers it (GET

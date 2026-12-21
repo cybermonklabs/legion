@@ -28,11 +28,13 @@ go_test(
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
+        "ci_lane_grants_test.go",
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "grant_fixture_test.go",
         "hub_host_live_test.go",
+        "intake_permissions_test.go",
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
@@ -58,7 +60,7 @@ go_test(
     ],
     # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
     # and reads only the files declared here, so it runs in the sandbox and Bazel can reuse its
-    # result. The natslive files, which run Dispatch and the listener, are core_natslive_test's.
+    # result. The natslive files, which build Dispatch and the listener, are core_natslive_test's.
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
@@ -81,12 +83,14 @@ go_test(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
+        "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -97,35 +101,18 @@ go_test(
     ],
 )
 
-# The tests of core_test's //go:build natslive files, in its build with that tag. They run the
-# Dispatch server and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not host go builds.
+# The tests of core_test's //go:build natslive files, in its build with that tag. They build
+# Dispatch and the listener with the host go from their sources (dispatch_listener_go_srcs).
 # keep
 go_tagged_test(
     name = "core_natslive_test",
     of = "core_test",
     data = glob(["testdata/**"]) + [
         ":core",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
+        "//packages/envoy:dispatch_listener_go_srcs",
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 1500,
-    env = {"ENVOY_TEST_BINARIES": json.encode([
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-            }],
-            "command": "envoy-dispatch",
-        },
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            }],
-            "command": "envoy-listener",
-        },
-    ])},
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
     tags = [

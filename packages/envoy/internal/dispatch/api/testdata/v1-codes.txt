@@ -225,6 +225,7 @@ PROJECT_EXISTS 409
 PROJECT_NOT_FOUND 404
 PROJECT_SCOPE 403
 PROJECT_SCOPE_DEPLOYMENT 403
+RANK_CONTENDED 409
 RANK_INPUT 400
 REASON_REQUIRED 400
 REPLY_FORBIDDEN 403
@@ -280,6 +281,8 @@ WAIT_INPUT 400
 
 # Added on main after c8a44f97.
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
+ANSWER_NOT_CURRENT 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
+ANSWER_NOT_FOUND 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ARTIFACT_DELETED 410 # #6573, delete and restore a document of an issue or a project, and a read of a deleted one answers who deleted it and when
 ARTIFACT_EXPIRED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
@@ -312,6 +315,7 @@ DEFINE_NO_MODEL 503 # a person's Define needs the model group of Rewrite and Def
 DEFINITION_ANSWER_LATE 409 # a definition takes the asking session's answer within the side question's wait
 DEFINITION_INPUT 400 # a person's Define names the words and where they are
 DEFINITION_NOT_FOUND 404 # a definition is kept for the person who asked for it alone
+DELEGATION_ONLY_TOKEN 403 # #9341, a token a daemon traded for its registered session reads and writes only the text answers its policy names
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
@@ -344,6 +348,7 @@ NODE_STATE_NOT_WRITABLE 409 # #4193, a node state transition the route does not 
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
 OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
+PERSON_POD_TOKEN 403 # INFRA-9191, a person's pod's token acts for its person, and an answer, an approval, a decline or a hand-on of that person's ask is the person's own decision
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mortem lens away from pre-mortem

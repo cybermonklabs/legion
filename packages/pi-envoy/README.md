@@ -635,12 +635,25 @@ bun run build
 ```
 
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
-binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; on
-GitHub Actions they never skip:
+binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; the
+tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs `LEGION_TEST_TMUX`,
+the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
+old form). It resolves a bare command name on the caller's PATH, or a relative path against the
+caller's working directory, before it links that absolute path into the session's PATH. On GitHub
+Actions they never skip. The two package scripts run them as CI does, each in a process of its
+own, under the one `--timeout 266000` and the row-deadline preload:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun test ./extensions/*-omp.test.ts
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:answers-omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:delivery-omp
 ```
+
+`bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
+needs none of the three variables: each lane runs the pinned Oh My Pi as the declared `omp` tool,
+and the delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. Bazel declares the `omp` tool
+for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
+lanes on another machine.
 
 ## Published package
 
@@ -658,11 +671,13 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+`spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
+approval request.
 The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
 one copy of each rubric reaches both harnesses.
 The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
@@ -692,6 +707,33 @@ the release makes is what records the release, with this release's changelog ent
 GitHub release notes.
 Packing with the committed source manifest is refused by the prepack, because such a tarball would
 point OMP at an extension file it does not contain.
+
+The bundle loads on two hosts: the Oh My Pi fork the repository pins (`.omp-pin`) and upstream Oh
+My Pi, which a person's own install may run. Each host serves an extension its own modules for
+`@oh-my-pi/*`, and refuses to load the whole extension when the bundle statically imports a name its
+module lacks. Upstream also resolves a dynamic `import()` of an `@oh-my-pi/pi-tui/` subpath while it
+loads the extension, and refuses the extension when it does not serve that subpath; any other
+dynamic import rejects only when it runs. So neither a namespace import nor a dynamic import makes it
+safe to use something only one host has: the code checks at run time that what it got is there,
+and a pi-tui subpath it imports must be one upstream serves.
+
+`scripts/host-exports.json` records what upstream Oh My Pi serves, with the source tag and binary it
+was read from: it is the one host no CI binary loads. The fork is held by the `*-omp` suites, which
+load the extension in the binary `.omp-pin` names. The pack check (`scripts/pack-check.sh`, the
+`//packages/pi-envoy:pack` target) runs `scripts/host-imports.ts` on the packed bundle, which fails
+on a static import of a name or module the record does not serve and on a dynamic import of a
+pi-tui subpath it lacks. To record upstream, run the probe extension under its binary, from this
+directory:
+
+```sh
+HOST_EXPORTS_OUT=<file> HOME=<empty dir> <omp> --no-extensions -e scripts/host-exports-probe.ts -p probe
+```
+
+The probe writes the file while the host loads it; with an empty `HOME` the run then exits 1 with
+"No default model selected". It imports only the pi-tui subpaths the bundle imports, since upstream
+would refuse the probe too for one it does not serve; a subpath the bundle comes to import joins
+the probe first. Replace the host's `modules` with the file's lists and its `recorded` with the
+binary they came from.
 
 ## The `dispatch` command
 

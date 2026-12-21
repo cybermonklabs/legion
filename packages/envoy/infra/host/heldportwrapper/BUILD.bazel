@@ -117,3 +117,11 @@ step_test(
     ],
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["Dockerfile"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

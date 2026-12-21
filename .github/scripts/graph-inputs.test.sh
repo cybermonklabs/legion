@@ -2,10 +2,10 @@
 # Harness for .github/scripts/graph_inputs.py over a scratch checkout and a stand-in Bazel. The
 # checkout holds what the cases read: an ExecutedByCI file (a workflow, a script, a test file and a
 # data file), a file in each directory a step reads whole, the three pins, a shell pin (.omp-pin)
-# that the executed script names, REPO.bazel, go.work and
-# bazel-diff's answer for its go line, beside copies of the checker, bazel/bazel_patterns.py and
-# bazel/tree_aggregates.py and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers the
-# one query the checker asks, of every rule (//...), with a graph run writes from the case's
+# that the executed script names, REPO.bazel, go.work and bazel-diff's answer for its go line, and
+# what runs the tests the full route leaves out, beside copies of the checker, the modules it
+# imports and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers the one query the
+# checker asks, of every rule (//...), with a graph run writes from the case's
 # directory: a test that holds .bazelversion and every file a step or a pin case reads but those
 # its `unread` file lists; each Bun test target its `bun` file lists, holding .bun-version and
 # .bazelversion; the two readers of whole directories, holding the files its `sources` file lists
@@ -34,6 +34,12 @@
 #                         the pin; a tracked pin no executed file names is not asked of the tests;
 #   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
 #   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
+#   placed                each test the full route leaves out, beside what runs it, and a test
+#                         tagged ci-excluded with the inners only it holds, passes;
+#   unplaced              each planted test no CI unit runs fails, named with why, and only that
+#                         case fails;
+#   held image            an image that a built image holds in its data passes, and fails once that
+#                         image holds it no more;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
 #                         the query and Bazel's error; the two cases that read no graph still pass,
 #                         and bazel-diff's go.work answer that lost its test still fails;
@@ -60,9 +66,10 @@ NOTES=//packages/envoy/cmd/architecture-check:architecture_notes
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
-  mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts" "$tree/.github/workflows" "$tree/.github/actions/a" \
+  mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
+  cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
   cp "$repo_root/bazel/bazel_patterns.py" "$repo_root/bazel/tree_aggregates.py" "$tree/bazel/"
   # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.
   printf '#!/usr/bin/env bash\n[ ! -e "$STUB_DIR/aggregates-fail" ] || { echo "the stand-in aggregates lack a package" >&2; exit 1; }\n' \
@@ -70,6 +77,23 @@ make_tree() {
   chmod +x "$tree/bazel/tree-aggregates.sh"
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
   echo 'on: push' > "$tree/.github/workflows/ci.yaml"
+  cat > "$tree/.github/scripts/ci-leg.sh" <<'SH'
+#!/usr/bin/env bash
+SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
+HELD_PORT_IMAGE_TARGET=//packages/envoy:heldport_image
+OTHER_IMAGE_TARGET=//packages/envoy:other_image
+LOST_IMAGE_TARGET=//packages/envoy:lost_image
+    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
+      --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
+    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
+      --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
+      "$HELD_PORT_IMAGE_TARGET"
+    build_image ENVOY_OTHER_IMAGE "other:$GITHUB_SHA" "$readers" "$OTHER_IMAGE_TARGET"
+SH
+  # shellcheck disable=SC2016 # the stand-in's $rules is graph-checks.sh's
+  printf '#!/usr/bin/env bash\ncheck "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"\n' \
+    > "$tree/.github/scripts/graph-checks.sh"
+  printf '#!/usr/bin/env bash\n' > "$tree/bazel/test-inventory.sh"
   echo 'runs: {using: composite, steps: []}' > "$tree/.github/actions/a/action.yml"
   printf '#!/usr/bin/env bash\ncat .omp-pin\n' > "$tree/.github/scripts/s.sh"
   echo v1 > "$tree/.omp-pin"
@@ -137,6 +161,44 @@ graph_rule() {
 genrule() {
   printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"genrule","attribute":[],"ruleInput":%s,"ruleOutput":%s}}\n' "$1" "$2" "$3"
 }
+list_attr() { printf '{"name":"%s","stringListValue":[%s]}' "$1" "$2"; }
+one_attr() { printf '{"name":"%s","stringValue":"%s"}' "$1" "$2"; }
+# pinned_test <label> <rule class> <JSON strings of its other inputs> [<attribute JSON>]
+pinned_test() {
+  graph_rule "$1" "$2" "[\"//:.bazelversion\"${3:+,$3}]" "${4:-}"
+}
+placement_rules() {
+  pinned_test //pkg:w_test sh_test '"//pkg:w_test_inner"' "$(list_attr data '"//pkg:w_test_inner"')"
+  pinned_test //pkg:w_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  pinned_test //pkg:s_test service_test '"//pkg:s_test_run","//pkg:s_test_inner"' \
+    "$(one_attr test //pkg:s_test_run),$(list_attr data '"//pkg:s_test_inner"')"
+  pinned_test //pkg:s_test_run sh_test '' "$(list_attr tags '"manual","ci-service-inner"')"
+  pinned_test //pkg:s_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  pinned_test //pkg:t_test timed_service_test '"//pkg:t_test_service","//pkg:t_test_inner"' \
+    "$(one_attr service //pkg:t_test_service),$(list_attr data '"//pkg:t_test_inner"')"
+  pinned_test //pkg:t_test_service service_test '"//pkg:t_test_run"' \
+    "$(list_attr tags '"manual","ci-service-inner"'),$(one_attr test //pkg:t_test_run)"
+  pinned_test //pkg:t_test_run sh_test '' "$(list_attr tags '"manual","ci-service-inner"')"
+  pinned_test //pkg:t_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  # A test whose server no CI configuration starts: by hand only, with the inners only it holds.
+  pinned_test //pkg:e_test service_test '"//pkg:e_test_run","//pkg:e_test_inner"' \
+    "$(list_attr tags '"ci-excluded","manual"'),$(one_attr test //pkg:e_test_run),$(list_attr data '"//pkg:e_test_inner"')"
+  pinned_test //pkg:e_test_run sh_test '' "$(list_attr tags '"manual","ci-service-inner"')"
+  pinned_test //pkg:e_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  graph_rule //pkg:rig rig_binaries '["//pkg:rig_binary"]' \
+    '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:rig_binary","value":"rig.test"}]}'
+  pinned_test //pkg:rig_binary go_test ''
+  pinned_test //pkg:rig_user_test sh_test '"//pkg:rig"'
+  pinned_test //packages/envoy:smoke_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+  pinned_test //pkg:smoke_reader_test sh_test '' "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_IMAGE"')"
+  pinned_test //bazel:inventory_audit sh_test '' \
+    "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:test-inventory.sh"')"
+  pinned_test //bazel:checkout_audit sh_test '' \
+    "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:checkout.sh"'),$(list_attr args '"--in","bazel","--","bash","test-inventory.sh"')"
+  for tag in manual slow merge-group-placement merge-group-excluded; do
+    pinned_test "//pkg:${tag//-/_}_test" sh_test '' "$(list_attr tags "\"$tag\"")"
+  done
+}
 
 # case_dir <name>: a case's stand-in answers, with every directory file held by its reader and one
 # Bun test target.
@@ -145,7 +207,9 @@ case_dir() {
   mkdir -p "$dir"
   printf '%s\n' "$NOTES //.dispatch/architecture:a.md" "$GUARD //.github/workflows:ci.yaml" \
     "$GUARD //.github/actions:a/action.yml" "$GUARD //.github/scripts:s.sh" "$GUARD //.github/scripts:s.test.sh" \
-    "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" > "$dir/sources"
+    "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" \
+    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-leg.sh" \
+    "$GUARD //.github/scripts:graph-checks.sh" > "$dir/sources"
   echo '//pkg:a_bun_test' > "$dir/bun"
   printf '%s' "$dir"
 }
@@ -187,7 +251,7 @@ echo "good"
 case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 5)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 6)"
 check "it asks Bazel one query, of every rule" "$(is "$(cat "$work/good/queries")" "//...")"
 
 for read in //:.github/workflows/ci.yaml //.github/scripts:s.sh //:.github/ci-images.yaml; do
@@ -313,7 +377,96 @@ run aggregates
 check "it fails" "$(is "$(cat "$work/aggregates.status")" 1)"
 check "it names the script that writes what they lack" \
   "$(contains "$(cat "$work/aggregates.out")" "::error::a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh")"
-check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 4)"
+check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 5)"
+
+echo "placed"
+placement_rules > "$(case_dir placed)/rules"
+run placed
+check "it passes" "$(is "$(cat "$work/placed.status")" 0)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 6)"
+
+echo "unplaced"
+dir=$(case_dir unplaced)
+{
+  placement_rules
+  pinned_test //packages/envoy:other_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+  pinned_test //packages/envoy:lost_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+  pinned_test //bazel:other_audit sh_test '"//pkg:audit_inner"' \
+    "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:other.sh"'),$(list_attr data '"//pkg:audit_inner"')"
+  pinned_test //pkg:audit_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  pinned_test //bazel:incidental_audit sh_test '' \
+    "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:harness.sh"'),$(list_attr args '"pkg/other.sh","bazel/test-inventory.sh"')"
+  pinned_test //bazel:inventory_audit2 sh_test '"//pkg:script_inner"' \
+    "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:test-inventory.sh"'),$(list_attr data '"//pkg:script_inner"')"
+  pinned_test //pkg:script_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  pinned_test //pkg:lone_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  graph_rule //pkg:lost_rig rig_binaries '["//pkg:lost_binary"]' \
+    '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:lost_binary","value":"lost.test"}]}'
+  pinned_test //pkg:lost_binary go_test ''
+  pinned_test //bazel:checkout_wrong_audit sh_test '' \
+    "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:checkout.sh"'),$(list_attr args '"--in","bazel","--","bash","bazel/test-inventory.sh"')"
+  pinned_test //packages/envoy:smoke_image sh_test '"//pkg:image_inner"' \
+    "$(list_attr tags '"ci-shared-image","x86_64"'),$(list_attr data '"//pkg:image_inner"')"
+  pinned_test //pkg:image_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+} > "$dir/rules"
+run unplaced
+out=$(cat "$work/unplaced.out")
+check "it fails" "$(is "$(cat "$work/unplaced.status")" 1)"
+check "only the placement case fails" "$(is "$(grep '^FAIL: ' "$work/unplaced.out")" "FAIL: every-test-target-placed")"
+check "a checkout audit whose script is read from its --in directory fails, naming that path" \
+  "$(contains "$out" "^::error:://bazel:checkout_wrong_audit: .* and its program bazel/bazel/test-inventory.sh is none that a check line there runs, so no CI unit runs it$")"
+check "an inner held only by an image target fails, naming the image" \
+  "$(contains "$out" "^::error:://pkg:image_inner: tagged ci-inner, .* (only //packages/envoy:smoke_image holds it), so no CI unit runs it$")"
+check "an image built only for a variable no placed test inherits fails, naming the variable" \
+  "$(contains "$out" "^::error:://packages/envoy:other_image: tagged ci-shared-image, which every route leaves to the image leg's prepare, and .github/scripts/ci-leg.sh builds it only for a test that inherits ENVOY_OTHER_IMAGE or under an image it builds that holds it, and the full route needs neither, so no CI unit runs it$")"
+check "an image no build_image call builds fails, saying so" \
+  "$(contains "$out" "^::error:://packages/envoy:lost_image: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
+check "an audit whose program no check runs fails, naming the program" \
+  "$(contains "$out" "^::error:://bazel:other_audit: tagged graph-audit, which every route leaves to .github/scripts/graph-checks.sh, and its program bazel/other.sh is none that a check line there runs, so no CI unit runs it$")"
+check "an audit that only names a checked program in an argument fails, naming its own program" \
+  "$(contains "$out" "^::error:://bazel:incidental_audit: .* and its program pkg/other.sh is none that a check line there runs, so no CI unit runs it$")"
+check "an inner no test holds fails, saying so" \
+  "$(contains "$out" "^::error:://pkg:lone_inner: tagged ci-inner, so no route selects it and only a test that holds it runs it, and no test Bazel runs in a CI leg holds it in its data, test or service, so no CI unit runs it$")"
+check "an inner held only by an unplaced test fails, naming its holder" \
+  "$(contains "$out" "^::error:://pkg:audit_inner: tagged ci-inner, .* holds it in its data, test or service (only //bazel:other_audit holds it), so no CI unit runs it$")"
+check "an inner held only by an audit graph-checks.sh runs fails, naming the audit" \
+  "$(contains "$out" "^::error:://pkg:script_inner: tagged ci-inner, .* (only //bazel:inventory_audit2 holds it), so no CI unit runs it$")"
+check "a rig executable whose collector no test holds fails, naming the collector" \
+  "$(contains "$out" "^::error:://pkg:lost_binary: an executable of //pkg:lost_rig, which no route selects since the skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector, so no CI unit runs it$")"
+check "it names nothing else" "$(is "$(errors unplaced)" 10)"
+
+echo "held image"
+held_image_rules() {
+  pinned_test //packages/envoy:smoke_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+  pinned_test //pkg:heldport_reader_test sh_test '' \
+    "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_HELD_PORT_IMAGE"')"
+}
+{
+  held_image_rules
+  pinned_test //packages/envoy:heldport_image sh_test '"//packages/envoy:smoke_image"' \
+    "$(list_attr tags '"ci-shared-image","x86_64"'),$(list_attr data '"//packages/envoy:smoke_image"')"
+} > "$(case_dir held_image)/rules"
+run held_image
+check "an image that a built image holds in its data passes" "$(is "$(cat "$work/held_image.status")" 0)"
+{
+  held_image_rules
+  pinned_test //packages/envoy:heldport_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+} > "$(case_dir held_image_cut)/rules"
+run held_image_cut
+check "once the built image holds it no more, it fails, naming its variable" \
+  "$(contains "$(cat "$work/held_image_cut.out")" "^::error:://packages/envoy:smoke_image: .* builds it only for a test that inherits ENVOY_SMOKE_IMAGE or under an image it builds that holds it, and the full route needs neither, so no CI unit runs it$")"
+check "it names nothing else" "$(is "$(errors held_image_cut)" 1)"
+
+echo "image renamed"
+{
+  pinned_test //packages/envoy:smoke_image_renamed sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+  pinned_test //pkg:smoke_reader_test sh_test '' "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_IMAGE"')"
+} > "$(case_dir image_renamed)/rules"
+run image_renamed
+check "a ci-leg.sh image label the graph lacks fails, naming the image no build_image call builds" \
+  "$(contains "$(cat "$work/image_renamed.out")" "^::error:://packages/envoy:smoke_image_renamed: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
+check "it names nothing else" "$(is "$(errors image_renamed)" 1)"
+check "the case after it still runs" "$(is "$(grep -c '^PASS: tree-aggregates-complete$' "$work/image_renamed.out")" 1)"
 
 echo "query fails"
 touch "$(case_dir query)/query-fails"
@@ -321,9 +474,9 @@ run query
 check "it fails" "$(is "$(cat "$work/query.status")" 1)"
 check "it names the query and Bazel's error" \
   "$(contains "$(cat "$work/query.out")" "::error::bazel query //... fails: ERROR: no such package 'graph'")"
-check "it asks Bazel once, though three cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
+check "it asks Bazel once, though four cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
 check "each case that reads the graph fails" \
-  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs)")"
+  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
 check "the cases that read no graph still run and pass" \
   "$(is "$(grep '^PASS: ' "$work/query.out")" "$(printf 'PASS: %s\n' ignored-directories-untracked tree-aggregates-complete)")"
 touch "$(case_dir query_f1)/query-fails"
@@ -337,9 +490,9 @@ touch "$(case_dir query_late)/query-fails-after-answer"
 run query_late
 check "it fails" "$(is "$(cat "$work/query_late.status")" 1)"
 check "each case that reads the graph names Bazel's error" \
-  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 3)"
+  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 4)"
 check "each case that reads the graph fails, and only those" \
-  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs)")"
+  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
 
 echo "shared answer"
 case_dir shared > /dev/null
@@ -349,7 +502,7 @@ mv "$work/shared/answer.jsonl" "$work/shared/graph.jsonl"
 status=0
 (cd "$tree" && BAZEL=$work/bazel STUB_DIR=$work/shared \
   python3 .github/scripts/graph_inputs.py --execution "$work/shared/execution.json" --rules "$work/shared/graph.jsonl") > "$work/shared.out" 2>&1 || status=$?
-check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/5)"
+check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/6)"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/shared/queries" ] && echo asked || echo none)" none)"
 
 echo "unreadable execution"
@@ -363,4 +516,4 @@ check "it fails" "$(is "$status" 1)"
 check "it names the file it could not read" "$(contains "$(cat "$work/missing_execution.out")" 'cannot read the ExecutedByCI JSON')"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/missing_execution/queries" ] && echo asked || echo none)" none)"
 
-summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories and the tree aggregates to the graph"
+summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories, each test target's CI unit and the tree aggregates to the graph"
