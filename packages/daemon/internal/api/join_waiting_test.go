@@ -364,8 +364,11 @@ func TestACompletionOfATaskWaitingForItsJoinIsTheWorkflowsToJudge(t *testing.T) 
 // names. The core answers each current completion of a task that waits for its join 409
 // HANDOFF_JOIN_WAITING, and answers it again when the same completion is sent again: the first
 // answer left its key unspent, so the second is judged again rather than answered already received.
-// Neither call changes a row of the store, sends Dispatch a request or reads GitHub, and each writes
-// one answer line naming the issue, task c and the code:
+// Neither call sends Dispatch a request or reads GitHub, and each writes one answer line naming the
+// issue, task c and the code. The only rows the two calls change are the core runner's own clock and
+// effect allocator (core_subjects, and the project state's time in core_obligation_tables), which
+// every apply advances: no record row, no fact, and no row of core_events, where the runner keeps
+// each spent key, so the key stays unspent. The completions:
 //   - the planner's step, which attests nothing;
 //   - the reviewer's step, which attests c's needs where the plan attests;
 //   - the implementer's step with no pull request open on c's branch, which the route would refuse
@@ -374,7 +377,8 @@ func TestACompletionOfATaskWaitingForItsJoinIsTheWorkflowsToJudge(t *testing.T) 
 //     would record open (intake.PullRequestOpened) were it to read GitHub.
 //
 // The control is the planner's completion while its run is open and c's step waits for nothing: the
-// workflow takes it, c leaves its place, and the route sends Dispatch exactly one handoff write.
+// workflow takes it and spends its key (a row of core_events), and the route sends Dispatch exactly
+// one handoff write.
 //
 // The fault it catches is a route that writes a Dispatch record of, reads GitHub for or records a
 // fact of a completion before the core refuses it for its join wait.
@@ -413,8 +417,8 @@ func TestAJoinWaitingCompletionThroughTheWorkflowWritesNothing(t *testing.T) {
 					for _, req := range []HandoffCompleteRequest{rig.req, again} {
 						refusedSaying(t, rig.h.complete(req), refusal.Status, refusal.Code, refusal.Message)
 					}
-					if changed := testdb.ChangedTables(before, testdb.TableRows(t, rig.h.store.Pool())); len(changed) != 0 {
-						t.Fatalf("the two refused completions changed the rows of %q; want none", changed)
+					if changed, want := testdb.ChangedTables(before, testdb.TableRows(t, rig.h.store.Pool())), []string{"core_obligation_tables", "core_subjects"}; !slices.Equal(changed, want) {
+						t.Fatalf("the two refused completions changed the rows of %q; want only the runner's clock and allocator, %q", changed, want)
 					}
 					if taken := rig.handoffs.taken(); len(taken) != 0 {
 						t.Fatalf("the two refused completions sent Dispatch %q; want nothing", taken)
@@ -429,24 +433,13 @@ func TestAJoinWaitingCompletionThroughTheWorkflowWritesNothing(t *testing.T) {
 			}
 			t.Run("control: the run is open and the step waits for nothing", func(t *testing.T) {
 				rig := joinWaitingFixtureOn(t, key, true, attests, false, joinWaitingPlanner)
+				before := testdb.TableRows(t, rig.h.store.Pool())
 				completion(t, rig.h.complete(rig.req))
+				if changed := testdb.ChangedTables(before, testdb.TableRows(t, rig.h.store.Pool())); !slices.Contains(changed, "core_events") {
+					t.Fatalf("the taken completion changed the rows of %q; want core_events among them, its key spent", changed)
+				}
 				if taken, want := rig.handoffs.taken(), []string{"POST /api/v1/issues/" + key + "/handoffs/plan"}; !slices.Equal(taken, want) {
 					t.Fatalf("the taken completion sent Dispatch %q; want %q", taken, want)
-				}
-				var c record.PlanTask
-				if err := store.Transact(context.Background(), rig.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					stored, err := record.NewStore().Plan(ctx, tx, key, 1)
-					if err != nil {
-						return err
-					}
-					c, _ = stored.TaskOf("c")
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				t.Logf("after the taken completion c is %s at %+v, wait %q", c.State, c.Place, c.StepWait)
-				if c.State == record.TaskRunning && c.Place == (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-					t.Fatalf("after the taken completion c is still running at its first step; want it moved on")
 				}
 			})
 		})
