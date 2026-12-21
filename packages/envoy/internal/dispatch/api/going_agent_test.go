@@ -35,8 +35,20 @@ func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
 	}
 	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
-	id := startCommandBarRun(t, mux, "alice")
+	const rawPath = "/people/fixture-only-identity"
+	const rawBlock = "fixture-only-selection"
+	created := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{
+		Words: "What changed?", Context: &goingContextInput{Path: rawPath, Block: rawBlock},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create run with raw context = %d %s", created.Code, created.Body)
+	}
+	id := decodeBody[struct{ ID string }](t, created).ID
 	ctx := t.Context()
+	var path, block string
+	if err := db.Pool.QueryRow(ctx, `select context->>'path', context->>'block' from going_runs where id = $1`, id).Scan(&path, &block); err != nil || path != rawPath || block != rawBlock {
+		t.Fatalf("claim fixture did not persist both context markers: path=%q block=%q err=%v", path, block, err)
+	}
 	for _, secret := range [][]byte{nil, make([]byte, agentwire.SecretSize)} {
 		stranger := agentwire.Client{Path: listener.Path(), Secret: secret}
 		_, err := stranger.Claim(ctx, agentwire.ClaimRequest{Instance: "stranger"})
@@ -48,6 +60,9 @@ func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
 	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "s6-test"})
 	if err != nil || claim.Run == nil || claim.Run.ID != id {
 		t.Fatalf("claim = %+v, %v; want %s", claim.Run, err, id)
+	}
+	if len(claim.Run.Context) != 0 {
+		t.Fatalf("claim exposed unresolved context: %s", claim.Run.Context)
 	}
 	req := agentwire.StepRequest{Run: id, LeaseToken: uuid.NewString(), Step: 1, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "first step"}
 	_, err = client.Step(ctx, req)

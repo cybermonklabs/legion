@@ -373,11 +373,12 @@ type Budget struct {
 }
 
 type ClaimedRun struct {
-	ID           string          `json:"id"`
-	Conversation string          `json:"conversation"`
-	Continues    string          `json:"continues,omitempty"`
-	Words        string          `json:"words"`
-	Context      json.RawMessage `json:"context,omitempty"`
+	ID           string `json:"id"`
+	Conversation string `json:"conversation"`
+	Continues    string `json:"continues,omitempty"`
+	Words        string `json:"words"`
+	// Context may carry only page data resolved under the run's current grant.
+	Context json.RawMessage `json:"context,omitempty"`
 	// Kind is RunNewIssue for a run of the line File as a new issue, and "" for a run of the
 	// person's words.
 	Kind string `json:"kind,omitempty"`
