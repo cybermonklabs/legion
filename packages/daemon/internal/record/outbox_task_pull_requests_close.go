@@ -26,9 +26,11 @@ type TaskPullRequestsClose struct {
 	SiblingHeads    []CloseTaskHead `json:"sibling_heads,omitempty"`
 	ClosingHead     *CloseTaskHead  `json:"closing_head,omitempty"`
 	ConfirmedClosed bool            `json:"confirmed_closed,omitempty"`
-	ReopenAfter     *time.Time      `json:"reopen_after,omitempty"`
-	ReopenedHead    string          `json:"reopened_head,omitempty"`
-	SiblingDone     bool            `json:"sibling_done,omitempty"`
+	// ClosedAt and ClosedHead identify the close GitHub reported for this attempt. They still
+	// name that close if the pull request has since reopened or been closed again.
+	ClosedAt    *time.Time `json:"closed_at,omitempty"`
+	ClosedHead  string     `json:"closed_head,omitempty"`
+	SiblingDone bool       `json:"sibling_done,omitempty"`
 }
 
 func (TaskPullRequestsClose) OutboxKind() OutboxKind { return OutboxKindTaskPullRequestsClose }

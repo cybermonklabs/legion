@@ -389,7 +389,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		firstClose := closedAt
 		mu.Unlock()
 		if scenario.recloseDuringRecovery {
-			if pending.ReopenAfter == nil || !pending.ReopenAfter.Equal(firstClose) || pending.ReopenedHead != advanced {
+			if pending.ClosedAt == nil || !pending.ClosedAt.Equal(firstClose) || pending.ClosedHead != advanced {
 				t.Fatalf("durable compensation target = %s, want the changed head at the first close", raw)
 			}
 			secondClose := firstClose.Add(time.Second)

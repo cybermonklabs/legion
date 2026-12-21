@@ -1998,6 +1998,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
+		{Kind: "close-unmerged-task-head", Role: claim.RoleArchitect,
+			Reason: "Task t's pull request acme/widgets#44 is open at head-t without proof that the head is on the default branch."},
 		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
 		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
 		{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: "The merger reported a defect of ACME-1: the retry never stops."},

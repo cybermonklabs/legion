@@ -51,10 +51,18 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 	}
 	view.Beneath = closeWaitIssues(stored.Beneath)
 	view.OpenChildren = closeWaitIssues(stored.OpenChildren)
-	if n := len(stored.PullRequests); n > 0 {
-		view.PullRequests = make([]api.CloseWaitPullRequestView, n)
-		for i, held := range stored.PullRequests {
-			view.PullRequests[i] = api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since}
+	if n := len(stored.PullRequests) + len(stored.UnmergedTaskHeads) + len(stored.CleaningTaskHeads); n > 0 {
+		view.PullRequests = make([]api.CloseWaitPullRequestView, 0, n)
+		for _, held := range stored.PullRequests {
+			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since})
+		}
+		for _, held := range stored.UnmergedTaskHeads {
+			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Since: held.Since,
+				Hold: fmt.Sprintf("open at %s without proof on %s (task %s)", held.Head, held.DefaultBranch, held.Task)})
+		}
+		for _, held := range stored.CleaningTaskHeads {
+			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Since: held.Since,
+				Hold: fmt.Sprintf("awaiting Legion's cleanup check at %s (task %s)", held.Head, held.Task)})
 		}
 	}
 	if n := len(stored.Checks); n > 0 {

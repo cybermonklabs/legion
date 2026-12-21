@@ -76,7 +76,7 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 	recovering := payload.ClosingHead != nil && *payload.ClosingHead == head
 	var before record.SiblingCloseBaseline
 	settle := func(pull *githubrest.PullRequest) error {
-		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("sibling-close:%d:%d:%d", row.ID, row.Attempts, head.Number),
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("sibling-close:%d:%s:%d", row.ID, row.LeaseToken, head.Number),
 			intake.SiblingCloseSettled{Issue: row.Issue, Generation: payload.Generation, RowID: row.ID,
 				Lease: row.LeaseToken, Candidate: head, Before: before, Pull: pull}, r.handlers...)
 		return err
@@ -148,13 +148,6 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 				return err
 			}
 		}
-		saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, nil, "")
-		if err != nil {
-			return err
-		}
-		if !saved {
-			return settle(nil)
-		}
 	}
 	live, err := read()
 	if err != nil {
@@ -164,19 +157,39 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		return settle(&live)
 	}
 	if live.State == "open" {
-		if live.Head.SHA != head.Head || (recovering && (payload.ReopenAfter != nil || payload.ConfirmedClosed)) {
+		if live.Head.SHA != head.Head || (recovering && (payload.ClosedAt != nil || payload.ConfirmedClosed)) {
 			return settle(&live)
 		}
 		if recovering {
 			return errors.Join(fmt.Errorf("%s#%d remains open at the proved head", head.Repo, head.Number),
 				r.clearSiblingCloseCheckpoint(ctx, row, head))
 		}
-		writeErr := github.Patch(ctx, path, map[string]string{"state": "closed"}, nil)
+		saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, nil, "")
+		if err != nil {
+			return err
+		}
+		if !saved {
+			return settle(nil)
+		}
+		var closed githubrest.PullRequest
+		writeErr := github.Patch(ctx, path, map[string]string{"state": "closed"}, &closed)
+		if writeErr == nil {
+			if closed.Number != head.Number || !renames.Same(closed.BaseRepository(), head.Repo) ||
+				closed.State != "closed" || closed.Head.SHA == "" || closed.ClosedAt == nil || closed.ClosedAt.IsZero() {
+				writeErr = fmt.Errorf("GitHub did not return the close identity of %s#%d", head.Repo, head.Number)
+			} else {
+				saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, closed.ClosedAt, closed.Head.SHA)
+				if err != nil || !saved {
+					return err
+				}
+				payload.ClosedAt, payload.ClosedHead = closed.ClosedAt, closed.Head.SHA
+			}
+		}
 		live, err = read()
 		if err != nil {
 			return errors.Join(writeErr, err)
 		}
-		if live.IsMerged() || (live.State == "open" && live.Head.SHA != head.Head) {
+		if live.IsMerged() || (live.State == "open" && (live.Head.SHA != head.Head || payload.ClosedAt != nil)) {
 			return settle(&live)
 		}
 		if live.State == "open" {
@@ -189,14 +202,14 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		// A close before our first write is an explicit close, not sibling integration.
 		return settle(&live)
 	}
-	if laterSiblingClose(live, payload.ReopenAfter) {
+	if laterSiblingClose(live, payload.ClosedAt) {
 		// The first close is no longer the live close. Leave this explicit close alone.
 		return settle(&live)
 	}
-	if payload.ConfirmedClosed && live.Head.SHA != head.Head {
+	if payload.ConfirmedClosed && payload.ClosedAt == nil && live.Head.SHA != head.Head {
 		return settle(&live)
 	}
-	if live.Head.SHA != head.Head || payload.ReopenAfter != nil {
+	if live.Head.SHA != head.Head || (payload.ClosedAt != nil && payload.ClosedHead != head.Head) {
 		closed := live.UpdatedAt
 		if live.ClosedAt != nil {
 			closed = *live.ClosedAt
@@ -204,12 +217,15 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		if closed.IsZero() {
 			return fmt.Errorf("the close of %s#%d names no GitHub clock", head.Repo, head.Number)
 		}
-		if first := payload.ReopenAfter; first != nil && (!first.Equal(closed) || live.Head.SHA != payload.ReopenedHead) {
-			return fmt.Errorf("GitHub has not confirmed the original close of %s#%d or a later explicit close", head.Repo, head.Number)
-		}
-		saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, &closed, live.Head.SHA)
-		if err != nil || !saved {
-			return err
+		if first := payload.ClosedAt; first != nil {
+			if !first.Equal(closed) {
+				return fmt.Errorf("GitHub has not confirmed the original close of %s#%d or a later explicit close", head.Repo, head.Number)
+			}
+		} else {
+			saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, &closed, live.Head.SHA)
+			if err != nil || !saved {
+				return err
+			}
 		}
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "open"}, nil)
 		reopened, err := read()
@@ -241,7 +257,7 @@ func laterSiblingClose(pull githubrest.PullRequest, first *time.Time) bool {
 
 func (r *outbox) clearSiblingCloseCheckpoint(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead) error {
 	_, err := r.editSiblingCloseCheckpoint(ctx, row, head, func(current *record.TaskPullRequestsClose) {
-		current.ClosingHead, current.ReopenAfter, current.ReopenedHead = nil, nil, ""
+		current.ClosingHead, current.ClosedAt, current.ClosedHead = nil, nil, ""
 		current.ConfirmedClosed = false
 	})
 	return err
@@ -250,10 +266,7 @@ func (r *outbox) clearSiblingCloseCheckpoint(ctx context.Context, row record.Out
 func (r *outbox) editSiblingCloseCheckpoint(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead,
 	edit func(*record.TaskPullRequestsClose)) (bool, error) {
 	var saved bool
-	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	err := serializedTx(ctx, r.pool, "serialize sibling close recovery", func(ctx context.Context, tx pgx.Tx) error {
 		current, held, err := record.ReadSiblingClose(ctx, tx, row.Issue, row.ID, row.LeaseToken)
 		if err != nil || !held || current.ClosingHead == nil || *current.ClosingHead != head {
 			return err
@@ -265,32 +278,29 @@ func (r *outbox) editSiblingCloseCheckpoint(ctx context.Context, row record.Outb
 	return saved, err
 }
 
-// checkpointSiblingClose serializes with facts. Before the first close it requires the same
-// selected open head in the current generation. Reopen is recovery of an already possible write
-// and must run even if the issue generation moved in the meantime.
+// checkpointSiblingClose serializes with facts. Before closing it requires the selected head
+// in the current generation. After closing it keeps the identity of the write, even if the
+// issue changed generation while GitHub answered.
 func (r *outbox) checkpointSiblingClose(ctx context.Context, row record.OutboxRow, generation uint64, head record.CloseTaskHead,
-	renames ghrepo.Renames, reopen *time.Time, reopenedHead string) (bool, error) {
+	renames ghrepo.Renames, closedAt *time.Time, closedHead string) (bool, error) {
 	var saved bool
-	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	err := serializedTx(ctx, r.pool, "serialize the sibling close checkpoint", func(ctx context.Context, tx pgx.Tx) error {
 		current, held, err := record.ReadSiblingClose(ctx, tx, row.Issue, row.ID, row.LeaseToken)
 		if err != nil || !held || current.Generation != generation || !slices.Contains(current.SiblingHeads, head) {
 			return err
 		}
-		if reopen != nil {
+		if closedAt != nil {
 			if current.ClosingHead == nil || *current.ClosingHead != head {
 				return nil
 			}
-			if first := current.ReopenAfter; first != nil {
-				if !first.Equal(*reopen) || current.ReopenedHead != reopenedHead {
-					return errors.New("sibling cleanup cannot replace its original compensation target")
+			if first := current.ClosedAt; first != nil {
+				if !first.Equal(*closedAt) || current.ClosedHead != closedHead {
+					return errors.New("sibling cleanup cannot replace the identity of its original close")
 				}
 				saved = true
 				return nil
 			}
-			current.ReopenAfter, current.ReopenedHead = reopen, reopenedHead
+			current.ClosedAt, current.ClosedHead = closedAt, closedHead
 		} else {
 			issue, err := r.records.Issue(ctx, tx, row.Issue)
 			if err != nil || issue == nil || issue.Generation != generation || issue.DefaultBranch != head.DefaultBranch {

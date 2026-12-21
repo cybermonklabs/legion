@@ -66,8 +66,8 @@ func TestLingeringVerifyingClosePreservesOpenTaskPullRequest(t *testing.T) {
 	r := staleTesterCloseRig(t, record.PullRequestOpen)
 	parent := "LEGION-300"
 	until := r.clock.now.Add(time.Hour)
-	seedIssue(t, r.pool, record.Issue{Key: parent, Tree: parent, Repo: closeTaskRepo, GitHubRepo: closeTaskRepo, DefaultBranch: "main",
-		Project: "LEGION", Title: parent, Phase: phase.Done, Status: "done", Rank: "U", Generation: 1, LingerUntil: &until})
+	seedAt(t, r.pool, record.Issue{Key: parent, Tree: parent, Repo: closeTaskRepo, GitHubRepo: closeTaskRepo, DefaultBranch: "main",
+		Project: "LEGION", Title: parent, Status: "done", Rank: "U", Generation: 1, LingerUntil: &until}, phase.Done)
 	issue := issueRecord(t, r.pool, closeTaskIssue)
 	issue.Tree, issue.Parent = parent, &parent
 	seedIssue(t, r.pool, *issue)

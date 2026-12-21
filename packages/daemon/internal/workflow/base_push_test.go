@@ -156,6 +156,8 @@ func TestDefaultBranchProgressRefreshesAVerifyingTaskHead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := stepRoot(t, pool, phase.Verifying)
+	seedAt(t, pool, issue, phase.Verifying)
+	issueStandsIn(t, pool, issue.Key, phase.Verifying)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `update issues set close_wait = '{"unmergedTaskHeads":[
 			{"task":"t","repo":"sjawhar/legion","number":44,"head":"head-t","default_branch":"main"}

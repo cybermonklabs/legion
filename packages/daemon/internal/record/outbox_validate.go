@@ -83,7 +83,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
 		case len(value.Numbers) != 0 && (len(value.SiblingHeads) != 0 || value.SiblingDone):
 			return fmt.Errorf("a sibling pull request cleanup must not carry legacy pull request numbers")
-		case value.SiblingDone && (len(value.SiblingHeads) != 0 || value.ClosingHead != nil || value.ReopenAfter != nil):
+		case value.SiblingDone && (len(value.SiblingHeads) != 0 || value.ClosingHead != nil || value.ClosedAt != nil):
 			return fmt.Errorf("a settled sibling pull request cleanup must not carry an outstanding close")
 		}
 		for _, head := range value.SiblingHeads {

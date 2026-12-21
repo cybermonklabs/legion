@@ -212,9 +212,12 @@ func TestAVerifyingPlanCannotRemoveATaskWithAnUnprovedOpenHead(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Verifying)
+			root.OwnState = record.IssueVerifying
+			seedIssue(t, pool, root)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
 				planTask{id: "m", steps: []string{"reviewer:m"}, agents: []claim.Agent{"rev-m"}, needs: []string{"a"}, state: record.TaskWaiting})
+			issueStandsIn(t, pool, root.Key, phase.Verifying)
 			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
 			seedPR(t, pool, record.PullRequest{State: state, Issue: root.Key, Repo: "sjawhar/legion", Number: 44,
 				Branch: "legion/LEGION-208.a", Base: "main", HeadSHA: "head-a", Failing: []string{}})

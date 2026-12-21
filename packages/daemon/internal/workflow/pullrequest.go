@@ -1960,21 +1960,20 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 				prName(fact.Candidate.Repo, fact.Candidate.Number))
 		}
 	}
-	whenReopened := row.ReopenAfter
-	reopenedHead := row.ReopenedHead
+	closedAt, closedHead := row.ClosedAt, row.ClosedHead
 	row.SiblingHeads = slices.DeleteFunc(row.SiblingHeads, func(head record.CloseTaskHead) bool { return head == fact.Candidate })
 	row.SiblingDone = len(row.SiblingHeads) == 0
 	row.ConfirmedClosed = false
-	row.ClosingHead, row.ReopenAfter, row.ReopenedHead = nil, nil, ""
+	row.ClosingHead, row.ClosedAt, row.ClosedHead = nil, nil, ""
 	if err := record.WriteSiblingClose(ctx, tx, fact.RowID, row); err != nil {
 		return err
 	}
-	if pull := fact.Pull; whenReopened != nil && pull != nil && pull.Number == fact.Candidate.Number {
+	if pull := fact.Pull; closedAt != nil && pull != nil && pull.Number == fact.Candidate.Number {
 		// This binds a GitHub webhook, not a task. Keep the mark even if the issue has
 		// changed generation since the cleanup began.
 		head := fact.Candidate
-		head.Head = reopenedHead
-		if _, err := e.store.MarkProcessed(ctx, tx, record.CompensatedSiblingClose, record.SiblingCloseEvent(head, *whenReopened)); err != nil {
+		head.Head = closedHead
+		if _, err := e.store.MarkProcessed(ctx, tx, record.CompensatedSiblingClose, record.SiblingCloseEvent(head, *closedAt)); err != nil {
 			return err
 		}
 	}
@@ -1992,8 +1991,8 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 			record.CloseHeadOf(*issue, *pr, e.cfg.RepositoryRenames).Task == fact.Candidate.Task &&
 			pr.State != record.PullRequestMerged {
 			when := classify.LatestClock(pull.UpdatedAt, siblingCloseTime(pull.ClosedAt))
-			if pull.State == "open" && whenReopened != nil {
-				when = classify.LatestClock(when, *whenReopened)
+			if pull.State == "open" && closedAt != nil {
+				when = classify.LatestClock(when, *closedAt)
 			}
 			if !classify.LateLifecycle(when, pr.HeadUpdatedAt) {
 				if pull.Head.SHA != pr.HeadSHA {
