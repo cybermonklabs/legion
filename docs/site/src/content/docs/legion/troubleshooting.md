@@ -1952,9 +1952,50 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
   (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
-- **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
-  working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
-  Nothing to do.
+
+- **`worker-stream: rejected hello (stale worker generation)`** means an older generation tried to connect after the daemon launched a newer one.
+  The daemon sends that shim a stop frame before closing the connection.
+  The line names `claim`, the hello's `generation`, and `boundGeneration` where another connection is bound.
+  A shim from an older worker image may ignore a stop frame before its hello is acknowledged; it keeps redialling until its pod runs the newer image.
+
+- **`worker-stream: rejected hello (already bound to a live stream)`** means a second process of the bound generation tried to connect.
+  It stays refused; the existing connection is kept.
+  The line names `claim`, `generation` and `boundGeneration`.
+
+- **`worker-stream: rejected hello (already bound to a live stream of an older generation, which has been told to stop)`** means the daemon launched the current process while an older generation's connection stayed open.
+  The older connection gets one stop frame.
+  The current process binds on its next hello after that connection closes.
+
+- **`worker-stream: told an older generation's connection to stop`** records a successful stop-frame write, with `claim`, the newer `generation` and `boundGeneration`.
+  It does not mean the older process has exited.
+
+- **`worker-stream: ended an older generation's connection that sent nothing after its stop frame`** means the older connection sent no line in the two minutes after its stop frame.
+  The daemon asked for its state throughout that window, then closed it so the newer process could bind.
+  A connection that sends any line in that window is kept.
+
+- **`worker-stream: could not tell an older generation's connection to stop`** means the stop-frame write failed.
+  The failed write closes that older connection; the newer process binds on its next hello.
+
+- **`supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing`** means the current process is waiting for the older connection to close.
+  The held deadline spends no launch failure and starts no further generation.
+
+- **`supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing`** means the lock-out ended shortly before the launch's deadline.
+  The launch gets a whole registration window from the older connection's close; if it still has not registered by then, its deadline charges it as usual.
+
+- **`worker-stream: could not set keepalive on an accepted connection`** or **`worker-stream: could not set TCP_USER_TIMEOUT on an accepted connection`** means the kernel refused a TCP setting.
+  Inspect the line's `error`: keepalive is 15 seconds idle, 15 seconds between probes and nine probes; Linux's user timeout is two minutes.
+  Together they bound a connection whose far end acknowledges nothing, even with a stop frame waiting unacknowledged.
+  Unix sockets use neither setting.
+
+- **`[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting`** means the daemon recognised a replaced launch's boot token and told its shim to stop.
+  The shim exits 143 without starting Oh My Pi.
+  If its wrapped process already runs, the shim sends it SIGTERM and kills it after the five-second grace if it has not exited.
+
+- **`LEGION FLEET ALERT` with `case=newer_process_refused`** means the newer process has waited five minutes and the older connection remains bound after showing activity in the two-minute window following its stop frame.
+  The line names `claim`, the newer `generation` and `boundGeneration`, once until that connection closes.
+  A person must inspect and end the older process on its node; the newer process binds once the older connection closes.
+  The controller receives no notice of this case.
+
 - **`worker-stream: could not resolve a hello's boot token; the shim redials`** means the daemon's
   Postgres did not answer while a pod's shim said hello. The hello is not refused: the shim
   redials, and the hello is accepted once the store answers. If the line keeps coming, look at the
@@ -2150,15 +2191,30 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `droppedEvents=`). If the Warn line keeps coming, look at the database.
 - **`supervise: the task's confirmation rests on no result of its prompt; it waits for that
   result, and the task goes out again if none comes`** at Info, with `delivery=` (the pending task)
-  and `event=` (`refused claim write`, `daemon restart` or `restart question`), means the daemon
-  built the claim from the store after a refused write or at its start and found that task
-  confirmed with no result of its prompt recorded, or confirmed it at a restart on the agent's word
-  that it is in a turn. That turn may have been another input's, so the task is not retired at the
-  turn's end: it waits for its own result. The result comes live after `agent_end` for a turn
-  still running at the restart and for any turn after a refused write, whose connection stays; for
-  a turn that ended while the daemon was down, the shim replays it after its hello. With the result
-  the task is retired once and nothing more is logged. Nothing to do; the next line says when no
-  result came.
+  and `event=` (`refused claim write`, `daemon restart`, `restart question` or `unanswered
+  prompt`), means the daemon built the claim from the store after a refused write or at its start
+  and found that task confirmed with no result of its prompt recorded, or confirmed it at a
+  restart on the agent's word that it is in a turn, or (`unanswered prompt`) the task's prompt was
+  written and no answer came within the send's wait: a slow agent takes such a prompt late and runs
+  its turn. With `unanswered prompt` the line comes when a turn whose start named no prompt is
+  taken for the task's, or, at a send's outcome, when a turn that started while that send was
+  still out had already taken the task: the send whose prompt went unanswered, or a later send of
+  the task that failed before its own prompt was written, which says nothing of the prompt that
+  did go out. So a line naming a send that was never sent, "the prompt was never sent" or "the
+  prompt is not sent", can stand beside this one: they are two sends of the one task.
+  That turn may have been another input's, so the task is not
+  retired at the turn's end: it waits for its own result. The result comes live after `agent_end`
+  for a turn still running at the restart, for any turn after a refused write, whose connection
+  stays, and for the turn of an unanswered prompt; for a turn that ended while the daemon was down,
+  the shim replays it after its hello. With the result the task is retired once and nothing more is
+  logged. Nothing to do; the next line says when no result came. If the agent refuses the
+  unanswered prompt late instead, the daemon logs one of two lines. `supervise: the agent refused a
+  prompt after its send's wait ran out; the turn taken for it was not its own, and the task goes
+  back unread` at Warn comes when a turn had been taken for that prompt in doubt and no newer send
+  of the task is out: the task is taken back at once, and that turn's end sends it again. `supervise:
+  the agent refused a prompt after its send's wait ran out; no turn is taken for it` at Info comes
+  in every other case: nothing is taken back, and no later turn is taken for that prompt (a newer
+  unanswered send of the task keeps its own mark). Nothing to do for either.
 - **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
   goes out again`** at Info, with `delivery=` (the delivery in doubt, which keeps its id) and
   `event=` (as above), means no result of that task came within
@@ -2210,6 +2266,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   When no start or end arrives, the next sweep asks the agent.
   **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
   **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
+- **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** at Info,
+  with the `delivery` and `phase`, means the sweep found the worker idle without reading the end of
+  its turn. The daemon ends the turn so the phase task can be sent under the same delivery ID.
+  If a suspension was waiting for the turn to end, it takes effect first.
+  If the worker is still streaming or does not answer, the claim stays working and the next sweep
+  asks again while the task is still eligible.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the

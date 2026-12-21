@@ -55,6 +55,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -92,6 +93,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
+	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -129,7 +131,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if login := strings.TrimSpace(*inboxReader); login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
+		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
+		return 2
+	}
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
+		InboxReader: strings.TrimSpace(*inboxReader), Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -186,6 +193,9 @@ type Options struct {
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
+	// InboxReader, with the expert-press profile, is the login --inbox-reader gives a heavy
+	// reader's Inbox (inbox_reader.go).
+	InboxReader string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -208,6 +218,7 @@ func Seed(ctx context.Context, options Options) error {
 	var s sizes
 	if options.Profile == expertPressProfile {
 		s = newExpertPressSizes(options.Scale)
+		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	} else {
 		s = newSizes(options.Scale)
 	}

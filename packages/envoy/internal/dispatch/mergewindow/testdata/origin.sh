@@ -3,6 +3,9 @@
 # former priority check, which commit 0ba29150f1a6 of main holds.
 set -euo pipefail
 work=${1:?supply an empty fixture directory}
+# The object format of the origin and the fixture: sha1, the default, or sha256, whose commits are
+# 64 hex digits.
+format=${2:-sha1}
 # No GIT_ variable of the caller (a pod's GIT_DIR or GIT_CONFIG_*) reaches a git below, and no
 # file under the caller's HOME either: git reads ~/.config/git/attributes and ~/.config/git/ignore
 # even with no global configuration.
@@ -21,7 +24,7 @@ git_fixture() {
 server="$work/server"
 origin="$server/o/r.git"
 mkdir -p "$server/o"
-git_fixture init -q --bare "$origin"
+git_fixture init -q --bare --object-format="$format" "$origin"
 git_fixture -C "$origin" config uploadpack.allowFilter true
 git_fixture -C "$origin" config uploadpack.allowAnySHA1InWant true
 # A push over the file transport starts receive-pack in the origin without the pusher's -c and
@@ -30,7 +33,7 @@ git_fixture -C "$origin" config gc.auto 0
 git_fixture -C "$origin" config maintenance.auto false
 
 fixture="$work/fixture"
-git_fixture init -q -b main "$fixture"
+git_fixture init -q --object-format="$format" -b main "$fixture"
 
 # body <prefix> [<line> <text>]...: nine lines, <prefix>1 to <prefix>9, each line named replaced by
 # its text. Two edits with two unchanged lines between them merge cleanly.

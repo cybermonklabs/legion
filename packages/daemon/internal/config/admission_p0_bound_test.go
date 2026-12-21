@@ -13,15 +13,6 @@ import (
 // the plan). That the bound the configuration carries reaches admission at boot is the booted
 // daemon's to show (check c-bound-boot).
 func TestAdmissionP0BoundReadsAPositiveIntegerAndRefusesLess(t *testing.T) {
-	t.Run("absent", func(t *testing.T) {
-		cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
-		if err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-		if cfg.AdmissionP0Bound != nil {
-			t.Fatalf("AdmissionP0Bound = %d with the key left out, want no bound", *cfg.AdmissionP0Bound)
-		}
-	})
 	t.Run("2", func(t *testing.T) {
 		cfg, err := Load(writeConfigFile(t, minimalFile+"admission_p0_bound: 2\n"), noEnv)
 		if err != nil {

@@ -36,7 +36,7 @@ enabledModels:
   - anthropic/claude-opus-5-5
   - anthropic/claude-sonnet-5
   - anthropic/claude-sonnet-5-5
-  - openai/gpt-6.1-sol
+  - openai/gpt-6.2-sol
 disabledProviders:
   - amazon-bedrock
   - bedrock-mantle
@@ -59,8 +59,8 @@ modelRoles:
   commit: anthropic/claude-sonnet-5
   tiny: anthropic/claude-sonnet-5
   advisor: anthropic/claude-sonnet-5:medium
-  review: openai/gpt-6.1-sol:high
-  oracle: openai/gpt-6.1-sol:high
+  review: openai/gpt-6.2-sol:high
+  oracle: openai/gpt-6.2-sol:high
   deep: anthropic/claude-fable-5-1:xhigh
 retry:
   # A failed model call is retried on another model. The daemon's image probe reads this key and

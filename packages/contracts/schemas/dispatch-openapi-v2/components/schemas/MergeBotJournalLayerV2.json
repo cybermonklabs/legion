@@ -7,6 +7,13 @@
     "head": {
       "type": "string"
     },
+    "landed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "number": {
       "type": "integer"
     }
@@ -14,7 +21,8 @@
   "required": [
     "number",
     "head",
-    "commit"
+    "commit",
+    "landed_at"
   ],
   "type": "object"
 }
