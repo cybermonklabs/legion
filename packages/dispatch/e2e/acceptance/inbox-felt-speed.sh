@@ -55,12 +55,16 @@ if [[ ${1:-} != --isolated ]]; then
   # Run the seed at the driver revision, which pins the corpus for all four build revisions.
   env -C "$root/packages/envoy" go build -o "$work/dispatch-seed" ./cmd/dispatch-seed
   result=0
-  bash "$root/packages/dispatch/e2e/own-network.sh" bash "$0" --isolated "$work" || result=$?
+  caller_net=$(readlink /proc/self/ns/net)
+  bash "$root/packages/dispatch/e2e/own-network.sh" bash "$0" --isolated "$work" "$caller_net" ||
+    result=$?
   printf 'felt-speed total_duration_s=%s exit=%s\n' "$SECONDS" "$result"
   exit "$result"
 fi
 
 work=$2
+[[ $3 != "$(readlink /proc/self/ns/net)" ]] ||
+  { echo 'felt-speed: network wrapper did not change network namespace' >&2; exit 70; }
 driver=inbox-felt-speed
 # shellcheck source=lib-processes.sh
 . "$here/lib-processes.sh"

@@ -1,5 +1,6 @@
 /** @stack real Four whole builds on independent copies of one production-shaped Inbox. */
 import { appendFileSync } from "node:fs";
+
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 import type { Arm, Measure, SpeedSample } from "./acceptance/bootstrap";
@@ -36,7 +37,10 @@ declare global {
   }
 }
 
-test.skip(settings === undefined, "Run e2e/acceptance/inbox-felt-speed.sh to supply the four built arms");
+test.skip(
+  settings === undefined,
+  "Run e2e/acceptance/inbox-felt-speed.sh to supply the four built arms"
+);
 
 function orderedArms(origins: Run["origins"], sample: number): readonly Arm[] {
   const arms = Object.keys(origins) as Arm[];
@@ -86,9 +90,13 @@ async function latestRowPaint(page: Page, origin: string): Promise<number> {
   }, windowMs);
   const paint = await page.evaluate((end) => {
     const records = window.__inboxColdLoad ?? [];
-    return Math.max(0, ...records.flatMap((row) =>
-      row.kind === "paint" && row.row !== null && row.len > 0 && row.rt <= end ? [row.rt] : []
-    ));
+    let latest = 0;
+    for (const row of records) {
+      if (row.kind === "paint" && row.row !== null && row.len > 0 && row.rt <= end) {
+        latest = Math.max(latest, row.rt);
+      }
+    }
+    return latest;
   }, windowMs);
   expect(paint, `Element Timing must see an in-view row at ${origin}`).toBeGreaterThan(0);
   return paint;
@@ -128,9 +136,15 @@ async function openRow(page: Page, row: Locator, gesture: "click" | "tap" | "j")
   await expect(row).not.toHaveAttribute("data-inbox-selected", "true");
   const before = await page.evaluate(() => window.__inboxSpeedOpens?.length ?? 0);
   switch (gesture) {
-    case "tap": await row.tap(); break;
-    case "click": await row.click({ position: { x: 3, y: 10 } }); break;
-    case "j": await page.keyboard.press("j"); break;
+    case "tap":
+      await row.tap();
+      break;
+    case "click":
+      await row.click({ position: { x: 3, y: 10 } });
+      break;
+    case "j":
+      await page.keyboard.press("j");
+      break;
   }
   await expect(row).toHaveAttribute("data-inbox-selected", "true");
   await page.waitForFunction((index) => (window.__inboxSpeedOpens?.length ?? 0) > index, before, {
@@ -178,8 +192,10 @@ test("interleaved Inbox screens and thread opens", async ({ browser }, testInfo)
         const context = await browser.newContext({ viewport: { width, height: 900 } });
         try {
           const page = await startPage(context, origin, measure !== "warm-comment");
-          const kind = measure === "approval-j" ? "approval" : measure === "cold-agent" ? "agent" : "comment";
-          const mentionQuery = measure === "cold-mention" ? `&q=${encodeURIComponent(config.mention.issue)}` : "";
+          const kind =
+            measure === "approval-j" ? "approval" : measure === "cold-agent" ? "agent" : "comment";
+          const mentionQuery =
+            measure === "cold-mention" ? `&q=${encodeURIComponent(config.mention.issue)}` : "";
           await gotoInbox(page, origin, `/?type=${kind}${mentionQuery}`);
           await observeOpenMarks(page);
           const rows = byKind(page, kind);
@@ -199,7 +215,11 @@ test("interleaved Inbox screens and thread opens", async ({ browser }, testInfo)
             opened = await openRow(page, rows.nth(1), "j");
           } else if (measure === "cold-mention") {
             const id = replyRowId(config.mention.id);
-            opened = await openRow(page, page.locator(`${rowSelector}[data-inbox-row="${id}"]`), "click");
+            opened = await openRow(
+              page,
+              page.locator(`${rowSelector}[data-inbox-row="${id}"]`),
+              "click"
+            );
           } else {
             opened = await openRow(page, rows.first(), "click");
           }
@@ -225,7 +245,13 @@ test("interleaved cold ask opens on iPhone @phone-only", async ({ browser }, tes
     const kind = sample % 2 === 0 ? "question" : "approval";
     for (const arm of orderedArms(config.origins, sample)) {
       const origin = config.origins[arm];
-      const context = await browser.newContext({ viewport, deviceScaleFactor, hasTouch, isMobile, userAgent });
+      const context = await browser.newContext({
+        deviceScaleFactor,
+        hasTouch,
+        isMobile,
+        userAgent,
+        viewport,
+      });
       try {
         const page = await startPage(context, origin, true);
         await gotoInbox(page, origin, `/?type=${kind}`);
