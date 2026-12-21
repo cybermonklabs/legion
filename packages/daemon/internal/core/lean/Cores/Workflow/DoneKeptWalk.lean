@@ -853,11 +853,15 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   all_goals
     rename_i hret _
     have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
+    -- The return enters the task running (Go 3b377c07): a task that is not done.
     first
       | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
+      | exact TaskPast.notDone (hr.task ti) rfl (by decide)
       | (show TaskPast a.s (taskIndex a.s.tasks _).1 _
          rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
-         exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst))
+         first
+           | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
+           | exact TaskPast.notDone (hr.task ti) rfl (by decide))
 
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, at its place and in
 its state, entered again there. -/

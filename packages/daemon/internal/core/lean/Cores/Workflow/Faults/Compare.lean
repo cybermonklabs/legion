@@ -312,7 +312,7 @@ def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried :
   let target := returnPlace t returnTo
   if target == 0 then
     return st
-  t := { t with wait := "" }
+  t := { t with wait := "", state := TaskRunning }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
