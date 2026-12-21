@@ -61,7 +61,6 @@ import type {
   GraphReferences,
   Handoff,
   HandoffSummary,
-  InboxRow,
   Issue,
   IssueCheckResults,
   IssueConstraints,
@@ -86,7 +85,6 @@ import type {
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
-  MyRepliesResponse,
   NodeLenses,
   NodeStateInput,
   NodeStateWritten,
@@ -157,7 +155,11 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  MeInbox,
+  MergeBotShadowV2,
+  MergeBotStagingsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -2690,24 +2692,17 @@ export class DispatchClient {
     return this.#route(method, path, body);
   }
 
-  /** `GET /api/v1/inbox?assignee=<who>`: the open asks one person's Inbox lists, in the server's
-   *  own order (the owning issue's priority, then whose turn it is, then the latest activity),
-   *  which no reader re-sorts. `me` is the caller, and keeps the rows waiting on them: asks
-   *  explicitly addressed to them and asks without an explicit recipient whose issue or project
-   *  assigns them. This is what the Inbox page shows by default. The route reads the caller's `person`
-   *  scope and refuses a credential without it with 403 OAUTH_SCOPE_REQUIRED. */
-  async inbox(assignee: string, read: AsOfRead = {}): Promise<InboxRow[]> {
-    return this.#read(["api", "v1", "inbox"], { assignee }, read);
-  }
-
-  /** `GET /api/v1/me/replies?kind=reply,agent`: every unread thread the caller's Inbox lists —
-   *  a thread they wrote in that somebody else has written in since, and a one-off message they
-   *  sent an agent session that it answered — newest reply first, in the server's own order,
-   *  which no reader re-sorts. No `limit` is asked for, so the answer holds every row. The route
-   *  reads the caller's own `person` scope and refuses a credential without it with 403
-   *  OAUTH_SCOPE_REQUIRED, as the Inbox does. */
-  async myReplies(): Promise<MyRepliesResponse> {
-    return this.#json("GET", ["api", "v1", "me", "replies"], undefined, { kind: "reply,agent" });
+  /** `GET /api/v2/me/inbox?state=unread`: the caller's whole Inbox in one read, every entry
+   *  newest first, in the server's own order, which no reader re-sorts. An ask entry carries the
+   *  open ask that waits on somebody, as the Inbox page draws it; `waiting_on` is not sent, so
+   *  the asks are the caller's own (`me`). A thread entry carries a thread the caller takes part
+   *  in that somebody else has written in since they read it, or a one-off message they sent an
+   *  agent session that it answered. No `limit` is sent, so the answer holds every entry. The
+   *  route reads the caller's `person` scope and refuses a credential without it with 403
+   *  OAUTH_SCOPE_REQUIRED. At a cut (`read`) the answer holds the asks open then and no thread,
+   *  and names the threads in `Dispatch-As-Of-Absent`. */
+  async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
+    return this.#read(["api", "v2", "me", "inbox"], { state: "unread" }, read);
   }
 
   /** `GET /api/v1/credential-requests?approver=me`: the credential requests the caller may

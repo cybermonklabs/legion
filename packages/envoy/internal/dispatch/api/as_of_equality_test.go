@@ -562,6 +562,7 @@ var asOfEqualityRows = []asOfRow{
 	})},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+	{route: "GET /api/v2/me/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v2/me/inbox" }), window: meInboxWindow},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
@@ -1516,6 +1517,34 @@ func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 	for _, doc := range []any{then, asOf} {
 		dropMember(doc, []string{asOfParameter})
 		eachParent(doc, []string{"asks", "*"}, "", func(_ string, ask map[string]any) { delete(ask, "age_seconds") })
+	}
+	return problems
+}
+
+// meInboxWindow holds GET /api/v2/me/inbox to what a read at a cut can give: its ask entries.
+// Its thread entries rest on the thread marks (user_threads) and the agent marks, which keep no
+// history, so the answer at the cut holds none (inbox.AbsentAtACut names them, /items/*/thread),
+// and the answer read at the cut is compared without its thread entries. The as_of answer may hold
+// no thread entry.
+func meInboxWindow(_ asof.Cut, then, asOf any) []string {
+	var problems []string
+	if root, _ := asOf.(map[string]any); root != nil {
+		items, _ := root["items"].([]any)
+		for index, element := range items {
+			if entry, _ := element.(map[string]any); entry["kind"] != "ask" {
+				problems = append(problems, fmt.Sprintf("/items/%d is a %v entry as of the cut, want ask entries alone: no record gives a thread at the cut", index, entry["kind"]))
+			}
+		}
+	}
+	if root, _ := then.(map[string]any); root != nil {
+		items, _ := root["items"].([]any)
+		asks := make([]any, 0, len(items))
+		for _, element := range items {
+			if entry, _ := element.(map[string]any); entry["kind"] == "ask" {
+				asks = append(asks, element)
+			}
+		}
+		root["items"] = asks
 	}
 	return problems
 }
