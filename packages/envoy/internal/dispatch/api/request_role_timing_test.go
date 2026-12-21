@@ -372,7 +372,7 @@ func recordRequestTimingStatement(ctx context.Context, sql string, args []any) {
 	for word := range strings.FieldsSeq(sql) {
 		// Explicit transactions put the viewer settings inside the BEGIN query.
 		switch strings.ToLower(strings.TrimSuffix(word, ";")) {
-		case "begin", "commit", "rollback", "savepoint", "release":
+		case "commit", "rollback", "savepoint", "release":
 			return
 		}
 		break

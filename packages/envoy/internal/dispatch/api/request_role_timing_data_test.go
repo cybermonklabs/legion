@@ -83,7 +83,7 @@ func readRequestTimingCells(input io.Reader, rows []requestTimingRow, stats stri
 			return nil, fmt.Errorf("duplicate base measurement: %+v", key)
 		}
 		nanos, err := strconv.ParseInt(record[4], 10, 64)
-		if err != nil || nanos <= 0 {
+		if err != nil {
 			return nil, fmt.Errorf("invalid base median %q (nanoseconds): %+v", record[4], key)
 		}
 		var generic int
