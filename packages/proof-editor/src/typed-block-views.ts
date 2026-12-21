@@ -335,11 +335,14 @@ class FramedPluginView implements NodeView {
   }
 
   ignoreMutation(mutation: ViewMutationRecord): boolean {
-    if (this.frame !== undefined && mutation.type !== "selection") {
-      // The frame's children are the plugin's drawing and the slot, which the slot's moves change.
-      if (mutation.target === this.frame || this.target.slot.contains(mutation.target)) {
-        return true;
-      }
+    // Every record inside the slot, a selection's too, is the thread's; the frame's own children
+    // are the plugin's drawing and the slot, which the slot's moves change.
+    if (
+      this.frame !== undefined &&
+      (this.target.slot.contains(mutation.target) ||
+        (mutation.target === this.frame && mutation.type !== "selection"))
+    ) {
+      return true;
     }
     return (
       this.inner.ignoreMutation?.(mutation) ??

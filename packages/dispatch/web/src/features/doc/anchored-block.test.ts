@@ -12,6 +12,7 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifact,
@@ -452,3 +453,104 @@ for (const language of ["", "mermaid"] as const) {
     }
   });
 }
+
+/** A pane's live document on a real editor over the fake's room, with `thread` anchored in it,
+ *  and every editor the pane built. */
+function anchoredPane(thread: ProofDocumentProps["anchoredThread"]) {
+  answerRequests(...documentSurfaceHandlers());
+  const fake = fakeDocumentRuntime();
+  const editors: EditorHandle[] = [];
+  const runtime = {
+    ...fake.runtime,
+    createEditor: async (...args: Parameters<typeof createEditor>) => {
+      const editor = await createEditor(...args);
+      editors.push(editor);
+      return editor;
+    },
+  };
+  const client = createQueryClient();
+  const page = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          DocumentRuntime.Provider,
+          { value: runtime },
+          createElement(
+            MarginProvider,
+            null,
+            createElement(ProofDocument, {
+              anchoredThread: thread,
+              artifact,
+              highlight: undefined,
+              isClosed: false,
+              onVersionChange: () => {},
+              owner: { key: "CORE-1", kind: "issue" },
+              showDiff: false,
+              surface: "pane",
+              user: { event_head: "0", kind: "user", login: "alice" },
+            } satisfies ProofDocumentProps)
+          )
+        )
+      )
+    )
+  );
+  return { client, editors, fake, page };
+}
+
+// The thread's words are the reader's to select, as under every other block: the code block's
+// own view takes every selection inside its drawing as the editor's.
+test("a selection in the thread under a code block stays the reader's, and the editor's selection stays where it was", async () => {
+  const readText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "```\nconst attempts = 3;\n```\n",
+    token: "sha256:code",
+    unsettled: true,
+    version: null,
+  });
+  const pageWorker = globalThis.Worker;
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  resetMermaidDiagrams();
+  const pane = anchoredPane({
+    blockId: "code",
+    children: createElement("p", null, "Agreed; keep the lease."),
+    markId: null,
+  });
+  try {
+    await waitFor(() => expect(pane.fake.connections).toHaveLength(1));
+    await act(async () => {
+      const fragment = pane.fake.connections[0]?.doc.getXmlFragment("prosemirror");
+      if (fragment === undefined) throw new Error("no document connection");
+      const block = new Y.XmlElement("code_block");
+      block.setAttribute("blockId", "code");
+      block.insert(0, [new Y.XmlText("const attempts = 3;")]);
+      fragment.insert(0, [block]);
+      pane.fake.sync();
+    });
+    const reply = await within(pane.page.container).findByText("Agreed; keep the lease.");
+    await waitFor(() => expect(pane.editors).toHaveLength(1));
+    const view = pane.editors[0]?.view;
+    if (view === undefined) throw new Error("no editor");
+    const words = reply.firstChild;
+    if (words === null) throw new Error("the reply holds no words");
+    const before = view.state.selection.toJSON();
+    await act(async () => {
+      document.getSelection()?.setBaseAndExtent(words, 0, words, 6);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await afterFrameAndTasks();
+    expect(view.state.selection.toJSON()).toEqual(before);
+    const selection = document.getSelection();
+    expect(selection?.anchorNode === words && selection.focusNode === words).toBe(true);
+    expect(selection?.toString()).toBe("Agreed");
+  } finally {
+    document.getSelection()?.removeAllRanges();
+    await act(async () => pane.page.unmount());
+    pane.client.clear();
+    readText.mockRestore();
+    resetMermaidDiagrams();
+    globalThis.Worker = pageWorker;
+  }
+});
