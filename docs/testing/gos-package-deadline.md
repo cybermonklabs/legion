@@ -96,8 +96,9 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 `bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
 `.github/ci-notes/ci-job-targets.md#the-job-layout` describes the test jobs and their legs.
 
-To check the whole store package as CI does, run the `store_test` Bazel target with the remote runner.
-Bazel runs the target in six shards under the race detector, with a PostgreSQL server for each shard.
+To check the whole store package as CI does, run all six store race targets with the remote runner.
+`store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_6` each run one of the other shards.
+Each target runs under the race detector and starts its own PostgreSQL server.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
@@ -106,8 +107,14 @@ Set `project` to the lowercase form of your Dispatch project key, such as `infra
 Set `owner` to the Theorem login or team responsible for the run.
 
 ```sh
-legion-remote-test.sh --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
-  --bazel //packages/envoy/internal/dispatch/store:store_test
+(
+  set -e
+  for target in store_test store_test_shard_2 store_test_shard_3 \
+      store_test_shard_4 store_test_shard_5 store_test_shard_6; do
+    legion-remote-test.sh --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
+      --bazel "//packages/envoy/internal/dispatch/store:$target"
+  done
+)
 ```
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
