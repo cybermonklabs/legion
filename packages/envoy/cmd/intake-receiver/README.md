@@ -62,9 +62,12 @@ GitHub cannot consume that room.
 The session listener still uses the shared body-budget package with its existing single-over-limit-reader policy.
 The receiver's partitions instead enforce their hard shares, including buffer growth.
 
-The provisioning process must create `ENVOY_INTAKE_DELIVERIES`, `envoy_intake_bodies` and the two processor durables before startup.
-Production topology provisioning creates them with the settings declared in `internal/intake/stores.Declared(3)`.
-For proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
+Before startup, use [`envoy-infra topology apply`](../../infra/README.md#envoy-infra-topology)
+with the topology credential to create `ENVOY_INTAKE_DELIVERIES`, `envoy-intake-github`,
+`envoy-intake-slack`, and the object store `envoy_intake_bodies`. Both the apply and the receiver
+read the same declaration in `topology.Intake`.
+For a proof or load-harness cluster, the intake-only driver can use a separate seed and a chosen
+replica count. Run it from `packages/envoy`:
 
 ```sh
 go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3
