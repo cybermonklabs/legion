@@ -7,7 +7,8 @@ body: |-
   completes work. A managing architect starts an unpaused, unstarted child by moving it to Todo
   in Dispatch, and replay or restart does not start it again. Moving a parked member under a live
   tree carries its existing records and does not resume its work. Store migration
-  `20261221122153_design_news_placement` has no way back.
+  `20261221122153_design_news_placement` counts such moves; its way back is the last paragraph of
+  its header.
 time: 2026-12-21T12:05:39Z
 custom:
     Issue: INFRA-3570
