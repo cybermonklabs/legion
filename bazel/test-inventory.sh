@@ -59,8 +59,8 @@
 #   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
 #   that read that file at the commit it was captured at. Every other line is a label the tool
 #   printed. The expectation is the capture's, not the head's: a test added later is in no answer
-#   captured before it, and the fixture is evidence of the tool's answer, which a change to these
-#   files captures again.
+#   captured before it, and the fixture is evidence of the tool's answer, which only a new capture
+#   changes: no line of it is edited by hand, not even for a rename (each fixture's header says so).
 # The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
 # tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
 # .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
