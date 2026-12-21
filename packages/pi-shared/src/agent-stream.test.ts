@@ -183,6 +183,27 @@ describe("AgentStreamPublisher", () => {
     expect(replayed?.kind === "message" && replayed.message.eventKind).toBe("compaction");
   });
 
+  test("a notice keeps the children it names, live and in a replay, and drops a malformed list of them", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const notice = {
+      content: 'Agent "Count the files" finished',
+      id: "n1",
+      origin: "Claude Code task notification",
+      role: "event",
+      subagentIds: ["a1"],
+      timestamp: 70,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, notice, false);
+    const live = published.at(-1);
+    expect(live?.kind === "message" && live.message.subagentIds).toEqual(["a1"]);
+    const replayed = publisher.replay("s1").frames.find((frame) => frame.kind === "message");
+    expect(replayed?.kind === "message" && replayed.message.subagentIds).toEqual(["a1"]);
+    publisher.record(SUBJECT, { ...notice, id: "n2", subagentIds: [], timestamp: 80 }, false);
+    expect(published.at(-1)).toMatchObject({ kind: "message", message: { id: "e:n2" } });
+    expect(published.at(-1)).not.toHaveProperty(["message", "subagentIds"]);
+  });
+
   test("the journal commits a settled snapshot without republishing an unchanged position", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
@@ -1669,8 +1690,8 @@ describe("the session's plan and subagents", () => {
     const finished = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents }, (_, index) => ({
       ...child,
       id: `done${index}`,
-      outcome: "y".repeat(AGENT_STREAM_TOOL_LIMITS.outcomeChars),
       state: "completed" as const,
+      title: "y".repeat(AGENT_STREAM_TOOL_LIMITS.entryChars),
     }));
     // Three more children the adapter itself no longer keeps, none of them running.
     publisher.setSubagents(SUBJECT, [...running, ...finished], 3, 0);

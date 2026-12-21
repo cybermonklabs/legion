@@ -154,6 +154,9 @@ export interface AgentStreamEvent {
   readonly content?: unknown;
   /** What kind of row the runtime records: a viewer draws a `compaction` as a divider. */
   readonly eventKind?: AgentStreamEventKind;
+  /** On a notice about subagents, the ids of the children it is about, as the `subagents` frame
+   *  names them, which the adapter reads from the runtime's record, never from the notice's words. */
+  readonly subagentIds?: readonly string[];
 }
 
 /** A row's place in the conversation, from a host that places its rows itself on its transcript's

@@ -15,6 +15,7 @@ import {
   formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
   readAgentStreamEventKind,
+  readAgentStreamSubagentIds,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
@@ -60,6 +61,9 @@ export interface HostMessage {
   /** On a runtime event, its kind as the adapter read it from the runtime's record
    *  (`AgentStreamMessage.eventKind`). */
   readonly eventKind?: unknown;
+  /** On a runtime event about subagents, the ids of the children it is about as the adapter read
+   *  them from the runtime's record (`AgentStreamMessage.subagentIds`). */
+  readonly subagentIds?: unknown;
   /** On an assistant message, how its reply ended and what Oh My Pi says of that: its `stopReason`,
    *  `errorMessage`, `errorDisplayMessage`, `errorId` and `retryRecovery` (`AssistantMessage`,
    *  `packages/ai/src/types.ts:1529`, `:1570-1598` at the pinned tag), read by `failedReplyEvent`. */
@@ -428,6 +432,7 @@ export function detachedEvent(host: HostMessage): HostMessage {
     timestamp: host.timestamp,
     content: kept,
     eventKind: host.eventKind,
+    subagentIds: host.subagentIds,
   };
 }
 
@@ -764,6 +769,8 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
       const parts: EventTextPart[] = [];
       const eventKind =
         message.role === "event" ? readAgentStreamEventKind(message.host.eventKind) : undefined;
+      const subagentIds =
+        message.role === "event" ? readAgentStreamSubagentIds(message.host.subagentIds) : undefined;
       const frame = {
         kind: "message",
         message: {
@@ -777,6 +784,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
           role: "user",
           ...(delivered === undefined ? {} : { sender: delivered.message.sender }),
           ...(eventKind === undefined ? {} : { eventKind }),
+          ...(subagentIds === undefined ? {} : { subagentIds }),
           streaming: false,
         },
         seq: entry.seq,

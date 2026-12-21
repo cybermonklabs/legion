@@ -1,6 +1,10 @@
 import { REMEMBERED } from "./agent-work-remembered";
 import type { Work } from "./agent-work-state";
 
+/** How many ends of one child's process are kept: one per run, a wake's included, would grow for
+ *  good. */
+const ENDS_KEPT = 8;
+
 /** Whether work is the process serving the session's own, which it saw start: `ids` are the
  *  children whose own records started it, root first, with its own id for a child, and
  *  `rootCall` the session's call it hangs under (`AgentWork.takeUp`). */
@@ -54,10 +58,11 @@ export class ProcessEnds {
   #goneAt: number | undefined;
   #exited = false;
   /** When the process of each child ended, by the child, the newest `REMEMBERED` and every one a
-   *  readable file lies under. */
-  readonly #scopeGone = new Map<string, number>();
-  /** Of those, the ends a child's own records or events gave its process, not a take-up's. */
-  readonly #ownGone = new Map<string, number>();
+   *  readable file lies under, and whether that end is a take-up's. */
+  readonly #scopeGone = new Map<string, { readonly at: number; readonly takenUp: boolean }>();
+  /** Of those, the ends a child's own records or events gave its process, not a take-up's, each
+   *  child's oldest first, the newest `ENDS_KEPT` of them: a child woken after an end runs again. */
+  readonly #ownGone = new Map<string, number[]>();
   /** The host's take-up of the session: the work it lists, when it took the session up, and which
    *  work is the serving process's own. */
   #takenUp:
@@ -110,15 +115,29 @@ export class ProcessEnds {
    *  the adapter can still read lies under, so no late read of a kept child's file runs work an
    *  ended process ran. */
   scopeGone(scope: string, at: number, takenUp = false): void {
-    for (const ends of takenUp ? [this.#scopeGone] : [this.#scopeGone, this.#ownGone]) {
-      ends.set(scope, Math.max(ends.get(scope) ?? at, at));
-      if (ends.size <= REMEMBERED) continue;
-      const readable = this.#readable();
-      for (const id of ends.keys()) {
-        if (readable.has(id)) continue;
-        ends.delete(id);
-        break;
-      }
+    const kept = this.#scopeGone.get(scope);
+    if (kept === undefined || at >= kept.at) this.#scopeGone.set(scope, { at, takenUp });
+    this.#bound(this.#scopeGone);
+    if (takenUp) return;
+    const own = this.#ownGone.get(scope) ?? [];
+    if (!own.includes(at)) {
+      own.push(at);
+      own.sort((one, other) => one - other);
+      if (own.length > ENDS_KEPT) own.shift();
+    }
+    this.#ownGone.set(scope, own);
+    this.#bound(this.#ownGone);
+  }
+
+  /** Past `REMEMBERED` scopes, lets go of the oldest kept in `ends` that no file the adapter can
+   *  still read lies under. */
+  #bound(ends: Map<string, unknown>): void {
+    if (ends.size <= REMEMBERED) return;
+    const readable = this.#readable();
+    for (const id of ends.keys()) {
+      if (readable.has(id)) continue;
+      ends.delete(id);
+      return;
     }
   }
 
@@ -212,27 +231,27 @@ export class ProcessEnds {
   }
 
   /** The newest end of a process that ran `work`: that of a child whose own records started it
-   *  by that child's own records or events, which ran it no longer than that process ran, where
-   *  the record that named it is no later, since a later run of the child starts work after it;
-   *  else the session's process, that of such a child as a take-up ended it, which a tie goes to,
-   *  or the take-up where it does not leave `work`, which a tie with either goes to. */
+   *  by that child's own records or events, which ran it no longer than that process ran, the
+   *  first such end at or after the record that named it, since a later run of the child starts
+   *  work after an end and its process ends again; else the session's process, that of such a
+   *  child as a take-up ended it where the take-up does not leave `work`, which a tie goes to, or
+   *  the take-up where it does not leave `work`, which a tie with either goes to. */
   boundary(work: Work): ProcessBoundary | undefined {
+    const named = work.namedAt ?? work.startedAt ?? Number.NEGATIVE_INFINITY;
     let own: number | undefined;
     for (const scope of work.scope) {
-      const end = this.#ownGone.get(scope);
+      const end = this.#ownGone.get(scope)?.find((each) => each >= named);
       if (end !== undefined) own = Math.max(own ?? end, end);
     }
-    const named = work.namedAt ?? work.startedAt ?? Number.NEGATIVE_INFINITY;
-    if (own !== undefined && named <= own) return { at: own, by: "child" };
+    if (own !== undefined) return { at: own, by: "child" };
     let gone: ProcessBoundary | undefined =
       this.#goneAt === undefined
         ? undefined
         : { at: this.#goneAt, by: this.#exited ? "exit" : "session" };
     for (const scope of work.scope) {
-      const boundary = this.#scopeGone.get(scope);
-      if (boundary !== undefined && boundary >= (gone?.at ?? boundary)) {
-        gone = { at: boundary, by: "child" };
-      }
+      const ended = this.#scopeGone.get(scope);
+      if (ended === undefined || (ended.takenUp && this.keptBy(work))) continue;
+      if (ended.at >= (gone?.at ?? ended.at)) gone = { at: ended.at, by: "child" };
     }
     const takenUp = this.#takenUp;
     if (takenUp !== undefined && takenUp.at >= (gone?.at ?? takenUp.at) && !this.keptBy(work)) {

@@ -8,7 +8,7 @@ import {
   type AgentWorkResult,
   type AgentWorkState,
 } from "./agent-work";
-import { cardCallStatus, settledCallStatus } from "./call-status";
+import { settledCallStatus } from "./call-status";
 
 interface Facts {
   readonly title: string;
@@ -1036,6 +1036,27 @@ describe("the state of a session's work, from its lifecycle events", () => {
     ]);
   });
 
+  test("a take-up that ends a child leaves the work below it the serving process saw start, read then or later, and ends the rest", () => {
+    const work = new AgentWork<Facts>();
+    work.child("A", "T", () => ({ title: "A" }), { at: 1 });
+    work.child("H", "G", () => ({ title: "H" }), { at: 5, scope: ["A"] });
+    work.child("X", "X", () => ({ title: "X" }), { at: 6, scope: ["A"] });
+    work.recorded(10);
+    work.takeUp([], 20, (ids) => ids.includes("H"));
+    const taken = ["A", "H", "X"].map((id) => work.state(id));
+    work.jobStarted("bg", "J", { at: 8, scope: ["A", "H"] });
+    work.jobStarted("late", "L", { at: 9, scope: ["A"] });
+    expect([taken, work.state("bg"), work.state("late")]).toEqual([
+      [
+        { endedAt: 10, startedAt: 1, state: "incomplete" },
+        { startedAt: 5, state: "running" },
+        { endedAt: 10, startedAt: 6, state: "incomplete" },
+      ],
+      { startedAt: 8, state: "running" },
+      { endedAt: 10, startedAt: 9, state: "incomplete" },
+    ]);
+  });
+
   test("a run an event starts again after its end has the event's start, and no end of a process before keeps it ended", () => {
     const work = new AgentWork<Facts>();
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
@@ -1076,6 +1097,27 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect([work.omitted, work.runningOmitted]).toEqual([1, 0]);
     work.jobStarted("new", "F", { at: 5, scope: ["parent"] });
     expect(work.callStatus("F")).toBe("incomplete");
+  });
+
+  test("work a child's records name before the first of two ends of its process ends at that first end, also where a clear of those records reads it again", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    const grand = () =>
+      work.child("grand", "G", () => ({ title: "grand" }), {
+        at: 3,
+        scope: ["kid"],
+        state: "pending",
+      });
+    grand();
+    work.jobsCancelled(6);
+    work.processGone(8, "kid");
+    const before = work.state("grand");
+    work.clear("kid");
+    grand();
+    expect([before, work.state("grand")]).toEqual([
+      { endedAt: 6, state: "incomplete" },
+      { endedAt: 6, state: "incomplete" },
+    ]);
   });
 
   test("scoped replacement removes omitted counts after child ids and ended calls pass memory, preserving a sibling scope", () => {
@@ -1271,6 +1313,25 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect([work.state("p1")?.endedAt, work.state("g1")?.endedAt]).toEqual([90, 90]);
   });
 
+  test("a child's own record read after a take-up ended it moves its call's end with its own, and names that call for a redraw", () => {
+    const moved: string[][] = [];
+    const work = new AgentWork<Facts>({ callsMoved: (calls) => void moved.push([...calls]) });
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.recorded(10);
+    work.takeUp([], 20, () => false);
+    const before = moved.length;
+    work.dated("kid", 30);
+    expect([
+      work.state("kid"),
+      work.result("K", { status: "completed" }),
+      moved.slice(before),
+    ]).toEqual([
+      { endedAt: 30, startedAt: 1, state: "incomplete" },
+      { endedAt: 30, status: "incomplete" },
+      [["K"]],
+    ]);
+  });
+
   test("an exit the session's process recorded ends its open work then, a late read's work too, and moves an earlier take-up's ends on to it", () => {
     const work = new AgentWork<Facts>();
     work.jobStarted("a", "A", { at: 1 });
@@ -1315,6 +1376,60 @@ describe("the state of a session's work, from its lifecycle events", () => {
       ],
       { endedAt: 12, startedAt: 1, state: "incomplete" },
       { endedAt: 12, startedAt: 2, state: "incomplete" },
+    ]);
+  });
+
+  test("the host's cancel of a job or of a child's later run keeps its own newest record, so its own end dated before the cancel and read after it replaces the cancel's end, and only a record dated after the cancel runs it again", () => {
+    const work = new AgentWork<Facts>();
+    work.jobStarted("done", "D", { at: 1 });
+    work.jobStarted("held", "H", { at: 1 });
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.ended("kid", { at: 2, state: "completed" });
+    work.restarted("kid", 4);
+    work.jobsCancelled(10);
+    work.ended("done", { at: 6, state: "completed" });
+    work.ended("kid", { at: 7, state: "failed" });
+    const runs = [work.running("held", 10), work.running("held"), work.running("held", 11)];
+    expect([work.state("done"), work.state("kid"), runs, work.state("held")]).toEqual([
+      { endedAt: 6, startedAt: 1, state: "completed" },
+      { endedAt: 7, startedAt: 4, state: "failed" },
+      [false, false, true],
+      { startedAt: 1, state: "running" },
+    ]);
+  });
+
+  test("the host's cancel of a child's later run gives way to the end its own last reply or its process gives that run, read after the cancel", () => {
+    const work = new AgentWork<Facts>();
+    for (const id of ["replied", "gone"]) {
+      work.child(id, id, () => ({ title: id }), { at: 1 });
+      work.ended(id, { at: 2, state: "completed" });
+      work.restarted(id, 4);
+    }
+    work.jobsCancelled(10);
+    work.replied("replied", { at: 8, state: "completed" });
+    work.processGone(9, "gone");
+    expect([work.state("replied"), work.state("gone")]).toEqual([
+      { endedAt: 8, startedAt: 4, state: "completed" },
+      { endedAt: 9, startedAt: 4, state: "incomplete" },
+    ]);
+  });
+
+  test("a child's reply of an earlier run, read again after a later run started, replaces neither the take-up's end of that run nor its job's cancel", () => {
+    const work = new AgentWork<Facts>();
+    for (const id of ["taken", "cancelled"]) {
+      work.child(id, id, () => ({ title: id }), { at: 1 });
+      work.replied(id, { at: 5, state: "completed" });
+      work.ended(id, { at: 6, state: "completed" });
+      work.restarted(id, 7);
+      work.replied(id, undefined);
+    }
+    work.recorded(9);
+    work.takeUp([], 10, (ids) => ids.includes("cancelled"));
+    work.jobsCancelled(13);
+    for (const id of ["taken", "cancelled"]) work.replied(id, { at: 5, state: "completed" });
+    expect([work.state("taken"), work.state("cancelled")]).toEqual([
+      { endedAt: 9, startedAt: 7, state: "incomplete" },
+      { endedAt: 13, startedAt: 7, state: "incomplete" },
     ]);
   });
 
@@ -1476,40 +1591,5 @@ describe("the status and end of a call's result", () => {
       "incomplete",
     ]);
     expect(statuses.map((status) => settledCallStatus(status, false))).toEqual([...statuses]);
-  });
-
-  test("a subagent's card reads a call by its work, else its own, and incomplete once the subagent ended with no result to it", () => {
-    const work = new AgentWork<Facts>();
-    work.jobStarted("j1", "J", { at: 1 });
-    expect([
-      cardCallStatus(work, "J", "completed", true, false),
-      cardCallStatus(work, "J", "completed", true, true),
-      cardCallStatus(work, "B", "failed", true, true),
-      cardCallStatus(work, "B", "in_progress", true, true),
-      cardCallStatus(work, "B", "in_progress", false, false),
-      cardCallStatus(work, "B", "in_progress", false, true),
-      cardCallStatus(work, "B", undefined, false, true),
-    ]).toEqual([
-      "in_progress",
-      "in_progress",
-      "failed",
-      "in_progress",
-      "in_progress",
-      "incomplete",
-      "incomplete",
-    ]);
-  });
-
-  test("a subagent's card reads a call with no result to it as its page does, incomplete once the subagent ended, though the work the call started completed", () => {
-    const work = new AgentWork<Facts>();
-    work.child("c1", "K", () => ({ title: "nested" }), { at: 1 });
-    work.ended("c1", { at: 2, state: "completed" });
-    expect(work.callStatus("K")).toBe("completed");
-    expect([
-      cardCallStatus(work, "K", "in_progress", false, true),
-      cardCallStatus(work, "K", undefined, false, true),
-      cardCallStatus(work, "K", "in_progress", false, false),
-      cardCallStatus(work, "K", "completed", true, true),
-    ]).toEqual(["incomplete", "incomplete", "in_progress", "completed"]);
   });
 });

@@ -42,7 +42,8 @@ function movedKey(toolCallId: string, id: string): string {
 /**
  * The work each call of a session started, for `AgentWork`, by the call, in the order the module
  * first heard of each: how many of its pieces stand in each state and when each ended, so the
- * call's status and end come from its work, and the children a resume moved away from it.
+ * call's status and end come from its work, the children a resume moved away from it, and the
+ * calls the current event changed, for the adapter to draw again (`takeMoved`).
  */
 export class CallsWork {
   readonly #calls = new Map<string, CallWork>();
@@ -50,6 +51,11 @@ export class CallsWork {
    *  `REMEMBERED`: kept apart from the call's own record, which is let go of past its bound while
    *  the call's result can still be drawn. */
   readonly #movedAway = new Set<string>();
+  /** Each call the current event changed the work of, with its status before the event. */
+  readonly #touched = new Map<string, AgentStreamToolStatus | undefined>();
+  /** Each call the current event lists again whatever its status: a resume moved a child's run
+   *  away from it, or the end of its work moved. */
+  readonly #relisted = new Set<string>();
 
   get size(): number {
     return this.#calls.size;
@@ -71,9 +77,37 @@ export class CallsWork {
     this.#calls.delete(toolCallId);
   }
 
+  /** Forgets every call, as a conversation's clear does, which names none to draw again. */
   clear(): void {
     this.#calls.clear();
     this.#movedAway.clear();
+    this.#touched.clear();
+    this.#relisted.clear();
+  }
+
+  /** Notes, before the current event changes the work of the call `toolCallId`, the status the
+   *  call had. */
+  touch(toolCallId: string): void {
+    if (!this.#touched.has(toolCallId)) this.#touched.set(toolCallId, this.status(toolCallId));
+  }
+
+  /** Lists the call `toolCallId` again for the current event, whose status may stay as it was. */
+  relist(toolCallId: string): void {
+    this.#relisted.add(toolCallId);
+  }
+
+  /** The calls whose status the current event changed, then those it listed again, each once,
+   *  and starts the next event afresh. */
+  takeMoved(): string[] {
+    const moved = [...this.#touched].flatMap(([toolCallId, before]) =>
+      this.status(toolCallId) === before ? [] : [toolCallId]
+    );
+    for (const toolCallId of this.#relisted) {
+      if (!moved.includes(toolCallId)) moved.push(toolCallId);
+    }
+    this.#touched.clear();
+    this.#relisted.clear();
+    return moved;
   }
 
   /** Counts new `work` in its call's. Past the bound, lets go of the oldest call no work of which

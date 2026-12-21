@@ -1,6 +1,12 @@
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream-tools";
 import type { ProcessBoundary, ProcessEnds } from "./agent-work-ends";
+import { REMEMBERED } from "./agent-work-remembered";
 import { type AgentWorkEnd, endingReply, type Work } from "./agent-work-state";
+import { rememberBounded } from "./bounded-set";
+
+/** What ended work with no record of how (`WorkEndings.endBy`): the end of a process or a take-up
+ *  (`ProcessBoundary`), the host's cancel of a job, or a later job that took its id. */
+export type EndedBy = ProcessBoundary["by"] | "cancel" | "replaced";
 
 /** What the rules of `WorkEndings` read and change of one session's work (`AgentWork`). */
 export interface EndingsHost {
@@ -17,43 +23,94 @@ export interface EndingsHost {
     message: string | undefined,
     recorded: boolean
   ): void;
+  /** Dates the end of `work` `at` with its call's end, and lists that call again
+   *  (`AgentWork.#moveEnd`). */
+  moveEnd(work: Work, at: number): void;
 }
 
 /**
  * How the end of a process, a take-up and the end of a child's own run end the work they ran,
  * for `AgentWork`: with no record of how (`endBy`), at a child's own last reply where that ended
- * its run (`endWithReply`), and the work a child's run end reaps (`reapAt`, `reapedAt`).
+ * its run (`endWithReply`), and the work a child's run end reaps (`reapAt`, `reapedAt`); and how
+ * a later read moves the end a take-up or an exit gave (`moveTakenUpEnds`, `moveToFirstExit`).
  */
 export class WorkEndings {
   readonly #host: EndingsHost;
+  /** The jobs let go of by id as a later job took it, each ended where no record of its own holds
+   *  its end, a take-up's or an exit's (`replaced`), the newest `REMEMBERED`. */
+  readonly #replaced = new Set<Work>();
 
   constructor(host: EndingsHost) {
     this.#host = host;
   }
 
   /**
-   * Ends `work` `incomplete` with no record of how, as the end of a process at `at` that ran it
-   * ends it (`by`), and no record of that process, nor an undated one, runs it again (`goneAt`): a
-   * take-up as it ends work whose newest record is dated `newest` (`ProcessEnds.takenUpEnd`); a
-   * child's process or the session's recorded exit at that end; the session's process with no exit
-   * at no known time. The work keeps the time of its own newest record: a record of its own end
-   * dated after it is no older news than any of these ends, since the work may have ended first,
-   * and an exit read later moves a take-up's end to the first exit after it (`AgentWork.lateExit`).
+   * Ends `work` `incomplete` with no record of how, as `by` ends it, and no record dated at or
+   * before `at`, nor an undated one, runs it again (`goneAt`): a take-up as it ends work whose
+   * newest record is dated `newest` (`ProcessEnds.takenUpEnd`); a child's process, the session's
+   * recorded exit, the host's cancel of a job and a later job that takes its id at `at`; the
+   * session's process with no exit at no known time. The work keeps the time of its own newest
+   * record: a record of its own end dated after it is no older news than any of these ends, since
+   * the work may have ended first, and an exit read later moves a take-up's end to the first exit
+   * after it (`moveToFirstExit`).
    */
-  endBy(
-    work: Work,
-    by: ProcessBoundary["by"],
-    at: number | undefined,
-    newest: number | undefined
-  ): void {
+  endBy(work: Work, by: EndedBy, at: number | undefined, newest: number | undefined): void {
     const stateAt = work.stateAt;
-    const byProcess = by === "child" || by === "exit";
     const endedAt =
-      by === "takeUp" ? this.#host.ends.takenUpEnd(newest) : byProcess ? at : undefined;
+      by === "takeUp" ? this.#host.ends.takenUpEnd(newest) : by === "session" ? undefined : at;
     this.#host.end(work, "incomplete", endedAt, undefined, false);
     work.stateAt = stateAt;
     work.takenUp = by === "takeUp";
     work.goneAt = at ?? Number.POSITIVE_INFINITY;
+  }
+
+  /** Keeps `work`, a job let go of by id as a later job took it, whose end no record of its own
+   *  holds: a later read still moves that end on (`moveTakenUpEnds`) or back to its own process's
+   *  exit (`moveToFirstExit`). */
+  replaced(work: Work): void {
+    rememberBounded(this.#replaced, work, REMEMBERED);
+  }
+
+  /** Where a take-up ends `work` now: from its own newest record, else, for a child still
+   *  pending, from the record that named it, as the take-up dated it (`AgentWork.#endRan`). */
+  takenUpEnd(work: Work): number | undefined {
+    return this.#host.ends.takenUpEnd(work.stateAt ?? work.namedAt);
+  }
+
+  /** Moves the end a take-up gave each piece of work to `endedAt(work)` where that is later.
+   *  Whether any moved. */
+  moveTakenUpEnds(endedAt: (work: Work) => number | undefined): boolean {
+    let changed = false;
+    for (const work of [...this.#host.known(), ...this.#replaced]) {
+      if (work.takenUp !== true || work.state !== "incomplete") continue;
+      const at = endedAt(work);
+      if (at === undefined || at <= (work.endedAt ?? Number.NEGATIVE_INFINITY)) continue;
+      this.#host.moveEnd(work, at);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Ends at the exit `at` the work a take-up or a later exit ended, read before this exit, where
+   *  this is the first exit after the work's own newest record (`ProcessEnds.takenUpEnd`): the exit
+   *  of the process that wrote that record, as an earlier process's exit appended off the branch
+   *  is read only after the newer exits on it. Whether any moved. */
+  moveToFirstExit(at: number): boolean {
+    let moved = false;
+    for (const work of [...this.#host.known(), ...this.#replaced]) {
+      if (work.state !== "incomplete" || work.recorded) continue;
+      if (work.takenUp !== true && !this.#host.ends.isExit(work.endedAt)) continue;
+      if ((work.endedAt ?? Number.NEGATIVE_INFINITY) <= at) continue;
+      if (this.takenUpEnd(work) !== at) continue;
+      this.#host.moveEnd(work, at);
+      moved = true;
+    }
+    return moved;
+  }
+
+  /** Forgets the jobs let go of, as a conversation's clear does. */
+  clear(): void {
+    this.#replaced.clear();
   }
 
   /** Ends `work`, which a record dated `at` started, where that record is of a process that has
@@ -67,11 +124,14 @@ export class WorkEndings {
   }
 
   /** Ends the child `work` at its own session's last reply, where that is its last record
-   *  (`AgentWork.replied`): one with no end where a process's end or a take-up at `goneAt` ends
-   *  it, or one such an end already ended with no record of how. Whether it did. */
+   *  (`AgentWork.replied`) and lies in its run, at or after the run's start, since a read again of
+   *  its session meets an earlier run's reply before the record of a later run's start: one with
+   *  no end where a process's end or a take-up at `goneAt` ends it, or one such an end, or the
+   *  host's cancel of a later run's job, already ended with no record of how. Whether it did. */
   endWithReply(work: Work, goneAt?: number): boolean {
     const reply = endingReply(work);
     if (!work.child || reply === undefined) return false;
+    if (reply.at < (work.startedAt ?? Number.NEGATIVE_INFINITY)) return false;
     const open = !agentStreamSubagentEnded(work.state);
     const byProcess = work.state === "incomplete" && !work.recorded && work.goneAt !== undefined;
     if (open ? goneAt === undefined : !byProcess) return false;
