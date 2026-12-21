@@ -587,13 +587,15 @@ func takesMergeAtMove(s State, t Task) bool {
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
 // no merger is owed, t stands in verifying at its merge, the merger's completion is owed only where a
 // run of the merger given its task stands there (the engine's mergedEntry), and the runner takes the
-// merge after the owner is told of the step the move ended.
+// merge after the owner is told of the step the move ended. The record lists no merger as running
+// in verifying.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
 	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 	st.s.MergerOwed = ran && entry.Given
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t.State = TaskVerifying
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.forgetRunningAgent(t.ID)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
 		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
