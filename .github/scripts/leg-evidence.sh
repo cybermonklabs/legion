@@ -26,6 +26,13 @@
 #                       testlogs/ and ci-leg.sh's configs.json they are the run's invocation
 #                       directory, which the leg's results step reports target by target
 #                       (.github/actions/dispatch-results, bazel-results);
+#   action-stderr/<name>
+#                       the stderr file of each action the BEP's ActionExecuted events name (Bazel
+#                       posts one for each failed action), by its own base name, copied before the
+#                       next Bazel command of the output base empties bazel-out/_tmp/actions, where
+#                       Bazel writes it: the verdict reads each failed build's log line from here
+#                       (bazel-cache verdict --action-logs). A URI that is no file path, or a file
+#                       that is gone, is named on stderr and not copied;
 #   go-test-events/     the test2json events of each Go test result this run executed (not one
 #                       a cache served), as the bazel-test action's step "Keep each Go test
 #                       target's test2json events" wrote them: one file per result,
@@ -294,6 +301,25 @@ while IFS= read -r uri; do
   cp -RL -- "$dir/." "$out/testlogs/$relative/"
   copied=$((copied + 1))
 done <<< "$logs"
+
+stderrs=$(jq -R -r 'fromjson? | select(.id.actionCompleted) | .action.stderr.uri? // empty' "$bep")
+kept_stderr=0
+while IFS= read -r uri; do
+  [ -n "$uri" ] || continue
+  file=${uri#file://}
+  if [ "$file" = "$uri" ]; then
+    echo "leg-evidence.sh: $job leg $leg: $run action stderr $uri is no file:// path; not copied" >&2
+    continue
+  fi
+  if [ ! -f "$file" ]; then
+    echo "leg-evidence.sh: $job leg $leg: $run action stderr $file is not on this runner; not copied" >&2
+    continue
+  fi
+  mkdir -p "$out/action-stderr"
+  cp -L -- "$file" "$out/action-stderr/$(basename -- "$file")"
+  kept_stderr=$((kept_stderr + 1))
+done <<< "$stderrs"
+echo "leg-evidence.sh: $job leg $leg: kept $kept_stderr $run action stderr file(s) in $out/action-stderr"
 
 events=0
 reported=0
