@@ -494,6 +494,7 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 		if err := sameLines(lines, recordedLines(run.log.records.Records(), time.Time{}, endOfTime)); err != nil {
 			t.Errorf("%s: the log reads back otherwise than its logger was handed it: %v", run.way.name, err)
 		}
+		t.Logf("DIAG way=%q hold_ms=%d took_ms=%d opened=%s returned=%s lines=%+v", run.way.name, c.hold.Milliseconds(), run.returned.Sub(run.opened).Milliseconds(), run.opened.UTC().Format(time.RFC3339Nano), run.returned.UTC().Format(time.RFC3339Nano), lines)
 		if run.way.unwatched {
 			if len(lines) > 0 {
 				t.Errorf("%s: logged %d lines of a transaction the log leaves out:\n%s", run.way.name, len(lines), run.log.text.String())
