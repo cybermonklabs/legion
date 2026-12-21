@@ -802,7 +802,7 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	})
 
 	t.Run("unchanged", func(t *testing.T) {
-		effects, failures := r4NotRemovableMigrationEffects(st.preBootImage, famLegacyReadImage(t, stack, &st), r4NotRemovableEmbeddedMigration)
+		effects, failures := famLegacyJudge(st.preBootImage, nil, famLegacyReadImage(t, stack, &st), r4NotRemovableEmbeddedMigration)
 		for _, effect := range effects {
 			t.Logf("legacy row %s", effect)
 		}
@@ -812,6 +812,38 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 		t.Logf("verified the whole rows of %d legacy reads between pre-head-boot and post-read: %d columns a migration wrote, %d unexplained differences",
 			len(st.preBootImage.rows), len(effects), len(failures))
 	})
+}
+
+// famLegacyJudge judges the whole rows of the legacy reads: w as W left them, b as B left them
+// after upgrading its own copy of W's database and running the reads (nil where the run has no B),
+// and h as the head left them.
+func famLegacyJudge(w r4NotRemovableKeyImage, b *r4NotRemovableKeyImage, h r4NotRemovableKeyImage, migration func(version int64) (r4NotRemovableMigration, error)) (effects, failures []string) {
+	return r4NotRemovableMigrationEffects(w, h, migration)
+}
+
+// TestLegacyJudgeHoldsBsRowsToHs holds the legacy judgment (famLegacyJudge) to B's rows: a column
+// the head alone changed fails even though a migration both builds applied writes that column, and
+// rows the three builds hold alike pass with no effect.
+func TestLegacyJudgeHoldsBsRowsToHs(t *testing.T) {
+	const added = int64(20270101000000)
+	migration := func(version int64) (r4NotRemovableMigration, error) {
+		if version != added {
+			return r4NotRemovableMigration{}, fmt.Errorf("no migration %d", version)
+		}
+		return r4NotRemovableMigration{name: "20270101000000_issue_labels_fold.up.sql", text: "update issues set labels = lower(labels::text)::jsonb;"}, nil
+	}
+	image := func(labels string, versions ...int64) r4NotRemovableKeyImage {
+		return r4NotRemovableKeyImage{versions: versions, rows: map[string]map[string]string{"labels": {
+			"issues[0].key": `"FLG0-1"`, "issues[0].labels": labels,
+		}}}
+	}
+	w, b := image(`["LGA\rLGB"]`, 1), image(`["LGA\rLGB"]`, 1, added)
+	if effects, failures := famLegacyJudge(w, &b, image(`["LGA\rLGB"]`, 1, added), migration); len(effects) != 0 || len(failures) != 0 {
+		t.Fatalf("rows the three builds hold alike: effects %q failures %q, want none", effects, failures)
+	}
+	if _, failures := famLegacyJudge(w, &b, image(`["lga\rlgb"]`, 1, added), migration); len(failures) == 0 {
+		t.Error("a legacy column the head alone changed passed as the effect of a migration B applied too")
+	}
 }
 
 // famLegacyCheckDefaultWindow holds a timeline read that named no window to its witness, the one
