@@ -26,10 +26,10 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 	}
 }
 
-func TestRequiredHeadChecksLeavesOutDispatchVerification(t *testing.T) {
+func TestRequiredHeadChecksKeepsDispatchVerification(t *testing.T) {
 	t.Parallel()
 	rules := []string{"pr-title", "Dispatch verification", "ci-ok", "merge-bot"}
-	want := []string{"ci-ok", "pr-title"}
+	want := []string{"ci-ok", "pr-title", "Dispatch verification"}
 	if got := mergewindow.RequiredHeadChecks(rules); !slices.Equal(got, want) {
 		t.Fatalf("RequiredHeadChecks(%v) = %v, want %v", rules, got, want)
 	}

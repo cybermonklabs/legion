@@ -49,12 +49,13 @@ func queuedAndRead(pr PullRequest) bool {
 // check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
-// older head says nothing of it, and every required check except Dispatch's own checks and, in
-// check mode, the approval check must have passed there (requiredChecksRefusal). Review rules or
-// code owners not read do not hide those checks: a check not read or not passed answers before
-// them, so a pull request whose check failed holds nothing as not ready rather than as not judged.
-// A pull request not ready by its approval, a draft and a conflicting one included, answers Unread
-// while its queue place was not read, since it may be queued.
+// older head says nothing of it, and every name of required but CheckRunName, OrderCheckRunName,
+// BotCheckRunName and, in check mode, the approval check must have passed there
+// (requiredChecksRefusal). Review rules or code owners not read do not hide those checks: a check
+// not read or not passed answers before them, so a pull request whose check failed holds nothing
+// as not ready rather than as not judged. A pull request
+// not ready by its approval, a draft and a conflicting one included, answers Unread while its
+// queue place was not read, since it may be queued.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
 	return ReadyWithChecks(pr, required, required, approval)
 }
@@ -261,13 +262,17 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 // requiredChecksRefusal names the first name of required, in its order, that has not passed at
 // pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
 // is a name with no run there at all or one whose run concluded without passing. Each required
-// check's own result counts. Neither Dispatch's own checks nor the configured check in check
-// mode hold here: checkApproval reads the approval check by App, while CI keys runs by name alone.
+// check's own result counts, not the end of all the head's checks: a check that is not required
+// holds nothing, also while it runs. The window's check, by either name, and the bot's check
+// never hold readiness.
+// Neither does approvalCheck, the approval check's name in check mode ("" in review mode):
+// checkApproval reads that check by its App, while the CI record keys runs by name alone.
+// It answers two empty strings when each required check passed.
 func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck string) (string, string) {
 	for _, name := range required {
 		var stands string
 		switch {
-		case skipsHeadCheck(name), approvalCheck != "" && name == approvalCheck:
+		case name == CheckRunName, name == OrderCheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"

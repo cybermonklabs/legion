@@ -117,8 +117,9 @@ merely the window's readiness from being in the queue. Its current head needs st
 each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any other; no
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
-print modes leave the window's policy unchanged. Both exclude the window's check, by either name
-(`merge-window` or `Legion merge order`), `merge-bot`, and `Dispatch verification` from head CI.
+print modes leave the window's policy unchanged. The readiness filter excludes the window's check
+by either name (`merge-window` or `Legion merge order`) and `merge-bot`.
+When the rules require `Dispatch verification`, it must pass at the head along with the other required checks.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as

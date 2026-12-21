@@ -100,10 +100,27 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 	}
 }
 
-func TestAReviewModeReadinessWaitsForNoDispatchVerification(t *testing.T) {
+func TestReadinessRequiresDispatchVerificationInBothApprovalModes(t *testing.T) {
 	t.Parallel()
-	pr := PullRequest{PassedChecks: []string{"ci-ok"}}
-	if name, refusal := requiredChecksRefusal(pr, []string{"ci-ok", "Dispatch verification"}, ""); name != "" || refusal != "" {
-		t.Fatalf("requiredChecksRefusal = (%q, %q), want no refusal", name, refusal)
+	const verification = "Dispatch verification"
+	for _, mode := range []struct {
+		name, approvalCheck string
+		rules               []string
+	}{
+		{"review mode", "", []string{"ci-ok", verification}},
+		{"check mode", "dispatch-approval", []string{"ci-ok", "dispatch-approval", verification}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			pr := PullRequest{PassedChecks: []string{"ci-ok"}}
+			want := "the required check Dispatch verification has no passing run"
+			name, refusal := requiredChecksRefusal(pr, mode.rules, mode.approvalCheck)
+			if name != verification || refusal != want {
+				t.Errorf("requiredChecksRefusal before success = (%q, %q), want (%q, %q)", name, refusal, verification, want)
+			}
+			pr.PassedChecks = append(pr.PassedChecks, verification)
+			if name, refusal := requiredChecksRefusal(pr, mode.rules, mode.approvalCheck); name != "" || refusal != "" {
+				t.Errorf("requiredChecksRefusal after success = (%q, %q), want no refusal", name, refusal)
+			}
+		})
 	}
 }

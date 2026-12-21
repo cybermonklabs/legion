@@ -300,7 +300,9 @@ The window reads no identity, linked GitHub account, resolution or conflict-work
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
 A required check that failed, that still runs, or that has no run at the head leaves the pull request not ready, and the verdict names the check and how it stands.
-The window's and bot's own checks and `Dispatch verification` are not head CI inputs.
+The window excludes its own check by either name and `merge-bot`.
+When GitHub requires `Dispatch verification`, the window waits for its passing result at the head.
+It cannot prove a Verification document check. The listener does not count marked runs of Dispatch's GitHub App toward CI settlement.
 No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
 A pull request in the merge queue stays ready by its place there, whatever its checks say.
 
