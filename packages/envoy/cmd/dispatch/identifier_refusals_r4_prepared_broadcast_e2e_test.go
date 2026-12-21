@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -509,9 +510,51 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	}
 	if wObs != nil && bObs != nil {
 		r4BindWindows(&wToB, *wObs, *bObs)
+		if !refusal {
+			predicted, err := r4PreparedBroadcastPredictions(bObs, len(variants))
+			if err != nil {
+				t.Errorf("broadcast-title/%s/%s: %v", version, name, err)
+			}
+			wToB = r4WithWToB(wToB, func(c *identifierWToBObservationCase) { c.Fixture.Predicted = predicted })
+		}
 	}
 	r4BindWindows(&bToH, *left, *hObs)
 	r4PreparedCompareFor(t, h, "broadcast-title/"+version+"/"+name, wObs, nil, bObs, hObs, wToB, bToH)
+}
+
+// r4PreparedBroadcastPredictions is, by create answer, the write_recipients B names for each
+// variant's broadcast to r4p-bc-ok-<n> and the variant's session. The variant's session advertises
+// btw alone, so the aside broadcast leaves it out and stores one copy, to the ok session: B names
+// that copy's message.created event and its attempt 1, pending as the write opens it
+// (api/broadcasts.go:564-566 at B). The copy's message id is the one obs's own answer gives it.
+func r4PreparedBroadcastPredictions(obs *r4Observation, variants int) (map[string]identifierWToBPrediction, error) {
+	type broadcastCopy struct {
+		SessionID string `json:"session_id"`
+		Message   struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	}
+	predicted := map[string]identifierWToBPrediction{}
+	for index := range variants {
+		name, okID := fmt.Sprintf("v%d|create", index), fmt.Sprintf("r4p-bc-ok-%d", index)
+		answer, ok := obs.Answers[name]
+		if !ok {
+			continue
+		}
+		var created struct {
+			Recipients []broadcastCopy `json:"recipients"`
+		}
+		if err := json.Unmarshal(answer.Body, &created); err != nil {
+			return predicted, fmt.Errorf("%s's %s answer: %w", obs.Role, name, err)
+		}
+		i := slices.IndexFunc(created.Recipients, func(c broadcastCopy) bool { return c.SessionID == okID })
+		if i < 0 {
+			return predicted, fmt.Errorf("%s's %s answer names no copy for %s", obs.Role, name, okID)
+		}
+		predicted[name] = r4NativeMessageWritePrediction(created.Recipients[i].Message.ID, true, "session:"+okID, okID,
+			identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
+	}
+	return predicted, nil
 }
 
 func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, version, name string) {

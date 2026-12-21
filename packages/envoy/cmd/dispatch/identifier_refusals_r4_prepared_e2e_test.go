@@ -224,13 +224,13 @@ func r4PreparedLastEventID(t *testing.T, s *r4PreparedStack) int64 {
 	return last
 }
 
-// r4PreparedEventIDsBetween is every event id s's database holds in (after, through], in order:
-// the events one write appended where after and through bracket it.
-func r4PreparedEventIDsBetween(t *testing.T, s *r4PreparedStack, after, through int64) []int64 {
+// r4PreparedEventIDsOfKind is the id of each event of kind s's database holds in (after, through],
+// in order: the events of that kind one write appended where after and through bracket it.
+func r4PreparedEventIDsOfKind(t *testing.T, s *r4PreparedStack, kind string, after, through int64) []int64 {
 	t.Helper()
-	rows, err := s.Pool.Query(context.Background(), `select id from events where id > $1 and id <= $2 order by id`, after, through)
+	rows, err := s.Pool.Query(context.Background(), `select id from events where type = $1 and id > $2 and id <= $3 order by id`, kind, after, through)
 	if err != nil {
-		t.Fatalf("%s events between %d and %d: %v", s.Role, after, through, err)
+		t.Fatalf("%s %s events between %d and %d: %v", s.Role, kind, after, through, err)
 	}
 	defer rows.Close()
 	ids := []int64{}
