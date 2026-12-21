@@ -67,7 +67,7 @@ concurrency:
 # Every job declares its own permissions. The build jobs hold no write scope and no secret, and end
 # in a tripwire; the push, index and attestation jobs and release_publish hold the credentials and
 # run no dependency code.
-# why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
+# why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty
 permissions: {}
 
 env:
@@ -836,36 +836,12 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries release_publish writes into the release body.
-  # why: .github/ci-notes/release-envoy-listener.md#what-release_names-checks
-  release_names:
-    needs: release_build
-    if: always() && needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.release_build.outputs.notes == 'true'
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.release_build.outputs.notes == 'true'
-        with:
-          artifact: envoy-release-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
   # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-does-and-what-it-runs
   release_publish:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets]
+    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
@@ -1052,7 +1028,7 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#how-confirm-the-version-decides-and-what-a-lost-race-does
       - name: Confirm the version
         id: confirm
-        if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success' && needs.dispatch_grant.result == 'success'
+        if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.dispatch_grant.result == 'success'
         env:
           VERSION: ${{ needs.release_build.outputs.version }}
           GH_TOKEN: ${{ github.token }}

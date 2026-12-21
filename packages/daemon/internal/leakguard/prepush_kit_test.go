@@ -331,6 +331,7 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	check = strings.Replace(check, "\n"+prepushProductionBound.line()+"\n", "\n"+bound.line()+"\n", 1)
 	writeExecutable(t, filepath.Join(k.hooks, "prepush-check"), []byte(check))
 	writeExecutable(t, filepath.Join(k.hooks, "prepush-work"), []byte(prepushFile(t, "../../docker/githooks/prepush-work")))
+	writeExecutable(t, filepath.Join(k.hooks, "private-names"), []byte(prepushFile(t, "../../docker/githooks/private-names")))
 	execs := "exec " + shellprefix.Literal(k.legion)
 	if b.prefix != "" {
 		execs = b.prefix + "\n" + execs

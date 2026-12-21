@@ -617,6 +617,76 @@ run_case() { # run_case <shape> <case> <variant>
   fi
 }
 
+# The independent Legion-repository hook must refuse before the existing guard sees the push.
+# Its synthetic rule is not passed to the daemon's optional rule-file pass.
+private_names_push() {
+  local shape=$1 scenario=$2 dir bare url workspace branch ref expected after out status
+  dir=$runs/private-names-$shape-$scenario
+  workspace=$dir/work
+  branch=image-probe
+  ref=refs/heads/$branch
+  if [[ $scenario == other ]]; then
+    bare=$dir/other.git
+  else
+    bare=$dir/github.com/cybermonklabs/legion.git
+  fi
+  url=$bare
+  must mkdir -p "$(dirname "$bare")"
+  must "$real_git" init -q --bare "$bare"
+  if [[ $shape == git ]]; then
+    git_base "$workspace"
+    must "$real_git" -C "$workspace" remote add origin "$url"
+    if [[ $scenario != clean ]]; then
+      printf '%s\n' zebracorn-fixture > "$workspace/canary.txt"
+      must "$real_git" -C "$workspace" add canary.txt
+      must "$real_git" -C "$workspace" commit -qm 'Add the canary'
+    fi
+    expected=$("$real_git" -C "$workspace" rev-parse HEAD) || die "cannot read the Git probe commit"
+  else
+    jj_init "$workspace" "$url"
+    jj_base "$workspace"
+    if [[ $scenario != clean ]]; then
+      printf '%s\n' zebracorn-fixture > "$workspace/canary.txt"
+    fi
+    must jj -R "$workspace" new
+    must jj -R "$workspace" bookmark set "$branch" -r @-
+    expected=$(jj -R "$workspace" log -r @- --no-graph -T commit_id) || die "cannot read the Jujutsu probe commit"
+  fi
+  push_env=(-u "$rules_var" -u PUBLIC_LEAK_CHECK "PRIVATE_NAMES_GITLEAKS_CONFIG=$private_names_rules")
+  out=$(push_in_shape "$shape" "$workspace" "$url" "$branch" 2>&1)
+  status=$?
+  after=$("$real_git" --git-dir="$bare" for-each-ref --format='%(objectname)' "$ref") ||
+    die "cannot read $bare after the push"
+  echo "---- private-names/$shape/$scenario ($ref)"
+  show_push "$out" "$status" '' "$after"
+  if [[ $arm == head && $scenario == planted ]]; then
+    check "$shape refuses the planted push" "$([[ $status != 0 ]] && echo refused || echo allowed)" refused
+    check "$shape names the scanner's rule" "$(says "$out" 'image-probe-canary')" yes
+    check "$shape leaves the guarded ref absent" "$after" ''
+  else
+    check "$shape $scenario exits cleanly" "$status" 0
+    check "$shape $scenario publishes the expected commit" "$after" "$expected"
+  fi
+}
+
+echo
+echo "======== repository-specific private names before Git and Jujutsu pushes"
+private_names_rules=$scratch/private-names-probe.toml
+cat > "$private_names_rules" <<'TOML'
+title = "Worker image push fixture"
+
+[[rules]]
+id = "image-probe-canary"
+description = "Synthetic private-name finding"
+regex = '''zebracorn-fixture'''
+TOML
+must test -s "$private_names_rules"
+for shape in git jj-bookmark; do
+  for scenario in planted clean other; do
+    private_names_push "$shape" "$scenario"
+  done
+done
+
 echo
 echo "======== k1: the five cases, under git push and under each jj shape"
 echo "Each push names the Job's own rule file in $rules_var, the stand-in shared check clears, and"

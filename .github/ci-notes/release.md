@@ -18,32 +18,15 @@ Each package is built by a build job of its own and published by the one publish
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
-from it anyway. Each build job's names job, between it and publish, checks what that build hands
-publish for private names with the deployment's term list, which no build job holds: the changelog
-entries publish writes into the release's body and, for each plugin, the packed tarball publish
-hands npm.
-The Pi tarballs hold public upstream text that the check's committed rules mistake for private
-names, so `check-private-names.sh` lets two audited units of it pass, keyed by their packed paths,
-and nothing else. The first is the NATS client's property in `packages/pi-envoy/dist/envoy.js`,
-once, and only while it stands in the 62 bytes the client compiles to; a version stamp elsewhere
-in that bundle does not matter. The second is the listed matches of the company's capitalized
-word in six files of the compound-engineering package that pi-legion bundles, only while each
-file's whole bytes are the audited ones. A Bun or NATS change to those 62 bytes, or a
-compound-engineering update that changes one of the six files, fails that package's names job
-until a person approves a new inventory in the script. Neither unit excuses a term of the list.
-A names job runs no dependency code, and publish runs a package's release only when its names job
-succeeded. The publish job holds the credentials and runs no dependency code: only
+from it anyway. The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
 pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the four build jobs together; for their names
-jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
-worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
-job that built what it publishes, a names job holds the term list no build job may, the image
-build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
-attestations: write, cannot run in the job that ran the Dockerfile.
+The worker image builds alongside publication after legion_build chooses the plugin versions.
+Attestation waits for the image build and publication: the image build runs the Dockerfile
+without the write scopes needed to attest it, and publication confirms the plugin pair is on npm.
 
 worker_image_release waits for worker_image_attest, then verifies the digest's attestation
 before naming the image ("What names the worker image on the legion release", below).
@@ -246,12 +229,6 @@ Go module that target's binary compiles in (scripts/go-third-party-notices.sh, r
 build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one cannot be determined.
 publish writes SHA256SUMS over the archives it accepts.
 
-## What legion_names checks
-
-legion_names uses .github/actions/private-names-release-notes on the rendered changelog if
-legion_build produced one. It has its own job so the term list never reaches the build.
-The publish steps for Legion require it to succeed.
-
 ## What pi_envoy_build hands to publish
 
 The Envoy Oh My Pi plugin, @sjawhar/pi-envoy. pi_envoy_build versions it, installs the
@@ -329,7 +306,6 @@ fold-notes prints says whether there were any.
 What it builds and checks: packages/claude-envoy/scripts/verify-build.sh, which builds the
 plugin twice into scratch directories outside the checkout, compares the two byte for
 byte and packs it into the tar `release-push.sh check-built` then checks member by member.
-The private-name check of the build is claude_envoy_names's, below.
 
 ## What the Claude plugin's pack step puts in the tarball
 
@@ -345,27 +321,11 @@ The Codex plugin's package, built from the checked dist/ the "Pack plugin" step 
 bundled again, with the manifests and skills of this tree (scripts/build.ts --codex-out).
 It is written outside the checkout, as every build here is.
 
-## What claude_envoy_names checks, and why it is a job of its own
-
-The private-name checks of what claude_envoy_build hands publish: the plugin it packed, over
-the tarball publish will hand npm (its dist/ and legion/, the very bytes verify-build.sh tarred
-and extract-built put into the package before the pack), and the changelog entries it rendered,
-as legion_names says, and, in its last step, the Codex plugin's whole tarball. A job of its own,
-because the check reads the deployment's term list
-(PRIVATE_NAME_TERMS) and no build job holds it: this one checks out the .github cone and runs
-.github/actions/private-names-packed-plugin, which downloads each tarball, lays out the files it
-checks at their repository path under a directory of its own, and runs the check with
-that directory as the scan root, and .github/actions/private-names-release-notes when the
-release rendered entries, and no dependency code (.github/scripts/check-release-credentials.sh
-reads the actions' steps). The check fails a push's run without the list. publish needs this
-job, and its claude-envoy steps run only when it succeeded.
-
 ## Why the jobs that read a secret run on the release Environment
 
-DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the repository, and the Environment's branch policy admits runs from main alone.
+DEPLOY_KEY is a secret of the `release` GitHub Environment, not of the repository, and the Environment's branch policy admits runs from main alone.
 A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
-Each names and publish job that reads a stored secret names `environment: release` itself, with `deployment: false`.
-The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
+Publish jobs that read DEPLOY_KEY name `environment: release` themselves, with `deployment: false`.
 The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
@@ -376,26 +336,14 @@ Oh My Pi plugins and so goes only once both are on npm. It runs no bun, no node,
 nothing a build job made and no scripts/
 program, only release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed
 tarball) and the pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), so the scopes and the deploy key it holds never meet the
-code the build jobs ran. release-push.sh itself also runs curl, tar and one binary of its own:
-the gitleaks release it fetches and holds to a pinned sha256, which runs this repository's
-private-name rules (.github/private-names.toml, from this checkout)
-over every write this job's steps make to a public repository and refuses the write when they match. That
-binary reads what is about to be published and nothing else, and it is a pinned upstream
-release, not code from a build job.
-The first protected write downloads the archive to the job's runner temp directory, with up to three retries.
-Later writes in that job copy and verify those same pinned archive bytes before running the scan.
-No archive comes from another job or an Actions cache.
-If the script cannot read the archive or verify its pinned digest, it refuses the write.
+code the build jobs ran.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
-A package's first step runs when its build released and its names job succeeded, and each later
-step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
-`!cancelled()`). So a private name in a package's changelog entries, or a failed step, stops
-the rest of its own package and no other: one package's failure never holds back another
-whose build released (legion, which links the two Oh My Pi plugins, waits for both, and
-codex-envoy waits for claude_envoy_names too, as below). Each
-package starts from the run's commit (`git checkout --force --detach
+A package's first step runs when its build succeeded and has a release to publish. Each later step
+checks the previous step's outcome in that package, under `!cancelled()`. A failed step stops the
+rest of its package but not another package whose build released, except that Legion waits for
+both Oh My Pi plugins. Each package starts from the run's commit (`git checkout --force --detach
 "$GITHUB_SHA"` and `git clean -ffdx`, in its hand-over check), and nothing of a release is
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
@@ -443,8 +391,7 @@ Go `legion` links and the worker image installs, and neither the binary nor the 
 reads this one, which Claude Code installs for itself from the marketplace. So a run whose
 steps for this plugin fail still releases legion, in the steps after them. This job does
 need claude_envoy_build, as it needs every build job, so a legion release waits for that
-build to finish, whatever it decided; and it needs claude_envoy_names, whose private-name
-check of the packed plugin must pass before the plugin is published.
+build to finish, whatever it decided.
 
 ## What the publish job does with the Codex plugin
 
@@ -454,9 +401,8 @@ claude-envoy's tag alone. npm's trusted publishing cannot create a package, so u
 owner of the @sjawhar scope has published the name once by hand and named this workflow
 its trusted publisher, this step says so and publishes nothing; any other failure of the
 registry read is an error. Like claude-envoy's steps, none of these gates the legion
-release, the "legion:" steps. Its first step, the Codex tarball's download, waits for
-claude_envoy_names and for the outcome of that job's Codex scan step, so a Claude finding stops
-both packages and a Codex finding the Codex package alone.
+release, the "legion:" steps. The Codex tarball's download waits for `claude_envoy_build` to succeed
+and choose a release.
 
 ## What the plugin pair check decides
 
@@ -471,9 +417,8 @@ npm lacks.
 
 ## Why legion is released only once both plugins are on npm
 
-legion: what legion_build built and smoke-tested, once legion_names found no private name in
-its changelog entries. It goes only once both plugins it links are on npm, and this first
-step refuses archives that link any pair but the one npm now carries: the binary installs
+Legion releases what legion_build built and smoke-tested only once both plugins it links are on npm.
+Its first step refuses archives that link any pair but the one npm now carries: the binary installs
 that pair from npm on a stale-plugin relaunch.
 
 ## What legion's hand-over check refuses, and where SHA256SUMS is written

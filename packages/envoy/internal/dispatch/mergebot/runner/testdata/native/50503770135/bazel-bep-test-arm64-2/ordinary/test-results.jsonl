@@ -40,7 +40,6 @@
 {"id":{"label":"//packages/envoy/internal/lint/punctdoc:punctdoc_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/go/testdata/wrapped:network_cacheable_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy:go_vet_moto_cipher"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/lint/evalsimports:evalsimports_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/events:events_test"},"execution":"reused-remote"}

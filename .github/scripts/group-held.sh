@@ -28,7 +28,7 @@
 # the base's tip, or the tip. The base is the queue branch's <base>, and main for the train. A clone
 # that fails, or an answer git cannot give, saw nothing.
 #
-# Without an argument (the step of targets, of pr-title, of private-names and of each test leg),
+# Without an argument (the step of targets, of pr-title and of each test leg),
 # gone prints an ::error:: and exits 1, which ends the job at that step: its later steps skip, and
 # its always() and post steps (the remote cache drain among them) run. A read that saw nothing,
 # of the branch or of the base's history, lets the job go on, with a ::warning:: naming it:

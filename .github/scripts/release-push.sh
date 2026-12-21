@@ -157,10 +157,9 @@
 #            through GitHub's REST route for a tag, which answers a published
 #            release alone: its 404 (a draft, or no release), any other failed
 #            read and an answer whose draft is not false are each an ::error::
-#            and exit 1, with nothing written. The asset then passes the leak
-#            guard, and `gh release upload` runs without --clobber: gh refuses
-#            a name the release holds by its own read of the release, and
-#            GitHub refuses one an asset took after that read (422,
+#            and exit 1, with nothing written. `gh release upload` runs
+#            without --clobber: gh refuses a name the release holds, and
+#            GitHub refuses one an upload took after that read (422,
 #            already_exists), so neither replaces an asset. After a failed
 #            upload the release is read again, and when it holds an asset of
 #            that name the command says so and exits 3, for the caller to
@@ -186,8 +185,7 @@
 #            ('## ' and a title), the one shape a later run finds again, and the
 #            content must be a file that is not empty, or the heading would
 #            stand over nothing: either is an ::error:: naming it, with nothing
-#            written. It runs gh, awk, the shell and the leak guard below
-#            alone, as every caller is a job holding a credential.
+#            written.
 # Every GitHub call of `restart`, `release`, `add-asset` and
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
@@ -441,15 +439,6 @@
 #            //.github/scripts:release_push_fold_check runs it over
 #            .github/changelog-packages in a test leg of ci.yaml, with the
 #            changie the leg installs (.github/actions/install-changie).
-# leak guard: every write this script makes to a public GitHub repository
-#            passes this repository's own private-name rules before it is made,
-#            and is refused when they match: `release`'s create, its upload to
-#            a draft, that draft's publish and its upload to a published
-#            release, `add-asset`'s upload, `release-section`'s edit of a
-#            release body, and `push-tag`'s push of a tag. leak_guard below is
-#            the whole of it, and says what each write is checked over, what a
-#            refusal prints and why it prints no more, and how the engine is
-#            pinned, fetched and stood in for.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
@@ -494,147 +483,6 @@ exit_removes=()
 on_exit_remove() {
   exit_removes+=("$1")
   trap 'rm -rf "${exit_removes[@]}"' EXIT
-}
-
-# The leak guard's engine: gitleaks, the version packages/daemon/go.mod holds
-# for github.com/zricethezav/gitleaks/v8 (8.30.1), so the binary this script
-# runs and the library the daemon's leakguard links are one release. The
-# archive is pinned by the sha256 its own gitleaks_8.30.1_checksums.txt gives
-# for it. It is fetched here, by this script, rather than installed by a step or
-# an action of the publish job, because .github/scripts/check-release-credentials.sh
-# refuses a credentialed job that runs any `scripts/` program but this one and
-# every `uses:` outside its five-action allow-list, while curl, tar and
-# sha256sum are not dependency commands.
-leak_engine_url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-leak_engine_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-# gitleaks exits 0 for a scan that found nothing and the --exit-code value for
-# one that found something; a failure of its own, a rule file it cannot load
-# among them, is a 1. So the finding status is a value of its own here, and
-# every other non-zero status is a setup failure rather than a clean scan.
-leak_found=7
-leak_rules=''
-leak_engine=''
-
-# leak_guard <write> [<asset>...] -- <text>...: refuse <write>, and with it the
-# command, unless every <text> and every <asset> passes this repository's own
-# private-name rules, the rule file
-# .github/private-names.toml as this checkout holds
-# it. That rule file alone is run, and no shared check: this job holds no
-# credential for the private repository that publishes the shared one and needs
-# none, since every refusal of the measured window was of this repository's own
-# classes.
-#
-# <write> names the write in the refusal. It is a fixed phrase, never anything
-# read from the release, so the refusal carries no private name of its own. An
-# <asset> is checked by its own file name and by the member names of the archive
-# it is, which is the shared check's policy for a compressed file; an asset that
-# is no archive this lane lists - the releases ship SHA256SUMS - is checked by
-# its bytes.
-#
-# A refusal says that it refused and which write it refused, and neither the
-# line that matched nor the class that matched it: a public repository's Actions
-# log is world-readable, and the engine's own output, which carries both, is
-# discarded. For the same reason an asset is named by its position and not by
-# its name. A setup failure - the engine cannot be fetched or verified, the rule
-# file is absent, the rule file does not parse, an asset cannot be listed - says
-# it is one, names what it met, and refuses the write just the same.
-#
-# Each invocation verifies the pinned archive and extracts a private copy of the
-# scanner. In GitHub Actions the first successful fetch keeps the verified archive
-# in that job's runner temp directory, so later writes do not need the network.
-# Tests can name a stand-in with $RELEASE_PUSH_LEAK_ENGINE instead.
-leak_guard() {
-  local write=$1 assets=() texts=() asset listed material='' dir archive cached='' reused=false status=0 index=0
-  local setup="the leak guard could not run, so $write is refused and nothing was written:"
-  shift
-  while [ $# -gt 0 ]; do
-    case $1 in
-      --) shift; texts=("$@"); break ;;
-      *) assets+=("$1"); shift ;;
-    esac
-  done
-  if [ -z "$leak_engine" ]; then
-    leak_rules="$(dirname -- "${BASH_SOURCE[0]}")/../private-names.toml"
-    [ -f "$leak_rules" ] ||
-      fail_error "$setup the rule file .github/private-names.toml is not in this checkout"
-    if [ -n "${RELEASE_PUSH_LEAK_ENGINE:-}" ]; then
-      leak_engine=$RELEASE_PUSH_LEAK_ENGINE
-    else
-      if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${RUNNER_TEMP:-}" ]; then
-        dir=$(mktemp -d "$RUNNER_TEMP/release-push.XXXXXXXX")
-        cached="$RUNNER_TEMP/release-push-gitleaks-$leak_engine_sha256.tar.gz"
-      else
-        dir=$(mktemp -d)
-      fi
-      on_exit_remove "$dir"
-      archive=$dir/gitleaks.tar.gz
-      if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
-        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
-          fail_error "$setup the job's scanner archive could not be read"
-        reused=true
-      else
-        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
-          --output "$archive" "$leak_engine_url" ||
-          fail_error "$setup $leak_engine_url could not be fetched"
-      fi
-      printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
-      sha256sum --check --strict "$dir/SHA256SUMS" > /dev/null ||
-        fail_error "$setup the scanner archive is not the pinned bytes, sha256 $leak_engine_sha256"
-      if [ -n "$cached" ] && ! "$reused"; then
-        ln -T -- "$archive" "$cached" ||
-          fail_error "$setup the verified scanner archive could not be saved for the job"
-      fi
-      tar -xzf "$archive" -C "$dir" gitleaks ||
-        fail_error "$setup the fetched archive holds no gitleaks binary"
-      leak_engine=$dir/gitleaks
-    fi
-    # The probe: a text no rule of the file matches must scan clean. A rule file
-    # the engine cannot read is met here, once, instead of passing as a clean
-    # scan at every write.
-    printf 'release-push.sh leak guard probe\n' |
-      "$leak_engine" stdin --config "$leak_rules" --no-banner \
-        --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||
-      status=$?
-    [ "$status" = 0 ] ||
-      fail_error "$setup gitleaks exited $status over a text no rule matches, so the rule file .github/private-names.toml does not parse, or this gitleaks refused it"
-  fi
-  for asset in "${texts[@]}"; do material+=$asset$'\n'; done
-  for asset in "${assets[@]}"; do
-    index=$((index + 1))
-    material+=$asset$'\n'
-    case $asset in
-      *.tgz | *.tar.gz)
-        listed=$(tar -tzf "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} could not be listed as a gzipped tar" ;;
-      *.zip)
-        listed=$(unzip -Z1 "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} could not be listed as a zip" ;;
-      *)
-        listed=$(cat -- "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} is no archive this lane lists and could not be read" ;;
-    esac
-    material+=$listed$'\n'
-  done
-  status=0
-  # --ignore-gitleaks-allow turns off the engine's own inline escape. gitleaks
-  # drops every finding of a line holding `gitleaks:allow`, and
-  # .github/scripts/check-private-names.sh, the script these rules are ported
-  # from, honours no such thing: left on, a release note or an archive member
-  # name carrying that comment would publish a private name this lane is here
-  # to refuse. The daemon's own engine is turned off the same way
-  # (packages/daemon/internal/leakguard/rules.go). The cost is that a
-  # legitimate text holding those two words beside a name of one of the three
-  # classes is refused like any other, and its writer rewrites the name.
-  printf '%s' "$material" |
-    "$leak_engine" stdin --config "$leak_rules" --no-banner \
-      --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||
-    status=$?
-  case $status in
-    0) ;;
-    "$leak_found")
-      fail_error "this repository's private-name rules refused $write, so nothing was written. Neither the text that matched nor the class it matched is printed here: this repository's Actions log is world-readable. Run .github/scripts/check-private-names.sh over what this step publishes, where a person alone reads it, to find it." ;;
-    *) fail_error "$setup gitleaks exited $status over the material of $write" ;;
-  esac
 }
 
 ssh_dir=''
@@ -993,10 +841,9 @@ readonly pin_tag_prefix=legion-envoy-v
 # github-actions[bot], both its dates are the release commit's, it is never signed, and its
 # message names the release, so one release has one pin commit wherever it is written: push-pin
 # pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
-# anything is written. It also sets release_commit, pinned (the commit the release's file pins)
-# and pin_message.
+# anything is written. It also sets release_commit and pinned (the commit the release's file pins).
 pin_commit_for() {
-  local tag=$1 listed mode text blob scratch tree date
+  local tag=$1 listed mode text blob scratch tree date pin_message
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
     fail_error "this clone has no tag $(quote_all "$tag")"
   [ -z "${2:-}" ] || [ "$release_commit" = "$2" ] ||
@@ -1508,9 +1355,6 @@ case "$command" in
       exit 1
     fi
     next=$((lost + 1))
-    # This `gh workflow run` is deliberately outside the leak guard, and stays
-    # there: its whole payload is lost_races, the count of 0 to 99 checked
-    # above, and nothing of this checkout reaches the run it starts.
     # gh prints the new run's URL: gh 2.102.0 on ubuntu-24.04 did on 2026-10-25.
     started=$(gh_wait_reset gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$branch" \
       -f "lost_races=$next")
@@ -1565,31 +1409,16 @@ case "$command" in
       [ "$viewed" -ne 75 ] || exit 1
     fi
     if [ "$viewed" -ne 0 ] || [ "$is_draft" = none ]; then
-      # What the create publishes: the tag, the assets, the title, and the notes
-      # where this lane wrote them itself. Where it passes --generate-notes,
-      # GitHub composes that body server-side from the merged pull requests'
-      # titles after this call, so no read before the create can see it, and
-      # .github/scripts/check-pr-text.sh at the merge is what holds that half.
-      leak_guard 'the release create' "$@" -- "$tag" "$title" "${notes[@]}"
       gh_wait_reset gh release create "$tag" "$@" --repo "$repo" --title "$title" "${notes[@]}" \
         --verify-tag
       exit 0
     fi
     case $is_draft in
       true)
-        leak_guard 'the asset upload to the draft release' "$@" --
         gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
           echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished."
           exit 1
         }
-        # The draft as GitHub holds it now, which publishing it makes public: an
-        # earlier attempt wrote that title and body, and this run has not read
-        # them before.
-        draft=$(gh_wait_reset gh release view "$tag" --repo "$repo" --json name,body -q '.name, .body') || {
-          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished."
-          exit 1
-        }
-        leak_guard 'the draft release publish' -- "$draft"
         gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false || {
           echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft."
           exit 1
@@ -1598,7 +1427,6 @@ case "$command" in
         ;;
       false)
         if [ "$upload_to_published" = true ]; then
-          leak_guard 'the asset upload to the published release' "$@" --
           gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
             echo "::error::Uploading this run's assets to the published release $tag failed."
             exit 1
@@ -1640,7 +1468,6 @@ case "$command" in
     fi
     [ "$draft" = false ] ||
       fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
-    leak_guard 'the new asset upload to the published release' "$asset" --
     # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
     # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
     # release asset": a second asset of one name is refused until the first is deleted), and
@@ -1715,16 +1542,11 @@ case "$command" in
       echo "Release $tag already holds this $heading section"
       exit 0
     fi
-    # The bytes of $new are the release's public body after this edit.
-    leak_guard 'the release-section body write' -- "$(<"$new")"
     gh_wait_reset gh release edit "$tag" --repo "$repo" --notes-file "$new"
     echo "Wrote the $heading section into the body of release $tag"
     ;;
   push-tag)
     tag=${2:?tag}
-    # Before the deploy key is written at all: a refused push needs no key, and
-    # the tag name is the whole of what this write puts on GitHub.
-    leak_guard 'the tag push' -- "$tag"
     deploy_key_env
     git push "$remote" "refs/tags/$tag"
     ;;
@@ -1735,9 +1557,6 @@ case "$command" in
       fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
     run_commit_sha
     pin_commit_for "$tag" "$GITHUB_SHA"
-    # Before the deploy key is written at all: the branch's name and the commit's message are what
-    # this write puts on GitHub beside the moved line.
-    leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
     deploy_key_env
     # A re-run of an older release's job must not move the pin back. main is protected, so a main

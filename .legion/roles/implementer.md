@@ -39,9 +39,9 @@
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
 - **CI lanes.**
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
+  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, and not `private-names`: it names only a job, other than `ci-ok`, that runs on the pull request.
+  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`: it names only a job, other than `ci-ok`, that runs on the pull request.
   A check that needs a test's result runs that test at the head with `bazel test` on its label, in the pod or, where the pod cannot run it, through `legion-remote-test.sh`, and starts no whole `ci.yaml` run by hand.
 
 - **The architecture records.**

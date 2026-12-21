@@ -27,15 +27,16 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 }
 
 func TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess(t *testing.T) {
-	required := []string{"ci-ok", "pr-title", "private-names"}
+	required := []string{"ci-ok", "pr-title", "check-metadata"}
 	for _, tc := range []struct {
 		name       string
 		successful []string
 		want       string
 	}{
-		{"all", []string{"private-names", "pr-title", "ci-ok", "other"}, ""},
-		{"first", []string{"pr-title", "private-names"}, "ci-ok"},
+		{"all", []string{"check-metadata", "pr-title", "ci-ok", "other"}, ""},
+		{"first", []string{"pr-title", "check-metadata"}, "ci-ok"},
 		{"later", []string{"ci-ok"}, "pr-title"},
+		{"dynamic", []string{"ci-ok", "pr-title"}, "check-metadata"},
 		{"none", nil, "ci-ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

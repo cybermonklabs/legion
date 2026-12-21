@@ -1034,9 +1034,8 @@ def select(args):
     else:
         reached_tests = None
     if args.route == "pull_request" and not tests and changed:
-        # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
-        # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
-        # the change, and a green verdict over it would test nothing.
+        # Every tracked file is data of a //:tree check, so a change always reaches a test.
+        # An empty answer means bazel-diff saw less than the change.
         names = sorted(changed)
         raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "

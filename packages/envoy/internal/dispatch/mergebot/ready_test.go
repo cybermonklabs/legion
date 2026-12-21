@@ -86,19 +86,19 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			p.SuccessfulChecks, p.FailedChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{}},
 		{"a required check that has not passed", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "private-names"}
+			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 		{"a failed required check", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.FailedChecks = []string{"legion-verdict"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 		{"a missing pr-title at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "private-names", "legion-verdict"}
+			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "legion-verdict"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "pr-title"}},
 		{"a failed pr-title at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.FailedChecks = []string{"pr-title"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "pr-title"}},
 		{"a passed pr-title at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"}
+			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"}
 		}, mergebot.LeftOut{}},
 		{"the bot's own check failed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.FailedChecks = []string{mergewindow.BotCheckRunName}
@@ -230,7 +230,7 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 		21: func(p *mergewindow.PullRequest) { p.Approvals = nil },
 		22: func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"pr-title", "legion-verdict"} },
 		23: func(p *mergewindow.PullRequest) {
-			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "private-names"}
+			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title"}
 		},
 		24: func(p *mergewindow.PullRequest) { p.Mergeable = mergewindow.MergeableUnknown },
 		25: func(*mergewindow.PullRequest) {},
@@ -314,7 +314,7 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 			p.SuccessfulChecks = []string{"pr-title", "legion-verdict", check.Name}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
 		{"window accepted a skipped required check", func(p *mergewindow.PullRequest) {
-			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "private-names", check.Name}
+			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", check.Name}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -343,15 +343,15 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 	}
 }
 
-func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
+func TestReadyRefusesAMissingRulesetCheckBeforeMergeability(t *testing.T) {
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
 	pull.PassedChecks = []string{"ci-ok", "pr-title"}
 	pull.Mergeable = mergewindow.MergeableUnknown
-	required := []string{"ci-ok", "pr-title", "private-names"}
+	required := []string{"ci-ok", "pr-title", "check-metadata"}
 	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", mergewindow.ApprovalCheck{})
-	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
-		t.Fatalf("main-based missing private-names must be refused before mergeability: %+v", got)
+	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "check-metadata" {
+		t.Fatalf("missing ruleset check must be refused before mergeability: %+v", got)
 	}
 }
 
@@ -375,7 +375,6 @@ func TestMergeBotReadyRequiresEveryRulesetCheckAtTheHead(t *testing.T) {
 
 func TestReadyRefusesAnUnreadDefaultBranch(t *testing.T) {
 	pull := readyPull(7, 1)
-	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
 	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, "", mergewindow.ApprovalCheck{})
 	if got.Reason != mergebot.LeftOutFactNotRead || got.Fact != "default_branch" {
 		t.Fatalf("unread default branch: got %+v", got)

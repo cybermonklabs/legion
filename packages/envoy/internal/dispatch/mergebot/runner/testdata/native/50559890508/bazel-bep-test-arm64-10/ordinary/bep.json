@@ -22,7 +22,6 @@
 {"id":{"testSummary":{"label":"//.github/scripts:check_azure_cli_lock","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//scripts/owner-proxy-audit:lint","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/daemon/internal/registrywrite:registrywrite_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:check_private_names_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//.github/scripts:check_workflow_files_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//bazel/tools:tool_gofmt_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//bazel:test_inventory_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
@@ -56,7 +55,6 @@
 {"id":{"testSummary":{"label":"//packages/envoy/internal/lint/ownerlocks:ownerlocks_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/lint/indexwriters:indexwriters_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/infra/seed:seed_natslive_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:check_private_names","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/dispatch/refs/refstest:refstest_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/eventstoreimage:eventstoreimage_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//.github/scripts:check_biome_tree","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
@@ -67,7 +65,6 @@
 {"id":{"testSummary":{"label":"//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:mergewindowtest_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/dispatch/githubapi:githubapi_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy:go_vet_cipher_no_google","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:check_private_names_port_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/dispatch/store:store_group1_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/cmd/listener:listener_group1_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/cmd/listener:listener_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}

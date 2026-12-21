@@ -101,9 +101,8 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
 # on main (`packages: write`, download, login, skopeo) and release_publish in its concurrency
 # group, with `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
-# package get-schema`, tripwire) and a publish job. The notes names job reads the term list from
-# the `release` Environment and scans the notes without running dependency code. The backfill: a
-# render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
+# package get-schema`, tripwire) and a publish job. The backfill has a render job
+# (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
 # (`contents: write`, a sparse checkout, download, `gh release download` and `release-push.sh
 # add-asset`) whose `if:` calls `always()` and tests render's result.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
@@ -253,27 +252,6 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-  notes_names:
-    runs-on: ubuntu-24.04
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          name: pi-envoy-notes
-          path: ${{ runner.temp }}/notes
-      - name: Check the entries name nothing private
-        env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -464,7 +442,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          sparse-checkout: .github
+          sparse-checkout: .github/scripts
           persist-credentials: false
       - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -550,74 +528,12 @@ check "a render job holding contents: write: exits 1" "$(is "$status" 1)"
 check "names the job and the scope at its permissions" \
   "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^    permissions:$'): job 'render' runs dependency code (step .*), but holds 'contents: write'")"
 
-echo "case: the notes names job runs bun beside the term list"
-root=$(fixture names-job-bun)
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - run: bun install --frozen-lockfile\n      - name: Check the entries name nothing private\n'
+echo "case: the backfill's sparse checkout keeps its credential"
+root=$(fixture backfill-upload-persist)
+mutate "$root/$BACKFILL" $'          sparse-checkout: .github/scripts\n          persist-credentials: false\n' $'          sparse-checkout: .github/scripts\n          persist-credentials: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the job's secret, beside the dependency code" \
-  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), but its text names secrets.PRIVATE_NAME_TERMS")"
-check "and the missing tripwire" \
-  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), so its last step must be the tripwire")"
-
-echo "case: the notes names job's checkout keeps its credential"
-root=$(fixture names-job-persist)
-mutate "$root/$RELEASE" $'          sparse-checkout: .github\n          persist-credentials: false\n' $'          sparse-checkout: .github\n          persist-credentials: true\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the checkout" "$(contains "$out" "^::error::$RELEASE:[0-9]*: .*persist-credentials")"
-
-echo "case: a names job uses only the allow-listed actions, through its local composite actions too"
-third_party=$'      - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n'
-root=$(fixture names-third-party)
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' "$third_party"$'      - name: Check the entries name nothing private\n'
-run_check "$root"
-check "a third-party action beside the term list: exits 1" "$(is "$status" 1)"
-check "names the job and the action" \
-  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' holds the deployment's term list (secrets.PRIVATE_NAME_TERMS), but step 'some-org/any-js-action@[0-9a-f]*' uses 'some-org/any-js-action@[0-9a-f]*' which is not on the checker's allow-list")"
-root=$(fixture names-composite-third-party)
-mkdir -p "$root/.github/actions/wrap"
-printf 'name: wrap\nruns:\n  using: composite\n  steps:\n    - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n' \
-  > "$root/.github/actions/wrap/action.yml"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
-run_check "$root"
-check "a local composite action that brings one in: exits 1" "$(is "$status" 1)"
-check "names the action it brings in" \
-  "$(contains "$out" "uses './.github/actions/wrap', which brings in 'some-org/any-js-action@[0-9a-f]*', which is not on the checker's allow-list")"
-root=$(fixture names-composite-allowed)
-mkdir -p "$root/.github/actions/wrap"
-printf 'name: wrap\nruns:\n  using: composite\n  steps:\n    - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n' \
-  > "$root/.github/actions/wrap/action.yml"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
-run_check "$root"
-check "a local composite action that uses only allow-listed actions passes" "$(is "$status" 0)"
-
-echo "case: a step that starts publishing a build's output waits for the names job that checks it"
-gated_fixture() {
-  local dir
-  dir=$(fixture "$1")
-  mutate "$dir/$RELEASE" $'  notes_names:\n    runs-on:' $'  notes_names:\n    needs: pi_envoy_build\n    runs-on:'
-  mutate "$dir/$RELEASE" $'  pi_envoy_publish:\n    needs: pi_envoy_build\n' $'  pi_envoy_publish:\n    needs: [pi_envoy_build, notes_names]\n'
-  echo "$dir"
-}
-root=$(gated_fixture names-gate-missing)
-add_publish_step "$root" $'      - name: Download the tarball\n        if: needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n        run: echo download\n'
-run_check "$root"
-check "a step that tests the build's result and not the names job's: exits 1" "$(is "$status" 1)"
-check "names the job, the step and the names job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs"): job 'pi_envoy_publish' step 'Download the tarball' tests needs.pi_envoy_build.result == 'success' but not needs.notes_names.result == 'success'")"
-root=$(gated_fixture names-gate-present)
-add_publish_step "$root" $'      - name: Download the tarball\n        if: needs.pi_envoy_build.result == \'success\' && needs.notes_names.result == \'success\'\n        run: echo download\n'
-run_check "$root"
-check "the same step testing the names job's result too: exits 0" "$(is "$status" 0)"
-root=$(gated_fixture names-gate-index)
-add_publish_step "$root" $'      - name: Download the tarball\n        if: needs.pi_envoy_build.result == \'success\' && needs[\'notes_names\'].result == \'success\'\n        run: echo download\n'
-run_check "$root"
-check "the names job's result tested by index: exits 0" "$(is "$status" 0)"
-root=$(gated_fixture names-gate-disjunction)
-add_publish_step "$root" $'      - name: Set up node for any package\n        if: (needs.pi_envoy_build.result == \'success\') || (needs.pi_legion_build.result == \'success\')\n        run: echo node\n'
-run_check "$root"
-check "an if: that joins packages with ||, no step of one package: exits 0" "$(is "$status" 0)"
+check "names the upload job's checkout" "$(contains "$out" "^::error::$BACKFILL:[0-9]*: job 'upload' .*persist-credentials")"
 
 echo "case: a credentialed job runs bun install"
 root=$(fixture bun-install)
@@ -1301,148 +1217,32 @@ check "names the whole secrets context" \
 check "the same step's secrets.GITHUB_TOKEN, which a build job may hold, is not named" \
   "$(is "$(contains "$out" "names secrets.GITHUB_TOKEN")" false)"
 
-echo "case: check-private-names.sh, run from the checkout, is no dependency code, so a job running it may hold the term list"
-terms_env=$'        env:\n          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
-names_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: $GITHUB_WORKSPACE/.github/scripts/check-private-names.sh packages/claude-envoy/dist packages/claude-envoy/legion\n'
-bare_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: .github/scripts/check-private-names.sh packages/claude-envoy/dist packages/claude-envoy/legion\n'
-terms_refused="job 'changes' runs dependency code (.*), but its text names secrets.PRIVATE_NAME_TERMS; a build job holds no secret but GITHUB_TOKEN"
-root=$(fixture terms-names-job)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$names_step"
+echo "case: only the checkout's release-push.sh is allowed in a credentialed job"
+root=$(fixture publish-workspace-anchor)
+add_run_step "$root" "Check the hand-over from another directory" \
+  $'          cd packages/other && "${GITHUB_WORKSPACE}/.github/scripts/release-push.sh" handed pkg-v 1.2.3 assets output.tgz\n'
 run_check "$root"
-check "the check behind \$GITHUB_WORKSPACE, with the list in its step: exits 0" "$(is "$status" 0)"
-check "names no problem in that job" "$(is "$(contains "$out" "job 'changes'")" false)"
-
-root=$(fixture terms-names-job-other-script)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$names_step"$'      - name: Check the plugin names\n        run: .github/scripts/check-plugin-names.sh\n'
+check "the workspace-anchored path after a cd: exits 0" "$(is "$status" 0)"
+mutate "$root/$RELEASE" '/.github/scripts/release-push.sh" handed pkg-v' '/packages/other/scripts/release-push.sh" handed pkg-v'
 run_check "$root"
-check "another scripts/ path in the same job: exits 1" "$(is "$status" 1)"
-check "refuses the list in what is now a build job" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-same-name-elsewhere)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${names_step/.github\/scripts\/check-private-names.sh/packages\/x\/scripts\/check-private-names.sh}"
-run_check "$root"
-check "a script of the same name under another scripts/ directory: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-comment-only)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Install\n'"$terms_env"$'        run: bun install --frozen-lockfile # .github/scripts/check-private-names.sh\n'
-run_check "$root"
-check "the path in a comment only: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-argument-only)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Install\n'"$terms_env"$'        run: ./scripts/build.sh .github/scripts/check-private-names.sh\n'
-run_check "$root"
-check "the path as another command's argument only: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-echo "case: check-private-names.sh is no dependency code only behind \$GITHUB_WORKSPACE"
-# A bare, ./ or ../ path names whatever file sits there once a working-directory, the step's or
-# the job's default, or a cd earlier in the run has moved the shell; a path behind
-# $GITHUB_WORKSPACE, in either spelling, is the checkout's own wherever the shell stands.
-anchored_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: |\n          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy/dist\n'
-root=$(fixture terms-anchored-braces)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${anchored_step/\$GITHUB_WORKSPACE/\$\{GITHUB_WORKSPACE\}}"
-run_check "$root"
-check "the path behind \${GITHUB_WORKSPACE}: exits 0" "$(is "$status" 0)"
-
-root=$(fixture terms-anchored-elsewhere)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${anchored_step/        run:/        working-directory: packages/other
-        run:}"
-run_check "$root"
-check "the anchored path from another working-directory: exits 0" "$(is "$status" 0)"
-
-# The two cd steps are written out whole: in a ${var/pattern/replacement}, Bash 5.2 reads an "&"
-# in the replacement as the matched text.
-root=$(fixture terms-anchored-after-cd)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Check after a cd\n'"$terms_env"$'        run: |\n          cd packages/other && "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" ../claude-envoy/dist\n'
-run_check "$root"
-check "the anchored path after a cd in the run: exits 0" "$(is "$status" 0)"
-check "names no problem in that job" "$(is "$(contains "$out" "job 'changes'")" false)"
-
-root=$(fixture terms-bare-at-root)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$bare_step"
-run_check "$root"
-check "the bare path, with no working-directory: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-dot-slash-at-root)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${bare_step/        run: /        run: ./}"
-run_check "$root"
-check "the ./ path, with no working-directory: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-cd-in-step)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Check after a cd\n'"$terms_env"$'        run: cd packages/other && .github/scripts/check-private-names.sh ../claude-envoy/dist\n'
-run_check "$root"
-check "a cd and then the bare path, in a step: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-check "names the step and the script it runs" \
-  "$(contains "$out" "step 'Check after a cd' runs '.github/scripts/check-private-names.sh'")"
-
-root=$(fixture terms-step-working-directory)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${bare_step/        run:/        working-directory: packages/other
-        run:}"
-run_check "$root"
-check "the bare path under the step's working-directory: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-job-working-directory)
-mutate "$root/$RELEASE" $'  changes:\n    runs-on: ubuntu-24.04\n' $'  changes:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        working-directory: packages/other\n'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$bare_step"
-run_check "$root"
-check "the bare path under the job's default working-directory: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-parent-path)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${bare_step/.github\/scripts\/check-private-names.sh/..\/.github\/scripts\/check-private-names.sh}"
-run_check "$root"
-check "the path behind ../: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
+check "the same filename elsewhere in the checkout: exits 1" "$(is "$status" 1)"
+check "names the non-exempt script as dependency code" \
+  "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Check the hand-over from another directory' runs '.*packages/other/scripts/release-push.sh'")"
 
 echo "case: a local composite action is read through its steps"
-action() {
-  mkdir -p "$root/.github/actions/$1"
-  # shellcheck disable=SC2016 # the `${{ … }}` is the action's own text, written literally
-  printf 'name: %s\nruns:\n  using: composite\n  steps:\n    - name: Scan\n      shell: bash\n      env:\n        PRIVATE_NAME_TERMS: ${{ inputs.terms }}\n      run: |\n        %s\n' \
-    "$1" "$2" > "$root/.github/actions/$1/action.yml"
-}
-uses_step=$'      - uses: ./.github/actions/scan\n        with:\n          terms: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
-root=$(fixture terms-action-check)
-# shellcheck disable=SC2016 # the step's own shell expands $GITHUB_WORKSPACE, not this one
-action scan '"$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy/dist'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+root=$(fixture composite-step)
+mkdir -p "$root/.github/actions/prepare"
+action_file="$root/.github/actions/prepare/action.yml"
+printf 'name: Prepare\nruns:\n  using: composite\n  steps:\n    - name: Prepare dependencies\n      shell: bash\n      run: echo ready\n' \
+  > "$action_file"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/prepare\n'
 run_check "$root"
-check "an action whose step runs the checkout's check-private-names.sh: exits 0" "$(is "$status" 0)"
-
-root=$(fixture terms-action-bun)
-action scan 'bun install --frozen-lockfile'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+check "an action that runs no dependency code: exits 0" "$(is "$status" 0)"
+mutate "$action_file" 'run: echo ready' 'run: bun install --frozen-lockfile'
 run_check "$root"
 check "an action whose step runs bun: exits 1" "$(is "$status" 1)"
-check "names the action's step" \
-  "$(contains "$out" "job 'changes' runs dependency code (step './.github/actions/scan' uses './.github/actions/scan', whose step 'Scan' runs 'bun'), but its text names secrets.PRIVATE_NAME_TERMS")"
-
-root=$(fixture terms-action-missing)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
-run_check "$root"
-check "an action the check cannot read: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-action-bare)
-action scan '.github/scripts/check-private-names.sh packages/claude-envoy/dist'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
-run_check "$root"
-check "an action whose step runs the bare path: exits 1" "$(is "$status" 1)"
-check "refuses the list" "$(contains "$out" "$terms_refused")"
-
-root=$(fixture terms-action-cd)
-action scan 'cd packages/other && .github/scripts/check-private-names.sh packages/claude-envoy/dist'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
-run_check "$root"
-check "an action whose step runs a cd and then the bare path: exits 1" "$(is "$status" 1)"
-check "names the action's step and the script it runs" \
-  "$(contains "$out" "whose step 'Scan' runs '.github/scripts/check-private-names.sh'")"
+check "names the action's step and the missing tripwire" \
+  "$(contains "$out" "job 'changes' runs dependency code .*whose step 'Prepare dependencies' runs 'bun'.*its last step must be the tripwire")"
 
 echo "case: one walk reads each local composite action once, through a diamond 13 deep and a cycle"
 # The verdict is how many times the check opens an action.yml, its work, not a time: a walk that
@@ -1509,16 +1309,6 @@ reads=$(reads_of "$root")
 check "a plain job's step: exits 0" "$(is "$status" 0)"
 check "one walk reads each of the 13 actions once (read: $reads)" "$(is "$reads" 13)"
 
-root=$(fixture walk-diamond-names)
-diamond "$root"
-record_reads "$root"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/d01\n      - name: Check the entries name nothing private\n'
-run_check "$root"
-reads=$(reads_of "$root")
-check "a names job's step: exits 0" "$(is "$status" 0)"
-check "its two walks, for dependency code and for actions, each read each of the 13 once (read: $reads)" \
-  "$(is "$reads" 26)"
-
 echo "case: a local action outside the checkout is refused and never read"
 mkdir -p "$work/beside-checkout"
 printf 'name: outside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo outside\n' \
@@ -1557,16 +1347,6 @@ check "a symbolic link for action.yml to a file outside the checkout: exits 1" "
 check "names the linked action.yml as outside the checkout" \
   "$(contains "$out" "uses './.github/actions/linked', which has an action.yml outside the repository's checkout")"
 check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
-
-root=$(fixture outside-names)
-record_reads "$root"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./../beside-checkout\n      - name: Check the entries name nothing private\n'
-run_check "$root"
-reads=$(reads_of "$root")
-check "./../ in a names job's step: exits 1" "$(is "$status" 1)"
-check "the names job's walk refuses it as an action off the allow-list" \
-  "$(contains "$out" "which brings in './../beside-checkout (is outside the repository's checkout)', which is not on the checker's allow-list")"
-check "neither walk reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
 echo "case: a symbolic link that loops, or a chain of links too long to follow, is refused as an action with no action.yml, not a crash"
 root=$(fixture loop-symlink)
@@ -1636,14 +1416,14 @@ check "names it as an action with no action.yml" \
   "$(contains "$out" "which has no action.yml in the checkout for this check to read")"
 check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
 
-echo "case: the term list in a build job's verify-build step is refused, as any secret but GITHUB_TOKEN is"
-root=$(fixture terms-in-build-job)
+echo "case: a build job's verify-build step cannot hold a publishing token"
+root=$(fixture secret-in-build-step)
 mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' \
-  $'        run: bun install --frozen-lockfile\n      - name: Build, check and pack the plugin\n'"$terms_env"$'        run: bun run verify-build "$RUNNER_TEMP/plugin.tar"\n' 1
+  $'        run: bun install --frozen-lockfile\n      - name: Build, check and pack the plugin\n        env:\n          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}\n        run: bun run verify-build "$RUNNER_TEMP/plugin.tar"\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the list at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'PRIVATE_NAME_TERMS:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.PRIVATE_NAME_TERMS; a build job holds no secret but GITHUB_TOKEN")"
+check "names the secret at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'PUBLISH_TOKEN:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.PUBLISH_TOKEN; a build job holds no secret but GITHUB_TOKEN")"
 
 echo "case: docker run in a credentialed job (docker buildx imagetools, docker login and docker buildx version stay allowed)"
 root=$(fixture docker-run)

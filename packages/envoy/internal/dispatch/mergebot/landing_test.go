@@ -715,7 +715,7 @@ func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 // A member whose head moved, that closed, or that merged outside the landing, and one no longer
 // ready, ends the landing before the bot merges it or posts merge-bot on it.
 func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
-	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
+	for _, kind := range []string{"moved", "closed", "merged", "missing required check"} {
 		t.Run(kind, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			switch kind {
@@ -726,8 +726,8 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 			case "merged":
 				g.pulls[1].merged, g.pulls[1].closed, g.pulls[1].mergeCommit = true, true, "someone-elses-merge"
 				g.commits["someone-elses-merge"] = mergebot.Commit{Tree: "someone-elses-tree", Parents: []string{"another-parent"}}
-			case "private-names":
-				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
+			case "missing required check":
+				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "check-metadata")
 				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
 			}
 			r.step(t)

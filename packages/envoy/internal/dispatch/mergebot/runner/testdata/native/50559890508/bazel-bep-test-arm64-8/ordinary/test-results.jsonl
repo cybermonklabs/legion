@@ -1,12 +1,10 @@
 {"id":{"label":"//bazel/tools:tool_shellcheck_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names_terms_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/daemon/internal/daemon:step_models_chain_run_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:bun_test_steps_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:harness_case_times_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:bun_test_reports_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/scripts:telemetry_rig_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts/search-measure:unittest_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:private_names_sweep_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy:merge_window_image_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts:test_github_mix"},"execution":"reused-remote"}
 {"id":{"label":"//packages/design:typecheck"},"execution":"reused-remote"}

@@ -2,8 +2,8 @@
 # merge-group-entries.sh <number>|--staging: the pull requests a merge group or staging run lands,
 # one line each, oldest first, as `<sha> <number>`: a squash commit of the range and the pull
 # request whose number its subject ends with. It is the one reader of that range:
-# .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
-# `.github/workflows/ci.yaml#pr-title` job, and the merge bot's runtime test
+# .github/scripts/find-pr-payload.sh resolves their payloads for the title check in
+# `.github/workflows/ci.yaml#pr-title`, and the merge bot's runtime test
 # (packages/envoy/cmd/dispatch/merge_bot_runtime_test.go) reads a staging run's range with
 # --staging.
 #

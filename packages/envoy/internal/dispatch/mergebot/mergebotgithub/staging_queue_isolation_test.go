@@ -21,9 +21,8 @@ func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{
 				map[string]any{"name": mergebot.CIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/101/attempts/1/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{

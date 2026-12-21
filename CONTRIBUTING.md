@@ -16,7 +16,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run starts no build and no test, and its `ci-ok` does not admit it to the queue.
 
 - Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check, Biome over the whole tree and ShellCheck over the changed shell files), `build` of the targets the change reaches, and the reached fast tests, lint targets among them, in the `test-arm64`, `test-x86_64` and `test-browser` legs.
-  `ci-ok` passes only where each of them passed, and `.github/workflows/private-names.yaml` scans the head apart.
+  `ci-ok` passes only when the required jobs for the run passed.
   The slow and external tests your change reaches run in the merge group or the train, so a failure of one shows there: run them yourself before you push, with the commands of the jobs that run them; `pr-left-out.json` in a run's `ci-targets` artifact lists them.
   [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
 

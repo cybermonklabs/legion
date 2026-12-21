@@ -286,10 +286,9 @@ The bot lists the push runs at the staged commit and binds the lowest one on the
 branch; a run of another branch is not the push's run, and the bot starts and cancels no workflow
 run, so it needs no Actions write. It reads attempt 1 even after a human reruns the run. The judge
 reads the run's completed jobs, `ci-ok` once at the staging head, and whether GitHub ended the run
-in success. A run GitHub ended failed is red even without its verdict, so a failed
-`private-names` job, which ends the run failed, turns the staging red; so does a timed-out job or
-a test that failed where the run's groups run. A push whose run no listing shows within
-**10 database-time minutes** of its send takes the `start` restart below.
+in success. A run GitHub ended failed is red even without its verdict. A timed-out job or a
+test that failed in a group test step also makes the staging red. If GitHub lists no push run
+within **10 database-time minutes** of the push, the bot takes the `start` restart below.
 Before a verdict, the bot records the selected run's completion using database time and
 requires fresh readiness for the exact built heads.
 
@@ -695,13 +694,13 @@ UTC day's changes of the issues the caller may see, oldest first. Both routes wr
 
 ## Operator checks
 
-`merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
-  `pr-title`, `private-names` and `merge-bot`, with `Legion verification` once it is required),
+  `pr-title` and `merge-bot`, with `Legion verification` once it is required),
   each check pinned to the App that posts it, a bypass list that lets only the repository Admin
   role bypass, through a pull request, that the ruleset has no merge queue, no strict
   up-to-date policy, a linear-history rule, squash as its one merge method and an approving
@@ -713,7 +712,6 @@ retains the collected evidence, including an unsuccessful check.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
-- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The worker image checks pushes to `cybermonklabs/legion` for private names before Git sends them.
+  Set `PRIVATE_NAMES_GITLEAKS_CONFIG` to the deployment's rules file before using this image to push to that repository; the hook refuses a push if it cannot read the rules.
+  The existing Legion leak guard still runs after this check clears.
+time: 2026-12-21T07:37:24Z
+custom:
+  Issue: pr11516

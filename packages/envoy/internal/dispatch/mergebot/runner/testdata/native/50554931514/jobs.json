@@ -1,35 +1,5 @@
 [
   {
-    "name": "private-names",
-    "conclusion": "success",
-    "steps": [
-      {
-        "name": "Set up job",
-        "conclusion": "success"
-      },
-      {
-        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "conclusion": "success"
-      },
-      {
-        "name": "Stop when the queue no longer holds this run's group",
-        "conclusion": "success"
-      },
-      {
-        "name": "Check no file names the private deployment repository, company or internal host",
-        "conclusion": "success"
-      },
-      {
-        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "conclusion": "success"
-      },
-      {
-        "name": "Complete job",
-        "conclusion": "success"
-      }
-    ]
-  },
-  {
     "name": "targets",
     "conclusion": "success",
     "steps": [

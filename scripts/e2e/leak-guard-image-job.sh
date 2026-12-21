@@ -23,12 +23,10 @@
 # host, which is why one rule is enough here. The real shared check and the deployment's real rule
 # file are driven after the rollout, in a real pod, to whose launch the daemon hands both.
 #
-# What the Job drives, inside the image, against bare scratch repositories on its `emptyDir`. The
-# hook clears a push that can only write to a local path, so every case that a guard is to read
-# pushes to its repository through a `git daemon` the probe starts inside the Job, on 127.0.0.1, at
-# a URL with a host (`git://127.0.0.1:<port>/<case>/origin.git`), and `git ls-remote` reads that
-# URL before and after every push. Two cases push to a bare repository by its path, on purpose:
-# `local-path` and `jj-push-author-from-trailer`.
+# The probe pushes to scratch repositories. Cases for the daemon's guard use a loopback git
+# daemon except where they exercise a local path. Cases for the repository-specific hook use
+# local paths, one ending in github.com/cybermonklabs/legion.git and one outside that scope.
+# They use a separate synthetic rules file at PRIVATE_NAMES_GITLEAKS_CONFIG.
 #
 #   - k1's five cases, with the Job's rule file named — a commit whose message carries the
 #     refusable host, one whose author identity carries it, one whose only hit is an added line of
@@ -39,6 +37,10 @@
 #     commit messages and identities would refuse the other three and still let through the one
 #     push this repository was measured leaking. Each refusal must name the record, the class, the
 #     text the rule matched and the line of the record it stands on.
+#
+#   - The repository-specific hook's canary: wrapped Git and Jujutsu refuse the planted commit
+#     on the head and land it on the control. Both must land a clean push to the guarded path
+#     and the planted push to the other path.
 #
 #   - No rule file named, as in a pod whose daemon hands it none: the added-line case under
 #     `git push` and under each jj shape that sends a commit, and the branch-name case under
@@ -88,15 +90,11 @@
 # inputs. Its digest is in that commit's `Release Packages` run (.github/workflows/release.yaml),
 # whose `worker_image / build` job logs it as `pushing manifest for
 # ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of the commit>@sha256:<digest>`:
-# `gh run list --workflow release.yaml --commit <commit>` names the run, and
-# `gh run view <run> --log` prints the line. The control carries the wrappers and the hook, and
-# its `legion` runs the rule file the Job names, as the head's does, but its hook reads every
-# push. So every case gets the head's verdict on it but `local-path`, which its rules refuse,
-# naming the record, the class, what matched and its line.
-# That case is the change: a control that lands it was built with the change, and a head that
-# refuses it was built without it. The harness tells the probe which arm it drives by the probe's
-# one argument, `head` or `control`, which it writes as the last argument of the Job's command
-# (render_manifest), and the probe expects `local-path` to land on `head` and to be refused on
+# `gh run list --workflow release.yaml --commit <commit>` names the run, and `gh run view <run>
+# --log` prints the line. For the repository-specific canary, the control must predate the new
+# hook, so it lands the planted push. The `local-path` control predates the daemon's local-path
+# exemption. The probe takes `head` or `control` as its last argument (render_manifest),
+# and expects `local-path` to land on `head` and to be refused on
 # `control`. A run with no `--control` proves only the head: it shows what the head's image does,
 # and nothing about whether `local-path` would have gone otherwise without the change.
 #

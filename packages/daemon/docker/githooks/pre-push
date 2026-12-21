@@ -1,11 +1,10 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # The pre-push hook of a pod's push: /opt/legion/githooks/pre-push, root's, in a root-owned
 # directory no role can write, which the git wrapper (packages/daemon/docker/git) points git at
 # with `-c core.hooksPath=/opt/legion/githooks` for a push and for nothing else.
 #
-# git runs it with the remote's name and URL as its arguments and the update lines it computed on
-# standard input, and both go straight to `legion leak-check pre-push`: this holds no rule and no
-# logic of its own. That command clears with no check a push that can only write to a path on this
+# The repository-specific scan runs before `legion leak-check pre-push`. The latter clears
+# with no check a push that can only write to a path on this
 # machine (Guard.StaysLocal, packages/daemon/internal/leakguard/local.go), since such a push copies
 # bytes already on this machine's disk and a later push of them to a host through the git wrapper
 # meets this hook again. It runs the leak guard (packages/daemon/internal/leakguard) over every
@@ -19,4 +18,8 @@
 # and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it, which the command sends
 # on to the script. After every check, and after a script that exits 0, the command reads each of
 # the push's sources again, and refuses one that moved, 3.
-exec '/opt/legion/bin/legion' leak-check pre-push "$@"
+# Keep the trailing newline(s) Git wrote without leaving a file or replacing the final exec.
+hook_input=$(cat && printf '.') || exit
+hook_input=${hook_input%.}
+"${0%/*}/private-names" "$@" < <(printf '%s' "$hook_input") || exit
+exec '/opt/legion/bin/legion' leak-check pre-push "$@" < <(printf '%s' "$hook_input")

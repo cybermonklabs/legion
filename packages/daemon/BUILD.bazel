@@ -158,6 +158,18 @@ harness_test(
     ],
 )
 
+# keep
+harness_test(
+    name = "private_names_test",
+    src = "docker/githooks/private-names.test.sh",
+    data = [
+        "docker/githooks/pre-push",
+        "docker/githooks/private-names",
+        "@com_github_zricethezav_gitleaks_v8//:v8",
+    ],
+    env = {"GITLEAKS_RUNFILE": "$(rlocationpath @com_github_zricethezav_gitleaks_v8//:v8)"},
+)
+
 # Job test-x86_64: the worker image's CodeGraph text tests (docker/omp-plugins/codegraph-text.test.ts,
 # through docker/omp-plugins/codegraph-text-test.sh) against the plugin and CLI as the image's
 # plugin-deps stage installs them: @codegraph_plugin_deps and @codegraph_cli_deps install each from

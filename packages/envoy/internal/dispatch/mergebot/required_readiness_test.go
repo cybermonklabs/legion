@@ -10,15 +10,15 @@ import (
 func TestReadyHoldsAStackedLayerToTheRulesetsChecks(t *testing.T) {
 	bottom := stackBottom(readyPull(1, 1))
 	top := stackedOn(readyPull(2, 1), bottom)
-	bottom.SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names"}
+	bottom.SuccessfulChecks = []string{"ci-ok", "pr-title", "check-metadata"}
 	top.SuccessfulChecks = []string{"ci-ok", "pr-title"}
 	in := botInput([]mergewindow.PullRequest{bottom, top}, 4)
-	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "private-names"}
+	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "check-metadata"}
 	got := mergebot.Build(in)
-	if len(got.LeftOut) != 1 || got.LeftOut[0].Number != 2 || got.LeftOut[0].Check != "private-names" {
-		t.Fatalf("stacked head without the ruleset's private-names: %+v", got)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Number != 2 || got.LeftOut[0].Check != "check-metadata" {
+		t.Fatalf("stacked head without a required check: %+v", got)
 	}
-	in.Snapshot.PullRequests[1].SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names"}
+	in.Snapshot.PullRequests[1].SuccessfulChecks = []string{"ci-ok", "pr-title", "check-metadata"}
 	got = mergebot.Build(in)
 	if len(got.Members) != 2 || got.Members[1].Number != 2 || got.Members[1].Lower != 1 {
 		t.Fatalf("stacked head with every ruleset check: %+v", got)

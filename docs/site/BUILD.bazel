@@ -29,8 +29,7 @@ bun_script_test(
 # screenshots (`bun run docs:media`, which boots Dispatch on the e2e harness against a database of
 # the run's own, made on the leg's Postgres that LEGION_TEST_PG_DSN names and dropped at its end)
 # and the site's build (`bun run docs:build`, whose generator builds six Go commands with the host
-# go, then the listing of the notices it writes), followed by the public-only private-name scan of
-# dist/, from the checkout, outside the sandbox. Its data are what those commands read, each as a
+# go, then the listing of the notices it writes). Its data are what those commands read, each as a
 # label: this directory (its own outputs left out: dist, .astro, media/.work), the install, the web
 # app's build inputs (not its target, whose data would fetch Bazel's Bun and install: this target
 # builds it with the leg's own), the six commands' go_srcs (each command's whole Go closure, with
@@ -47,8 +46,7 @@ step_test(
         "bash",
         "-c",
         "(cd packages/dispatch && bun run build:web) && bun run docs:media && bun run docs:build && " +
-        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt && " +
-        "PRIVATE_NAME_PUBLIC_ONLY=yes .github/scripts/check-private-names.sh docs/site/dist",
+        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
     ],
     data = glob(
         ["**"],
@@ -61,7 +59,6 @@ step_test(
         ":commands_go_srcs",
         "//:bun_install_inputs",
         "//:deploy_kubernetes",
-        "//.github/scripts:check-private-names.sh",
         "//.github/scripts:repo-paths.sh",
         "//:go_work",
         "//packages/contracts:api_documents",

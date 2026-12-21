@@ -80,17 +80,6 @@
 # GitHub does not hold, and the comparison of the pinned keys with `gh api meta`, are
 # release-push-host-keys.test.sh's, a target of their own that reads the network, so this harness
 # reads none and its result is reused until one of its inputs changes.
-# The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
-# script under test guards with this repository's own private-name rules, so
-# every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
-# with a stand-in engine of its own and none reaches the network. One case
-# drives each of the eight guarded writes twice, with a stand-in that finds the
-# invented private internal host the case plants in what that write publishes and with
-# one that finds nothing: refused, the write never happens and the stub gh logs
-# no call for it; passing, it happens as it always did. One more case reads a
-# refusal and holds it to naming the write and carrying neither what matched
-# nor the class that matched it, and two drive the rule file itself, absent and
-# unparseable, each of which refuses the write as a setup failure of its own.
 # The `check-built` cases pack a tar as a build job packs it (`tar -cf … -C
 # <tree> dist legion`) from a tree each one may doctor, holding the rebuilt plugins
 # under legion/roles/<role>/, and run it from an empty directory outside any repository
@@ -167,52 +156,6 @@ trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-
-# The leak guard's engine seam. .github/scripts/release-push.sh runs this
-# repository's private-name rules over what each write to GitHub publishes,
-# through the gitleaks it fetches unless $RELEASE_PUSH_LEAK_ENGINE names an
-# engine to run instead. The archive-reuse cases package this stand-in in a
-# fixture archive. The other cases run it directly. It reads the flags the
-# lane passes and exits 1 when the rule file is missing or holds no `title =`
-# line, as gitleaks exits 1 when it
-# cannot load its configuration, and otherwise exits the --exit-code value when
-# standard input holds $LEAK_REFUSE and 0 when it does not. It writes a line of
-# its own on stderr when it refuses, which no refusal of the lane's may repeat.
-# $leak_refuse is what the harness puts in LEAK_REFUSE for the next run; empty,
-# which is how every case but the leak-guard ones leaves it, passes everything.
-mkdir -p "$work/bin"
-cat > "$work/bin/leak-engine" <<'ENGINE'
-#!/usr/bin/env bash
-config='' code=1
-while [ $# -gt 0 ]; do
-  case $1 in
-    --config) config=$2; shift 2 ;;
-    --exit-code) code=$2; shift 2 ;;
-    *) shift ;;
-  esac
-done
-material=$(cat)
-grep -q '^title = ' "$config" 2> /dev/null || exit 1
-if [ -n "${LEAK_REFUSE:-}" ] && [[ $material == *"$LEAK_REFUSE"* ]]; then
-  echo "the stand-in engine found something" >&2
-  exit "$code"
-fi
-exit 0
-ENGINE
-chmod +x "$work/bin/leak-engine"
-export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
-leak_refuse=''
-# A private internal host the rule file refuses, invented and spelled in
-# pieces so no line of this file carries it whole, as
-# check-private-names.test.sh spells its own fixtures. The refusing cases plant
-# it in what a write publishes.
-leak_internal="internal"
-leak_host="quartz-lantern.$leak_internal.marble-otter"
-leak_rules_file="$script_dir/../private-names.toml"
-leak_rules_into() {
-  mkdir -p "$1/.github"
-  cp "$leak_rules_file" "$1/.github/private-names.toml"
-}
 
 identity() {
   git -C "$1" config user.name "release test"
@@ -956,10 +899,8 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # published (true or false), or odd (a value the lookup never prints), and is
 # refused as GitHub refuses a GraphQL call where $GH_TEST_GRAPHQL_SPENT is set;
 # `gh release view --json body -q .body` prints $GH_TEST_DIR/body.md, the
-# release's body as the case left it, for the release-section cases below, and
-# `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
-# the lane reads back before it publishes it. An upload, edit or create fails
-# when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
+# release's body as the case left it, for the release-section cases below. An upload, edit or
+# create fails when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
 # asset name taken since gh read the release (422, already_exists) where it is
 # upload-taken. An upload without --clobber of a file named as one of
 # $GH_TEST_ASSETS fails with gh 2.98.0's own refusal, which gh makes from its
@@ -1015,12 +956,10 @@ case "$1 $2" in
       esac
     fi ;;
   "release view")
-    if [[ " $* " == *" --json name,body "* ]]; then
-      cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
-    elif [[ " $* " == *" --json body -q .body "* ]]; then
+    if [[ " $* " == *" --json body -q .body "* ]]; then
       cat "$GH_TEST_DIR/body.md"
     else
-      echo "view without --json name,body or --json body: $*" >&2
+      echo "view without --json body: $*" >&2
       exit 3
     fi ;;
   "release upload" | "release edit" | "release create")
@@ -1057,7 +996,7 @@ release_run() {
   : > "$work/rate-calls"
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
-    GH_TEST_FAIL="$fail" GH_TEST_GRAPHQL_SPENT="${graphql_spent:-}" LEAK_REFUSE="$leak_refuse" \
+    GH_TEST_FAIL="$fail" GH_TEST_GRAPHQL_SPENT="${graphql_spent:-}" \
     PATH="$work/bin:$PATH" "$release_push" release "$@" 2>&1)
   rc=$?
   set -e
@@ -1070,17 +1009,10 @@ rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
 view=$rest_view$'\n'$(argv api graphql -f "query=$lookup_query" -f owner=example -f name=repo -f tag=pkg-v1.0.1 --jq "$lookup_jq")
 upload=$(argv release upload pkg-v1.0.1 a.tgz b.tgz --repo example/repo --clobber)
 publish=$(argv release edit pkg-v1.0.1 --repo example/repo --draft=false)
-# The assets these cases name, as the files they are: the leak guard lists an
-# asset's members, and an asset it cannot list is a setup failure, not a pass.
-# The draft the lane reads back before publishing is $work/name.md and
-# $work/body.md, which the release-section cases below overwrite for their own.
 mkdir -p "$work/asset-tree/dist"
 printf 'built\n' > "$work/asset-tree/dist/index.js"
 tar -czf "$work/a.tgz" -C "$work/asset-tree" dist
 cp "$work/a.tgz" "$work/b.tgz"
-printf 'Pkg v1.0.1\n' > "$work/name.md"
-printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
-draft_view=$(argv release view pkg-v1.0.1 --repo example/repo --json name,body -q '.name, .body')
 release_run none "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "none: exits 0" "$(is "$rc" 0)"
 check "none: creates it from the pushed tag, with generated notes" "$(is "$calls" "$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz b.tgz --repo example/repo --title "Pkg v1.0.1" --generate-notes --verify-tag)")"
@@ -1098,7 +1030,7 @@ check "none, --notes: creates it with those notes" "$(is "$calls" "$view"$'\n'"$
 check "none, --notes: the notes reach gh as one argument" "$(contains "$calls" '\[--notes\]\[Fixed notes, in a few words\.\]\[')"
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "draft: exits 0" "$(is "$rc" 0)"
-check "draft: uploads this run's assets over its own, reads the draft back, then publishes it" "$(is "$calls" "$view"$'\n'"$upload"$'\n'"$draft_view"$'\n'"$publish")"
+check "draft: uploads this run's assets over its own, then publishes it" "$(is "$calls" "$view"$'\n'"$upload"$'\n'"$publish")"
 check "draft: says it published the draft" "$(contains "$out" '^Published the draft release pkg-v1\.0\.1 with this run.s assets$')"
 release_run published "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "published: exits 0" "$(is "$rc" 0)"
@@ -1113,7 +1045,7 @@ check "draft, upload fails: never publishes the draft" "$(is "$calls" "$view"$'\
 check "draft, upload fails: says the draft is left unpublished" "$(contains "$out" "^::error::Uploading this run's assets to the draft release pkg-v1\.0\.1 failed; the draft is left unpublished\.$")"
 release_run draft edit pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "draft, edit fails: exits 1" "$(is "$rc" 1)"
-check "draft, edit fails: uploaded, read the draft back, then tried to publish" "$(is "$calls" "$view"$'\n'"$upload"$'\n'"$draft_view"$'\n'"$publish")"
+check "draft, edit fails: uploaded, then tried to publish" "$(is "$calls" "$view"$'\n'"$upload"$'\n'"$publish")"
 check "draft, edit fails: says it is still a draft" "$(contains "$out" "^::error::Publishing the draft release pkg-v1\.0\.1 failed; it holds this run's assets and is still a draft\.$")"
 release_run none create pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "none, create fails: exits non-zero" "$([ "$rc" != 0 ] && echo true || echo false)"
@@ -1144,7 +1076,7 @@ add_asset_run() {
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
     GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
-    LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
+    PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
@@ -1210,7 +1142,7 @@ section_run() {
   : > "$work/calls"
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE=published \
-    GH_TEST_FAIL='' LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" release-section pkg-v1.0.1 "$@" \
+    GH_TEST_FAIL='' PATH="$work/bin:$PATH" "$release_push" release-section pkg-v1.0.1 "$@" \
     < "$work/section-stdin.md" 2>&1)
   rc=$?
   set -e
@@ -1357,7 +1289,6 @@ run_name_step() {
 mkdir -p "$work/wir-bare" "$work/wir-checkout/.github/scripts"
 cp "$release_push" "$work/wir-checkout/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$work/wir-checkout/.github/scripts/gh-read.sh"
-leak_rules_into "$work/wir-checkout"
 run_name_step "$work/wir-bare"
 check "with no checkout: the step exits 127, having called no gh, as every legion release did" \
   "$(is "$rc|$calls|$(contains "$out" 'release-push\.sh: No such file or directory')" "127||true")"
@@ -1898,270 +1829,6 @@ git -C "$pp/a" tag other-v1.0.0 "$release"
 push_pin other-v1.0.0
 check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
-
-echo
-echo "Case: the leak guard refuses each of the eight writes to GitHub, and lets a clean one through"
-# Each of the eight writes runs this repository's own private-name rules over what it is about to
-# publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
-# the same material: once with a stand-in that finds $leak_host in it, as the rule file's
-# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
-# never reaches gh (or, for the tag and pin pushes, origin), and nothing of the material is published.
-# An asset carrying it in a member name, one carrying it in its own file name and one that is no
-# archive at all, whose bytes are read, each stand for a release's assets: the four archives and
-# the SHA256SUMS a legion or envoy-infra release ships.
-mkdir -p "$work/leak-tree/dist"
-: > "$work/leak-tree/dist/$leak_host.txt"
-tar -czf "$work/leaky-member.tgz" -C "$work/leak-tree" dist
-cp "$work/a.tgz" "$work/$leak_host.tgz"
-printf 'd41d8cd98f00b204e9800998ecf8427e  legion-%s.tar.gz\n' "$leak_host" > "$work/SHA256SUMS"
-printf 'not a gzipped tar at all\n' > "$work/broken.tgz"
-leaky_member_upload=$(argv release upload pkg-v1.0.1 leaky-member.tgz --repo example/repo --clobber)
-leaky_name_upload=$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo --clobber)
-leak_refuse=$leak_host
-release_run none "" --notes "Fixed notes naming $leak_host." pkg-v1.0.1 "Pkg v1.0.1" a.tgz
-check "the create, refused over its notes: exits 1, the stub logged the view alone and no create" \
-  "$(is "$rc|$calls" "1|$view")"
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_host" a.tgz
-check "the create, refused over its title: exits 1, the stub logged the view alone and no create" \
-  "$(is "$rc|$calls" "1|$view")"
-leak_refuse=''
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_host" a.tgz
-check "the create, a passing engine: created, with the title it was given" \
-  "$(is "$rc|$calls" "0|$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz --repo example/repo --title "Pkg v1.0.1 for $leak_host" --generate-notes --verify-tag)")"
-leak_refuse=$leak_host
-release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" leaky-member.tgz
-check "the upload to the draft, refused over an asset's member name: exits 1, the stub logged the view alone" \
-  "$(is "$rc|$calls" "1|$view")"
-leak_refuse=''
-release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" leaky-member.tgz
-check "the upload to the draft, a passing engine: uploaded, read back and published" \
-  "$(is "$rc|$calls" "0|$view"$'\n'"$leaky_member_upload"$'\n'"$draft_view"$'\n'"$publish")"
-leak_refuse=$leak_host
-printf 'Pkg v1.0.1, as an earlier attempt left it, on %s\n' "$leak_host" > "$work/body.md"
-release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
-check "the draft publish, refused over the body GitHub holds: exits 1, uploaded and read back but never published" \
-  "$(is "$rc|$calls" "1|$view"$'\n'"$(argv release upload pkg-v1.0.1 a.tgz --repo example/repo --clobber)"$'\n'"$draft_view")"
-printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
-printf 'Pkg v1.0.1 for %s\n' "$leak_host" > "$work/name.md"
-release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
-check "the draft publish, refused over the title GitHub holds: exits 1, never published" \
-  "$(is "$rc|$calls" "1|$view"$'\n'"$(argv release upload pkg-v1.0.1 a.tgz --repo example/repo --clobber)"$'\n'"$draft_view")"
-leak_refuse=''
-release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
-check "the draft publish, a passing engine: published" \
-  "$(is "$rc|$calls" "0|$view"$'\n'"$(argv release upload pkg-v1.0.1 a.tgz --repo example/repo --clobber)"$'\n'"$draft_view"$'\n'"$publish")"
-printf 'Pkg v1.0.1\n' > "$work/name.md"
-leak_refuse=$leak_host
-release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
-check "the upload to the published release, refused over an asset's file name: exits 1, the stub logged the view alone" \
-  "$(is "$rc|$calls" "1|$rest_view")"
-leak_refuse=''
-release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
-check "the upload to the published release, a passing engine: uploaded" \
-  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$leaky_name_upload")"
-leak_refuse=$leak_host
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
-  "$(is "$rc|$calls" "1|$rest_view")"
-leak_refuse=''
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, a passing engine: uploaded, without --clobber" \
-  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
-# An asset that is no archive this lane lists is read as the file it is, which is the SHA256SUMS
-# a legion and an envoy-infra release each ship; an asset it cannot list at all is a setup
-# failure, named by its position so the log carries no name of its own.
-leak_refuse=$leak_host
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1" SHA256SUMS
-check "an asset that is no archive: its bytes are read, and the create is refused" \
-  "$(is "$rc|$calls" "1|$view")"
-leak_refuse=''
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1" broken.tgz
-check "an asset the lane cannot list: refused as a setup failure, the stub logged the view alone" \
-  "$(is "$rc|$calls" "1|$view")"
-check "an asset the lane cannot list: the failure names its position, never its name" \
-  "$(is "$(contains "$out" 'asset 1 of 1 could not be listed as a gzipped tar')|$(contains "$out" 'broken\.tgz')" 'true|false')"
-printf 'Lead sentence.\n' > "$work/body.md"
-printf '### Added\n\n- an entry naming %s\n' "$leak_host" > "$work/leaky-entries.md"
-leak_refuse=$leak_host
-section_run '## Changelog' "$work/leaky-entries.md"
-check "the release-section write, refused over the body it would send: exits 1, viewing the body and editing nothing" \
-  "$(is "$rc|$calls|$edited" "1|$body_view|")"
-leak_refuse=''
-section_run '## Changelog' "$work/leaky-entries.md"
-check "the release-section write, a passing engine: viewed the body and edited it once" \
-  "$(is "$rc|$(one_edit)" '0|true')"
-
-# The network fails after the first write. Change only the archive pin in a
-# fixture copy so the test can use the packaged stand-in without the network.
-mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
-leak_rules_into "$work/scanner-checkout"
-cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
-cp "$work/bin/leak-engine" "$work/gitleaks"
-tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
-scanner_digest=$(sha256sum "$work/scanner.tar.gz")
-scanner_digest=${scanner_digest%% *}
-scanner_script="$work/scanner-checkout/.github/scripts/release-push.sh"
-while IFS= read -r line; do
-  case $line in
-    leak_engine_sha256=*) printf 'leak_engine_sha256=%s\n' "$scanner_digest" ;;
-    *) printf '%s\n' "$line" ;;
-  esac
-done < "$release_push" > "$scanner_script"
-chmod +x "$scanner_script"
-cat > "$work/bin/curl" <<'CURL'
-#!/usr/bin/env bash
-set -euo pipefail
-while [[ $1 != --output ]]; do shift; done
-[[ ! -e "$GH_TEST_DIR/downloaded-scanner" ]] || exit 22
-touch "$GH_TEST_DIR/downloaded-scanner"
-cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
-CURL
-chmod +x "$work/bin/curl"
-cached_scan() {
-  GITHUB_ACTIONS=true RUNNER_TEMP="$1" RELEASE_PUSH_LEAK_ENGINE='' release_push="$scanner_script" \
-    section_run '## Changelog' "$2"
-}
-cached_scan "$work/runner" "$entries"
-check "the first job write downloads and uses a pinned scanner" "$(is "$rc|$(one_edit)" '0|true')"
-cached_scan "$work/runner" "$entries"
-check "another write in that job succeeds when the download is down" "$(is "$rc|$(one_edit)" '0|true')"
-cached_scan "$work/cold-runner" "$entries"
-check "a separate job still refuses to publish during the outage" "$(is "$rc|$calls|$edited" "1|$body_view|")"
-printf 'not the pinned archive\n' > "$work/runner/release-push-gitleaks-$scanner_digest.tar.gz"
-cached_scan "$work/runner" "$entries"
-check "the cached bytes are checked again before publishing" \
-  "$(is "$rc|$calls|$(contains "$out" 'archive is not the pinned bytes')" "1|$body_view|true")"
-rm -f "$work/bin/curl"
-
-printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
-leak_tag="pkg-v1.0.3-$leak_host"
-git -C "$pt/a" tag "$leak_tag"
-push_tag "$leak_tag" LEAK_REFUSE="$leak_host"
-check "the tag push, refused over the tag name: exits 1" "$(is "$rc" 1)"
-check "the tag push, refused: no push reached origin, which holds no such tag" \
-  "$(is "$seen|$(git -C "$pt/origin.git" tag -l "$leak_tag")" "|")"
-check "the tag push, refused: nothing is left in TMPDIR, so no deploy key was ever written" \
-  "$(is "$left" 0)"
-push_tag "$leak_tag"
-check "the tag push, a passing engine: exits 0 and origin holds the tag" \
-  "$(is "$rc|$(git -C "$pt/origin.git" rev-parse -q --verify "refs/tags/$leak_tag")" "0|$(git -C "$pt/a" rev-parse "$leak_tag")")"
-# The pin push puts the branch's name and the commit's message on GitHub, both of which name the tag.
-leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
-git -C "$pp/a" tag "$leak_pin_tag" "$release"
-pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
-push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
-check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
-  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
-push_pin "$leak_pin_tag"
-check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
-
-echo
-echo "Case: a refusal names the write it refused and carries neither what matched nor the class"
-# A public repository's Actions log is world-readable, so a refusal says that it refused and
-# which write, and no more: not the line that matched, not the class that matched it, and not the
-# engine's own output, which carries both (the stand-in writes a line of its own to prove the
-# lane discards it).
-leak_refuse=$leak_host
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_host" a.tgz
-check "the refusal is an ::error:: of this command naming the write it refused" \
-  "$(contains "$out" '^::error::release-push\.sh release: this repository.s private-name rules refused the release create')"
-check "the refusal carries nothing of what matched" \
-  "$(is "$(contains "$out" "$leak_host")|$(contains "$out" 'quartz-lantern')|$(contains "$out" 'marble-otter')" 'false|false|false')"
-check "the refusal names no class and no rule of the rule file" \
-  "$(is "$(contains "$out" 'private internal host')|$(contains "$out" 'private_host_rule')|$(contains "$out" 'names a private')" 'false|false|false')"
-check "the engine's own output is discarded" \
-  "$(is "$(contains "$out" 'the stand-in engine found something')" false)"
-check "the refusal says nothing was written" "$(contains "$out" 'so nothing was written')"
-leak_refuse=''
-
-echo
-echo "Case: an inline gitleaks:allow comment excuses nothing"
-# gitleaks drops every finding of a line holding a `gitleaks:allow` comment, and
-# .github/scripts/check-private-names.sh, which this lane's rule file is ported
-# from, honours no such comment: left on, that comment would be an opt-out from
-# the classes the rules it ports never had. The lane turns it off with
-# --ignore-gitleaks-allow, and this case drives a second stand-in that honours
-# the escape exactly as gitleaks does and obeys that flag, so a release note
-# carrying both the host and the comment is refused all the same.
-cat > "$work/bin/leak-engine-allow" <<'ENGINE'
-#!/usr/bin/env bash
-config='' code=1 ignore=no status=0
-while [ $# -gt 0 ]; do
-  case $1 in
-    --config) config=$2; shift 2 ;;
-    --exit-code) code=$2; shift 2 ;;
-    --ignore-gitleaks-allow) ignore=yes; shift ;;
-    *) shift ;;
-  esac
-done
-grep -q '^title = ' "$config" 2> /dev/null || exit 1
-while IFS= read -r line; do
-  [ -n "${LEAK_REFUSE:-}" ] || continue
-  [[ $line == *"$LEAK_REFUSE"* ]] || continue
-  if [ "$ignore" = no ] && [[ $line == *"gitleaks:allow"* ]]; then continue; fi
-  status=$code
-done
-exit "$status"
-ENGINE
-chmod +x "$work/bin/leak-engine-allow"
-# The stand-in honours the escape when nothing turns it off, which is what makes
-# the two cases below a test of the flag and not of the stand-in.
-set +e
-printf 'a line naming %s # gitleaks:allow\n' "$leak_host" |
-  LEAK_REFUSE="$leak_host" "$work/bin/leak-engine-allow" stdin --config "$leak_rules_file" \
-    --no-banner --exit-code 7 > /dev/null 2>&1
-rc=$?
-printf 'a line naming %s # gitleaks:allow\n' "$leak_host" |
-  LEAK_REFUSE="$leak_host" "$work/bin/leak-engine-allow" stdin --config "$leak_rules_file" \
-    --no-banner --ignore-gitleaks-allow --exit-code 7 > /dev/null 2>&1
-rc_ignored=$?
-set -e
-check "the stand-in honours the escape, and --ignore-gitleaks-allow turns it off" \
-  "$(is "$rc|$rc_ignored" '0|7')"
-RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine-allow"
-leak_refuse=$leak_host
-release_run none "" --notes "Fixed notes naming $leak_host. # gitleaks:allow" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
-check "the create, refused over notes whose line carries the escape: exits 1, the stub logged the view alone and no create" \
-  "$(is "$rc|$calls" "1|$view")"
-leak_refuse=''
-release_run none "" --notes "Fixed notes." pkg-v1.0.1 "Pkg v1.0.1" a.tgz
-check "the same stand-in clears a write that names nothing" "$(is "$rc" 0)"
-RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
-
-echo
-echo "Case: a rule file that is absent, and one that does not parse, each refuse the write"
-# The rule file is read from the checkout, which is what makes these two reachable here: a copy
-# of the script under test in a tree holding no rule file at all, and one in a tree whose rule
-# file is no TOML. Each refuses the write as a setup failure of its own and says which it met.
-k7="$work/k7"
-mkdir -p "$k7/none/.github/scripts" "$k7/bad/.github/scripts"
-cp "$release_push" "$k7/none/.github/scripts/release-push.sh"
-cp "$release_push" "$k7/bad/.github/scripts/release-push.sh"
-cp "$script_dir/gh-read.sh" "$k7/none/.github/scripts/gh-read.sh"
-cp "$script_dir/gh-read.sh" "$k7/bad/.github/scripts/gh-read.sh"
-printf 'this file is no TOML at all {{{\n' > "$k7/bad/.github/private-names.toml"
-# k7_run <tree>: the `release` create from that tree's copy of the script, against the stub gh.
-k7_run() {
-  : > "$work/calls"
-  set +e
-  out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE=none \
-    GH_TEST_FAIL='' LEAK_REFUSE='' PATH="$work/bin:$PATH" \
-    "$1/.github/scripts/release-push.sh" release pkg-v1.0.1 "Pkg v1.0.1" a.tgz 2>&1)
-  rc=$?
-  set -e
-  calls=$(<"$work/calls")
-}
-k7_run "$k7/none"
-check "the rule file absent: exits 1, the stub logged the view alone and no create" \
-  "$(is "$rc|$calls" "1|$view")"
-check "the rule file absent: says the guard could not run and names the file it did not find" \
-  "$(is "$(contains "$out" 'the leak guard could not run, so the release create is refused')|$(contains "$out" '\.github/private-names\.toml is not in this checkout')" 'true|true')"
-k7_run "$k7/bad"
-check "the rule file unparseable: exits 1, the stub logged the view alone and no create" \
-  "$(is "$rc|$calls" "1|$view")"
-check "the rule file unparseable: says the guard could not run and that the file does not parse" \
-  "$(is "$(contains "$out" 'the leak guard could not run, so the release create is refused')|$(contains "$out" 'does not parse')" 'true|true')"
 
 echo
 echo "Case: check-built accepts a build of the Claude Envoy plugin and refuses what no build holds, writing nothing"
@@ -3683,4 +3350,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"

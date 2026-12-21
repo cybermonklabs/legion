@@ -711,7 +711,7 @@ func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 		{142387493149, "changes", "success"},
 		{142387495043, "changelog-fragments", "skipped"},
 		{142387788929, "lint / lint", "success"},
-		{142387789012, "lint / private-names", "success"},
+		{142387789012, "lint / archived-check", "success"},
 		{142387789228, "daemon-go / daemon-go (leg 2)", "success"},
 	}
 	if len(jobs) != len(want) {

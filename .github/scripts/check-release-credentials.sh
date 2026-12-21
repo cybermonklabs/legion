@@ -68,17 +68,6 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
-#    In any other job, a step whose `if:` tests `needs.<build>.result ==
-#    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
-#    chain, since every later step of it reads the step before it: that `if:` also tests
-#    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
-#    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
-#    publish, is no step of one package and is not read. A names job also brings in, through its
-#    steps and the local composite actions they use at any depth (read as the paragraph below
-#    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
-#    term list; a local action this check cannot read is refused.
 # 9. A job of a workflow that runs on `workflow_run` (image-candidate.yaml, which pushes a branch
 #    run's image archive as data) checks out nothing, since no code of the run it reads may run
 #    where its credentials are, and its `if:` holds, each as a conjunct of its top level and with
@@ -108,19 +97,11 @@
 # DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
 # past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
 # `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than one of the two repository shell scripts
-# NOT_DEPENDENCY_SCRIPTS names (.github/scripts/release-push.sh and
-# .github/scripts/check-private-names.sh) run from the checkout, or is `release-push.sh
-# fold-notes`, at any path or none (`.github/scripts/release-push.sh fold-notes`), which runs
-# changie: release-push.sh's other commands are not dependency code, and fold-notes is. A command
-# runs one of the two from the checkout only when its word is the script's path behind
-# `$GITHUB_WORKSPACE/` (or `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a
-# path from another directory names whatever file sits there once a working-directory or a `cd`
-# earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
-# code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
-# and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
-# or .github/actions/private-names-release-notes.
+# `"$GITHUB_WORKSPACE/out/x"`), other than the checkout's own `.github/scripts/release-push.sh`.
+# Its `fold-notes` command runs changie and counts as dependency code at any path. Other
+# release-push.sh commands are exempt only behind `$GITHUB_WORKSPACE/` (or
+# `${GITHUB_WORKSPACE}/`): a relative path might run another file once a working-directory or
+# `cd` moves the shell.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
@@ -209,12 +190,7 @@ DEPLOY_KEY_REF = re.compile(
 )
 DEPLOY_KEY_VALUE = re.compile(r"\$\{\{\s*secrets\.DEPLOY_KEY\s*\}\}", re.IGNORECASE)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
-PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
-# The repository shell scripts under a scripts/ directory that are no dependency code, each at
-# this exact path (the header says what each runs).
-NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
-# The workspace-root prefixes a command word must carry to run one of NOT_DEPENDENCY_SCRIPTS from
-# the checkout, wherever its step runs.
+# The workspace-root prefixes that identify the checkout's own release-push.sh.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 # The pushes a step holding the deploy key makes, one of which it must run: a release pushes its
@@ -307,12 +283,11 @@ def is_release_push(command: str) -> bool:
 
 
 def from_checkout(command: str) -> bool:
-    """Whether the command word runs one of NOT_DEPENDENCY_SCRIPTS from the checkout: its path
-    behind a WORKSPACE_ANCHORS prefix. A bare or `./` path, a `../` or any other prefix anchors
-    nothing, since a working-directory or a `cd` may have moved the shell."""
+    """Whether the command word runs the checkout's release-push.sh. A relative path may resolve
+    to another file if a working-directory or a `cd` moved the shell."""
     for anchor in WORKSPACE_ANCHORS:
         if command.startswith(anchor):
-            return command[len(anchor):] in NOT_DEPENDENCY_SCRIPTS
+            return command[len(anchor):] == RELEASE_PUSH
     return False
 
 
@@ -345,10 +320,6 @@ def dependency_command(words: list[str]) -> str | None:
     path = PATH_PREFIX.sub("", command)
     if is_release_push(command) and words[1:2] == ["fold-notes"]:
         return f"'{command} fold-notes' (it runs changie)"
-    # The exemptions are the checkout's own scripts, run from the checkout (from_checkout), not a
-    # name counted at any path or under any directory: release-push.sh's other commands and
-    # check-private-names.sh are no dependency code, and a script elsewhere is not one of them,
-    # whatever it is called.
     if DEPENDENCY_PATH.search(path) and not from_checkout(command):
         return f"'{command}'"
     return None
@@ -406,8 +377,7 @@ def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
     """A local action's steps, read off its action.yml in the checkout, or none and why it cannot
     be read as a composite action's (a folder that does not resolve; a folder or an action file
     outside the checkout (resolved), which it never opens; no action.yml; YAML that does not parse;
-    another kind of action). The one reader local_action_code and action_uses share: seen holds the
-    folders the step's walk has visited, and one visited before gives no steps and no reason."""
+    another kind of action). A folder visited earlier in the same walk gives no steps and no reason."""
     directory = resolved(CHECKOUT / uses)
     if directory is None:
         return [], "has no action.yml in the checkout for this check to read"
@@ -433,22 +403,6 @@ def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
     if using != "composite":
         return [], f"runs '{using}', a program this check cannot read"
     return list(runs.get("steps") or []), None
-
-
-def action_uses(uses: str, seen: set[Path]) -> list[str]:
-    """The remote actions a step's `uses:` brings into its job: itself, or, for a local composite
-    action, every remote `uses:` of its steps at any depth. A local action this check cannot read
-    brings one entry that names it and why, which no allow-list holds."""
-    if not uses.startswith("./"):
-        return [uses]
-    steps, unread = composite_steps(uses, seen)
-    if unread:
-        return [f"{uses} ({unread})"]
-    found = []
-    for step in steps:
-        if isinstance(step, Mapping) and isinstance(step.get("uses"), str):
-            found += action_uses(step["uses"], seen)
-    return found
 
 
 def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Path]) -> str | None:
@@ -520,8 +474,7 @@ def release_push_of(words: list[str], commands: tuple[str, ...]) -> bool:
     """Whether the command is the checkout's release-push.sh (from_checkout) with one of
     `commands`."""
     return (
-        from_checkout(words[0]) and is_release_push(words[0])
-        and len(words) > 1 and words[1] in commands
+        from_checkout(words[0]) and len(words) > 1 and words[1] in commands
     )
 
 
@@ -688,25 +641,6 @@ def check_job(
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
                     f"in the env of a step whose run calls {KEY_STEP}",
                 )
-
-    # A names job holds the deployment's term list: only the allow-listed actions run beside it, so
-    # no third-party code reads the list from its step's environment or the runner's memory. A
-    # local composite action is read through, at any depth (action_uses).
-    if not (scopes or key_sites) and any(NAMES_SECRET.search(text) for _, _, text in texts):
-        for index, step in enumerate(steps):
-            uses = step.get("uses")
-            if not isinstance(uses, str):
-                continue
-            for remote in action_uses(uses, set()):
-                if remote.split("@", 1)[0].lower() in CREDENTIALED_USES:
-                    continue
-                brought = "" if remote == uses else f", which brings in '{remote}',"
-                problem(
-                    path, step.lines.get("uses", line_of(step, job_line)),
-                    f"job '{name}' holds the deployment's term list (secrets.PRIVATE_NAME_TERMS), "
-                    f"but {describe(step, index)} uses '{uses}'{brought} which is not on the "
-                    f"checker's allow-list for a job that holds a secret; add it there deliberately",
-                )
     if dependency:
         build_jobs += 1
         index, step, found = dependency[0]
@@ -849,46 +783,6 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
             )
 
 
-# 8. A step that starts publishing a build's output waits for the names job that checks it.
-NAMES_SECRET = re.compile(
-    r"(?<![\w./-])secrets\s*(?:\.\s*PRIVATE_NAME_TERMS\b|\[\s*['\"]PRIVATE_NAME_TERMS['\"]\s*\])",
-    re.IGNORECASE,
-)
-SUCCESS_TEST = re.compile(NEEDS_REF + r"result\s*==\s*'success'", re.IGNORECASE)
-
-
-def check_names_gates(path: Path, jobs: Mapping) -> None:
-    names_of: dict[str, list[str]] = {}
-    for name, job in jobs.items():
-        if isinstance(job, Mapping) and any(NAMES_SECRET.search(text) for _, _, text in texts_of(job)):
-            for build in needs_of(job):
-                names_of.setdefault(str(build).lower(), []).append(str(name))
-    for name, job in jobs.items():
-        if not isinstance(job, Mapping) or not isinstance(job.get("steps"), list):
-            continue
-        for index, step in enumerate(job["steps"]):
-            cond = step.get("if") if isinstance(step, Mapping) else None
-            if not isinstance(cond, str) or "||" in cond:
-                continue
-            tested = {
-                (match.group(1) or match.group(2)).lower() for match in SUCCESS_TEST.finditer(cond)
-            }
-            for build, names in names_of.items():
-                if build not in tested or str(name) in names:
-                    continue
-                for names_job in names:
-                    if names_job.lower() in tested:
-                        continue
-                    problem(
-                        path, step.lines.get("if", line_of(step, jobs.lines.get(name, 1))),
-                        f"job '{name}' {describe(step, index)} tests needs.{build}.result == "
-                        f"'success' but not needs.{names_job}.result == 'success'; {names_job} "
-                        f"checks {build}'s output for the deployment's private names, so the step "
-                        f"that starts publishing it waits for that check, else a finding there "
-                        f"publishes anyway",
-                    )
-
-
 # 9. A job of a workflow_run workflow pushes another run's output as data: it checks out nothing,
 # and its `if:` admits only another branch's run of this repository, from a dispatch.
 WORKFLOW_RUN_TERMS = (
@@ -1010,10 +904,6 @@ if LISTENER in loaded:
 # belongs to a job with no skippable ancestor, where GitHub's implicit success() can decide.
 for path, (_, jobs) in loaded.items():
     check_conditions(path, jobs)
-
-# 8. A step that starts publishing a build's output waits for the names job that checks it.
-for path, (_, jobs) in loaded.items():
-    check_names_gates(path, jobs)
 
 # 9. A job of a workflow_run workflow checks out nothing and admits only another branch's run.
 for path, (doc, jobs) in loaded.items():

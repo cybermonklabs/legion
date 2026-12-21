@@ -64,11 +64,11 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
+const usage = "usage: merge-bot-check <staging|required-set|writer|goal|untouched|failed-targets> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
-	newSubcommand("required-set", "Checks the cutover's required checks, bypass list, merge settings and absent merge queue in ruleset 12331919 and in the rules GitHub applies to main, main's classic branch protection, and the triggers of ci.yaml on main.\nThe ruleset is active, lets only the repository Admin role bypass it, through a pull request, and requires exactly ci-ok, pr-title and private-names from App 15368 and merge-bot from App 5341240, with Legion verification from App 5341240 once it is required; any other check, or a check from another App or from any App, fails.\nThe ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, a required_linear_history rule, and a pull_request rule whose allowed_merge_methods is squash alone and whose required_approving_review_count is at least 1 while Legion verification is not required; a missing pull_request rule fails, and a record without the policy, the merge methods or the review count is UNKNOWN.\nThe bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.\nmain's rules hold the same required checks; a required check from any other ruleset, a merge_queue rule or a workflows rule from any ruleset fails.\nmain's classic branch protection must require no status check; a 404 \"Branch not protected\" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.\nci.yaml, aliases resolved, fails without a merge_group trigger, which the rollback needs, or when the record holds another file or ref, or text whose git blob hash is not its sha; a live read whose text and sha differ is UNKNOWN, and so is a file that is not one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event.\nEvidence: the GitHub ruleset, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.",
+	newSubcommand("required-set", "Checks the cutover's required checks, bypass list, merge settings and absent merge queue in ruleset 12331919 and in the rules GitHub applies to main, main's classic branch protection, and the triggers of ci.yaml on main.\nThe ruleset is active, lets only the repository Admin role bypass it, through a pull request, and requires exactly ci-ok and pr-title from App 15368 and merge-bot from App 5341240, with Legion verification from App 5341240 once it is required; any other check, or a check from another App or from any App, fails.\nThe ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, a required_linear_history rule, and a pull_request rule whose allowed_merge_methods is squash alone and whose required_approving_review_count is at least 1 while Legion verification is not required; a missing pull_request rule fails, and a record without the policy, the merge methods or the review count is UNKNOWN.\nThe bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.\nmain's rules hold the same required checks; a required check from any other ruleset, a merge_queue rule or a workflows rule from any ruleset fails.\nmain's classic branch protection must require no status check; a 404 \"Branch not protected\" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.\nci.yaml, aliases resolved, fails without a merge_group trigger, which the rollback needs, or when the record holds another file or ref, or text whose git blob hash is not its sha; a live read whose text and sha differ is UNKNOWN, and so is a file that is not one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event.\nEvidence: the GitHub ruleset, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.",
 		collectRequiredSet, checkRequiredSet),
 	newSubcommand("staging", "Checks the merge bot's staging push run of .github/workflows/ci.yaml: its SHA, bot ref, push event, actor, ci-ok verdict and shared cache.\nThe run's actor and attempt 1's triggering actor must be App 5341240's bot user, legion-implementer[bot]; another identity fails.\nEvidence: the attempt-1 run with its actor and triggering actor, and its jobs, the run's latest attempt, and each test leg's bazel-bep artifact: its listed run and head, and the Bazel invocation options of its ordinary/bep.json for native cache writes.",
 		collectStaging, checkStaging),
@@ -76,8 +76,6 @@ var subcommands = []subcommand{
 		collectWriter, checkWriter),
 	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
 		collectGoal, checkGoal),
-	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
-		collectPrivateNames, checkPrivateNames),
 	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
 		collectUntouched, checkUntouched),
 }
@@ -127,7 +125,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "staging":
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
-	case "writer", "private-names":
+	case "writer":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
@@ -168,7 +166,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		dateFlag, date := "", ""
 		switch command.name {
-		case "writer", "private-names":
+		case "writer":
 			dateFlag, date = "day", o.day
 		case "goal":
 			dateFlag, date = "from", o.from
@@ -233,9 +231,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
-	}
-	if command.name == "private-names" && len(r.failures) > 0 {
-		return 1
 	}
 	if len(r.unknown) > 0 {
 		return 3

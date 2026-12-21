@@ -1,20 +1,16 @@
-"""The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
-12 to 14 and 18 (its header numbers and says each): what no condition in ci.yaml may say, the
-job ci.yaml keeps for each check another workflow posts on a pull request's head, what the cache
-fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml restores, and what a job that
-runs the results action may run go test with. None reads which files a change touched.
+"""The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its
+rules 12, 14 and 18: push conditions, cache save and restore pairs, and the go test lines of
+results jobs.
 
-check() runs them all over the tree at the working directory, the repository root: the push and
-cache rules over ci.yaml and every workflow its jobs call, where the tree holds a ci.yaml, the
-merge-group job rule over a ci.yaml that holds the router job, and the others over the workflow directory, which directory_workflows reads once for every rule that walks
-it. Each refusal is an Annotation naming the file it is about; check-workflow-files.sh prints each
-as a workflow command of its own.
+check() runs them over the tree at the working directory, the repository root. The push and
+cache rules read ci.yaml and the workflows its jobs call when the tree holds a ci.yaml. The
+results rule reads the workflow directory. Each refusal is an Annotation naming the file it is
+about; check-workflow-files.sh prints it as a workflow command.
 
 The readers below serve these rules: the loader that refuses a repeated key, the calls of a
 workflow, and a step's label and conditions.
 """
 
-import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -26,15 +22,9 @@ import yaml
 from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, interpolate,
                                   resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import UniqueKeyLoader, events, one_line
 
 WORKFLOW = ".github/workflows/ci.yaml"
-# The job of WORKFLOW that names a run's route and selects its tests, which every work job needs,
-# and which makes it the router: a ci.yaml without it (a test's fixture of another rule) is held to
-# no rule 13.
-ROUTER_JOB = "targets"
-VERDICT_JOB = "ci-ok"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
@@ -244,64 +234,6 @@ def ci_only_documents(documents: dict) -> dict:
     return {path: document for path, document in documents.items()
             if path == WORKFLOW
             or (path not in called_elsewhere and set(events(document)) == {WORKFLOW_CALL})}
-
-
-# An expression that reads the secrets context: `${{ ... secrets ... }}`, in any case.
-SECRETS_EXPRESSION = re.compile(r"\$\{\{[^}]*(?<![\w.'\"-])secrets(?![\w-])", re.I)
-
-
-def check_merge_group_jobs(document: dict, problems: list) -> None:
-    """Rule 13. No pull_request_target run comes on a merge group, so for each MERGE_GROUP_CHECKS
-    check (workflow_paths.py), which another workflow posts on a pull request's head, the router
-    ci.yaml holds the job that posts it on a group: a job of the check's id, named by
-    merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (every attempt of a
-    group, the merge bot's staging push's first attempt and the scheduled run), needing no job,
-    and reading no secret, through the secrets
-    context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
-    VERDICT_JOB needs it: main's ruleset requires ci-ok and pr-title, not the check's own run, so
-    ci.yaml's verdict step judges the check's job wherever it ran, and on a merge group and on the
-    merge bot's staging push the verdict posts only once that job has ended; the merge bot reads
-    ci-ok alone, so on its staging push the verdict also fails unless that job succeeded. A ci.yaml
-    without ROUTER_JOB is held to none of this."""
-    jobs = document.get("jobs") or {}
-    if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
-        return
-    verdict = jobs.get(VERDICT_JOB) if isinstance(jobs.get(VERDICT_JOB), dict) else {}
-    needed = verdict.get("needs") or []
-    needed = {str(needed)} if isinstance(needed, str) else {str(need) for need in needed}
-    for check in MERGE_GROUP_CHECKS:
-        job = jobs.get(check)
-        if not isinstance(job, dict):
-            problems.append(error(WORKFLOW, f"this file has no {check} job: no pull_request_target run comes on a "
-                                            f"merge group, so a group gets the check {check}, which the verdict "
-                                            f"judges, only from a job of this file of that id"))
-            continue
-        name = str(job.get("name", check))
-        if name != merge_group_check_name(check):
-            problems.append(error(WORKFLOW, f"job {check} carries `name: {squash(name)}`: give it "
-                                            f"`name: {merge_group_check_name(check)}`, so its check run is {check} "
-                                            f"on a merge group alone"))
-        condition = squash(str(job.get("if", "")))
-        if condition.startswith("${{") and condition.endswith("}}"):
-            condition = squash(condition[3:-2])
-        if condition != MERGE_GROUP_CHECK_JOB_IF:
-            problems.append(error(WORKFLOW, f"job {check} carries `if: {condition}`: give it "
-                                            f"`if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name holds, so it "
-                                            f"runs on every attempt of a merge group, on the merge bot's staging "
-                                            f"push's first attempt and on a scheduled run, and nowhere else"))
-        if job.get("needs"):
-            problems.append(error(WORKFLOW, f"job {check} needs {job.get('needs')}: it needs no job, so no failure "
-                                            f"or skip elsewhere in the run withholds the check {check} from a group"))
-        if "secrets" in job or SECRETS_EXPRESSION.search(json.dumps(job)):
-            problems.append(error(WORKFLOW, f"job {check} reads a secret: a merge group runs a pull request's own "
-                                            f"copy of this file, which could print it; the job runs the public "
-                                            f"rules alone, and the deployment's list stays with "
-                                            f"{MERGE_GROUP_CHECKS[check]}"))
-        if check not in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: main's ruleset requires "
-                                            f"{VERDICT_JOB}, not the check's own run, so the verdict must judge "
-                                            f"{check} wherever it ran, and on a merge group and on the merge bot's "
-                                            f"staging push it would post before {check} ends"))
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:
@@ -1239,9 +1171,8 @@ def local_action_steps(step: dict, seen: frozenset = frozenset()):
 def check(documents: dict | None = None, reported_inputs: set[str] | None = None,
           refused_workflows: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
-    report lines). Rules 12 and 14 read ci.yaml and every workflow its jobs call (workflow_documents),
-    and run where the tree holds a ci.yaml; rule 13 reads ci.yaml where it holds ROUTER_JOB; the
-    others (rule 18) read the workflow directory, and run on every tree. When `documents` is
+    report lines). Rules 12 and 14 read ci.yaml and every workflow its jobs call (workflow_documents)
+    and run where the tree holds a ci.yaml. Rule 18 reads the workflow directory. When `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
     reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
     `refused_workflows` names the workflow files check-workflow-files.sh's rules 3 and 4 refused
@@ -1261,7 +1192,6 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
     try:
         workflows = directory_workflows()
         if WORKFLOW in workflows:
-            check_merge_group_jobs(workflows[WORKFLOW], problems)
             run_documents = workflow_documents(problems)
             check_push_conditions(run_documents, problems)
             check_cache_round_trip(run_documents, problems)

@@ -233,7 +233,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'
     runs-on: ubuntu-24.04-arm
-    # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, history fetch 2, base
+    # Provisional ceiling: 30 minutes of known bounds (title/checkout 10, history fetch 2, base
     # writer 1, which reads git and fetches nothing, report 14, post-report margin 3), plus 5 for
     # the otherwise unbounded report setup. This is unmeasured, not an exception to the ten-minute
     # job criterion.
@@ -243,12 +243,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
-      issues: read
       pull-requests: read
       # The quality report reads its own job's start, which its job limit counts from.
       actions: read
     steps:
-      # A pull request's quality report reads the whole tree; a merge group's text check reads
+      # A pull request's quality report reads the whole tree; a merge group's title check reads
       # .github alone.
       - if: github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -259,7 +258,7 @@ jobs:
         if: github.event_name != 'schedule'
         run: .github/scripts/group-held.sh
 
-      # This job's one fetch of history: on a merge group a failed fetch fails the text check's
+      # This job's one fetch of history: on a merge group a failed fetch fails the title check's
       # range read; on a pull request it loses the report alone.
       # why: .github/ci-notes/ci-job-lint.md#the-quality-report
       - name: Fetch HEAD's and main's history, without their files
@@ -268,16 +267,15 @@ jobs:
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
 
-      - name: Check the pull request's title, body, branch name, commits, comments and reviews
+      - name: Check the pull request's title
         if: ${{ github.event_name != 'schedule' && !github.event.pull_request.draft }}
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # The quality report's steps decide nothing and run after a failed text check; the two lint
+      # The quality report's steps decide nothing and run after a failed title check; the two lint
       # steps among them decide on a ready pull request. The base is the one base writer's.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
@@ -381,30 +379,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
           overwrite: true
-
-  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
-  private-names:
-    # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    # It runs on every attempt of a merge group, so a re-run clears a scan an infrastructure
-    # failure cut, and on the first attempt of the merge bot's staging push, as private-names;
-    # workflow_paths.py holds this name and if:.
-    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1') && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')) || github.event_name == 'schedule'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - *held
-
-      - name: Check no file names the private deployment repository, company or internal host
-        env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
   # A pull request's build of the reached targets no test leg builds, in packed legs, where the
   # gate decided check; leg 1 also runs the graph checks, off the longest test leg's path.
@@ -1022,10 +996,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
-    # private-names too, judged wherever it ran: main's ruleset requires ci-ok, not the scan's own
-    # check run. ci-ok posts only once the scan ended, and on the merge bot's staging push, where the
-    # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
-    needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
+    needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

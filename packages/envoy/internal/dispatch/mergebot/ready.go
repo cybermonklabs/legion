@@ -11,8 +11,6 @@ import (
 // while the ruleset does, and reads it as the verdict of its own push runs.
 const CIOKCheck = "ci-ok"
 
-const PrivateNamesCheck = "private-names"
-
 // LegionVerificationCheck is the check that carries an issue's design gate once the base's ruleset
 // requires it; until then the bot reads the gate's published verdict itself (Bot.readIssue).
 const LegionVerificationCheck = "Legion verification"

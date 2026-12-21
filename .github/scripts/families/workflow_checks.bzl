@@ -49,7 +49,7 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the workflow file check's rules 12 to 14 and 18, ci_workflow_rules.py's,
+    # Job test-arm64: the workflow file check's rules 12, 14 and 18, ci_workflow_rules.py's,
     # over fixtures of its own, through the real check-workflow-files.sh, which reads them with the
     # declared PyYAML.
     tool_harness_test(

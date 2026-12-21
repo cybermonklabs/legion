@@ -54,8 +54,7 @@
 # establish a permanent refusal, before any budget probe. Failed multi-request traces need
 # Python 3.9 or later and the SDK's validated body framing (_gh_read_json_pages).
 # Only a captured empty intermediate redirect is followed. Unsupported framing stays unknown.
-# gh release calls remain untraced: their concurrent requests can contain a draft's body before
-# release-push.sh's leak guard. Standalone non-api gh_wait_reset keeps its existing unread path.
+# Concurrent gh release requests stay untraced so a draft's name and body stay out of runner logs.
 # When an unread command fails with gh's status 1, GET /rate_limit reports the budget it spends:
 # graphql for `gh api graphql`, core for other api routes and gh run/cache, and either for
 # commands that can use both. An unclassified refusal while that budget is at 0 can still wait.

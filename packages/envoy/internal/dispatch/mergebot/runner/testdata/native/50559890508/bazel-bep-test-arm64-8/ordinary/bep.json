@@ -1,12 +1,10 @@
 {"id":{"testSummary":{"label":"//bazel/tools:tool_shellcheck_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:check_private_names_terms_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/daemon/internal/daemon:step_models_chain_run_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//.github/scripts:bun_test_steps_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//.github/scripts:harness_case_times_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//.github/scripts:bun_test_reports_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/scripts:telemetry_rig_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//scripts/search-measure:unittest_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:private_names_sweep_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy:merge_window_image_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//scripts:test_github_mix","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/design:typecheck","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}

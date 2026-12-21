@@ -6,7 +6,6 @@
 {"id":{"label":"//.github/scripts:check_daemon_api_contract_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:dispatch_modules_mode_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:worker_image_contract_order_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:private_names_sweep_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts:test_github_mix"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:cache_superseded_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts:bun_test_same_code"},"execution":"reused-remote"}

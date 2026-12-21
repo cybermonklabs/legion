@@ -3,11 +3,8 @@ name: Release Packages
 # Each package is built by a build job of its own and published by the one publish job. A build
 # job runs the dependencies' code and every module it links, so it holds no write scope and no
 # secret, hands what it made over as an artifact, and ends in a tripwire (`release-push.sh
-# no-credential`). Each build's names job checks what that build hands publish for private names
-# with the deployment's term list, which no build job holds; the jobs that read a secret name the
-# release Environment, which admits main alone. publish holds the credentials and runs no
-# dependency code: only release-push.sh, git, gh, jq, sha256sum, npm and the pinned actions its
-# steps use, with no cache restored, and the deploy key reaches only the steps that push a tag.
+# no-credential`). The release Environment admits main alone. Its publish job runs no dependency
+# code and restores no cache, so the deploy key reaches only the steps that push a tag.
 # The worker image's attestation, which holds id-token and attestations: write, is a second call
 # of worker-image.yaml, so it never runs in the job that ran the Dockerfile, and
 # worker_image_release verifies it before it names the image on the legion release.
@@ -299,28 +296,6 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  legion_names:
-    needs: legion_build
-    if: always() && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.legion_build.outputs.notes == 'true'
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.legion_build.outputs.notes == 'true'
-        with:
-          artifact: legion-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
   # The Envoy Oh My Pi plugin, @sjawhar/pi-envoy.
   pi_envoy_build:
     # Only main publishes.
@@ -408,34 +383,6 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the tarball pi_envoy_build packed and of the changelog entries it
-  # rendered, as legion_names says; publish's pi-envoy steps run only when it succeeded.
-  pi_envoy_names:
-    needs: pi_envoy_build
-    if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.pi_envoy_build.outputs.notes == 'true'
-        with:
-          artifact: pi-envoy-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - uses: ./.github/actions/private-names-packed-plugin
-        with:
-          artifact: pi-envoy-tarball
-          package: pi-envoy
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
     # Only main publishes.
@@ -522,34 +469,6 @@ jobs:
 
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
-
-  # The private-name check of the tarball pi_legion_build packed and of the changelog entries it
-  # rendered, as legion_names says; publish's pi-legion steps run only when it succeeded.
-  pi_legion_names:
-    needs: pi_legion_build
-    if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.pi_legion_build.outputs.notes == 'true'
-        with:
-          artifact: pi-legion-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - uses: ./.github/actions/private-names-packed-plugin
-        with:
-          artifact: pi-legion-tarball
-          package: pi-legion
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # The Claude Code plugin, @sjawhar/claude-envoy, and the Codex CLI plugin, @sjawhar/codex-envoy,
   # packed from the same checked build at the same version.
@@ -669,47 +588,8 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  claude_envoy_names:
-    needs: claude_envoy_build
-    if: always() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    # contents: read is for the checkout.
-    permissions:
-      contents: read
-    outputs:
-      codex_scan: ${{ steps.codex_scan.outcome }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      - uses: ./.github/actions/private-names-packed-plugin
-        with:
-          artifact: claude-envoy-tarball
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.claude_envoy_build.outputs.notes == 'true'
-        with:
-          artifact: claude-envoy-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
-      # The whole packed Codex plugin; its outcome (outputs.codex_scan) gates the Codex publish alone.
-      - uses: ./.github/actions/private-names-packed-plugin
-        id: codex_scan
-        continue-on-error: true
-        with:
-          package: codex-envoy
-          artifact: codex-envoy-tarball
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
   publish:
-    needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
+    needs: [pi_envoy_build, pi_legion_build, claude_envoy_build, legion_build]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -749,7 +629,7 @@ jobs:
       # package's reset of the checkout removes it and no git command sees it.
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
-        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
+        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-envoy-tarball
@@ -830,7 +710,7 @@ jobs:
       # pi-legion: what pi_legion_build packed, published as pi-envoy's above is.
       - name: "pi-legion: Download the tarball"
         id: pi_legion_download
-        if: ${{ !cancelled() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true' && needs.pi_legion_names.result == 'success' }}
+        if: ${{ !cancelled() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-legion-tarball
@@ -909,7 +789,7 @@ jobs:
 
       - name: "claude-envoy: Download the tarball"
         id: claude_envoy_download
-        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' && needs.claude_envoy_names.result == 'success' }}
+        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: claude-envoy-tarball
@@ -986,11 +866,9 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/claude-envoy-notes/release-notes.md"
 
-      # The Codex scan continues on error, so a Codex finding does not fail claude_envoy_names and
-      # stop the Claude publish; its outcome output, codex_scan, gates the Codex publish alone.
       - name: "codex-envoy: Download the tarball"
         id: codex_envoy_download
-        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' && needs.claude_envoy_names.result == 'success' && needs.claude_envoy_names.outputs.codex_scan == 'success' }}
+        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: codex-envoy-tarball
@@ -1042,7 +920,7 @@ jobs:
 
       - name: "legion: Check the linked plugin pair"
         id: legion_pair
-        if: ${{ !cancelled() && steps.pair.outputs.ok == 'true' && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' && needs.legion_names.result == 'success' }}
+        if: ${{ !cancelled() && steps.pair.outputs.ok == 'true' && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' }}
         env:
           LINKED_PI_ENVOY: ${{ needs.legion_build.outputs.pi_envoy_version }}
           LINKED_PI_LEGION: ${{ needs.legion_build.outputs.pi_legion_version }}
@@ -1123,14 +1001,6 @@ jobs:
           # legion_build's one rendered file, written into the body as the plugins' are above.
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/legion-notes/release-notes.md"
-
-      # The Codex scan continues on error so claude_envoy_names stays green for the Claude publish;
-      # this step, after every package's steps, fails the run for the unpublished Codex release.
-      - name: "codex-envoy: Fail the run when its scan did not pass"
-        if: ${{ !cancelled() && needs.claude_envoy_names.result == 'success' && needs.claude_envoy_names.outputs.codex_scan != 'success' }}
-        run: |
-          echo "::error::claude_envoy_names' Codex scan did not pass, so codex-envoy was not published"
-          exit 1
 
   worker_image:
     needs: legion_build

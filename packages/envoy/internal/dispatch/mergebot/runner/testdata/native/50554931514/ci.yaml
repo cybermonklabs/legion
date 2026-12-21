@@ -287,7 +287,6 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
@@ -381,29 +380,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
           overwrite: true
-
-  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
-  private-names:
-    # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    # On the merge bot's staging push (its first attempt, as on a merge group) it runs as
-    # private-names; workflow_paths.py holds this name and if:.
-    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - *held
-
-      - name: Check no file names the private deployment repository, company or internal host
-        env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
@@ -980,9 +956,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
-    # private-names too: ci-ok posts only once the scan ended, and on the merge bot's staging push,
-    # where the bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
-    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
+    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

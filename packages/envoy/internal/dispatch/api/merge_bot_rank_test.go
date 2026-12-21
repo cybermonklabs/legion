@@ -94,7 +94,7 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 func TestMergeBotGroupsReturnsEachLeftOutHead(t *testing.T) {
 	t.Parallel()
 	group := mergebot.Group{LeftOut: []mergebot.LeftOut{
-		{Number: 10, Head: "head-10", Reason: mergebot.LeftOutCheckNotPassed, Check: "private-names", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV"}},
+		{Number: 10, Head: "head-10", Reason: mergebot.LeftOutCheckNotPassed, Check: "check-metadata", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV"}},
 		{Number: 11, Head: "head-11", Reason: mergebot.LeftOutFactNotRead},
 	}}
 	viewer := model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}

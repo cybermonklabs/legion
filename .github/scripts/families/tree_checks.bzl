@@ -1,5 +1,4 @@
-"""The lint checks over the tree, the private-name check and the checks that compare a change with
-its base, each with its harnesses.
+"""The lint checks over the tree and the checks that compare a change with its base, with their harnesses.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
@@ -36,11 +35,6 @@ _FILE_CHECKS = {
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/cmd/legion:testdata/gh-help/VERSION",
     ]),
-    # "Check the gitleaks the release lane fetches is the one the daemon links"
-    "check_gitleaks_version": ("check-gitleaks-version.sh", [
-        "release-push.sh",
-        "//packages/daemon:go.mod",
-    ]),
     # "Check every fireEvent call of the Dispatch suite carries its own reason": the web app's
     # TypeScript.
     "check_fireevent_reasons": ("check-fireevent-reasons.sh", ["//packages/dispatch:reads_github_scripts"]),
@@ -53,15 +47,12 @@ _FILE_CHECKS = {
     # "Check the release workflows keep credentials out of jobs that run dependency code": the
     # workflows, the local actions the five it reads use, and the modules it imports.
     "check_release_credentials": ("check-release-credentials.sh", [
-        "check-private-names.sh",
         "release-push.sh",
         "shell_commands.py",
         "workflow_conditions.py",
         "//:github_workflows",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-pulumi:all_files",
-        "//.github/actions/private-names-packed-plugin:all_files",
-        "//.github/actions/private-names-release-notes:all_files",
         "//.github/actions/setup-bun:all_files",
     ]),
 }
@@ -193,18 +184,12 @@ _CHECKOUT_CHECKS = {
 
 def tree_checks_targets():
     """Declares the targets."""
-    # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
-    # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
-    # merge-group-entries.sh that one runs for the group's pull requests, and the
-    # edited-migrations-base.sh that one runs, in a checkout the history step
-    # (fetch-main-history.sh) made whole.
+    # The pull-request title check reads a live title and checks every member of a merge group.
     harness_test(
-        name = "check_private_names_test",
-        src = "check-private-names.test.sh",
+        name = "check_pr_title_test",
+        src = "check-pr-title.test.sh",
         data = [
             "check-pr-text.sh",
-            "check-private-names.sh",
-            "check-private-names-test-lib.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "find-pr-payload.sh",
@@ -213,43 +198,6 @@ def tree_checks_targets():
             "pr-title-check.sh",
             "test-lib.sh",
         ],
-    )
-
-    # Job test-arm64: the private-name check's term list, and private-names.yaml's choice of the
-    # rules its text step applies (private-names-text-rules.sh). Its audited-match cases copy six
-    # files of the compound-engineering package from the install the Bun runner puts in the target's
-    # copy (bazel/bun/runner.sh), so they read the files bun.lock pins.
-    bun_script_test(
-        name = "check_private_names_terms_test",
-        command = [
-            "bash",
-            ".github/scripts/check-private-names-terms.test.sh",
-        ],
-        data = [
-            "check-pr-text.sh",
-            "check-private-names.sh",
-            "check-private-names-terms.test.sh",
-            "check-private-names-test-lib.sh",
-            "gh-read.sh",
-            "private-names-text-rules.sh",
-            "test-lib.sh",
-        ],
-        directory = "",
-    )
-
-    # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
-    # frozen script, with PRIVATE_NAMES_PORT_LEGION naming the binary. Its fixtures use a local bare
-    # repository under TMPDIR, so the deployment's trusted push list cannot affect the verdict.
-    harness_test(
-        name = "check_private_names_port_test",
-        src = "check-private-names-port.test.sh",
-        data = [
-            "check-private-names.sh",
-            "test-lib.sh",
-            "//:.github/private-names.toml",
-            "//packages/daemon/cmd/legion",
-        ],
-        env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
     )
 
     # Job test-arm64: the plugin-name check.
@@ -331,16 +279,6 @@ def tree_checks_targets():
         data = [
             "check-daemon-api-contract.sh",
             "fetch-main-history.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the private-names sweep.
-    harness_test(
-        name = "private_names_sweep_test",
-        src = "private-names-sweep.test.sh",
-        data = [
-            "private-names-sweep.sh",
             "test-lib.sh",
         ],
     )
@@ -451,18 +389,6 @@ def tree_checks_targets():
             "//packages/daemon:docker/azure-cli/requirements.in",
             "//packages/daemon:docker/azure-cli/requirements.txt",
         ],
-    )
-
-    # Job test-arm64: "Check no file names the private deployment repository, company or internal
-    # host", over every file git tracks, with the rules the script spells alone
-    # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
-    harness_test(
-        name = "check_private_names",
-        src = "check-private-names.sh",
-        checkout = True,
-        data = ["//:tree"],
-        env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
-        tags = ["no-sandbox"],
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome

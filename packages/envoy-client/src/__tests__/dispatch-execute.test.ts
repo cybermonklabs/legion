@@ -15768,7 +15768,7 @@ describe("executeDispatchTool", () => {
       const serves = 'serves="dispatch://DSP-42/spec#b-r-attribute-order"';
       const control =
         'negative_control="A check block that names ci_check before when is refused, and each spelling is cut after 200 characters."';
-      const ciCheck = 'ci_check="lint / private-names"';
+      const ciCheck = 'ci_check="lint / zebracorn-fixture"';
       const document = (opener: string) =>
         `# Verification\n\n${opener}\nThe block is stored with its attributes in Dispatch's order.\n:::\n`;
       const content = document(

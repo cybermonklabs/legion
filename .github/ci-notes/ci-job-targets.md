@@ -26,11 +26,12 @@ A pull request's run whose gate did not decide `check` runs none, as it starts n
 
 ## The job layout
 
-The workflow has ten job definitions.
+The workflow has nine job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
-The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `build` (a pull request's alone: [the pull-request selection](#the-pull-request-selection)), `private-names`, `daily-report` and `ci-ok`.
+The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `build` (a pull request's alone: [the pull-request selection](#the-pull-request-selection)), `daily-report` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-`pr-title` holds the text check, the lint steps that decide a pull request ([lint that decides](ci-job-lint.md#lint-that-decides)) and the quality report; `targets` neither produces nor waits for any of them.
+`pr-title` validates the current title as a conventional commit subject without a CI skip marker, runs the [lint that decides](ci-job-lint.md#lint-that-decides) and produces the quality report; `targets` waits for none of them.
+On a merge group it checks the current title of each pull request the group lands, not just the last entry.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
 The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) gives the required declarations.
@@ -51,9 +52,11 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarati
 No route selects `ci-inner` tests directly: their wrappers run them.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
-A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, `pr-title`, which checks no text and runs no lint that decides, and `ci-ok`, and skips `targets`, `build` and the test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`. A label added to or removed from a draft starts the same run as a draft's push: one group holds every run of a head, so a label run that skipped its jobs would cancel the push run and post skipped checks that GitHub counts as passes.
+A draft pull request runs `gate`, `pr-title` and `ci-ok`, and skips `targets`, `build` and the test jobs.
+The gate cancels older heads' runs and decides `draft`, `pr-title` skips title validation and lint, and `ci-ok` posts `ci-ok (not tested: a draft)`.
+A label event takes the same route as a push to the draft: a run within the same concurrency group could otherwise replace the push run with skipped checks.
 A pull request that is not a draft runs the cheap checks on each push and on each label added or removed: `gate`, `targets` and `pr-title`, and `build` and the test jobs where [the gate](#the-pull-request-gate) decides `check`; the merge queue or a train runs every required test again before the merge.
-An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
+`.github/workflows/pr-title.yaml` checks a title edit without rerunning the rest of CI.
 The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
 The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check, and is not a member's squash whose `Train-Run: <run id>` and `Train-Member: #<pull request> <member head sha>` trailers name a passing group-route run of `ci.yaml` that merged that member head (`.github/scripts/main-bypass-check.sh`).
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
@@ -62,7 +65,8 @@ A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot rep
 An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train.
 The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: each staging's `automation/merge-bot/<UUIDv7>/<n>`.
 ci-route.sh routes such a push as `group` and refuses a push of any other branch; the bot binds the push run on its own branch, so it starts and cancels no run.
-The run follows the group route's rules, but for a re-run: `private-names` runs on its first attempt alone, ci-ok refuses its re-run attempts (the bot reads attempt 1 alone), its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
+On a staging push, the legs check the merged registry range, `pr-title` does not run, and `ci-ok` refuses reruns because the bot reads attempt 1 alone.
+The staging push has its own concurrency group and is never cancelled.
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
@@ -71,10 +75,9 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 
 ## The pull-request gate
 
-A pull request's run of ci.yaml runs the cheap checks on every event of a head that is not a draft, and no approval starts or holds any of them: `gate`, `targets` ([the pull-request selection](#the-pull-request-selection)), `pr-title` with its text check and [the lint that decides](ci-job-lint.md#lint-that-decides), `build` of the targets the change reaches, and the reached fast tests in the `test-arm64`, `test-x86_64` and `test-browser` legs, all under the shared [remote cache](ci-caches.md#the-remote-cache).
+A ready pull request runs the cheap checks without approval: `gate`, `targets` ([the pull-request selection](#the-pull-request-selection)), `pr-title` with its title check and [the lint that decides](ci-job-lint.md#lint-that-decides), `build` of the targets the change reaches, and the reached fast tests in the `test-arm64`, `test-x86_64` and `test-browser` legs, all under the shared [remote cache](ci-caches.md#the-remote-cache).
 Its `ci-ok` passes only where each of them passed.
 The merge group or the train runs every required test once more on the tree it lands, among them the slow and external tests the pull request left out, so a failure of one of those shows there first.
-`private-names` runs on no pull_request run, and `.github/workflows/private-names.yaml` scans a pull request's head instead ([private names](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request)).
 The merge window's hold is dispatch://INFRA-7964/spec#b-r-ci-gate, whose label `merge-window:held` Dispatch writes and whose switch it holds: while it stands, a run starts no build and no test and posts no passing plain `ci-ok`.
 
 The `gate` job runs on each pull_request run, a draft's too, and on no other route, beside `targets`, which does not wait for it.
@@ -221,8 +224,9 @@ A class that selected nothing still takes one leg: GitHub fails a job whose matr
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 one step sets up Bazel and its Go SDK as the host go for the graph checks, which run there.
-A tiny pull request whose gate decided `check` starts 8 jobs: `gate`, `targets`, `pr-title`, one `build` leg, one leg a class and `ci-ok`; a tiny merge group starts 7: `targets`, `pr-title`, `private-names`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job and `build` at its maximum (44 on a pull request, with its gate and six `build` legs, and 38 on each attempt of a merge group), so a change that starts more jobs is seen.
+A tiny pull request whose gate decided `check` starts 8 jobs: `gate`, `targets`, `pr-title`, one `build` leg, one leg per test class and `ci-ok`.
+A tiny merge group starts 6: `targets`, `pr-title`, one leg per test class and `ci-ok`.
+`.github/scripts/ci-route.test.sh` checks the maximum counts: 44 on a pull request, with its gate and six `build` legs, and 37 on each attempt of a merge group.
 
 ## Tags and placements
 
@@ -349,11 +353,10 @@ An off-main dispatch names its verdict `ci-ok (dispatch)`.
 A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the train starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.
 A dispatch runs on the branch head that a pull request also uses, so plain names would let a reader that takes check runs by name confuse the branch-tree result with the pull request's merge-tree result.
 A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
-On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
-On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
-A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing; GitHub posts a job its `if:` skipped under the literal text of its `name:` expression. Every pull_request event checks its head, a label's too, so every run of a pull request posts `ci-ok` and `pr-title`.
+On a schedule `pr-title` is named `pr-title (schedule)` and checks no title.
+On a draft `pr-title` runs the quality report but skips the title check; a ready pull request checks the title first.
+The edit workflow runs the required `pr-title` job only when the title changed; a skipped job must not replace a failing required check with a pass.
 On a pull request `ci-ok` posts under the name the gate gives it: the plain `ci-ok` where the run checks its head or must fail it, and its own name otherwise, such as `ci-ok (not tested: a draft)` ([the gate](#the-pull-request-gate)).
-The private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request), and the aggregate verdict judges its job wherever it ran; on the merge bot's staging push it runs as `private-names`, on the first attempt alone. ci-ok needs it, and fails the staging push unless it ran and succeeded ([the verdict](#the-selection-and-the-verdict)).
 
 ## Reading a scheduled run's coverage
 
@@ -378,15 +381,16 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The verdict is success only where every job `ci-ok` needs succeeded, or was skipped while `targets` succeeded, so that its skip came from its own `if:`; `private-names` is judged as every other job, wherever it ran, and the merge bot's staging push also requires that it ran (below).
+The verdict accepts a successful needed job, or a skipped job when `targets` succeeded, so a skip caused by failed selection is not a pass.
 On a pull request whose gate decided `check`, a skipped `build` or test job fails it too: that decision starts each of them, so a skip there means a cheap check did not run (`.github/scripts/ci-ok-judge.sh`).
 It runs on every route that starts every job, and on no dispatch that names a job or a release.
-A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry ("Re-run failed jobs", `gh run rerun <run-id> --failed`): its re-run attempt runs `pr-title`, `private-names` and `ci-ok` as attempt 1 does, but for ci-ok's step that accepts failures the group did not cause, which judges attempt 1 alone ([below](#a-failure-the-group-did-not-cause)), and keeps the jobs attempt 1 passed on the same tree, since a group's head does not move. A re-run helps only a group the queue still holds: a failed group stays while a later group that holds it can still pass, and is removed otherwise (CONTRIBUTING.md), and a group the queue no longer holds gets no verdict on any attempt ([the withheld verdict](group-held.md#the-withheld-verdict)). Only the merge bot's staging run refuses its re-run attempts, since the bot reads attempt 1 alone.
+GitHub can retry a merge group's failed jobs (`gh run rerun <run-id> --failed`), keeping successful results on the same tree.
+`pr-title` and `ci-ok` can run again; the step that admits untouched failures only runs on attempt 1 ([below](#a-failure-the-group-did-not-cause)).
+A group the queue no longer holds gets no verdict on any attempt ([the withheld verdict](group-held.md#the-withheld-verdict)).
 On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and it starts only while the run is not cancelled (`!cancelled()`), so a run that a newer head or a hold cancelled posts no `ci-ok`: a job that `always()` starts after the cancel reads `cancelled()` false in its steps, so no step of it could fail such a run. Every other route does the same, except a merge group, which keeps `always()` (below).
 
-The `ci-ok` job needs every other ci.yaml job, `private-names` and `daily-report` included: `private-names`, since main's ruleset requires `ci-ok` and not the scan's own check run, and so that on a merge group and on the merge bot's staging push `ci-ok` posts only once the scan has ended; `daily-report`, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
+The `ci-ok` job needs every other ci.yaml job, including `daily-report`, so the scheduled run's verdict includes the daily comparison.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
-On the merge bot's staging push, a push of `refs/heads/automation/merge-bot/`, it also fails unless `private-names` ran and succeeded, since the bot reads `ci-ok` alone.
 The job itself runs under `!cancelled()`, after a failed or skipped job but on no cancelled run, except on a merge group, where it runs under `always()`.
 Main's queue builds one entry at a time and waits up to 180 minutes for `ci-ok`, so a merge group cancelled by hand must still post `ci-ok`'s failure, within minutes; nothing waits behind a merge-group run in its group, so this costs one short job.
 The queue's own replacements and removals are force-cancelled by `.github/scripts/cancel-started-act.sh`, which ends `always()` jobs too, and the queue reads no check of those runs.

@@ -6,7 +6,6 @@ Run from `packages/envoy`:
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
 go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
-go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
 ```
 
@@ -38,7 +37,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks that ruleset 12331919 is active and requires exactly
-  `ci-ok`, `pr-title` and `private-names` from App 15368 and `merge-bot` from
+  `ci-ok` and `pr-title` from App 15368 and `merge-bot` from
   App 5341240, with `Legion verification` from App 5341240 once it is
   required. Another ruleset, any enforcement but `active`, any other required
   check, a check pinned to another App and a check that names no App fail; a
@@ -81,17 +80,6 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Missing or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind
   event heads. A removal's `beforeCommit` is not a pull-request head. A missing
   or conflicting binding gives UNKNOWN. The journal route must exist.
-- `private-names` checks recorded groups against the pull request base at the
-  pass and the latest scan started by that pass. A sufficiently old successful
-  scan makes its main-based omission wrong; a stacked pull request left out for
-  this check is also wrong. It judges a private-names omission again at the next
-  recorded group when the head and base stayed unchanged. Consecutive records of
-  one unchanged wrongful omission count once. Passes that record no new group are
-  not themselves judged; the summary counts omissions without a bounding group.
-  Redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
-  A wrong row takes precedence over UNKNOWN in the exit
-  status. Use a Dispatch token that can see every project: a narrower token
-  redacts checks and cannot give a clean result.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
   Workflow runs use separate push and merge-group queries for each UTC day.

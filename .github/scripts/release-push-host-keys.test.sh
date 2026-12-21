@@ -22,26 +22,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The leak guard's engine seam, as release-push.test.sh fills it: push-tag runs this repository's
-# private-name rules over what it publishes, and this stand-in, which loads the rule file and
-# passes everything, stands in for the gitleaks the script would fetch.
-mkdir -p "$work/bin"
-cat > "$work/bin/leak-engine" <<'ENGINE'
-#!/usr/bin/env bash
-config=''
-while [ $# -gt 0 ]; do
-  case $1 in
-    --config) config=$2; shift 2 ;;
-    *) shift ;;
-  esac
-done
-cat > /dev/null
-grep -q '^title = ' "$config" 2> /dev/null || exit 1
-exit 0
-ENGINE
-chmod +x "$work/bin/leak-engine"
-export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
-
 # The deploy key push-tag pushes with: a throwaway key, which no repository trusts.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
@@ -73,7 +53,6 @@ if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
     "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
   check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
   mkdir -p "$pt/swapped/.github/scripts"
-  cp "$script_dir/../private-names.toml" "$pt/swapped/.github/private-names.toml"
   ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
   python3 - "$release_push" "$pt/swapped/.github/scripts/release-push.sh" "$(cut -d' ' -f2 "$pt/swapped/other.pub")" <<'PY'
 import re

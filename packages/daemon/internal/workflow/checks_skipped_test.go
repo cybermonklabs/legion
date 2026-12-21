@@ -89,7 +89,7 @@ func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 		"dispatch-memory", "dispatch-multiprocess", "dispatch-two-builds", "dispatch-ui", "docs", "envoy-client",
 		"envoy-e2e-local", "envoy-go", "envoy-go-checks", "envoy-go-docs-finalizers", "envoy-go-race", "envoy-go-race-api",
 		"envoy-go-race-docs", "envoy-infra-go", "envoy-session-stall", "envoy-smoke", "lint", "listener-server-change",
-		"pi-envoy", "pi-legion", "pi-shared", "plugin-pack", "pr-title", "private-names-port", "proof-sdk-offline",
+		"pi-envoy", "pi-legion", "pi-shared", "plugin-pack", "pr-title", "proof-sdk-offline", "release-notes",
 		"sessions-script", "test", "test-fixtures", "text-checks", "tool-fallback", "tool-fallback-arm", "typecheck",
 		"worker-image"}
 	failed := []string{"CodeQL", "ci-ok"}

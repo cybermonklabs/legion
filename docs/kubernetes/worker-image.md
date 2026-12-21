@@ -82,7 +82,13 @@ It carries:
   It sets no author on an immutable commit, one a remote bookmark holds, one only a git tag names or one whose role has no identity, nor, but for an empty author, where it prints that it could not.
   The build's last step asserts that each wrapper is first on `PATH` with the real binary behind it and that the hook is root's and executable;
 
-- what that hook clears with no check, a push that can only write to a local path:
+- the check that runs first for pushes to [`cybermonklabs/legion`](https://github.com/cybermonklabs/legion):
+  the hook runs `/opt/legion/bin/gitleaks` through `/opt/legion/githooks/private-names`, with the deployment's rules file named by `PRIVATE_NAMES_GITLEAKS_CONFIG`.
+  The image includes the executable at the Go module's version, not the rules.
+  The check reads the lines added by the commits, their messages and touched paths, and the ref names; it refuses the push if it finds a match or cannot read the rules.
+  After this check clears, or for any other push destination, the hook runs `legion leak-check pre-push` as described below.
+
+- what `legion leak-check pre-push` clears with no check, a push that can only write to a local path:
   `legion leak-check pre-push` clears it before the leak guard runs, with exit 0 and nothing printed (`Guard.StaysLocal`, `packages/daemon/internal/leakguard/local.go`).
   A push can only write to a local path when all of these hold:
 

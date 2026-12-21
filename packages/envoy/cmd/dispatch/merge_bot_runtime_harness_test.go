@@ -368,9 +368,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	t.Cleanup(ci.StopWatch)
 	for _, p := range h.pulls {
 		checks := []string{"ci-ok", "pr-title"}
-		if p.BaseRef == "main" {
-			checks = append(checks, "private-names")
-		}
 		for _, name := range slices.Sorted(maps.Keys(scenario.ExtraChecks[p.Number])) {
 			checks = append(checks, name)
 		}

@@ -189,7 +189,7 @@ for percent in 150 1000; do
   check "and the report gives the limit as its threshold" "$(is "$(reports)" "$(expected_reports actions-token 100)")"
 done
 
-# check-pr-text.sh's shape: an EXIT trap set after sourcing gh-read.sh, replaced later in the run.
+# Callers can replace their EXIT trap without losing the rate report.
 cat > "$work/later-trap.sh" <<'SH'
 set -euo pipefail
 shopt -s inherit_errexit
@@ -336,20 +336,40 @@ check "three posts, each answered with the rate headers" "$(is "$(calls /repos/o
 check "one warning and one report line" \
   "$(is "$(rate_warnings)|$(reports)" "$(warning actions-token core 1000 15000 3000 "$reset" "$(served_at 1)")|$(expected_reports actions-token 20)")"
 
-# check-pr-text.sh up to its first read: the GraphQL read of the pull request, answered NOT_FOUND,
-# which the script refuses by name, with its EXIT trap already set after it sourced gh-read.sh.
-rate_case "check-pr-text.sh, refused at its first read, reports that read once, with its exit status"
+# The title checker refuses NOT_FOUND without logging the response or dropping its rate report.
+rate_case "a refused title read reports its rate headers once and preserves failure"
 printf '%s\n' '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"],"message":"Could not resolve to a PullRequest with the number of 7."}]}' \
   > "$work/state/body"
-printf '%s\n' '{"number": 7, "pull_request": {"number": 7, "base": {"sha": "1111111111111111111111111111111111111111"}, "head": {"sha": "2222222222222222222222222222222222222222"}}}' \
+printf '%s\n' '{"pull_request":{"number":7}}' \
   > "$work/event.json"
 drive_rate GITHUB_ACTIONS=true RESET="$reset" GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=o/r \
-  PRIVATE_NAME_PUBLIC_ONLY=yes CHECK="$script_dir/check-pr-text.sh" -- 'answer-rate 900 5000 graphql "$RESET"; "$CHECK"'
+  CHECK="$script_dir/check-pr-text.sh" -- 'answer-rate 900 5000 graphql "$RESET"; "$CHECK"'
 check "exits 1 with nothing on stdout, after one request" "$(is "$status|$out|$(requests)" '1||1')"
 check "one warning" "$(is "$(rate_warnings)" "$(warning actions-token graphql 900 5000 1000 "$reset" "$(served_at 1)")")"
 check "one report line" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
-check "and its own error names gh's words, which hold none of the helper's lines" \
-  "$(contains "$err" "^::error::.*(gh: Could not resolve to a PullRequest with the number of 7\.)")"
+check "the error names the pull request without printing the API response" \
+  "$(contains "$err" "^::error::GitHub's GraphQL API could not read the title of #7\$")"
+
+echo "case: a title read is retried after GitHub's GraphQL budget resets"
+title_env=(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=o/r CHECK="$script_dir/check-pr-text.sh")
+github 60
+touch "$work/state/graphql-200"
+printf '%s\n' '{"data":{"repository":{"pullRequest":{"title":"fix: keep the inbox order zebracorn-fixture"}}}}' \
+  > "$work/state/body"
+drive_on_clock JOB_TIMEOUT_MINUTES=5 "${title_env[@]}" -- '"$CHECK"'
+check "the title check passes after the retry" "$(is "$status|$out" '0|')"
+check "it makes two GraphQL calls, the second no sooner than the reset" \
+  "$(is "$(calls /graphql)|$(at_least "$(nth_at /graphql 2)" "$(spent_until)")" '2|true')"
+check "it prints no title" "$(is "$(contains "$err" 'zebracorn-fixture')" false)"
+
+echo "case: a title read whose budget resets past the step limit is refused"
+github 600
+touch "$work/state/graphql-200"
+drive_recording_sleep JOB_TIMEOUT_MINUTES=10 STEP_TIMEOUT_MINUTES=1 "${title_env[@]}" -- '"$CHECK"'
+check "it fails after one GraphQL call without sleeping" \
+  "$(is "$status|$out|$(calls /graphql)|$(slept)" '1||1|')"
+check "the error names the step limit and the pull request" \
+  "$(is "$(contains "$err" 'past this step.s limit')|$(contains "$err" 'could not read the title of #7')" 'true|true')"
 
 cat > "$work/double-source.sh" <<'SH'
 set -euo pipefail

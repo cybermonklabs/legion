@@ -121,16 +121,6 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the gitleaks version check.
-    harness_test(
-        name = "check_gitleaks_version_test",
-        src = "check-gitleaks-version.test.sh",
-        data = [
-            "check-gitleaks-version.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
     # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
     tool_harness_test(

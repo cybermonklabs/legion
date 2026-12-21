@@ -101,7 +101,7 @@ func TestPersonOrderAtRankRanksByItsOwnRankWhenItsHolderIsNotListed(t *testing.T
 
 func TestPersonOrderDoesNotLiftOtherReadiness(t *testing.T) {
 	p := readyPull(3, 1)
-	p.SuccessfulChecks = []string{mergebot.CIOKCheck, "private-names", "legion-verdict"}
+	p.SuccessfulChecks = []string{mergebot.CIOKCheck, "legion-verdict"}
 	in := withoutAdmission(botInput([]mergewindow.PullRequest{p}, 4), 3)
 	in.Mode = mergebot.ModeLand
 	in.Evaluation.Heads = []mergewindow.HeadVerdict{heldAt(3, 1)}

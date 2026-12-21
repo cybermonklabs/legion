@@ -71,28 +71,9 @@
 #      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
-#      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
-#      workflow) is evaluated wherever its job runs, and
-#      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group (workflow_paths.MERGE_GROUP_CHECK_IF, its first condition) is
-#      held to its `if:` as any other is but sets no condition for the other jobs of its file,
-#      since such a check holds no pull request out of the queue. A job that can carry such a
-#      check's name, plainly or as a literal of its name expression, is refused unless it is that
-#      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
-#      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls
-#      it, whose check runs carry the caller job's name in front: any other job a pull request runs,
-#      if: or none, would post a passing check of that name. A name built another way (a format()
-#      call, a matrix value, `private-${{ 'names' }}`) is not read, and a pull request runs its own
-#      copy of this rule, so the rule holds for a pull request that leaves it as main has it, and the
-#      review of a pull request's workflow files holds back a hostile one.
-#      And the workflow MERGE_GROUP_CHECKS maps a check to leaves out no base branch: such a file
-#      that holds no workflow mapping this rule can read, no key written `on` (a loaded document
-#      holds a `yes` or `true` key as that key too, so the trigger is read from the written key),
-#      no `pull_request_target` trigger, a trigger that is neither empty nor a mapping, or a
-#      trigger that carries a `branches` or `branches-ignore` filter, is refused. A filter can only
-#      leave bases out, GitHub runs main's copy of the file whatever the base, and no other job
-#      checks a pull request's head and text against the deployment's list, so a pull request into
-#      a base left out would be checked against it nowhere.
+#      its conditions fail (as in the fallback names of `ci-ok` and `pr-title` in ci.yaml) posts
+#      the expression's text when the job skips, so it is held to nothing here. Names built by
+#      interpolation, `format()` or a matrix value are checked in review, not by this rule.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -123,17 +104,12 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 14 and 18 are .github/scripts/ci_workflow_rules.py's, whose functions say each
-# in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
+# Rules 12, 14 and 18 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
+# full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
 # change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 to 17 and 19
-# are not used.
+# jobs call. The numbers 13, 15 to 17 and 19 are not used.
 #  12. where ci.yaml has no push trigger, a job or step of ci.yaml, or of a workflow only ci.yaml
 #      calls, gated on a push event, which then decides nothing;
-#  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
-#      (workflow_paths.MERGE_GROUP_CHECKS: private-names), which a merge group gets from no other
-#      run, and such a job named other than merge_group_check_name gives, with another `if:` than
-#      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or not needed by ci-ok;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a
@@ -142,12 +118,11 @@
 #      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
 #      or looks up the Bazel disk cache, by its key's family or its path, as written or as an
 #      input's default or a call's inputs make them;
-#  15 to 17 and 19. not used (19 held the CI-results workflows, which are gone);
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
 #      REPORT_FORMS.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 14 and 18 pass over a tree that holds one.
+# faults; rules 12, 14 and 18 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
@@ -162,7 +137,7 @@ set -euo pipefail
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
-# is bun_test_steps.py and rules 12 to 14 and 18 are ci_workflow_rules.py; rule 7 also reads the command
+# is bun_test_steps.py and rules 12, 14 and 18 are ci_workflow_rules.py; rule 7 also reads the command
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
@@ -183,8 +158,7 @@ import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
-                            key_mark, mapping_get, one_line, repeated_keys, scalar)
+from workflow_paths import REQUIRED_CHECKS, KeyMarkLoader, key_mark, mapping_get, one_line, repeated_keys, scalar
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -216,7 +190,7 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 14 and 18's refusals are printed through
+    a key holding a newline would start one. The refusals of rules 12, 14 and 18 are printed through
     it too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
@@ -425,16 +399,6 @@ def job_name(job_id, job: dict) -> str:
     return str(job.get("name", job_id)).strip()
 
 
-def carried_names(name: str) -> set[str]:
-    """The names a job of that `name:` can carry, as this rule reads them: the plain name, or each
-    quoted literal of a name expression. A name built another way (`private-${{ 'names' }}`, a
-    `format()` call, a matrix value) is not read, so the rule holds only in a pull request that
-    leaves it as main has it, beside the review of the pull request's workflow files."""
-    if "${{" not in name:
-        return {name}
-    return {unquote(q) for q in QUOTED_LITERAL.findall(name)}
-
-
 def name_arms(name: str) -> list[tuple[str, str]] | None:
     """A name's arms in rule 9's form, in order: each `<condition> && '<name>'` as its condition's
     words and its name, and the last, `'<name>'`, with no condition; None for any other form."""
@@ -446,56 +410,6 @@ def name_arms(name: str) -> list[tuple[str, str]] | None:
         arms.append((condition_text(arm.group("condition")), unquote(arm.group("name"))))
         at = arm.end()
     return arms + [("", unquote(last.group("name")))] if arms else None
-
-
-def check_check_posters(path: Path, jobs: dict) -> None:
-    """Rule 9's poster rule, which the header says: of the jobs that can carry a MERGE_GROUP_CHECKS
-    name, only that check's job in the workflow MERGE_GROUP_CHECKS maps it to, and ci.yaml's job of
-    the same id, may; any other job a pull request runs would post a passing check of that name. A
-    workflow that runs only when another calls it is not read: its check runs carry the caller
-    job's name in front."""
-    for job_id, job in jobs.items():
-        if not isinstance(job, dict):
-            continue
-        for check in sorted(carried_names(job_name(job_id, job)) & set(MERGE_GROUP_CHECKS)):
-            posters = {(MERGE_GROUP_CHECKS[check], check), (str(WORKFLOWS / "ci.yaml"), check)}
-            if (path.as_posix(), str(job_id)) not in posters:
-                problem(path, f"{path}: job '{job_id}' can carry the name {check}, which only "
-                              f"{MERGE_GROUP_CHECKS[check]}'s job {check} and .github/workflows/ci.yaml's job "
-                              f"{check} may post: a job of any other workflow a pull request runs would post "
-                              f"a passing check of that name, which main's ruleset requires." + limits(path))
-
-
-def check_every_base(path: Path, node: yaml.MappingNode) -> None:
-    """Rule 9's base rule, which the header says: the workflow MERGE_GROUP_CHECKS maps a check to
-    leaves out no base branch, from a `pull_request_target` trigger under the key written `on` with
-    no filter of the base branch. The trigger is constructed from that key's own node: the loaded
-    document holds `on` as True, as it holds a `yes` or a `true` key, so it cannot tell them apart."""
-    base_read.add(path.as_posix())
-    written = mapping_get(node, "on")
-    if written is None:
-        problem(path, f"{path} has no key written `on`, the key GitHub's workflow syntax reads the triggers "
-                      f"from, so the workflow runs on no pull request." + limits(path))
-        return
-    triggers = events({"on": yaml.SafeLoader("").construct_document(copy.deepcopy(written))})
-    if "pull_request_target" not in triggers:
-        problem(path, f"{path} has no pull_request_target trigger, so no pull request gets this workflow's run "
-                      f"from main's copy of the file, and no other job checks a pull request's head and text "
-                      f"against the deployment's list." + limits(path))
-        return
-    spec = triggers["pull_request_target"]
-    if spec is not None and not isinstance(spec, dict):
-        problem(path, f"{path}: on.pull_request_target is {one_line(spec)}, neither empty nor a mapping, the "
-                      f"two forms GitHub's workflow syntax gives the event, so the workflow runs on no pull "
-                      f"request." + limits(path))
-        return
-    for key in ("branches", "branches-ignore"):
-        if spec is not None and key in spec:
-            problem(path, f"{path}: on.pull_request_target sets {key} ({one_line(spec[key])}), but this "
-                          f"workflow must leave out no base branch: no other job checks a pull request's head "
-                          f"and text against the deployment's list, so a base the filter leaves out is "
-                          f"checked nowhere. GitHub runs main's copy of this file, under main's ref, whatever "
-                          f"the base, so the trigger needs no filter." + limits(path))
 
 
 def check_one_condition(path: Path, jobs: dict) -> None:
@@ -519,7 +433,7 @@ def check_one_condition(path: Path, jobs: dict) -> None:
                               f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
                               f"name>' }}}}`." + limits(path))
             continue
-        yields = carried_names(name) & set(REQUIRED_CHECKS)
+        yields = {unquote(literal) for literal in QUOTED_LITERAL.findall(name)}.intersection(REQUIRED_CHECKS)
         if not yields:
             continue
         arms = name_arms(name)
@@ -545,10 +459,7 @@ def check_one_condition(path: Path, jobs: dict) -> None:
                           f"GitHub evaluates the name only where the job runs, so its `if:` must be "
                           f"`{runs}`, or the check is posted where it should not be, or "
                           f"missing where it should." + limits(path))
-        # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
-        # request out of the queue, so it sets no condition for the other jobs of its file: the
-        # merge group is held by every required check.
-        if holder is None and wanted != condition_text(MERGE_GROUP_CHECK_IF):
+        if holder is None:
             held, holder = own, str(job_id)
     if holder is None:
         return
@@ -837,8 +748,6 @@ census = Census()
 bad_workflow_yaml = False
 # The workflow files rules 3 and 4 refuse, as ci_workflow_rules.check() reads their paths.
 refused_workflows = set()
-# The MERGE_GROUP_CHECKS workflows whose `on:` rule 9's base rule read.
-base_read: set[str] = set()
 for path in targets:
     size = path.stat().st_size
     if size > GITHUB_CAP:
@@ -904,20 +813,6 @@ for path in targets:
     if isinstance(jobs, dict):
         check_call_permissions(path, document, jobs)
         check_one_condition(path, jobs)
-        if set(map(str, events(document))) != {"workflow_call"}:
-            check_check_posters(path, jobs)
-    # The document loads as a mapping, so its composed root is one, and the rule reads that.
-    if isinstance(document, dict) and path.as_posix() in MERGE_GROUP_CHECKS.values():
-        check_every_base(path, node)
-
-# A MERGE_GROUP_CHECKS workflow the base rule read no mapping of (an empty file, a document that is
-# no mapping, one no constructor loads) runs on no pull request, as one with no trigger does. A file
-# rules 3 and 4 refused already has its refusal.
-for workflow in sorted(set(MERGE_GROUP_CHECKS.values())):
-    if Path(workflow) in targets and workflow not in base_read and workflow not in refused_workflows:
-        problem(Path(workflow), f"{workflow} holds no workflow mapping rule 9 can read, so it runs on no pull "
-                                f"request, and no other job checks a pull request's head and text against the "
-                                f"deployment's list." + limits(Path(workflow)))
 
 for path in actions:
     check_action(path)
@@ -926,7 +821,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 14 and 18, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# Rules 12, 14 and 18, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
@@ -980,17 +875,10 @@ print(
     f"action files UNKNOWN: there is no file named action.yml or action.yaml under {ACTIONS}, so "
     f"rule 11 read none"
 )
-for workflow in sorted(set(MERGE_GROUP_CHECKS.values())):
-    print(
-        f"{workflow}'s pull_request_target trigger, under the key written `on`, has no base-branch filter"
-        if workflow in base_read else
-        f"the base branches {workflow} runs on UNKNOWN: there is no such file, so rule 9 read no "
-        f"trigger of it"
-    )
 print(
-    f"{ROUTER} and the workflows it calls gate no job or step on a push, keep a merge-group job for "
-    f"each check another workflow posts on a pull request, and restore only what a "
-    f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores; "
+    f"{ROUTER} and the workflows it calls gate no job or step on a push without a push trigger, "
+    f"and restore only what a fill saves under the same key and paths; "
+    f"ci-caches.yaml fills only what a workflow restores; "
     + "; ".join(rule_report)
 )
 PY

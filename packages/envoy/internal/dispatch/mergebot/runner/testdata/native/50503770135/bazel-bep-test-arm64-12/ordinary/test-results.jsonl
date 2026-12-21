@@ -6,7 +6,6 @@
 {"id":{"label":"//.github/scripts:check_bun_workspace_manifests_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:release_push_host_keys_test"},"execution":"executed"}
 {"id":{"label":"//bazel:coverage_list_bep_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names_terms_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts/e2e/lib:gofmt"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:testcontainers_links_test"},"execution":"executed"}
 {"id":{"label":"//packages/dispatch:check_editor_imports"},"execution":"reused-remote"}

@@ -2,9 +2,8 @@ kind: Fixed
 body: |-
   `merge-bot-check required-set` now checks the merge bot's cutover as the cutover's
   `c-required-set` check states it. Ruleset 12331919 and the rules GitHub applies to `main` must require
-  `ci-ok`, `pr-title` and `private-names` from App 15368 and `merge-bot` from App 5341240; before,
-  `ci-ok` and `private-names` failed as extra checks and a ruleset without them passed. A
-  `merge_queue` rule now fails, where before one was required on `main`. The ruleset must also set
+  `ci-ok` and `pr-title` from App 15368 and `merge-bot` from App 5341240. A
+  `merge_queue` rule fails. The ruleset must also set
   `strict_required_status_checks_policy` to false, keep its `required_linear_history` rule,
   allow squash alone in its `pull_request` rule, and keep at least one approving review in that
   rule while `Legion verification` is not required; a record without the policy, the merge methods

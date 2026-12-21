@@ -29,9 +29,6 @@ That script is `biome check --error-on-warnings .`, while the whole-tree check c
 `--error-on-warnings` and passes on a warning: so a Biome warning in this directory fails this
 script and no longer fails CI, which is the strictness dispatch://INFRA-1413 gave up when it
 deleted the duplicate lint step (measured first: these files carry no Biome diagnostic at all).
-After the build, `.github/scripts/check-private-names.sh docs/site/dist` (from the repository
-root) fails on any built page, caption or file name that names the private deployment repository
-or the company, and on any built page or caption whose text names a private internal host.
 
 ## Links between pages
 

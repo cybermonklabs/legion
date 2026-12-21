@@ -17,9 +17,7 @@ import (
 // description and whatever the report adds after them.
 
 // RulesHost is a Tailscale MagicDNS host of invented words, a machine of the fixture's invented
-// tailnet, which the host rule refuses. It and AllowedHost are spelled in two pieces because a
-// pull request's checks read this file with main's copy of check-private-names.sh, which can be
-// older than this file and refuse a whole MagicDNS host.
+// tailnet, which the host rule refuses.
 const RulesHost = "amber-kite.still-meadow.ts" + ".net"
 
 // RulesHostClass is the description of the fixture's host rule.

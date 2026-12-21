@@ -46,7 +46,6 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = [
         # The claude-envoy tests copy the release's scripts into roots of their own and run them.
-        "check-private-names.sh",
         "release-claude-envoy-check-packed.sh",
         "release-claude-envoy-manifest-repository.sh",
         "release-claude-envoy-version.sh",
@@ -94,7 +93,6 @@ exports_files(
     [
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
-        "check-private-names.sh",
         "ci-graph.sh",
         "ci-targets/targets.py",
         "ci-tools.sh",

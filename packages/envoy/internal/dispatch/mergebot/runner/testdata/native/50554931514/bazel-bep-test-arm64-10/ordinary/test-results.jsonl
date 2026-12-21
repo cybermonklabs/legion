@@ -3,7 +3,6 @@
 {"id":{"label":"//bazel/tools:tool_squawk_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:check_azure_cli_lock"},"execution":"reused-remote"}
 {"id":{"label":"//bazel:test_inventory_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:graph_inputs_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:graph_checks_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:find_pr_payload_test"},"execution":"reused-remote"}
@@ -37,7 +36,6 @@
 {"id":{"label":"//packages/envoy:go_vet_cipher_no_google"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/ratelimit:ratelimit_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/listenfd:listenfd_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names"},"execution":"executed"}
 {"id":{"label":"//bazel/postgres:server_auth_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/dispatch:typecheck_scripts"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/specreport:specreport_test"},"execution":"reused-remote"}
@@ -63,7 +61,6 @@
 {"id":{"label":"//packages/envoy/internal/cipher/secrets:secrets_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/githubapi:githubapi_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names_port_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/cmd/listener:listener_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/cmd/listener:listener_group1_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/api:api_norace_counted_test"},"execution":"reused-remote"}

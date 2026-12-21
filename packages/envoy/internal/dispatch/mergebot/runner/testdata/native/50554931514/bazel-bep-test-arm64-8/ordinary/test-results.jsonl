@@ -1,5 +1,3 @@
-{"id":{"label":"//.github/scripts:private_names_sweep_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names_terms_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy:merge_window_image_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:bun_test_reports_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/scripts:check_image_build_inputs_test"},"execution":"reused-remote"}

@@ -84,6 +84,27 @@ func TestNativeVerdictReproducesCiOk(t *testing.T) {
 	}
 }
 
+func TestNativeStagingVerdictReadsTheDeclaredJobs(t *testing.T) {
+	n := NativeEvidence{
+		Attempt:    1,
+		Event:      "push",
+		HeadBranch: "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1",
+		CiOkNeeds:  []string{"targets", "check-metadata"},
+		Jobs: []NativeJob{
+			{Job: "targets", Conclusion: "success"},
+			{Job: "check-metadata", Conclusion: "failure"},
+			{Job: "ci-ok", Conclusion: "success"},
+		},
+	}
+	if v := NativeVerdict(n); v.Green || !slices.Contains(v.Reasons, "ci-ok: check-metadata ended failure") {
+		t.Fatalf("staging verdict ignored a failed dependency: %+v", v)
+	}
+	n.Jobs[1].Conclusion = "success"
+	if v := NativeVerdict(n); !v.Green {
+		t.Fatalf("staging with all declared jobs passing was not green: %+v", v)
+	}
+}
+
 // A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
 // reads every check ID and every target of both sides.
 func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {

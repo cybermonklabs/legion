@@ -160,14 +160,6 @@
       "uncached_seconds": 0.7,
       "uncached_runs": ["50592398535"]
     },
-    "//.github/scripts:check_gitleaks_version": {
-      "uncached_seconds": 0.2,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:check_gitleaks_version_test": {
-      "uncached_seconds": 0.7,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/scripts:check_go_work_sum": {
       "uncached_seconds": 55,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -218,22 +210,6 @@
     },
     "//.github/scripts:check_plugin_names_test": {
       "uncached_seconds": 17.3,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:check_private_names": {
-      "uncached_seconds": 33.9,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//.github/scripts:check_private_names_port_test": {
-      "uncached_seconds": 60.6,
-      "uncached_runs": ["50601219288"]
-    },
-    "//.github/scripts:check_private_names_terms_test": {
-      "uncached_seconds": 68.4,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:check_private_names_test": {
-      "uncached_seconds": 124.9,
       "uncached_runs": ["50592398535"]
     },
     "//.github/scripts:check_readers_place": {
@@ -446,10 +422,6 @@
     },
     "//.github/scripts:postgres_service_settings_test": {
       "uncached_seconds": 12.9,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:private_names_sweep_test": {
-      "uncached_seconds": 7,
       "uncached_runs": ["50592398535"]
     },
     "//.github/scripts:proof_sdk_offline": {

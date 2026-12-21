@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Packaging no longer runs a post-build private-name scan of the Claude Code or Codex plugin tarballs.
+  The pack checks still validate the tarballs' expected files and manifests.
+time: 2026-12-21T07:37:24Z
+custom:
+  Issue: pr11516

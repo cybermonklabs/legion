@@ -364,39 +364,6 @@ func readKeys(name string) (map[string]string, error) {
 	return back, nil
 }
 
-// privateNamesScript is the repository's check-private-names.sh: in Actions in the checkout the
-// workflow made, elsewhere in the repository the command runs in.
-func privateNamesScript(ctx context.Context) (string, error) {
-	root := os.Getenv("GITHUB_WORKSPACE")
-	if root == "" {
-		out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
-		if err != nil {
-			return "", fmt.Errorf("check-private-names.sh: no checkout of this repository holds it: %w", err)
-		}
-		root = strings.TrimSpace(string(out))
-	}
-	name := filepath.Join(root, ".github", "scripts", "check-private-names.sh")
-	if _, err := os.Stat(name); err != nil {
-		return "", fmt.Errorf("check-private-names.sh: %w", err)
-	}
-	return name, nil
-}
-
-// privateNames runs check-private-names.sh's public-only rules over the summary's printed lines,
-// written to a private file in scratch. It names no match: the script's output may quote one.
-func privateNames(ctx context.Context, script, scratch string, lines []string) error {
-	name := filepath.Join(scratch, "summary-scan.txt")
-	if err := writePrivate(name, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, "bash", script, name)
-	cmd.Env = append(childEnv(), "PRIVATE_NAME_PUBLIC_ONLY=yes")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("check-private-names.sh refuses the reading's summary (%v); nothing is published", err)
-	}
-	return nil
-}
-
 func printedLines(raw string) []string {
 	if raw == "" {
 		return []string{}
@@ -632,15 +599,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		// leaves the runner; a later dispatch starts again from nothing.
 		summary.Report = []string{}
 		run.stdout = ""
-	}
-	if mode != "record" {
-		script, err := privateNamesScript(ctx)
-		if err != nil {
-			return status, err
-		}
-		if err := privateNames(ctx, script, scratch, append(slices.Clone(summary.Report), summary.Stderr...)); err != nil {
-			return status, err
-		}
 	}
 	if len(summary.Report) > 0 {
 		if h := readingHeader.FindStringSubmatch(summary.Report[0]); h != nil {

@@ -49,12 +49,12 @@ release_publish keeps its job-level `release-envoy-listener` group with `queue: 
 workflow-level group coalesces runs that have started no job, the job-level one serializes the jobs
 of runs that have already built and pushed an image, and none of them is dropped.
 
-## Why the workflow level permissions are empty, and the three kinds of job
+## Why the workflow level permissions are empty
 
 Every job declares its own permissions (ref, targets, build, docker, docker_push,
 merge_window_docker, merge_window_push, intake_receiver_docker, intake_receiver_push,
 image_index, merge_window_index, intake_receiver_index, attest, merge_window_attest,
-intake_receiver_attest, release_build, dispatch_grant, release_names, release_publish); nothing runs
+intake_receiver_attest, release_build, dispatch_grant, release_publish); nothing runs
 under this workflow-level default, so it stays empty rather than becoming an unreviewed grant to a
 job added later with no block of its own.
 
@@ -72,9 +72,6 @@ release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinn
 steps. None of them restores a cache (`cache-mode: none`), and the deploy key is in the env of the
 one step that pushes the tag. .github/scripts/check-release-credentials.sh counts packages: write
 among the write scopes, so it refuses this shape's undoing.
-release_names is the third kind: it holds the deployment's term list and no write scope, and runs
-no dependency code. It checks the changelog entries release_build rendered for private names, and
-release_publish releases only when it succeeded.
 
 ## The arguments of the one version computation
 
@@ -153,7 +150,7 @@ Which runs can write the entries these jobs read is
 | dispatch_grant | go-envoy | nothing |
 | docker_push, merge_window_push, image_index, merge_window_index, attest, merge_window_attest, release_publish | nothing (`cache-mode: none`) | nothing (`cache-mode: none`) |
 
-ref, targets, merge_window_docker and release_names run no Go.
+ref, targets and merge_window_docker run no Go.
 
 
 A run restores the
@@ -164,10 +161,10 @@ its own `gh-readonly-queue/main/…` branch, which main's runs do not read (docs
 main's scope, and only a run of push, workflow_dispatch, repository_dispatch, delete,
 registry_package, page_build or schedule may: one of any other event, pull_request_target and
 workflow_run among them, gets read-only access unless its workflow declares a write-capable
-`cache-mode` (the same page, "Cache access for low-trust workflow triggers"). This repository's
-pull_request_target and workflow_run workflows, private-names.yaml, quality-report-post.yaml and
-image-candidate.yaml, declare none, and image-candidate.yaml's job sets `cache-mode: none`. So each
-entry these jobs restore on main was saved by a run on main from one of those trusted events: the
+`cache-mode` (the same page, "Cache access for low-trust workflow triggers").
+The `workflow_run` workflows quality-report-post.yaml and image-candidate.yaml declare no write
+access, and image-candidate.yaml's job sets `cache-mode: none`. Each entry these jobs restore on
+main was saved by a run on main from one of the trusted events: the
 fills of ci-caches.yaml, release_build itself (which runs on main alone, by the ref job, and so
 reads and writes main's scope alone), or any other job such a run starts, with the dependency code
 it runs, since a job may save under any key unless its `cache-mode` forbids it. build, docker and
@@ -514,19 +511,12 @@ The document is the module's own code run, so dispatch_grant is a build job: con
 no secret, and the tripwire last. It is a job of its own rather than a step of release_build,
 whose limit it would share: release_build took 2 min 6 s, 2 min 23 s and 6 min 56 s in
 main's runs 47651135877, 47642134779 and 47635154283 (2026-12-06). dispatch_grant runs after
-release_build succeeds and chooses a release, as release_names does, so a run that cuts no release
-renders no document. Its `if:` calls `always()` and tests release_build's result before reading
-its skip output, as check-release-credentials.sh's rule 5 requires with a skippable ancestor.
+release_build succeeds and chooses a release. Its `if:` calls `always()` and tests release_build's
+result before reading its skip output, as rule 5 of check-release-credentials.sh requires with a
+skippable ancestor.
 A published release that lacks the document gets it from
 .github/workflows/dispatch-grant-backfill.yaml, rendered at its own commit
 (.github/ci-notes/dispatch-grant-backfill.md).
-
-## What release_names checks
-
-release_names uses .github/actions/private-names-release-notes on the rendered changelog
-if release_build produced one. Its own `release` Environment supplies the term list without
-putting it in the build job. release_publish needs release_names, and its release steps run
-only when it succeeds. `latest` still moves, since the image carries no changelog.
 
 ## What release_publish does, and what it runs
 
@@ -553,12 +543,10 @@ and receiver indexes therefore have GitHub build-provenance attestations before 
 A failure or skip in any of the three chains skips release_publish, so that run moves no `latest`
 tag and publishes no release. Any index already pushed stays in the registry. A rerun of failed
 jobs or a later run on main can release the commit. Once the three attestations succeed, `latest`
-moves whatever
-release_build did;
-the release steps run only on its success, release_names' and dispatch_grant's, and once
-"Confirm the version" finds no other run took the version. release_publish needs targets too: it
-holds contents: write, the deploy key and the rest, so it runs no script to derive the image it
-tags and reads back, and takes it from targets' output, which `needs` carries only to a job naming
+moves even if release_build skipped or failed. Release steps require release_build and dispatch_grant
+to succeed and "Confirm the version" to find no other run took the version. release_publish holds
+contents: write and the deploy key, so it takes the image name from targets' output instead of
+running a script to derive it; `needs` carries the output only to a job naming
 targets directly.
 
 `latest` is not covered by this own-release guarantee. Determine latest can select a newer run's

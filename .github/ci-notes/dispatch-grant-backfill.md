@@ -46,7 +46,7 @@ replaced run ends cancelled, having started no job, on the page of the person wh
 
 Every job declares its own permissions (ref, render, upload), so nothing runs under the
 workflow-level default, and the jobs take the shape of release-envoy-listener.yaml's
-(.github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job).
+(.github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty).
 render runs the module's code, each release's natsgrant and every module it links, so it holds
 contents: read alone and no secret, and ends in the tripwire (`release-push.sh no-credential`).
 upload holds contents: write, the one scope a release asset needs, and runs no dependency code:
@@ -107,9 +107,8 @@ handed`, the check release-envoy-listener.yaml's release_publish runs on what it
 over: the entry must be a directory, not a symlink, that holds dispatch-grant.json, a regular file,
 and nothing else, and its name's version must be X.Y.Z; the tag handed prints must be the entry's
 name, so the name is legion-envoy-vX.Y.Z. That tag must also be `first` or a later release
-(`sort -V`). The file must be at most 65,536 bytes, about ten times the 6,024 of 2026-12-06, before
-jq or the leak guard reads it, and hold one JSON document of the document's shape: publish and
-subscribe, each with allow and deny lists of strings (the step's SHAPE). jq reads the file slurped
+(`sort -V`). The file must be at most 65,536 bytes and hold one JSON document with publish and
+subscribe fields, each with allow and deny lists of strings (the step's SHAPE). jq reads the file slurped
 (`jq -s`), as the list of every JSON value it holds, which must hold one: `jq -e` alone takes its
 status from the last value, so a file holding `[1]` and then a valid document would pass. One entry
 that is not so refuses the whole hand-over, and nothing is put on any release. render chooses the
@@ -122,16 +121,15 @@ with what gh said. A release that carries dispatch-grant.json has that file comp
 rendered one byte for byte (`gh release download`, `cmp`): the same bytes are passed over, and other
 bytes fail the step and are left as they are. A release that lacks it gets it through
 `release-push.sh add-asset`, which reads the release through the tag route once more, refuses it
-unless it is published, runs the leak guard over the document, as every asset a release workflow
-writes is checked against this repository's private-name rules, and uploads it without
-`--clobber`. So the write itself replaces no asset: gh refuses a name the release holds, GitHub
-refuses one an upload took since gh read the release (already_exists), and add-asset then exits 3,
+unless it is published, and uploads it without `--clobber`. So the write itself replaces no asset:
+gh refuses a name the release holds; GitHub refuses one an upload took since gh read the release
+(already_exists), and add-asset then exits 3,
 for the step to compare the bytes as above. It creates no release and publishes no draft. Its read
 and its upload are two requests, so a release made a draft between them can still get the
 document, and stays a draft. A release that the step's own lookup refuses, or whose document's
 bytes differ, holds back no other release's document, and the step fails once every release has
 been tried. Any exit of add-asset other than 0 and 3 ends the step at once: a refusal from its own
-read of the release, the leak guard's refusal, or a failed upload.
+read of the release or a failed upload.
 
 An asset can be added to a published release because this repository's releases are not immutable
 (`immutable: false` on each of the 9 from legion-envoy-v35.126.0 through v35.131.0, read on

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  `merge-bot-check` no longer audits the retired private-name CI check.
+  The merge bot still reads the required checks and uses `ci-ok` for a staging push's CI verdict.
+time: 2026-12-21T07:37:24Z
+custom:
+  Issue: pr11516

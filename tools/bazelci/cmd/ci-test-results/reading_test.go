@@ -552,14 +552,10 @@ func TestReadingRefusesMergeInventoryBelowItsGraphQLFloor(t *testing.T) {
 			root := t.TempDir()
 			bin := filepath.Join(root, "bin")
 			scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
-			scanner := filepath.Join(root, ".github", "scripts")
-			for _, dir := range []string{bin, scratch, output, scanner} {
+			for _, dir := range []string{bin, scratch, output} {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), []byte("exit 0\n"), 0o600); err != nil {
-				t.Fatal(err)
 			}
 			python := `#!/bin/sh
 if [ "$2" = -c ]; then
@@ -580,7 +576,6 @@ fi
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			t.Setenv("GITHUB_WORKSPACE", root)
 			t.Setenv("WINDOW_PAGES", pages)
 			t.Setenv("WINDOW_REMAINING", c.remaining)
 			t.Setenv("WINDOW_FIFO", fifo)
@@ -636,93 +631,37 @@ fi
 	}
 }
 
-// checkPrivateNamesEnv names the repository's check-private-names.sh by the runfiles path its
-// target's env gives it ($(rlocationpath //.github/scripts:check-private-names.sh)), so under
-// Bazel a test reads the script from its runfiles rather than from a checkout it has none of.
-const checkPrivateNamesEnv = "CHECK_PRIVATE_NAMES_SCRIPT"
-
-// realPrivateNamesScript is the repository's check-private-names.sh: under Bazel (TEST_SRCDIR
-// set) the runfile checkPrivateNamesEnv names, and a target that names none fails the test by
-// name; outside Bazel the checkout's, as the reading itself finds it.
-func realPrivateNamesScript(t *testing.T) string {
-	t.Helper()
-	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
-		runfile := os.Getenv(checkPrivateNamesEnv)
-		if runfile == "" {
-			t.Fatalf("%s is unset under Bazel: the target holds //.github/scripts:check-private-names.sh in its data and names its rlocationpath in %s", checkPrivateNamesEnv, checkPrivateNamesEnv)
-		}
-		return filepath.Join(srcdir, runfile)
-	}
-	script, err := privateNamesScript(context.Background())
-	if err != nil {
-		t.Fatalf("outside Bazel the test runs in a checkout of this repository: %v", err)
-	}
-	return script
-}
-
-// TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost: a reading whose report prints an
-// issue key, a Dispatch link and a session id is published with them, and one whose report prints
-// a private internal host is refused by the repository's own check-private-names.sh, the control
-// that the summary is scanned at all.
-func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
+func TestProofReadingPublishesFromAnEmptyWorkspace(t *testing.T) {
 	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
-	real := realPrivateNamesScript(t)
-	check, err := os.ReadFile(real)
-	if err != nil {
-		t.Fatal(err)
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
+	for _, dir := range []string{bin, scratch, output} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// The planted host is built from parts, so the repository's own text names no such host.
-	planted := "a job on runner." + strings.Join([]string{"internal", "quartz"}, ".")
-	for _, c := range []struct {
-		name, line, refusal string
-	}{
-		{"the company's own names", "see dispatch://ACME-8297/spec for KEY-7, session 00000000-0000-4000-8000-000000000000", ""},
-		{"a private internal host", planted, "check-private-names.sh refuses the reading's summary"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			root := t.TempDir()
-			bin := filepath.Join(root, "bin")
-			scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
-			scanner := filepath.Join(root, ".github", "scripts")
-			for _, dir := range []string{bin, scratch, output, scanner} {
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), check, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			python := "#!/bin/sh\nif [ \"$2\" = -c ]; then\n  printf '3.14.0\\n'\nelse\n" +
-				"  printf '# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z\\n'\n" +
-				"  printf '%s\\n' '" + c.line + "'\nfi\n"
-			for name, source := range map[string]string{"python3": python, "gh": windowGitHubStandIn} {
-				if err := testexec.WriteFile(filepath.Join(bin, name), []byte(source), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			t.Setenv("GITHUB_WORKSPACE", root)
-			t.Setenv("WINDOW_PAGES", filepath.Join(root, "pages"))
-			t.Setenv("WINDOW_REMAINING", "390")
-			m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
-			status, err := runReading(context.Background(), "proof", m, "", "", scratch, readingOptions{}, &invocation{output: output})
-			report, readErr := os.ReadFile(filepath.Join(output, "report.txt"))
-			if c.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), c.refusal) {
-					t.Fatalf("status %d, error %v; want a refusal naming %q", status, err, c.refusal)
-				}
-				if !os.IsNotExist(readErr) {
-					t.Errorf("report.txt exists after a refused summary: %v", readErr)
-				}
-				return
-			}
-			if err != nil || status != 0 {
-				t.Fatalf("status %d, %v; want the reading published", status, err)
-			}
-			if readErr != nil || !strings.Contains(string(report), c.line) {
-				t.Errorf("report.txt = %q, %v; want it to hold %q", report, readErr, c.line)
-			}
-		})
+	const header = "# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z"
+	const line = "see dispatch://ACME-8297/spec for KEY-7, session 00000000-0000-4000-8000-000000000000"
+	python := "#!/bin/sh\nif [ \"$2\" = -c ]; then\n  printf '3.14.0\\n'\nelse\n" +
+		"  printf '%s\\n' '" + header + "' '" + line + "'\nfi\n"
+	for name, source := range map[string]string{"python3": python, "gh": windowGitHubStandIn} {
+		if err := testexec.WriteFile(filepath.Join(bin, name), []byte(source), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GITHUB_WORKSPACE", t.TempDir())
+	t.Setenv("WINDOW_PAGES", filepath.Join(root, "pages"))
+	t.Setenv("WINDOW_REMAINING", "390")
+	m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
+	status, err := runReading(context.Background(), "proof", m, "", "", scratch, readingOptions{}, &invocation{output: output})
+	if err != nil || status != 0 {
+		t.Fatalf("status %d, %v; want the reading published", status, err)
+	}
+	report, err := os.ReadFile(filepath.Join(output, "report.txt"))
+	if want := header + "\n" + line + "\n"; err != nil || string(report) != want {
+		t.Errorf("report.txt = %q, %v; want %q", report, err, want)
 	}
 }
 
@@ -1027,14 +966,10 @@ func TestProofReadingLeavesAnInheritedRecordingStateUntouched(t *testing.T) {
 	root := t.TempDir()
 	bin, state := filepath.Join(root, "bin"), filepath.Join(root, "record-state")
 	scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
-	scanner := filepath.Join(root, ".github", "scripts")
-	for _, dir := range []string{bin, state, scratch, output, scanner} {
+	for _, dir := range []string{bin, state, scratch, output} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), []byte("exit 0\n"), 0o600); err != nil {
-		t.Fatal(err)
 	}
 	python := `#!/bin/sh
 if [ "$2" = -c ]; then
@@ -1058,7 +993,6 @@ esac
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GITHUB_WORKSPACE", root)
 	t.Setenv("CI_READING_RECORD_STATE", state)
 	m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
 	status, err := runReading(context.Background(), "proof", m, "", "", scratch, readingOptions{}, &invocation{output: output})

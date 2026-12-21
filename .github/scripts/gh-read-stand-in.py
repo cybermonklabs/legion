@@ -86,7 +86,7 @@ import time
 import urllib.parse
 
 state, portfile = sys.argv[1:3]
-RELEASE = {"id": 1, "tag_name": "v1", "name": "the draft's name", "body": "the draft's body, before the leak guard",
+RELEASE = {"id": 1, "tag_name": "v1", "name": "the draft's name", "body": "the draft's body",
            "draft": True, "prerelease": False, "target_commitish": "main", "assets": [],
            "author": {"login": "builder"}, "created_at": "2026-11-21T00:00:00Z", "published_at": None,
            "url": "http://api.github.localhost/repos/o/r/releases/1",

@@ -4,7 +4,6 @@
   "test-x86_64 (1)",
   "test-x86_64 (2)",
   "test-browser (1)",
-  "private-names",
   "ci-ok",
   "test-arm64 (2)",
   "test-arm64 (3)",

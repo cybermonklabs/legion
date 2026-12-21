@@ -1,6 +1,7 @@
 # Captured GitHub group runs
 
 Three runs of `.github/workflows/ci.yaml` on the merge bot's staging push, read on 2026-12-20 and cut to the files and fields that `LoadNative` reads.
+The files omit the retired scan job and its test targets.
 
 | Run | Head | ci-ok | Why it is here |
 | --- | --- | --- | --- |

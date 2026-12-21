@@ -883,13 +883,7 @@ COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules `legion`, `agent-secrets` and `legion-carry` compile
-# in, with the build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for);
-# fails the build when one's license cannot be determined. Each binary's notices are read in the
-# directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
-# packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
-# so each list names the module versions its binary links (github.com/gorilla/websocket among them
-# at the version that go.work's replace holds, the one the pinned ygo fork requires).
+# The notices use the same workspace and build settings as the four binaries they describe.
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.
@@ -899,6 +893,7 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
+    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-gitleaks github.com/zricethezav/gitleaks/v8 \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
     && (cd /src/tools \
@@ -929,7 +924,10 @@ RUN test -n "$LEGION_REVISION" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher \
-    && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
+    && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry \
+    && gitleaks=github.com/zricethezav/gitleaks/v8 \
+    && version="$(go list -m -f '{{.Version}}' "$gitleaks")" \
+    && CGO_ENABLED=0 go build -ldflags "-X $gitleaks/version.Version=${version#v}" -o /out/gitleaks "$gitleaks"
 
 # ------------------------------------------------------------------------------------------------
 # toolchain: what a worker needs to work a repository that is not Legion's, specific to none: uv (which
@@ -1883,6 +1881,7 @@ COPY --from=textsearch-build /src/pg_textsearch/LICENSE /in/pg_textsearch-LICENS
 COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
+COPY --from=go-notices /out/go-notices-gitleaks /in/go-notices-gitleaks
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
@@ -1926,6 +1925,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry" /in/go-notices-legion-carry \
+      "Go modules compiled into /opt/legion/bin/gitleaks" /in/go-notices-gitleaks \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
@@ -2539,6 +2539,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # legion-carry (tools/moves): carries a branch across structural moves with the transforms of
 # this image's own commit, so every worker can follow a repository's move maps from PATH.
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
+COPY --from=go /out/gitleaks /opt/legion/bin/gitleaks
 # A narrow kubectl fallback for timeout calls with no explicit config or connection flags. The
 # wrapper selects the read-only in-cluster config only for those calls; /usr/local/bin/kubectl
 # remains the original binary and explicit targets and credentials pass through unchanged.
@@ -2583,11 +2584,9 @@ COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 # packages/daemon/docker/jj.
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # The pre-push hook the git wrapper points git at, in a root-owned directory no role can write:
-# it hands git's remote, URL and update lines to `legion leak-check pre-push` and holds no rule of
-# its own (packages/daemon/docker/githooks/pre-push, packages/daemon/internal/leakguard). That
-# command clears with no check a push that can only write to a path on this machine, and runs the
-# leak guard over every other push.
+# the repository-specific scan runs before the shared Legion leak guard.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
+COPY --chmod=0755 packages/daemon/docker/githooks/private-names /opt/legion/githooks/private-names
 # The push step beside the hook, root's in the same directory: for a push the leak check cleared
 # whose destination is on the deployment's trusted list, `legion leak-check pre-push` runs it with
 # git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
@@ -2808,6 +2807,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$watchman_version" = 20261214.024058.0; \
     hook="$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push)"; echo "pre-push hook: $hook"; \
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
+    test "$(stat -c '%u:%g %a' /opt/legion/githooks/private-names)" = "0:0 755"; \
+    test "$(command -v gitleaks)" = /opt/legion/bin/gitleaks; gitleaks version; \
     prepush="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-check)"; echo "prepush-check: $prepush"; \
     test "$prepush" = "0:0 755"; test -x /opt/legion/githooks/prepush-check; \
     prepush_work="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-work)"; echo "prepush-work: $prepush_work"; \

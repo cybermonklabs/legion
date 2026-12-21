@@ -209,7 +209,7 @@ check "it reads the same pull request" "$(is "$(gh_calls)" "$(read_of 2847)")"
 
 # The queue builds #2847's group on #2846's head, which lands with it when it passes. #2846's
 # title is no conventional commit subject; check-pr-text.sh refuses it once it is handed #2846.
-echo "case: a group behind another gives the entry ahead of it too, so pr-title checks that pull request's text"
+echo "case: a group behind another gives the entry ahead of it too, so pr-title checks both titles"
 merge_group_event "refs/heads/gh-readonly-queue/main/pr-2847-$ahead" "$behind"
 find_payload merge_group "$behind"
 check "it answers" "$(is "$status" 0)"

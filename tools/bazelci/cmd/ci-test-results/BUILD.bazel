@@ -54,11 +54,8 @@ go_test(
         "runs_test.go",
         "samesuite_test.go",
     ],
-    # The reading test runs this repository's check-private-names.sh over a summary, read from its
-    # runfiles (reading_test.go's realPrivateNamesScript).
-    data = glob(["testdata/**"]) + ["//.github/scripts:check-private-names.sh"],  # keep
+    data = glob(["testdata/**"]),  # keep
     embed = [":ci-test-results_lib"],
-    env = {"CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)"},  # keep
     # The reader converts each test.log with `go tool test2json`.
     tools = ["go"],  # keep
     deps = [

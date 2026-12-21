@@ -8,7 +8,6 @@
 {"id":{"label":"//scripts/conflicts:bun_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts/conflicts:typecheck"},"execution":"reused-remote"}
 {"id":{"label":"//.github/actions/setup-bazel:test_docker_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names_test"},"execution":"reused-remote"}
 {"id":{"label":"//.github/actions/setup-bazel:remote_cache_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/tools:tool_nats_servers_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/go/testdata/wrapped:shared_pipeline_test"},"execution":"reused-remote"}
@@ -68,7 +67,6 @@
 {"id":{"label":"//packages/envoy/internal/cipher/config:config_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/agentloop:agentloop_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/daemon/internal/config:control_controller_exchange_no_account_accepted"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_private_names_port_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/infra/internal/providers:providers_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/infra/gcp:gcp_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy-client:bun_test_moved_approval_advice"},"execution":"executed"}

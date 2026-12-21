@@ -6,10 +6,6 @@
 # reaches none of its failed targets, so the group did not cause the failure (INFRA-6469 R14). The
 # legs stay failed, so the run still counts as failed. Only a merge group lands on that pass: the
 # merge bot still splits a staging group whose run concluded failure (mergebot/staging.go).
-# private-names is judged as every other job, wherever it ran, since main's ruleset requires ci-ok
-# and not the scan's own check run. The merge bot's staging push (a push of
-# refs/heads/automation/merge-bot/) also requires that it ran and succeeded, since the bot reads
-# ci-ok alone.
 #
 # On a pull request the gate's decision comes first (gate.py, dispatch://INFRA-7964/spec#b-r-ci-gate).
 # A run the gate decided `check` runs the cheap checks, and its plain ci-ok judges every one: gate,
@@ -23,8 +19,8 @@
 # which passes and says why: the head then has no failed ci-ok for a check that never ran.
 #
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
-# DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
-# GITHUB_REF. A NEEDS that is not one non-empty JSON object fails before anything is judged: an
+# DECISION, CHECK and WHY (the gate's outputs, empty off a pull request) and GITHUB_EVENT_NAME.
+# A NEEDS that is not one non-empty JSON object fails before anything is judged: an
 # empty NEEDS or an empty object would judge no job and pass, and any other such NEEDS gets the
 # same named error rather than a bare jq error.
 set -euo pipefail
@@ -57,9 +53,6 @@ case ${DECISION:-} in
     exit 0
     ;;
 esac
-# Exact values only, as ci-route.sh compares them, where GitHub's expressions ignore case.
-staging=false
-if [ "$GITHUB_EVENT_NAME" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then staging=true; fi
 admitted='[]'
 if [ "${UNTOUCHED:-}" = pass ]; then admitted='["test-arm64", "test-x86_64", "test-browser"]'; fi
 failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_entries[]
@@ -77,11 +70,6 @@ if [ -n "$failed" ]; then
   echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
   exit 1
 fi
-scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
-[ "$staging" = false ] || [ "$scan" = success ] || {
-  echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging push requires its public scan"
-  exit 1
-}
 admits=$(jq -r --argjson admitted "$admitted" 'to_entries[] | select(.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | .key' <<< "$NEEDS")
 if [ -n "$admits" ]; then
   echo "::warning::ci-ok passes with $(echo "$admits" | paste -sd, -) failed: the group's change reaches none of their failed targets (the untouched step's summary names each); the run still counts as failed"

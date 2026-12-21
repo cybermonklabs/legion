@@ -8,16 +8,12 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# The scripts the release checks below run beside their own, and the files those read: the legion
-# targets release-push.sh prints, and the private-name rules it reads.
+# The scripts the release checks below run and the files those scripts read.
 _RELEASE_PUSH = [
-    "check-private-names.sh",
     "release-build-legion.sh",
     "release-push.sh",
     "//:.github/changelog-packages",
     "//:.github/go-release-targets.json",
-    "//:.github/private-names.toml",
-    "//:.github/workflows/private-names.yaml",
 ]
 
 # The release targets of each command go_release_notices builds: the legion list of
@@ -87,7 +83,6 @@ def release_targets():
         timeout = "long",
         src = "release-push.test.sh",
         data = [
-            "ci-tools.sh",
             "gh-read.sh",
             "go-release-notices.sh",
             "release-build-legion.sh",
@@ -95,8 +90,6 @@ def release_targets():
             "release-push.sh",
             "test-lib.sh",
             "workflow_conditions.py",
-            "//:.github/ci-tools.yaml",
-            "//:.github/private-names.toml",
             "//:.github/workflows/release.yaml",
             "//:.github/workflows/release-envoy-listener.yaml",
             "//packages/pi-legion:.changie.yaml",
@@ -117,7 +110,6 @@ def release_targets():
         data = [
             "release-push.sh",
             "test-lib.sh",
-            "//:.github/private-names.toml",
         ],
         tags = ["requires-network"],
     )

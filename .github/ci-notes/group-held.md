@@ -14,7 +14,7 @@ tests finish is still worth keeping: every leg writes each result it computes to
 So a run of a group replaced or removed starts no new test work and keeps what it is doing:
 
 - `targets` checks first, and a group the queue no longer holds gets no selection, so no leg of it
-  starts. `pr-title` checks before its text check and `private-names` before its scan.
+  starts. `pr-title` checks before reading titles.
 - Each test leg checks right after its checkout, and stops there, before any setup, when the
   queue no longer holds its group.
 - Each test leg checks again right before its ordinary `bazel test`. A leg that reaches that step
@@ -114,9 +114,8 @@ it.
 
 ## How to prove it
 
-The rule is proven on the train's route, which starts every job of a merge group on a branch but
-`pr-title` and `private-names` (their checks are the same step, held to it by
-`group-held.test.sh`):
+The train's route lets you exercise the held check on a branch. It runs no `pr-title` job;
+`group-held.test.sh` separately checks that job's held step.
 
 1. Push a branch `force-march/<name>` at a commit whose tests no other run has (a commit that adds
    a `--test_env` of its own to `.bazelrc`'s ci config), and dispatch ci.yaml on it as

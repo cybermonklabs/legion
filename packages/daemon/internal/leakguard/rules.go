@@ -150,8 +150,7 @@ func compileRules(content []byte, sum string) (set *RuleSet, err error) {
 	// The engine's own inline escape is turned off. A `gitleaks:allow` anywhere on a line makes
 	// the engine drop every finding of that line: left on, it would hand every writer an opt-out
 	// from each rule of the deployment's file, one comment wide, which no rule file can take
-	// back. The release lane's own gitleaks is turned off the same way, with
-	// --ignore-gitleaks-allow (.github/scripts/release-push.sh). It changes no rule and no match:
+	// back. This changes no rule and no match:
 	// the cost is that a legitimate text holding those two words beside a name a rule matches is
 	// refused like any other, and its writer rewrites the name rather than exempting the line.
 	detector.IgnoreGitleaksAllow = true

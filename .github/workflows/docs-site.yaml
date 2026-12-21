@@ -4,9 +4,8 @@ name: Docs site
 # publishes what it built to GitHub Pages. ci.yaml runs the same Bazel targets (//docs/site:typecheck
 # and //docs/site:build) in its test legs.
 #
-# Two booleans add trailing steps that only docs-pages.yaml needs: upload-pages-artifact the two
-# uploads of the site, and save-cache the cache save. The call passes no secret, so the build uses
-# no remote cache.
+# The Pages build needs the artifact upload and the cache save. Its caller passes no secret, so
+# the build uses no remote cache.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -27,9 +26,7 @@ on:
   workflow_call:
     inputs:
       upload-pages-artifact:
-        description: >-
-          Upload docs/site/dist twice: as the docs-site-dist artifact, which docs-pages.yaml's
-          site_names job scans, and as the run's github-pages artifact, for a deploy job to publish.
+        description: Upload docs/site/dist as the run's GitHub Pages deployment artifact.
         type: boolean
         default: false
       save-cache:
@@ -190,30 +187,6 @@ jobs:
             docs/site/media/.work/failed-shots
             docs/site/media/.work/harness
           if-no-files-found: ignore
-      # The built site, generated reference pages and copied media captions include no private
-      # deployment repository, company or internal host. This job runs
-      # dependency code (Bun, Astro, the Go builds) and holds no secret, so the check runs
-      # public-only; docs-pages.yaml's site_names job checks the site it deploys for the
-      # deployment's own term list too, in a job of its own. It runs before both uploads below, so
-      # docs-pages.yaml's deploy publishes nothing it refused.
-      - name: Check the built site has no private name or internal host
-        env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
-      # Only for a caller that publishes the site (docs-pages.yaml), so that its site_names job can
-      # scan what this job built with the deployment's term list: this job runs dependency code
-      # (Bun, Astro, the Go builds) and holds no list. Hidden files too, so that check reads every
-      # file the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
-      - if: inputs.upload-pages-artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: docs-site-dist
-          path: docs/site/dist
-          include-hidden-files: true
-          overwrite: true
-          retention-days: 1
-          if-no-files-found: error
       # The caller's deploy job publishes this artifact. Only docs-pages.yaml asks for it.
       - if: inputs.upload-pages-artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
