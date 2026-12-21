@@ -39,7 +39,7 @@ module agentsession {
     mcp: bool,
   }
 
-  // A tool process start, with what the log and the executor held at that moment.
+  // A process release or driver-side MCP send, with the facts visible at that moment.
   type Start = { call: str, epoch: int, afterOutcome: bool, afterNewer: bool, afterCancel: bool, mcp: bool, allow: bool, committedStart: bool }
 
   // protocol's command type, which this module's actions name.
@@ -155,8 +155,8 @@ module agentsession {
   def oCallEntries(calls: Set[str], e: Entry): List[Entry] =
     CALL_ORDER.select(c => calls.contains(c)).foldl([], (l, c) => l.append({ ...e, call: c }))
 
-  // The start of call c's tool under a Run of epoch e. afterCancel: the tool_started this start
-  // follows committed after its turn's cancel_applied.
+  // A process release under the Run's epoch e, or an MCP send under the sender's epoch e.
+  // afterCancel asks whether the call's start record committed after its turn's cancel_applied.
   def oStartOf(c: str, e: int): Start = {
     val cancelIdx = firstIdx(log, x => x.kind == "cancel_applied" and x.turn == oTurnOf(c))
     {
@@ -925,20 +925,26 @@ module agentsession {
     .expect(startList == [] and not(oStartedIn("c1")) and not(oStartedIn("c2")))
     .expect(DeniedNeverStarts and OneHookFact and Agrees)
 
-  run hookAllowSurvivesCrashTest = extensionTurn
+  action hookAllowRecovery = extensionTurn
     .then(replyWithExtensions("d1", Set("c1"), Set("c1"), Set()))
     .then(runHook("d1", "c1", "allow"))
     .then(writeHookFact("d1", "c1"))
     .then(driverCrash("d1"))
     .then(expireOrphan)
     .then(acquire("d2"))
+
+  run hookNotRepeatedTest = hookAllowRecovery
+    .expect(Agrees)
+    .then(runHook("d2", "c1", "allow").fail())
+
+  run hookAllowSurvivesCrashTest = hookAllowRecovery
     .then(sendRun("d2", "c1"))
     .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
     .then(exStart)
     .expect(oHookCount("c1") == 1 and oActCount("c1", false) == 1)
     .expect(NoStartWithoutAllow and Agrees)
 
-  run mcpInDoubtAfterApplyTest = extensionTurn
+  action mcpInDoubtRecovery = extensionTurn
     .then(replyWithExtensions("d1", Set("c1"), Set("c1"), Set("c1")))
     .then(runHook("d1", "c1", "allow"))
     .then(writeHookFact("d1", "c1"))
@@ -947,6 +953,12 @@ module agentsession {
     .then(applyMCP("c1"))
     .then(pause("d1"))
     .then(acquire("d2"))
+
+  run mcpNotResentTest = mcpInDoubtRecovery
+    .expect(Agrees)
+    .then(sendMCP("d2", "c1").fail())
+
+  run mcpInDoubtAfterApplyTest = mcpInDoubtRecovery
     .then(markMayHaveRun("d2"))
     .expect(oStatuses("c1") == Set("may_have_run") and oActCount("c1", true) == 1)
     .expect(NoMCPResend and NoSendWithoutStarted and NoStartWithoutAllow and Agrees)

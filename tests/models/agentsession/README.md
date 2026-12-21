@@ -89,7 +89,7 @@ So `protocol` keeps one variable per field, and each read of the log is a read o
 | `hooked`, `mcp` | calls with a before-tool hook or driver-side MCP placement | flags on `tool_planned` |
 | `hookPending`, `hookFacts` | the lease and outcome of an uncommitted hook answer; the count, outcome and writer's epoch of committed facts | driver memory; `hook_ran` entries by call |
 | `mcpSends`, `mcpApplied` | requests issued by the driver and requests applied by the server, counted separately | `startList` entries marked `mcp`; server state |
-| `earlyUse`, `earlySend` | a tool started or sent before its required allow; an MCP send before its start record | observations recorded at the process release or send in `startList` |
+| `earlyUse`, `earlySend` | a tool started or sent before its required allow; an MCP send without `tool_started` at the sender's epoch | observations recorded at the process release or send in `startList` |
 
 Each guard keeps the log model's conjuncts in its order, with only the reads replaced.
 Every driver write runs `noteWrite(e)`, which raises `maxEpoch` and sets `unfenced` when the fence failed; `markMayHaveRun` runs it only when it marks a call, since it appends no entry for an empty set.
@@ -161,7 +161,7 @@ The inductive check proves the properties of `protocol`'s `stepOnce` at this ins
 Three things tie them, all on scripted or sampled runs.
 
 1. **`Agrees`**, in `agentsession`: summary variables are folds over the log; guard reads such as `unfinishedExecutor` and `unfinishedMCP` agree with the log; and properties and witnesses agree with their definitions over the log and `startList`.
-   Every scripted run ends with `.expect(Agrees)`, and the deep stage samples it.
+   Every scripted run checks `Agrees`, as does the deep sample.
 2. **The same seed.** The model this one replaced kept the log as its state, with the same step tree and pick domains, so with one seed the simulator made the same choices in both while their guards agreed, and the runs would part at the first guard or update that differed.
    A one-time comparison of every state of 8,200 runs of the two models (seeds `0x51a7`, `0x1`, `0x2` and `0x3` at 2,000 runs of 40 steps, and `TestSimulation`'s own `0x1234` at 200 runs of 60) found them equal.
 3. **The guards' text**: the log model's conjuncts in its order, with only the reads replaced as the summary table says.
@@ -249,7 +249,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - A `Reconcile` that reaches a starting record after its `toolwrap` died and before the follower's `markLost` drops the record and reports the call missing, so the driver marks it may-have-run. The model has no action for that race, in which the follower loses; marking a call that never ran as may-have-run is conservative, so no property depends on it.
 - A crash of the executor drops the commands it had not handled, a `Kill` included, and the driver does not send it again; a call that was running at the cancel can then run to its end and log `ok`.
 - Before-tool hooks are modelled as at most one hook per call. Hook selection and placement are fixed at planning. `runHook` covers both a local hook and the driver's request to run an executor-placed hook; it leaves out the executor's separate epoch refusal. The step requires a live lease, unlike `sendRun`; a stale driver's fact write would be fenced out anyway. Other hook points, hook input and output bytes, and the order of multiple hooks are outside the model.
-- An executor-side MCP call is an executor `Run`; `NoSecondStart` checks that path. `NoMCPResend` checks driver-side sends only. The model omits cancellation of a driver-side call and an error or `may_have_run` written by the sending driver after a failed send. An issued request may remain unapplied. The model leaves out SDK setup, the server's current-epoch authorization check, and a paused driver's send after a replacement has already written `may_have_run`.
+- An executor-side MCP call is an executor `Run`; `NoSecondStart` checks that path. `NoMCPResend` checks driver-side sends only. The model omits cancellation of a driver-side call and an error or `may_have_run` written by the sending driver after a failed send. An issued request may remain unapplied, so the model proves safety, not eventual delivery or completion. The model leaves out SDK setup, the server's current-epoch authorization check, and a paused driver's send after a replacement has already written `may_have_run`.
 - Deadlines, provider errors and fallbacks, documents, subagents and the child-end outbox, Envoy, and ACP streaming.
 - A compaction covers to the newest boundary that splits no pair; the core may choose an older one.
 - The proof covers this instance's bounds, not every number of drivers, calls, deliveries, epochs and crashes.

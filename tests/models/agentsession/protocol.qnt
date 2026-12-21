@@ -406,7 +406,7 @@ module protocol {
     keepGw, keepLog, keepCrashes, keepGhost,
   }
 
-  // Recovered: each call the executor reported missing becomes a may-have-run result. An empty set
+  // Recovered: each missing call becomes a may-have-run result. An empty set
   // writes no entry, so it raises no writer epoch.
   action markMayHaveRun(d: str): bool = all {
     drvPhase.get(d) == "reconciled",
