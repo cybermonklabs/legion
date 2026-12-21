@@ -168,10 +168,8 @@ func matchesTestParent(filter, name string, includeChildren bool) bool {
 			if slash >= 0 {
 				end = slash
 			}
-			if slash < 0 || includeChildren {
-				if match, _ := regexp.MatchString(filter[start:end], name); match {
-					return true
-				}
+			if match, _ := regexp.MatchString(filter[start:end], name); match {
+				return slash < 0 || includeChildren
 			}
 			start, slash = i+1, -1
 			continue
@@ -213,6 +211,8 @@ func TestDueWorkPrebuildFollowsTestSelection(t *testing.T) {
 		{run: due, skip: due},
 		{run: due + "/boundary", want: true},
 		{run: due, skip: due + "/boundary", want: true},
+		{run: due, skip: due + "/boundary|" + due, want: true},
+		{run: due, skip: due + "|" + due + "/boundary"},
 		{run: "^TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck$", want: true},
 	} {
 		if got := dueWorkSelectedBy(tc.run, tc.skip); got != tc.want {
