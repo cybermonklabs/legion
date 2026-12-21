@@ -1262,10 +1262,15 @@ func r4WB1RuleSide(side int, answers map[string]identifierObservedAnswer) r4Obse
 
 // r4WB1RuleJudge is WB-1's judgment of answer name of w and b under cfg, the W-to-B configuration a
 // case builds: the answer as the list reads it from the case (identifierWToBObservationAnswer), then
-// WB-1's rules on the two answers.
+// WB-1's rules on the two answers. W's window appended the rows B's did, so only write_recipients,
+// which W does not answer, sets the two answers apart.
 func r4WB1RuleJudge(t *testing.T, cfg r4ComparisonConfig, name string, w, b r4Observation) identifierComparisonResult {
 	t.Helper()
 	cfg.Mode = compareWToB
+	wAnswer := w.Answers[name]
+	wAnswer.RequestEffects = wtobTestDelta(0, b.Answers[name].RequestEffects.Tables, nil)
+	w.Answers = maps.Clone(w.Answers)
+	w.Answers[name] = wAnswer
 	answer, ok := identifierWToBObservationAnswer(identifierWToBObservationCaseOf(cfg, w, b), name)
 	if !ok {
 		t.Fatalf("%s: the list finds the answer on only one side", name)
