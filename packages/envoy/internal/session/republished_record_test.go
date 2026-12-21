@@ -117,7 +117,9 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	if _, own, err := r.StoredByWriter(context.Background(), victim); err != nil || own {
 		t.Fatalf("StoredByWriter(%s) over the republished record = %t, %v; want false", victim, own, err)
 	}
-	if _, err := r.PutWithin(testwait.Context(t), victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register %s over the record republished at %d: %v", victim, stored, err)
 	}
 	if _, own, err := r.StoredByWriter(context.Background(), victim); err != nil || !own {
