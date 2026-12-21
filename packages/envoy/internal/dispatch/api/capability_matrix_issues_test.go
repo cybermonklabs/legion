@@ -339,7 +339,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want:   matrixCreateWant(wantTargetNotReadable(), nil)},
 	{tool: "dispatch_issue", state: "private-project",
 		policy: map[string]any{"project": matrixIssuesPrivate, "title": "A create in a private project", "force": true},
-		want:   matrixCreateWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed()})},
+		want:   matrixCreateWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed()}), unseen: &matrixUnseenTarget},
 	{tool: "dispatch_issue", state: "assignee-not-allowed",
 		policy: map[string]any{"project": matrixIssues, "title": "A create for a login nobody allowed", "assignee": "matrix-nobody-allowed", "force": true},
 		want:   matrixCreateWant(wantDenied("ASSIGNEE_NOT_ALLOWED"), nil)},

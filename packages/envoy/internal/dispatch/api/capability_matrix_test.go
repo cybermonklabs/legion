@@ -152,14 +152,15 @@ func capabilityMatrixFixture(t *testing.T) storetest.Filled {
 // capabilityMatrixClasses are the names of the credential classes the matrix asks as, in the
 // order credentialClasses gives them.
 var capabilityMatrixClasses = []string{
-	"browser", "person-broker", "person-pod", "project-scoped", "service-broker", "box-sign-in", "results-only", "approve-only",
+	"browser", "person-broker", "person-pod", "project-scoped", "project-scoped-unseen", "service-broker", "box-sign-in", "results-only", "approve-only",
 	"delegated", "read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
 }
 
 // capabilityMatrixCase is one call a family asks one tool about, on one state. traced holds the
 // check's transaction to taking no lock: no pg_advisory and no public.owner_lock statement. pod is
-// the person-pod class's want where it is not person-broker's, and delegated the delegated class's
-// where it is not the delegation's refusal (matrixWantOf).
+// the person-pod class's want where it is not person-broker's, delegated the delegated class's
+// where it is not the delegation's refusal, and unseen the project-scoped-unseen class's where it
+// is not the project gate's refusal (matrixWantOf).
 type capabilityMatrixCase struct {
 	tool      string
 	state     string
@@ -172,6 +173,7 @@ type capabilityMatrixCase struct {
 	want      func(class credentialClass) matrixWant
 	pod       *matrixWant
 	delegated *matrixWant
+	unseen    *matrixWant
 }
 
 // matrixWantOf is each's want of class. A person's pod's token acts for its person as the
@@ -188,6 +190,13 @@ type capabilityMatrixCase struct {
 // class wants that refusal, but where no step is planned, which person-broker's want shows, its
 // credential proving the same session, and where the case names the delegated class's own want: a
 // text answer the delegation admits (matrixDelegatedAllowed).
+//
+// The project-scoped-unseen class's token names only the private projects, whose rows its person
+// reads none of. A write to brokerTestProject, and one whose target no row holds, is refused 403
+// PROJECT_SCOPE (projectScopeRefusal), as is a hidden row on a route whose own check answers it as
+// a missing one (hiddenRowRefusal). So the class wants that refusal, but where no step is planned
+// or a layer before the project gate refuses it, which the project-scoped class's want shows, and
+// where the case names the class's own want: a private target on a route that answers it otherwise.
 func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 	person := class
 	person.name = "person-broker"
@@ -205,8 +214,31 @@ func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 			return want
 		}
 		return wantDenied("DELEGATION_ONLY_TOKEN")
+	case "project-scoped-unseen":
+		if each.unseen != nil {
+			return *each.unseen
+		}
+		scoped := class
+		scoped.name = "project-scoped"
+		if want := each.want(scoped); want.gap != "" || (want.verdict == "denied" && matrixBeforeTheProjectGate[want.code]) {
+			return want
+		}
+		return wantDenied("PROJECT_SCOPE")
 	}
 	return each.want(class)
+}
+
+// matrixUnseenTarget is the project-scoped-unseen class's want of a private target on a route
+// whose own check does not answer it as a missing one: the project gate lets the token through, as
+// its list names the target's project (access.CredentialCovers), and the route then finds a row
+// its person does not read.
+var matrixUnseenTarget = wantTargetNotReadable()
+
+// matrixBeforeTheProjectGate are the codes of the layers a write meets before the project gate,
+// in judgeStep's order: the route's OAuth scopes (routeScopeRefusal) and the session a token proves
+// (sessionScopeRefusal).
+var matrixBeforeTheProjectGate = map[string]bool{
+	"OAUTH_SCOPE_REQUIRED": true, "ACTOR_SESSION_MISMATCH": true, "SESSION_SCOPE": true,
 }
 
 // matrixWant is the verdict a case wants of one class's check: a verdict with its code and, for

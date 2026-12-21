@@ -301,7 +301,7 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("ARTIFACT_DELETED"), nil)},
 	{tool: "dispatch_ask", state: "on-a-private-project",
 		targets: map[string]string{"issue": matrixAsksPrivate + "-1"}, policy: map[string]any{"question": "Which way does the private work go?"},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate)},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate), unseen: &matrixUnseenTarget},
 
 	{tool: "dispatch_edit_ask", state: "reword",
 		lookup: matrixAskBy(matrixAskReword), policy: map[string]any{"question": "Which wording did the matrix reword?"},
@@ -380,7 +380,7 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetNotReadable(), matrixUnreadableTarget)},
 	{tool: "dispatch_follow", state: "on-a-private-project",
 		lookup: matrixAskBy(matrixAskOnPrivate),
-		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate)},
+		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate), unseen: &matrixUnseenTarget},
 
 	{tool: "dispatch_unfollow", state: "followed",
 		lookup: matrixAskBy(matrixAskFollowed),
@@ -397,7 +397,7 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetNotReadable(), matrixUnreadableTarget)},
 	{tool: "dispatch_unfollow", state: "on-a-private-project",
 		lookup: matrixAskBy(matrixAskOnPrivate),
-		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate)},
+		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate), unseen: &matrixUnseenTarget},
 }
 
 var _ = capabilityMatrixStates{

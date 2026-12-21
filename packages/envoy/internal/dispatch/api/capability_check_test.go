@@ -262,11 +262,19 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 	delegated.Subject, delegated.Scope = brokerTestSession, ""
 	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{brokerTestProject}
 	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + brokerTestProject}
+	// A broker token naming each private project the capability tests seed, acting for a person
+	// no project's access list names: it passes the project gate on a row of those projects
+	// (access.CredentialCovers) and still reads none of them.
+	unseen := liveNamedToken(caller.jkt)
+	unseen.Person, unseen.Projects = unlistedPerson, []string{
+		privateTestProject, matrixAsksPrivate, matrixDocumentsPrivate, matrixIssuesPrivate, matrixMessagesPrivate, matrixRecordsPrivate, matrixUploadsPrivate,
+	}
 	return []credentialClass{
 		{name: "browser", request: browser},
 		{name: "person-broker", session: brokerTestSession, request: broker("person", personScopedTokenAnswer(caller.jkt))},
 		{name: "person-pod", session: brokerTestSession, request: broker("pod", pod)},
 		{name: "project-scoped", session: brokerTestSession, request: broker("project", liveNamedToken(caller.jkt))},
+		{name: "project-scoped-unseen", session: brokerTestSession, request: broker("unseen", unseen)},
 		{name: "service-broker", session: brokerTestSession, request: broker("service", serviceOnlyToken(caller.jkt))},
 		{name: "box-sign-in", session: brokerTestSession, request: broker("box", signInApproveAnswer(caller.jkt))},
 		{name: "results-only", session: brokerTestSession, request: broker("results", resultsOnlyToken(caller.jkt, resultsTokenProject))},
