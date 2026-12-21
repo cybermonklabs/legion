@@ -126,11 +126,14 @@
 // itself: a failed delivery with no record whose first redelivery request GitHub answers 429, so
 // undoClaim puts back the zero record with the claim's entry, a record that is not closed, whose
 // delivery is the zero githubapp.Delivery and so names no delivery, and whose pending names the
-// claim's entry. The golden also holds the index entry each record names, each open record's and
-// the undone claim's, the cursor, the back-fill marker and the listing progress the rate-limited
-// sweep left, and the test checks that the bucket holds every entry a record names. A change of a
-// member's name, type or default, or of a key or the key layout, fails the test until the same
-// change rewrites the golden (-args -update).
+// claim's entry. Every record the sweep decided also holds seen, the newest failed attempt it
+// decided the delivery from, the undone claim's among them, since decide writes seen before the
+// claim and undoClaim puts that record back. The golden also holds the index entry each record
+// names, each open record's and the undone claim's, the cursor with its judged attempt and its
+// measured mark, the back-fill marker, the listing progress the rate-limited sweep left, and the
+// hold that sweep's rate limit struck. The test checks that the bucket holds every entry a record
+// names. A change of a member's name, type or default, or of a key or the key layout, fails the
+// test until the same change rewrites the golden (-args -update).
 //
 // The App hook's state is seven kinds of key, all under the bucket's 72-hour TTL (retention in
 // sweep.go, which OpenState gives the bucket), so a key nothing writes again expires 72 hours after
@@ -183,10 +186,12 @@
 //     the delivery from the rest of the record. GitHub's answer is written over the claim's
 //     revision and ends the claim (recordOutcome, expire). A request GitHub rate-limited, or one a
 //     rate limit held back (limitHeld), puts back the record the sweep read before the claim, over
-//     the claim's revision, with pending naming the claim's entry (undoClaim). Where the claim was
-//     the delivery's first write, the record read is the zero record (readState reads an absent key
-//     as the zero value at revision zero), so the undone claim leaves a record with the zero
-//     delivery and the claim's entry: neither open nor closed, and its entry a stray (below).
+//     the claim's revision, with pending naming the claim's entry (undoClaim). The record put back
+//     is the one decide wrote seen on, so the attempt the sweep decided from is not read as late
+//     again. Where the claim was the delivery's first write, the record read is the zero record
+//     (readState reads an absent key as the zero value at revision zero), so the undone claim
+//     leaves a record with the zero delivery and the claim's entry: neither open nor closed, and
+//     its entry a stray (below).
 //     GitHub's listing of the failed delivery brings the delivery back to the sweep: a later sweep
 //     whose listing (GitHub.DeliveryPage, in Sweeper.Sweep) returns one of its failed attempts hands
 //     them to decide, which reads the record as a delivery no request was made for: not closed, not
