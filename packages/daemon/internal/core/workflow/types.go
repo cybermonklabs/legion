@@ -677,8 +677,8 @@ const (
 	NoticePhaseFinished      = "phase-finished"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
-	// NoticeRestartsStopped tells the architect that the core owes the entry of a step whose
-	// worker's sessions ended launch_failure_limit times at that run no more (workerLostJudge).
+	// NoticeRestartsStopped tells the architect that the core owes no automatic restart after
+	// at least launch_failure_limit losses in the worker's current run.
 	NoticeRestartsStopped = "worker-restarts-stopped"
 )
 

@@ -174,10 +174,10 @@ func phaseNotRestartedWords(role, issue string, p Phase) string {
 }
 
 // restartsStoppedWords is the architect's notice that the core owes o's entry no more: the sessions
-// of o's claim at that run of the step ended limit times, whenever each fell (workerLostJudge). It names
-// the way on: the cause fixed, the architect's escalate asks the controller to retry the claim.
+// of o's claim at that run of the step ended at least limit times (workerLostJudge).
+// The architect escalates to request a controller retry once the cause is fixed.
 func restartsStoppedWords(issue string, o Owe, limit int64) string {
-	return fmt.Sprintf("the %s's session of task %s of %s, the claim %s at run %d of the step at place %d, ended %d times, "+
+	return fmt.Sprintf("the %s's session of task %s of %s, the claim %s at run %d of the step at place %d, ended at least %d times, "+
 		"so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller "+
 		"to retry the claim %s (legion claims retry) once that is fixed.", o.Role, o.Task, issue, o.Claim, o.Entry, o.Place, limit, o.Claim)
 }

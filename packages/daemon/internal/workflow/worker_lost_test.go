@@ -11,10 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A phase worker's failed claim is taken by the workflow core (its worker_lost event, INFRA-3570 S6),
-// once per attempt of the claim: a report again of the same attempt's failure (the same start row,
-// as the boot's replay of a failure carries) changes nothing and tells no one, while the failure of
-// the next attempt is told again. Each report is a fact of its own id, as two deliveries are.
+// The workflow core handles a phase worker's failure (worker_lost) once per claim attempt.
+// A repeated report has its own fact ID but names the same start row, as when boot replays a
+// failure. It changes nothing and sends no second notice. A failure of the next attempt sends
+// a new notice.
 func TestARepeatReportOfOneFailedAttemptTellsNoOneAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

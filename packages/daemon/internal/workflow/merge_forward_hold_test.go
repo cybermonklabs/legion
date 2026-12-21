@@ -280,13 +280,12 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 // worker that a move starts is: the architect's retry of a held phase (retryPhase) and the
 // operator's retry of a phase's worker (the workflow core's retry, which re-sends the entry its
 // step stands on, Engine.SendOwedEntryOfStep) each start the worker of the phase again, and the
-// hold the ask sent earlier may never have reached it - a hold to a claim that failed ends
-// undelivered - or may be in a session the restart does not keep. On the default steps, a daemon
-// before this one asked the implementer in testing and held the tester (legacyRoundAsk). In the
-// first case the tester's failed claim held the issue, as an earlier release held it
-// (heldByFailure; no release makes this hold now, INFRA-3570 S6), and the retry gives back testing,
-// which is no move into the round, so nothing withdraws the ask; in the second the issue stands in
-// testing and the operator's retry starts the tester again. Either way the tester is held again.
+// hold sent with the ask may not have reached it, or may have reached a session the retry does not
+// keep. The fixture's stored ask in testing holds the tester for the implementer's merge
+// (legacyRoundAsk). The architect's retry restores testing from a stored failed-claim hold
+// (heldByFailure) without entering a new round, so nothing withdraws the ask. The operator's
+// retry starts the tester again while the issue stays in testing. Both retries hold the tester for
+// the open merge.
 func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent

@@ -27,13 +27,10 @@ func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue
 	return pool, root
 }
 
-// The operator's retry of a phase worker (`legion claims retry`) is the workflow core's retry
-// (INFRA-3570 S6): the entry the worker's step stands on is owed again to its worker, raising no
-// entry, so the start is that entry's own re-sent (record.SuperviseRequest.ResendEntry), which the
-// claim takes though it was given that entry already; with `--fresh-session` it starts the claim in
-// a session of its own. The move's start has not run yet, so the retry's start takes it out
-// (record.Store.EnqueueStart: one start per wait): the implementer still has one start, the
-// retry's. It moves nothing.
+// The operator's retry of a phase worker (`legion claims retry`) resends the step's existing entry
+// to the same claim, even if the claim already received it (record.SuperviseRequest.ResendEntry).
+// With `--fresh-session`, the retry starts the claim in a new session. The retry replaces the
+// pending start from the move (record.Store.EnqueueStart), leaving one start and no phase change.
 func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	t.Parallel()
 	for _, fresh := range []bool{false, true} {
@@ -80,9 +77,9 @@ func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	}
 }
 
-// A held issue's retry by the operator is the architect's retry of its hold (the route sends
-// intake.RetryOrEscalate for a held claim, api's restartWorkedPhase): it releases the hold of a
-// failure an earlier release made, and logs that release.
+// The operator's retry of a held claim uses the same path as the architect's retry
+// (restartWorkedPhase sends intake.RetryOrEscalate). It releases the stored failed-claim hold
+// and logs the release.
 func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 	t.Parallel()
 	const released = "workflow: a held phase is released"
@@ -110,13 +107,11 @@ func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 	}
 }
 
-// The operator's retry of a role whose step no task runs, but a stopped task stands at, is the
-// architect's retry of that task's hold (the route sends intake.RetryOrEscalate naming the task,
-// api's restartWorkedPhase), refused as a retry of a stopped task is (planHoldRefusal): 409
-// TASK_STOPPED naming the task, nothing started and the issue where it stood. Each row stops task
-// b, `implementer reviewer`, at its review. In the row of two tasks, task a runs at its
-// implementer's step, so the issue stands in implementing; in the twin b is the plan's one task,
-// and the issue is held from reviewing for it.
+// If no task runs a step for the requested role but a stopped task stands at that role's step,
+// restartWorkedPhase sends intake.RetryOrEscalate for the stopped task. planHoldRefusal returns
+// 409 TASK_STOPPED naming that task, without starting a worker or moving the issue. Both cases
+// stop task b, `implementer reviewer`, at review. When task a is implementing, the issue stays
+// in implementing. When b is the only task, the issue stays held from reviewing.
 func TestTheOperatorsRetryOfAStoppedTasksRoleIsRefusedAsItsStop(t *testing.T) {
 	t.Parallel()
 	const stopped = "task b of LEGION-208 was stopped by its owner"

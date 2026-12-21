@@ -370,11 +370,9 @@ func seedWaitingTester(t *testing.T, cfg config.Config, project, root, key, rank
 // cap is what holds: a slot stands free pass after pass and the stopped worker is still not
 // started, and the issue takes none of it — an issue that owes nothing is offered nothing.
 //
-// The second half of the test is the way back the repair leaves: the operator's retry of the
-// phase's worker (the workflow core's retry, INFRA-3570 S6), which owes the step's entry to its
-// worker again and writes the start again. The issue is then in the line, takes the free slot, and
-// its tester is launched — so what the stop ended is one start, not the issue's ability to run
-// again.
+// The operator can retry the phase's worker after the stop. The retry owes the same step entry
+// again and queues its start. The issue then waits for and takes the free slot, and the daemon
+// launches the tester. The stop ends one start, not the issue's ability to run again.
 func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	t.Parallel()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
@@ -640,11 +638,9 @@ func completionRunner(pool *store.Pool, engine *workflow.Engine) workflowcore.Co
 	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
 }
 
-// retriedByTheOperator is the operator's retry of the phase's worker (`legion claims retry`, the
-// workflow core's retry, INFRA-3570 S6), the way back from a stop: the stop fails no claim and holds
-// nothing, and the retry owes the step's entry to its worker again, so the issue stays in its phase.
-// What the retry then writes is each caller's own read: the start rows it wrote, or the launch they
-// reach.
+// retriedByTheOperator applies `legion claims retry` after a stop. The stop neither fails the
+// claim nor holds the issue. The retry owes the step's entry again without changing the phase.
+// Callers check the resulting start rows or the launch they produce.
 func retriedByTheOperator(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
 	t.Helper()
 	stood := d.state().Issues[issue].Phase

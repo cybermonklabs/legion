@@ -307,8 +307,8 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 
 // A failed worker's restart is the phase entry the worker is already on, resumed: the issue never
 // left it, and the work is the work it had. The tester's claim fails, and the workflow core takes
-// the failure (worker_lost, INFRA-3570 S6): it holds nothing, the issue stays in testing, and the
-// core owes the tester its step's entry again. The outbox hands a relaunched claim no second copy
+// the failure (worker_lost) without holding the issue. The issue stays in testing and the
+// core owes the tester the same entry again. The outbox hands a relaunched claim no second copy
 // of the task it still works (daemon's outbox, "not delivered again"), so the worker goes on
 // serving the entry its phase gave it: the restart's start is of that same entry, the row keeps
 // it, and the completion the worker reports is applied. A restart that raised the entry would name

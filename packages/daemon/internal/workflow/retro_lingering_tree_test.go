@@ -21,11 +21,10 @@ const returnedMember = "LEGION-209"
 const configLinger = 72 * time.Hour
 
 // memberSentBack seeds returnedMember under the root LEGION-208, which stands in implementing, and
-// runs it on the default steps into merging, on the line of the retro beside the merge, or on the
-// line of the release before where oldLine is set (runTodaysLineTo: the retro a phase before the
-// merge). An hour later its merger sends the work back to implementing: on the line of the retro
-// beside the merge, that return ends no retro (LEGION's Q9 of INFRA-3570 S6), so the retro stays
-// open; on the old line, its retro ran before the merge and nothing of it is open.
+// runs it on the default steps into merging. With oldLine set, the retro runs as a phase before
+// the merge (runTodaysLineTo); otherwise it runs beside the merge. An hour later the merger
+// sends the work back to implementing. A retro beside the merge stays open; a retro that ran
+// before the merge has already completed.
 func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
 	t.Helper()
 	r.root(t, phase.Implementing)
@@ -40,13 +39,11 @@ func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
 }
 
 // memberHeldForChildren seeds returnedMember on `implementer reviewer` under the root LEGION-208,
-// which stands in implementing, on the line of the retro beside the merge, or on the line of the
-// release before where oldLine is set. Its review passes with nothing beneath it, which moves it
-// into merging (on the old line through its retro, whose completion moves it there), and an hour
-// later its merger sends the work back (which ends no retro on the line of the retro beside the
-// merge: Q9). LEGION-210 then enters the workflow beneath it, and the next pass of its review, two
-// hours after the first, holds it for its children: from merging on the line of the retro beside
-// the merge, where its retro stays open, or from retro on the old line, where none is open.
+// which stands in implementing. The member's review passes with no children, and the member reaches
+// merging (after completing the retro first if oldLine is set). An hour later the merger sends
+// the work back without ending an open retro. LEGION-210 then enters the workflow beneath it.
+// The next review pass, two hours after the first, holds the member for its child: from merging
+// when the retro beside the merge stays open, or from retro when no retro is open.
 func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
 	t.Helper()
 	r.root(t, phase.Implementing)
@@ -167,14 +164,12 @@ var retroLines = []struct {
 	oldLine bool
 }{{"beside the merge", false}, {"the release before", true}}
 
-// A member of a tree whose root a person moved to the backlog, its merger having sent its work
-// back, or held for its children after that return, has no open retro on the line of the release
-// before: its retro ran before the merge. So the linger's start suspends every claim of the member,
-// the implementer among them, and takes its pod, and the linger's end closes the member immediately
-// — under a linger longer than 24 hours and under a linger shorter than 24 hours alike — as a
-// tree_close of each of its roles and the removal of its workspace. On the line of the retro beside
-// the merge the merger's return ends no retro (LEGION's Q9 of INFRA-3570 S6), so the member keeps
-// it open: TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen.
+// With the retro-before-merge workflow, a member that the merger sent back has no open retro,
+// including when held for its children after the return. When a person moves the root to the
+// backlog, the start of linger suspends every claim of the member, including the implementer,
+// and takes its pod. The end of linger closes each role (tree_close) and removes the workspace
+// whether linger is longer or shorter than 24 hours. A retro beside the merge instead stays
+// open after the return (TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen).
 func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *testing.T) {
 	t.Parallel()
 	for _, member := range []struct {
@@ -222,11 +217,10 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 	})
 }
 
-// A member of a lingering tree whose merger sent its work back on the line of the release before
-// has no open retro: it completed as a phase before the merge. When a person moves that member to
-// done, no retro is owed, its claims close as any close that owes none, and the linger's end closes
-// the member. On the line of the retro beside the merge the return ends no retro (LEGION's Q9 of
-// INFRA-3570 S6): TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen.
+// In the retro-before-merge workflow, a member whose merger sent it back has already completed
+// its retro. Moving that member to done owes no retro and closes its claims. The end of linger
+// closes the member. A retro beside the merge stays open after the return
+// (TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen).
 func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -251,9 +245,8 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 	assertTreeClosesMember(t, r, expired, true)
 }
 
-// On the line of the retro beside the merge, a member whose merger sent its work back, or held for
-// its children after that return, keeps its retro beside the merge open: the merger's move back
-// ends no retro (LEGION's Q9 of INFRA-3570 S6). When a person moves the tree's root to the backlog,
+// A retro beside the merge stays open after the merger sends a member back, including when the
+// member is then held for its children. When a person moves the tree's root to the backlog,
 // the linger's start spares the implementer, the open retro's agent, and the pod it works in, as it
 // spares the agent of any open retro (linger.go's spared claims); and the linger's end leaves the
 // member's close to the end of its retro (closeTreeAfterRetros), with the retro still open.

@@ -1322,9 +1322,8 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
 			Task: "a", Reason: "the head GitHub shows is not the head this merger read"}))
 
-		// A merger's move back ends no retro (LEGION's Q9 of INFRA-3570 S6): the retro beside the merge
-		// that a's move into merging started keeps its start (RetroRun), and a's implementer has one
-		// start of its step beside it, the return's.
+		// The merger's move back preserves the queued retro start (RetroRun) from a's move into
+		// merging. The return queues one implementation start for a alongside that retro start.
 		all := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		retros := slices.DeleteFunc(slices.Clone(all), func(start record.SuperviseRequest) bool { return start.RetroRun == 0 })
 		starts = slices.DeleteFunc(all, func(start record.SuperviseRequest) bool { return start.RetroRun != 0 })
@@ -3005,7 +3004,7 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
 // The active issue's architect is told which look failed, but parked and lingering exits stay silent.
 // Pending non-look work owns its failure; a served phase also owns it with no pending delivery, and
-// a failure a phase owns holds nothing (the workflow core's worker_lost, INFRA-3570 S6).
+// a phase worker's failure does not create a hold (worker_lost).
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
 	inTesting := func(t *testing.T, rig *waitRig) {
@@ -3079,8 +3078,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		// A failure the served phase owns holds nothing: the workflow core takes it (worker_lost,
-		// INFRA-3570 S6) and the issue stays in testing.
+		// worker_lost handles the served phase's failure without a hold, leaving it in testing.
 		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)

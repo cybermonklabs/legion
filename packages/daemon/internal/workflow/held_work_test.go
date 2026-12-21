@@ -183,10 +183,9 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 // the architect's, api's restartWorkedPhase), refuse a stopped task 409 TASK_STOPPED and a parent
 // held for its children 409 HELD_FOR_CHILDREN, each naming why and what starts the work again, and
 // change nothing: the hold stays with its reason, no role starts and no notice is written. An
-// escalation is refused the same way, since it would overwrite the reason. The twin of each is a
-// hold of an issue on today's plan (seedAt), a failed claim's (reason none) an earlier release
-// left, which each release resumes: the retry gives back the phase and starts its role, and the
-// escalation records `escalated` and tells the controller.
+// escalation is refused the same way, since it would overwrite the reason. Each case has a
+// control with a stored failed-claim hold and no reason: retry restores the phase and starts
+// its role, and escalation records `escalated` and tells the controller.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath

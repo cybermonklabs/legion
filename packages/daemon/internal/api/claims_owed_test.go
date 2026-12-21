@@ -469,10 +469,9 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// A failed claim's hold an earlier release left holds the issue (heldByFailure; no release makes
-	// one now, INFRA-3570 S6), and held is a phase no role works (record.Issue.RunWorkerAt names
-	// none). The claim asked with is the tester's, which is not failed, so the answer is read through
-	// the record's hold alone (a failed claim is answered nothing before the record is read,
+	// heldByFailure seeds a stored failure hold without failing the tester's claim. No role works
+	// a held phase (record.Issue.RunWorkerAt names none), so the hold alone decides what the tester
+	// is owed (a failed claim is answered nothing before the record is read,
 	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
 	t.Run("a phase no role works", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)

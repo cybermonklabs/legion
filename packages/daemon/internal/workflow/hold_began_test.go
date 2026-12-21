@@ -13,11 +13,10 @@ import (
 )
 
 // Every move of an issue into held from a phase that is not held dates its hold at the engine's
-// clock (record.Hold.Since): the owner's stop of a running task (stopTask) and a parent held before
-// its retro for its children (holdBeforeRetro). A later hold of an issue whose earlier hold ended
-// reads its own beginning, never the ended hold's, and a write that keeps a held issue held, the
-// stop of the task of an issue a failed claim's hold an earlier release left holds (heldByFailure;
-// no release makes one now, INFRA-3570 S6), keeps the moment its hold began.
+// clock (record.Hold.Since). That includes the owner's stop of a running task (stopTask) and a
+// parent held before its retro for its children (holdBeforeRetro). A new hold records its own
+// start time. Stopping the task of an issue with a stored failed-claim hold (heldByFailure)
+// keeps the existing hold's start time.
 func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	t.Parallel()
 	// later is a moment after stepClock, the clock of the engines below, where a case reads two.
@@ -50,8 +49,7 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 	}
-	// implementerFailed is the hold the failed claim of root's implementer left from implementing
-	// (heldByFailure), dated at the engine's clock as that release dated it.
+	// implementerFailed seeds a failed-claim hold from implementing at the engine's clock.
 	implementerFailed := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 		t.Helper()
 		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")

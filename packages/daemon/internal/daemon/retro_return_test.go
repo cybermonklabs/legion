@@ -1,8 +1,7 @@
-// The merger's return while the implementer is in a turn of the retro beside the merge ends no
-// retro (LEGION's Q9 of INFRA-3570 S6): the retro stays open, the report the implementer gives in
-// that turn is taken and ends the retro passed with its rating, what the retro posted stays, the
-// implementation task is delivered only once the retro turn ends, the claim stops serving the retro,
-// and the next sign-off starts the merger alone with no second retro.
+// A merger's move back during the implementer's retro turn leaves the retro open. The daemon
+// accepts the implementer's report, records the retro as passed with its rating, and keeps the
+// posts the retro made. The implementation task is delivered only after the retro turn ends.
+// The claim stops serving the retro, and the next sign-off starts the merger without a second retro.
 package daemon
 
 import (
@@ -89,8 +88,7 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	merger.endTurn()
 	r.waitPhase(phase.Implementing)
 
-	// The merger's move back ends no retro (Q9): the run's retro stays open, and its step record
-	// has not ended.
+	// The merger's move back leaves the retro and its step record open.
 	readRunRetro := func() (endedAt *time.Time, outcome, endedBy string) {
 		t.Helper()
 		if err := r.st.Pool().QueryRow(context.Background(),

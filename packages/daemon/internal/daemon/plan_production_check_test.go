@@ -728,11 +728,9 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 }
 
 // A look and a testing step can use the same tester claim, but only one task owns its failure.
-// After a delivered assessment pends, failing the later phase must leave that phase's work where it
-// stands (a failed claim holds nothing since the workflow core's worker_lost), not charge the
-// retired look. The rig's launch_failure_limit is 1, so the core owes the testing step's entry no
-// more after that one failure (its bound of a lost worker's restart), and the claim stays failed. A
-// due assessment wake must not retry the failed phase worker either.
+// After a delivered assessment pends, a later testing claim failure neither holds the testing
+// work nor charges the retired assessment. With launch_failure_limit set to 1, the first loss
+// stops automatic restarts of that entry. A due assessment wake must not retry the claim either.
 func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	t.Parallel()
 	r, checks, tester, opening, id := productionRecoveryRig(t)

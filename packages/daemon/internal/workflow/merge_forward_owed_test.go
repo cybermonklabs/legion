@@ -257,9 +257,9 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 }
 
 // On the default steps the merger is asked in merging, its row is delivered to its launch 1, and
-// its claim failed and held the issue, as an earlier release held it (heldByFailure; no release
-// makes this hold now, INFRA-3570 S6). The architect's retry starts the merger again and sends
-// nothing itself: the ready of the merger's launch 2, which no row reaches, asks it again, once.
+// the fixture seeds a stored hold for the merger's failed claim (heldByFailure). The architect's
+// retry starts the merger again but sends no ask. When launch 2 reports ready, the merger
+// receives the ask once.
 func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))

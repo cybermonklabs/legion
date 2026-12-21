@@ -77,7 +77,7 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // a commit, as a plugin of the release before sends it (its `legion` tool reads the implementer in
 // merging as in its retro and attaches `@-`), is taken too: the fact carries no commit, no phases
 // row and no outbox row records it, and the retro ends with its rating as before. The retro goes on
-// while the issue is held from merging, as an earlier release held a failed merger's claim (a failed claim holds nothing now, INFRA-3570 S6), and its report is taken there in the
+// while the issue is held from merging (heldByFailure), and its report is taken there in the
 // same way, with no commit. A report that carries a handoff report, as a plugin of the release
 // before attaches there (it reads the implementer held from merging as in implementing), is refused
 // HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro
@@ -111,8 +111,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			implementer, run := newRetroBesideMergeClaim(t, h)
 			stands := phase.Merging
 			if tc.held {
-				// A merger's failed claim holds nothing now (worker_lost, INFRA-3570 S6): the hold is the
-				// one an earlier release left at that failure (heldByFailure).
+				// Seed a failure hold: a merger's failed claim does not create one.
 				heldByFailure(t, h, key, phase.Merging)
 				if issue := readIssue(t, h, key); issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
 					t.Fatalf("%s after the seeded hold stands %+v, want held from merging", key, issue)

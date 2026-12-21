@@ -321,9 +321,9 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 1)
 	})
 
-	// The boot's replay of the failed merger's stored failure holds nothing since INFRA-3570 S6
-	// (the workflow core's worker_lost starts the merger again), and the issue's closed design gate
-	// holds that start, so the merger's claim stays failed.
+	// On boot, replaying the merger's stored failure does not hold the issue. The workflow core
+	// owes the merger a start (worker_lost), but the closed design gate holds it, so the claim
+	// stays failed.
 	for _, tc := range []struct {
 		name  string
 		issue dequeueIssue

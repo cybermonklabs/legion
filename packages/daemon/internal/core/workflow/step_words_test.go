@@ -5,10 +5,9 @@ import (
 	"testing"
 )
 
-// A fail that names the owner's acceptance after its step is refused in the engine's words
-// (returnStep with failReport, workflow/line.go:811-838 at origin/main 2847aebb), which name that
-// step by its plan's word, acceptance, and not by its line's role, the architect (stepWord). The
-// control is the step before the owner's: the tester's own step, named by its role either way.
+// The refusal of a failed report that names the owner's acceptance uses the plan word
+// "acceptance", not the role "architect" (returnStep and stepWord in workflow/line.go).
+// The tester's step is the control: its plan word and role are both "tester".
 func TestAFailNamesTheOwnersAcceptanceByItsPlanWord(t *testing.T) {
 	t.Parallel()
 	task := Task{ID: "a", At: 3, State: TaskRunning, Line: []LineStep{

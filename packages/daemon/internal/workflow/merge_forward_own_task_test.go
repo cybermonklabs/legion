@@ -255,10 +255,9 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 // agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
 // the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
 // a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's
-// own agent, so its entry names no claim. The hold test-c's failed claim left (heldByFailure, as
-// an earlier release held it; no release makes this hold now, INFRA-3570 S6) holds b, and the
-// owner's retry starts test-c again, at the entry b's row names, which leaves a's row the role's
-// row now, and holds it for the merge: one hold, to test-c, naming #45.
+// own agent, so its entry names no claim. The fixture holds b for test-c's failed claim
+// (heldByFailure). The owner's retry starts test-c at the entry b's row names, leaving a's row
+// as the role's row. The merge hold goes to test-c once and names #45.
 //
 // The fault it catches is the worker selected for the issue's role instead of the task's (its
 // control: holdOf calling RoleWorker over the same runs instead of mergeForwardAskedWorker(s,

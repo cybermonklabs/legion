@@ -1474,13 +1474,10 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-// A retry or a restart of a step of a role the deployment defines starts that role: the
-// architect's retry of an issue held from step for its checker's failed claim (the hold an earlier
-// release left, heldByFailure) restarts the checker and puts the issue back at step; the operator's
-// retry of the checker on an issue at step, whose run holds entry 1, re-sends that entry (the
-// workflow core's retry, INFRA-3570 S6), and a retry of a role that works no step of it is refused;
-// and a person's todo on a root whose stopped task's first step is the critic's starts the critic
-// again at step 1.
+// An architect's retry of a stored checker hold (heldByFailure) restarts the checker and puts
+// the issue back at step. The operator's retry of a running checker resends its entry 1. A retry
+// of a role that works no step of the issue is refused. A person's todo on a root whose stopped
+// task starts with the critic restarts the critic at step 1.
 func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry of a hold from step", func(t *testing.T) {
@@ -1535,10 +1532,9 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 }
 
 // Each notice of a step of a role the deployment defines names that role: the failed claim of the
-// checker that runs the issue's step holds nothing (the workflow core's worker_lost, INFRA-3570 S6),
-// and its worker-died names the checker; the held notice of an issue held from step (HeldNotice)
-// names its running role; and the checker's pass writes one phase-finished notice, which names the
-// checker.
+// checker that runs the issue's step holds nothing (worker_lost), and its worker-died notice
+// names the checker. The held notice for an issue held from step (HeldNotice) names its running
+// role, and the checker's pass writes one phase-finished notice naming the checker.
 func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the checker's failed claim", func(t *testing.T) {

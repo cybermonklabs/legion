@@ -301,8 +301,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 			stands, completionPhase := phase.Merging, "implementing"
 			if held {
-				// The merger's failed claim held the issue as an earlier release held it
-				// (heldByFailure; no release makes this hold now, INFRA-3570 S6).
+				// Seed a stored failure hold so the retro report is read while merging is held.
 				heldByFailure(t, h, worker.issue, phase.Merging)
 				issue := readIssue(t, h, worker.issue)
 				if issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {

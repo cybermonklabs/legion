@@ -513,12 +513,10 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			}
 
 			// The same issue held again and written to todo again: the second release runs as the
-			// first did. The second hold is the one a failed claim of its worker left, as an earlier
-			// release held it (heldByFailure; no release makes this hold now, INFRA-3570 S6). The
-			// second todo is the daemon's own write whichever way the first arrived, because the
-			// in_progress the first release queued has not echoed back from Dispatch — the record
-			// still shows Dispatch at todo — and a route's own write is a status move whatever the
-			// record last saw Dispatch show.
+			// first did. heldByFailure seeds the second hold. The daemon writes the second todo
+			// whichever way the first arrived: Dispatch has not echoed the queued in_progress,
+			// so the record still shows Dispatch at todo. A route's own write moves the status
+			// regardless of the last status it saw in Dispatch.
 			heldByFailure(t, pool, engine, root, claim.RoleImplementer, "")
 			if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Implementing {
 				t.Fatalf("the root after its worker failed again = %#v, want it held from implementing", held)
@@ -551,9 +549,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
-		// The reviewer completed, its claim then failed and held the issue as an earlier release
-		// held it (heldByFailure), and its approval landed while the issue was held: the release
-		// finds both halves of the round in and ends it in accepting.
+		// The reviewer completed before the stored hold (heldByFailure). The approval arrives
+		// while the issue is held, so releasing it finds both halves of the round and moves
+		// the issue to accepting.
 		seedReview(t, pool, "green")
 		// GitHub reports the head one it would merge, which is what the settle asks of it: the
 		// release below decides the round rather than the merge state.
@@ -700,12 +698,11 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		Author: testReviewApp, Body: "Name the rollback path.", Submitted: reviewerSubmitted(headOne)}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
-	// The claim's failure dated the hold at testEngine's fixed clock. A review recorded while held
+	// heldByFailure dates the hold at testEngine's fixed clock. A review recorded while held
 	// must not replace that timestamp.
 	wantHold := &record.Hold{From: phase.Reviewing, Since: new(time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))}
 	// heldFromReviewing is the root in reviewing with the rounds before behind it, held from
-	// reviewing by its reviewer's failed claim as an earlier release held it (heldByFailure; no
-	// release makes this hold now, INFRA-3570 S6), with its counts and its one slot read.
+	// reviewing with a stored failed-claim hold (heldByFailure), its counts and its one slot read.
 	heldFromReviewing := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
 		t.Helper()
 		pool := migratedPool(t)

@@ -77,9 +77,8 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 // Only the failure of the claim that works the role's step is that step's (intake.ClaimFailed.
 // Claim): here the agent of key a, `…-implementer`, works the tester's step. The failure of the
 // tester's own claim, a fact that names no claim and so stands for the tester's own token
-// (record.ClaimOrOwn), starts nothing; the failure naming key a's claim has the workflow core owe
-// the step's entry again (worker_lost, INFRA-3570 S6), re-sent to key a's claim. Neither holds the
-// issue.
+// (record.ClaimOrOwn), starts nothing. When the failure names key a's claim, worker_lost resends
+// the step's entry to that claim. Neither failure holds the issue.
 func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)

@@ -30,12 +30,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A planner whose launches run out tells its architect alone: a failed claim holds nothing (the
-// workflow core's worker_lost), so the architect's role topic takes the one worker-died, carrying
-// the failure that ended the claim, and no held notice. The operator spawned this planner with no
-// run of a step on a plan, so the core owes no entry again and counts no restart: the worker-died is
-// the one message. The controller's role topic takes nothing of it, because the controller's skill
-// does nothing for a failure its architect has not escalated.
+// A planner that exhausts its launch attempts does not hold the issue. The architect receives
+// one worker-died notice with the failure and no held notice. The operator spawned this planner
+// without an entered plan step, so there is no entry to restart and no worker-restarts-stopped
+// notice. The daemon publishes none of these notices to the controller's role topic.
+// The controller acts on failures that the architect escalates.
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
 // outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
@@ -142,8 +141,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		}
 		return rows
 	}
-	// noticeRowsOf is the notice rows of issue the outbox holds still: the planner's failure leaves
-	// the start its owed entry asks held at the launch bound, a row that is not a notice.
+	// The assertion waits for notice delivery, so count only notice rows, not queued starts.
 	noticeRowsOf := func(issue string) int {
 		t.Helper()
 		var rows int

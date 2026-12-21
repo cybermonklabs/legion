@@ -8,11 +8,12 @@
 # it to the same session again after 30 s, 60 s and 120 s; the sixth turn in a row tells the
 # project's controller, once, and holds nothing; an OpenAI `finish_reason: content_filter` with no
 # fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the
-# issue for nobody. An HTTP 400 fails the tester's claim without holding its issue. At the
-# configured limit of one lost worker per run, the architect is told why it failed and that
-# automatic restarts stopped. The built `legion claims stop`, `legion claims retry --fresh-session`
-# and `legion claims list` drive the planner and tester. The tester gets the same testing entry's
-# task in the new session. This script builds provider_error_retry_live_test.go with `-tags e2e`;
+# issue for nobody. An HTTP 400 fails the tester's claim without holding its issue. With the
+# loss limit set to one for the run, the first loss stops automatic restarts, and the architect
+# receives `worker-died` and `worker-restarts-stopped`. The built `legion claims stop`,
+# `legion claims retry --fresh-session` and `legion claims list` drive the planner and tester.
+# The tester gets the same testing entry's task in the new session.
+# This script builds provider_error_retry_live_test.go with `-tags e2e`;
 # localruntime_live_test.go starts the panes without tmux. Each check prints `== <name>`, what it
 # observed and `ok <name>`; the first that fails ends the run non-zero, naming it.
 #

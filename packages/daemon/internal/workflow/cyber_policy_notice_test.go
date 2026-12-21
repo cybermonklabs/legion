@@ -20,15 +20,13 @@ import (
 // OpenAI's cyber-policy refusal of a turn that ran no prompt of the daemon's.
 const cyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// A claim that failed on OpenAI's cyber-policy refusal is started again by the daemon's own starts
-// as a claim that failed for any other cause (dispatch://LINUX-2309), so its worker-died notices
-// promise what any failure's promise: a child's own architect is started again at its child's next
-// phase start, a role that fails outside its issue's phase holds nothing and starts again at that
-// phase's next start, and the phase's worker holds nothing either: the workflow core owes its entry
-// again (worker_lost, INFRA-3570 S6), with nothing more said (the checking role's notice is
-// TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's). The daemon before said
-// in place of each start that the role "does not start again by itself". A claim that died is the
-// control: each notice reads the same for it.
+// The daemon restarts a claim that failed on OpenAI's cyber-policy refusal the same way it
+// restarts a claim that failed for any other cause. A child's architect starts again at its
+// child's next phase start. A worker outside the issue's phase holds nothing and starts again
+// when its own phase next starts. A worker in the issue's phase also holds nothing: worker_lost
+// owes its entry again, and the worker-died notice adds no promise. An ordinary claim failure
+// is the control: each notice is the same for both causes.
+// The checking role's notice is covered by TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt.
 func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"

@@ -195,10 +195,9 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
-// staleGenerationOf is the refusal of fact, an architect's request its route read at an earlier
-// generation of its issue than now: the request's own (intake.ArchitectRequest's StaleGeneration),
-// and for the move back the workflow core's, in the same words (its backward event's fence,
-// INFRA-3570 S6), unspent.
+// staleGenerationOf returns the expected refusal for an architect's request read at an earlier
+// issue generation. It uses StaleGeneration for other requests and the workflow core's unspent
+// refusal for a backward move.
 func staleGenerationOf(fact intake.Fact, now uint64) *intake.Refusal {
 	move, ok := fact.(intake.BackwardMove)
 	if !ok {

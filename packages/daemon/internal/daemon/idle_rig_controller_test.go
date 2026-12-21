@@ -188,13 +188,10 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
 }
 
-// holdIssue holds the issue and hands the hold to the controller: the issue is held as a failed
-// claim of its implementer held it before the workflow core took failed workers (no release makes
-// that hold now: the core's worker_lost holds nothing, INFRA-3570 S6; recordtest.SeedAt writes the
-// hold an earlier release left), and then the issue's architect escalates the hold
-// (retry_or_escalate, decision escalate), which records the hold's reason `escalated` and writes
-// the controller's notice row of its own (workflow's retryOrEscalate and noticeWithController),
-// "held on <issue>", which the daemon's outbox runs from its next sweep.
+// holdIssue seeds a stored failure hold with recordtest.SeedAt because a failed claim does not
+// create one. The architect's escalation (retry_or_escalate, decision escalate) records the
+// reason `escalated` and queues "held on <issue>" for the controller (workflow's retryOrEscalate
+// and noticeWithController). The daemon delivers it on its next outbox sweep.
 func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()

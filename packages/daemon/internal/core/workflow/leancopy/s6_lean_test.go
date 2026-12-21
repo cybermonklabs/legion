@@ -8,9 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// The S6 requests of the workflow core (INFRA-6532 S6, LEGION 2026-12-17 23:01Z, 23:11Z and 23:49Z): the move back,
-// the retry and the lost worker. The Go core takes none of them yet (local/s6-for-go.md); these tests hold the
-// copy's statements and planted faults.
+// These tests check the Lean workflow copy's theorems and planted faults for moves back, retries,
+// and lost workers.
 
 var s6Judge = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Judge",
 	"Workflow.S6Judge.backwardJudge_applied", "Workflow.S6Judge.retryJudge_rehold", "Workflow.S6Judge.retryJudge_owes",

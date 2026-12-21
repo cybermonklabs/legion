@@ -225,8 +225,7 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 		root := stepRoot(t, pool, phase.Testing)
 		seedAt(t, pool, root, phase.Testing)
 		apply := applyFacts(t, pool, engine)
-		// The tester's failed claim held the issue as an earlier release held it (heldByFailure; no
-		// release makes this hold now, INFRA-3570 S6), and the owner escalated that hold.
+		// Seed a failed-claim hold for the owner to escalate.
 		heldByFailure(t, pool, engine, root.Key, claim.RoleTester, "")
 		if result := apply("escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}); result.Refusal != nil {
 			t.Fatalf("the escalation of %s was refused: %+v", root.Key, result.Refusal)

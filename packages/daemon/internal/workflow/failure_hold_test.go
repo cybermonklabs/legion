@@ -10,13 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// heldByFailure writes the hold a failed claim of role left on its step's task before the workflow
-// core took failed workers (INFRA-3570 S6): the task of the step the claim works (scopeOfRole, the
-// role's own claim where token names none) held for the failed claim where it stands, the issue
-// written where its tasks put it, its movement marked and the hold's beginning dated, as that
-// release's claimFailed wrote them. No release makes this hold now; the tests of the paths that
-// still release one (retry_or_escalate, a person's todo on a held root, the operator's retry of a
-// held claim) start from it, as a store an earlier release left holds it.
+// heldByFailure seeds a stored failed-claim hold for tests that exercise its release:
+// retry_or_escalate, a person's todo on a held root, and the operator's retry of a held claim.
+// It holds the task of the claim's step in place and uses the role's own claim if token is empty.
+// It writes the issue's phase from its tasks, marks the issue as moved, and records when the hold began.
 func heldByFailure(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, token claim.Token) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

@@ -375,7 +375,7 @@ func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 			}
 			switch at {
 			case phase.Held:
-				// The merger's failed claim held the issue as an earlier release held it (heldByFailure).
+				// Seed a stored failed-claim hold so the retro runs while the issue is held.
 				heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
 			case phase.Verifying:
 				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
@@ -435,11 +435,10 @@ func TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue(t *testi
 }
 
 // A run has one retro. The first sign-off opens it beside the merge, and the merger then sends the
-// work back to implementing. The merger's move back ends no retro (LEGION's Q9 of INFRA-3570 S6):
-// the retro stays open with no outcome, its step row is not ended, and the start of its task stays
-// queued; the implementer's next task is the implementation step; a report of the retro after the
-// return is taken and ends it, rated; and the next sign-off starts the merger alone, opening no
-// second retro and giving no retro task.
+// work back to implementing. The return leaves the retro open with no outcome or step end, and
+// its task start stays queued. The implementer's next task is the implementation step. A retro
+// report after the return rates and ends the retro, and the next sign-off starts only the merger,
+// with no second retro or retro task.
 func TestOneRetroForEachRun(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -509,13 +508,10 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The merger's claim failed while the retro beside the merge runs, and the issue is held from
-// merging, as an earlier release held it (heldByFailure; no release makes this hold now,
-// INFRA-3570 S6), and the retro goes on. The start of its task that the sign-off queued is still
-// deliverable (record.RetroTaskHolds over the issue as stored), and its report is taken and rates
-// the plan, with the issue still held. The architect's retry then starts the merger again and opens
-// no second retro: no start of one, no retro step row and one record of the run, ended by the
-// report.
+// The fixture holds the issue from merging for a failed merger claim (heldByFailure), but the
+// retro stays open. The task start queued at sign-off remains deliverable (record.RetroTaskHolds).
+// The retro report rates the plan while the issue stays held. The architect's retry restarts
+// the merger but creates no second retro start, step row, or run record.
 func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -575,10 +571,9 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 // workflow beneath it: it is held before its merge and its retro, from merging for its children,
 // its task at its merge's place, with no merger and no retro started, and its owner is told once,
 // naming the child. When the child leaves, one transition (StartHeldRetro) moves the parent into
-// merging, starts its merger with the reviewer's handoff and opens the retro beside it. A merger's
-// move back ends no retro (LEGION's Q9 of INFRA-3570 S6): a parent whose retro beside the merge is
-// still open after that return, and which its next pass holds for a child, starts its merger alone
-// when the child is done, and no second retro opens.
+// merging, starts its merger with the reviewer's handoff and opens the retro beside it. The
+// merger's return leaves that retro open. If the next pass holds the parent for a child, the
+// child's completion starts only the merger, without opening a second retro.
 func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 	t.Parallel()
 	t.Run("first pass held for a child starts the merger and the retro together", func(t *testing.T) {
@@ -735,10 +730,9 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	}
 }
 
-// A close at done after the merger's return owes no second retro: the merger's move back ends no
-// retro (LEGION's Q9 of INFRA-3570 S6), so the retro beside the merge is still open, and the close
-// keeps it and queues no retro start. A close from merging while the retro beside the merge is
-// still open keeps that open retro, gives no second task, and keeps the sign-off's bound.
+// Moving an issue to done after the merger's return preserves the still-open retro and queues
+// no second start. Closing from merging also keeps the open retro, queues no second task, and
+// keeps the sign-off's bound.
 func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsOpenRetro(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -772,8 +766,8 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 				t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 			}
 			issueStandsIn(t, r.pool, tc.key, phase.Implementing)
-			// The merger's move back ends no retro (LEGION's Q9 of INFRA-3570 S6): the retro beside the
-			// merge stays open, so the close keeps it, as a close from merging does.
+			// The merger's return leaves the retro open, so the close keeps it, as a close
+			// from merging does.
 			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); !row.open() {
 				t.Fatalf("the run_retros row after the return = %+v, want it still open: a merger's move back ends no retro", row)
 			}
@@ -1136,7 +1130,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 // the task's retro place, where the settle that ends its row reads it, whether its report ends it or
 // its bound does. Neither end is one of a run on no step of its walk, whose log line
 // (offWalkEndedLine) says the plan rows that named its step are gone (endOffWalk). A merger's move
-// back ends no retro (LEGION's Q9 of INFRA-3570 S6; TestOneRetroForEachRun).
+// back leaves the retro open (TestOneRetroForEachRun).
 func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

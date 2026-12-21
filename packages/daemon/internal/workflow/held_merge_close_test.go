@@ -519,11 +519,9 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 
 // The owning architect's done on a merged child held with its task stopped while another task stands
 // held at its step leaves the child held, where its tasks put it (heldChildAfterReplan): b stands
-// held at its implementer's step, as a failed claim held a task before the workflow core took
-// failed workers (a failure holds nothing since INFRA-3570 S6: the core's worker_lost starts the
-// worker again, and a task it held stays held for its architect's retry), and the owner stops a
-// where it waits. #43 merges, and the done leaves a stopped at no act and b held. The set-back tells
-// the architect why the child stays held and names b.
+// held at its implementer's step in the stored plan, and the owner stops a where it waits. #43
+// merges, and the done leaves a stopped at no act and b held. The set-back tells the architect
+// why the child stays held and names b.
 //
 // The fault it catches is a move into verifying that ends only the task that merges while another
 // task is held (its control: stoppedMergeVerifies counting a held task as done).

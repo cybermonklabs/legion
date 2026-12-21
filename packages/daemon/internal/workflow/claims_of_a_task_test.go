@@ -53,10 +53,9 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 // the reviewer's own claim and b's on reviewer-2's, and a's run stands at the higher entry
 // (twoReviewerClaims). The failure of reviewer-2 is b's (Engine.claimFailed: claimWorksOn holds the
 // claim to the worker of b's step, the claim of b's open run, taskWorker): the workflow core owes
-// b's entry, 3, again to reviewer-2 (worker_lost, INFRA-3570 S6), and neither task is held. The
-// owner's retry of held b (a hold an earlier release left) naming reviewer-2 is taken, and one
-// naming the reviewer's own claim for b is refused PHASE_NOT_RESTARTED, since the worker of b's step
-// is reviewer-2 (stepMovedRefusal over the claim of b's run).
+// b's entry, 3, again to reviewer-2 (worker_lost), and neither task is held. The owner's retry
+// of b's stored hold succeeds when it names reviewer-2. Naming the reviewer's own claim for b
+// is refused with PHASE_NOT_RESTARTED because reviewer-2 works b's step (stepMovedRefusal).
 //
 // The faults it catches are a failure read on the role's entry now across the issue (its control:
 // the workflow core's lostRun reading the role's run of the highest entry whatever its claim, under

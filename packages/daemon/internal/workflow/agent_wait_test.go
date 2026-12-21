@@ -500,8 +500,8 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
 // running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
 // boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
-// claim of k (failedClaimOf) is m's lost worker: it holds nothing (the workflow core's
-// worker_lost, INFRA-3570 S6), m stays running on its start, nothing starts a, and a still waits.
+// claim of k (failedClaimOf) is m's lost worker: worker_lost holds nothing. m stays running on
+// its queued start, and a still waits without a start.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
 // name too.

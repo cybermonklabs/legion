@@ -781,8 +781,8 @@ func pwHoldFailed(t *testing.T, pool *pgxpool.Pool, from phase.Phase) {
 
 // pwPaths is every path into awaiting_children, 15 in all: the nine transition triggers of
 // pwMoves, which reach it through the transition's guard (holdForChildren); the three acts that
-// start a step again: the architect's retry of a hold an earlier release made of a failure
-// (retryPhase), the operator's restart of a failed claim (the workflow core's retry, the fact
+// start a step again: the architect's retry of a stored failure hold (retryPhase),
+// the operator's restart of a failed claim (the workflow core's retry, the fact
 // `legion claims retry` applies) and a todo on a held root; and the admission pass's three cases
 // (StopForChildren): a parent in accepting, a start written and not delivered, and a worker in the
 // middle of its phase. A path added to awaitChildren later goes into this table.
@@ -1720,7 +1720,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			spSeedParent(t, pool, spParent, held.from, true, nil)
 			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 			role := recordtest.LineRole(held.from)
-			// No failure holds since S6; the hold an earlier release made of one is written here.
 			pwHoldFailed(t, pool, held.from)
 			if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != held.from {
 				t.Fatalf("the parent after its %s's claim failed = phase %s, hold %+v; want held from %s", role, got.Phase, got.Hold, held.from)
@@ -2085,7 +2084,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
 			To: phase.Implementing, Reason: pwBackFromRetro})
 		runStart(t, pool, spParent)
-		// No failure holds since S6; the hold an earlier release made of one is written here.
 		pwHoldFailed(t, pool, phase.Implementing)
 		if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Implementing {
 			t.Fatalf("the parent after its implementer's claim failed = phase %s, hold %+v; want held from implementing", got.Phase, got.Hold)

@@ -449,8 +449,7 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 
 // A failed claim's worker-died names both of the causes the claim recorded — why its process last
 // died and why its last start failed — since the architect reading it has no other way to learn
-// either (dispatch://INFRA-714 R6). A phase worker's failure holds nothing, so it writes no held
-// notice (the workflow core's worker_lost, INFRA-3570 S6).
+// either. A phase worker's failure holds nothing (worker_lost), so it writes no held notice.
 func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

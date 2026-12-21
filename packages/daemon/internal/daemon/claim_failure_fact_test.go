@@ -103,13 +103,11 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	}
 }
 
-// A phase worker's failed claim holds nothing: the workflow core owes its step's entry again
-// (worker_lost, INFRA-3570 S6), whose start reaches the claim as the workflow's own retry
-// (RequestRetry). That retry leaves the hour of the claim's failed launches, so a claim whose
-// launches failed launch_failure_limit times within the hour is not launched: the supervisor holds
-// the launch for its failed launches, with its reason (WakeLaunchHeld, launchFailureHoldLine), and
-// fails nothing, so the workflow is told the failure once and nothing more, and its architect reads
-// one worker-died.
+// A failed phase worker's claim does not hold the issue. When the workflow owes the step's entry
+// again (worker_lost), it uses RequestRetry. That retry keeps the claim's one-hour launch failure
+// count. At launch_failure_limit, the supervisor holds the launch (WakeLaunchHeld,
+// launchFailureHoldLine) without failing the claim again, so it sends no second failure to the
+// workflow and the architect gets no second worker-died notice.
 func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

@@ -51,9 +51,8 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	}
 }
 
-// A failed claim's hold an earlier release left (heldByFailure; no release makes one now,
-// INFRA-3570 S6) holds the task of its agent's step and no other, and the releases of it this
-// release keeps (retry_or_escalate, the operator's retry of a held claim) release that task alone:
+// A stored failed-claim hold (heldByFailure) holds only the task of its agent's step.
+// retry_or_escalate and the operator's retry of a held claim release that task alone:
 // task a implements and task b is at its review, each step its own agent's, and c, which needs
 // both, waits; b took a branch of its own, whose pull request is #45, and a the issue's own, whose
 // pull request is #42. The hold of b's reviewer, reviewer-2, holds b at its review, a runs on, and
@@ -204,14 +203,12 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 	})
 }
 
-// A failed claim's hold an earlier release left on the one task of a plan of one (heldByFailure; no
-// release makes one now, INFRA-3570 S6) holds that task and its issue with it, since no other task
-// runs: task a, `implementer reviewer`, at its review, held there, and the issue held from
-// reviewing. The operator's retry of the reviewer's claim releases a at its review and starts its
-// reviewer's agent again, told the issue's pull request #42; after a second such hold an
-// escalation holds it for that reason, and its held notice names the task and its step, as for a
-// plan of several tasks, since no reader branches on the plan's count of tasks (heldSummary): its
-// summary reads `task a, step 2`; and a retry that names no claim releases the one held task.
+// A stored failed-claim hold (heldByFailure) on the plan's only task also holds the issue,
+// since no other task runs. Task a, `implementer reviewer`, is held at its review, and the
+// issue is held from reviewing. The operator's retry releases a and restarts its reviewer
+// with the issue's pull request #42. After a second hold, escalation records its reason and the
+// held notice names `task a, step 2` just as it would for a plan with several tasks (heldSummary).
+// A retry that names no claim releases the one held task.
 //
 // The fault it catches is a held notice of a plan of one task that names no task (its control:
 // heldSummary answering "" for a plan of one task, so the summary is empty).
@@ -385,8 +382,7 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 // has started does. The owner's stop of d an hour later leaves the issue held, so its hold keeps
 // the moment it began.
 //
-// The failed claims' holds here are the ones an earlier release left (heldByFailure; no release
-// makes one now, INFRA-3570 S6), written as that release's claimFailed wrote them.
+// heldByFailure seeds the stored failed-claim holds for these cases.
 //
 // The fault it catches is a hold of the issue that begins at no moment, or at a write that found
 // the issue held already (its controls: arrive dating only a hold it was given, which leaves the

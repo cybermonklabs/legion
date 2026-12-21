@@ -178,9 +178,9 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != tc.status {
 				t.Fatalf("status = %q, %v; want %s", status, err, tc.status)
 			}
-			// A backward move reaches the daemon's API and no Dispatch record, so the workflow core
-			// posts who asked and why on the issue (its post, INFRA-3570 S6), as a message of its own:
-			// the status write carries no reason, so the issue shows the reason once.
+			// A backward move reaches the daemon's API, not Dispatch. The workflow core posts who
+			// asked and why in a separate issue message. The status write carries no reason, so
+			// the issue shows the reason once.
 			var posted string
 			if err := pool.QueryRow(context.Background(),
 				"select coalesce(payload->>'reason', '') from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&posted); err != nil {

@@ -30,14 +30,12 @@ type toldNotice struct {
 	inReason     bool
 }
 
-// When a role's deaths for memory fail its claim, whoever is told of the failure reads what killed
-// it in plain words, with the number it passed, before the runtime's own detail
-// (dispatch://INFRA-1117 R9): for a phase worker, the worker-died its architect gets (since the
-// workflow core's worker_lost a failed claim holds nothing, so no held notice goes beside it); for
-// the tree's own architect, which nobody inside the tree is left to read, the worker-died the
-// controller gets. Each carries the claim's record of
-// its last death as failure.death, and the row to the tree architect's own role, which carries no
-// failure record, names the same words in its reason (workflow's deathReason). The deaths are real
+// When memory-related deaths fail a claim, the notice names the exceeded limit before the
+// runtime's own detail. The phase worker's architect receives worker-died and no held notice
+// (worker_lost does not hold the issue). If the tree's architect fails, the controller receives
+// worker-died. These notices carry the last death in failure.death. The row sent to the tree
+// architect's own role has no failure record and puts the same words in its reason (workflow's
+// deathReason). The deaths are real
 // ones: a `roles` container the kubelet ended OOMKilled under a 19Gi limit ends the role's open turn
 // twice, against a launch failure limit of two, and the daemon's own hook carries the failure to
 // the workflow, which writes the notices.

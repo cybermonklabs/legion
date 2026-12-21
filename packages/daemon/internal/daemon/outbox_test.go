@@ -3928,10 +3928,8 @@ func TestOutboxSuperviseReturnsProvisioningFailure(t *testing.T) {
 	}
 }
 
-// The boot's replay of a claim failure the supervisor already persisted, made twice, is one failure:
-// since INFRA-3570 S6 the workflow core takes it (worker_lost), which holds nothing, so the issue
-// stays in planning, and the second replay tells nobody. The architect gets one worker-died notice
-// and the controller no copy (#4065).
+// Replaying a persisted claim failure twice applies it once (worker_lost). The issue stays in
+// planning without a hold, the architect gets one worker-died notice, and the controller gets none.
 func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

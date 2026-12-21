@@ -312,7 +312,7 @@ func (g *codecGen) notice() workflow.Notice {
 }
 
 func (g *codecGen) refusal() workflow.Refusal {
-	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text()}
+	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text(), Unspent: g.flag()}
 }
 
 // codecValues is the zero value and then values drawn from the fixed seed.

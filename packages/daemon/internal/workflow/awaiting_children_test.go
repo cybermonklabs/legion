@@ -634,12 +634,12 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Each release of a hold is a phase start (R9): the architect's retry and a todo on a held root
-// each move a parent with an open child to awaiting_children, holding the retried phase with the
-// retry's reason, and start nobody; the todo's release writes in_progress over the todo Dispatch
-// shows. An escalation stays as it is today. The operator's retry of a worker of a phase that is
-// not held releases no hold: it is the workflow core's retry, which re-sends the worker's entry
-// (INFRA-3570 S6), and a parent's wait on its children is the core's to decide at its moves.
+// Releasing a hold is a phase start. An architect's retry or a todo on a held root moves a
+// parent with an open child to awaiting_children. The retried phase is held with the retry's
+// reason, and no worker starts. A todo release writes in_progress over the todo in Dispatch.
+// An escalation does not release the hold. Retrying a worker in a phase that is not held
+// resends the worker's entry without releasing a hold. The workflow core decides whether a
+// parent should wait for its children when it moves between phases.
 func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	heldFrom := func(from phase.Phase) func(*record.Issue) {

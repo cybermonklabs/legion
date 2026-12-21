@@ -57,9 +57,8 @@ func countsOf(r *rig) record.ReturnCounts {
 	return counts
 }
 
-// G5: a move back (the workflow core's backward, INFRA-3570 S6) is counted once, under its pair,
-// as a fail's return is: the tester's own move back from testing to implementing records one pass
-// and one testing-implementing move.
+// Like a return on a failed report, a tester's move back from testing to implementing counts
+// one pass and one testing-implementing move.
 func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -71,11 +70,8 @@ func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	}
 }
 
-// G5: a return to the place the task stands at is a return all the same (LEGION's Q8 of
-// INFRA-3570 S6): a rise of the task's count of returns at the same place records one pass, and,
-// as main's engine counts a return into the phase it leaves (#9982: no hook can name that move,
-// phase.IsMovePair), no pair and no work-back hook. Before, such a return failed its fact: the hook
-// prompt of the pair testing-testing is no move the outbox takes.
+// A return from testing to the same place counts one pass. It records no phase pair and fires
+// no work-back hook because testing-testing is not a move pair (phase.IsMovePair).
 func TestAReturnToTheSamePlaceCountsItsPass(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)

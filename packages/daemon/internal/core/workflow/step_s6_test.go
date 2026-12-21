@@ -69,7 +69,7 @@ func refusalCodes(effects []Effect) []string {
 	return out
 }
 
-// G1: no move back changes a task whose work is on main (engine_test.go's
+// No move back changes a task whose work is on main (engine_test.go's
 // TestABackwardMoveOfAMergedIssueIsRefused).
 func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
 	t.Parallel()
@@ -87,11 +87,10 @@ func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
 	}
 }
 
-// G1 is stated over onMain (guarantee 3: work on main is never sent back; LEGION 2026-12-18 00:51Z,
-// the copy's backwardGuard at Step.lean:1038): a task whose passed head is on main outside its own
-// pull request (PassedHeadOnMain), that pull request still open, is refused as merged work is, and
-// stands where it was. The guard that read the own pull request alone (the copy's fault
-// S6OnMainMovesBack.ownPullOnly) moved it back to implementing and raised its count.
+// The onMain guard refuses to move a task whose passed head is already on main
+// (PassedHeadOnMain), even if its own pull request is still open. The task stays where it was.
+// A guard that checks only the task's pull request moves it back to implementing and raises its
+// return count (Step.lean's backwardGuard and the planted fault S6OnMainMovesBack.ownPullOnly).
 func TestStepBackwardOfWorkOnMainByItsPassedHeadIsRefused(t *testing.T) {
 	t.Parallel()
 	onMain := s6At(3)
@@ -109,8 +108,8 @@ func TestStepBackwardOfWorkOnMainByItsPassedHeadIsRefused(t *testing.T) {
 	}
 }
 
-// The tester's move back enters implementing moved back, counts one return (G5's core half), tells the
-// owner the move in its words, ends the tester's run failed and returned, and posts the reason
+// The tester's move back returns the task to implementing, counts one return, tells the owner
+// why, ends the tester's run as failed and returned, and posts the reason
 // (engine_test.go's TestABackwardMovesNoticeNamesTheMoveAndItsReason, backward_reason_test.go's
 // TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage).
 func TestStepBackwardOfTheTesterMovesTheTaskBack(t *testing.T) {
@@ -280,11 +279,9 @@ func TestStepBackwardNamesTheOwnersStepAcceptance(t *testing.T) {
 	}
 }
 
-// A retry of a step no run of which was ever entered (a store from before runs) owes the step's
-// start as a move's entry does: a new entry, its owe with its open, fresh as the retry asks, as the
-// engine's restart of the phase did (api's TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait;
-// LEGION's decision of 2026-12-18 08:56Z). The refusal of today's copy, PHASE_NOT_RESTARTED with
-// "does not work", is the fault.
+// Retrying a step with no recorded run creates a new entry, owes its start, and emits open.
+// The start is fresh if requested (api's TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait).
+// Refusing with PHASE_NOT_RESTARTED would leave such a step unable to start.
 func TestStepRetryOfAStepNoRunEnteredOwesItsStart(t *testing.T) {
 	t.Parallel()
 	for _, fresh := range []bool{false, true} {
@@ -333,10 +330,9 @@ func TestStepBackwardListsTheStepsAsThePlanWritesThem(t *testing.T) {
 	}
 }
 
-// The report's fail place check names each step as the engine's returnStep did, the one check both
-// the fail and the move back used (LEGION's decision of 2026-12-18 04:12Z, INFRA-3570 S6): by its
-// plan's word in "step N (word)", the owner's acceptance `acceptance`, and in the list of a task's
-// steps as its plan writes them, role:key.
+// A failed report checks the return place with the same wording as a move back. The refusal
+// names one step as "step N (word)", including "acceptance" for the owner's step, and lists
+// the task's steps as the plan writes them, including keys as role:key.
 func TestTheReportsFailNamesEachStepAsItsPlanDoes(t *testing.T) {
 	t.Parallel()
 	past := Task{ID: "a", Line: ownerLine(true), At: 5, State: TaskRunning}
@@ -358,8 +354,8 @@ func testerRetry() Retry { return Retry{Role: Tester, Claim: "t", Reason: "again
 
 func retryAt(s State, r Retry) (State, []Effect) { return Step(s, NewRetry(200, r)) }
 
-// G3, the free half: a retry of a step that runs free owes its entry again, raising none, fresh where
-// it asks for a fresh session; where the core owes it already, it re-sends it with no second open
+// A retry of a step that can run owes its existing entry again, with a fresh session if requested.
+// If the core already owes the entry, it resends it without a second open effect
 // (entry_test.go's TestAHeldPhasesRetryRaisesNoEntry).
 func TestStepRetryOwesTheEntryAgain(t *testing.T) {
 	t.Parallel()
@@ -448,9 +444,9 @@ func heldA(t *testing.T) State {
 	return held
 }
 
-// G2 and G3, the held half: a fresh retry of a held start holds it again fresh: the earlier wait
-// ended, one await_agent whose start is fresh, one open; a plain retry of it changes nothing, and a
-// second fresh retry of a start held fresh changes nothing. No retry starts a held start.
+// A fresh retry ends the earlier wait and emits one await_agent with a fresh start and one open.
+// The start stays held. A plain retry or another fresh retry of that fresh, held start changes
+// nothing.
 func TestStepRetryOfAHeldStartKeepsItHeld(t *testing.T) {
 	t.Parallel()
 	held := heldA(t)
@@ -480,7 +476,7 @@ func TestStepRetryOfAHeldStartKeepsItHeld(t *testing.T) {
 	}
 }
 
-// G3, the release: a start held fresh is owed fresh when its agent comes free.
+// A start held fresh is owed fresh when its agent comes free.
 func TestStepAFreshHeldStartIsOwedFresh(t *testing.T) {
 	t.Parallel()
 	held, _ := retryAt(heldA(t), Retry{Role: Implementer, Claim: "i", Reason: "again", Fresh: true})
@@ -492,9 +488,9 @@ func TestStepAFreshHeldStartIsOwedFresh(t *testing.T) {
 	}
 }
 
-// G4: a failed claim's task always has an owner told: the tester's session ended with its entry
-// delivered owes the entry again, with its open, owned by the issue's owner; where the core owes it
-// already, or the claim works no step of the role named, nothing changes.
+// If the tester's session ends after delivery, the core owes the same entry and emits an open
+// effect owned by the issue's owner. If the core already owes the entry or the claim does not work
+// a step of the named role, nothing changes.
 func TestStepWorkerLostOwesTheEntryAgain(t *testing.T) {
 	t.Parallel()
 	lost := WorkerLost{Claim: "t", Role: Tester}

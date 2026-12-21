@@ -182,8 +182,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "y", StepPlace: 2,
 					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})
 				apply := applyFacts(t, pool, engine)
-				// y's reviewer's failed claim held y as an earlier release held it (heldByFailure;
-				// no release makes this hold now, INFRA-3570 S6).
+				// Seed a stored hold on y so the retry can settle its review round.
 				heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
 				mustTake(t, "the retry of y settles its review round", apply("retry-y",
 					intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "y", Reason: "try y again"}))

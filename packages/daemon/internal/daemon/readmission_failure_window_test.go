@@ -198,9 +198,8 @@ func (r *todoMoveRig) plannedAndStopped() {
 }
 
 // failed applies the failure of machine's claim as the daemon applies a claim's terminal state
-// (workflowRuntime.applyTerminal), through the workflow and admission. The workflow core takes the
-// failure (worker_lost, INFRA-3570 S6): it holds nothing, and the supervisor holds the launch at its
-// bound of failed launches within the hour.
+// (workflowRuntime.applyTerminal), through the workflow and admission. The failure does not hold
+// the issue (worker_lost). The supervisor holds the launch at its one-hour launch failure limit.
 func (r *todoMoveRig) failed(machine *supervise.Machine) {
 	r.t.Helper()
 	c := machine.Claim()
@@ -232,10 +231,8 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 	}
 }
 
-// heldAsAnEarlierReleaseLeft holds key as a failed claim of its phase's worker held it before the
-// workflow core took failed workers (no release makes that hold now: worker_lost holds nothing,
-// INFRA-3570 S6; recordtest.SeedAt writes the hold an earlier release left), so the move back to
-// todo has a held root to release.
+// heldAsAnEarlierReleaseLeft uses recordtest.SeedAt to give the move back to todo a stored failure
+// hold to release. A failed phase worker does not create this hold (worker_lost).
 func (r *todoMoveRig) heldAsAnEarlierReleaseLeft(key string) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -439,11 +436,10 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 
 // A person's move back to todo of a held root whose tree does not linger releases the hold in the
 // root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
-// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
-// failed launches filled its hour is launched at once. The hold is the one an earlier release left
-// at such failures (heldAsAnEarlierReleaseLeft; no release makes it now, INFRA-3570 S6). Its
-// launches fail again, the root is held again so, and a second move back to todo, in the same
-// generation and within the same hour, launches it at once again.
+// no new generation opens. Re-admission launches the planner at once even though it reached its
+// one-hour launch failure limit. After the launches fail again, the test seeds another failure
+// hold (heldAsAnEarlierReleaseLeft). A second move back to todo in the same generation and hour
+// launches the planner at once again.
 func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()

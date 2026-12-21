@@ -103,11 +103,10 @@ func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
 	}
 }
 
-// A retro hold entered by a move back out of merging keeps that move across facts, as the engine's
-// mark retro-held-moved-back of the retro's run kept it (workflow/retro_hold.go:100-124): saved, the
-// task marks the run, and loaded again it reads the move, so a later settle's tell of a new hold for
-// that run says "moved back from merging" (Task.RetroHeldMovedBack, LEGION's shape of 2026-12-18,
-// INFRA-3570 S6). A hold the pass of the last step entered marks nothing and loads back with no move.
+// A retro held after a move back from merging records retro-held-moved-back for its run
+// (workflow/retro_hold.go). Loading the task restores Task.RetroHeldMovedBack so later notices
+// can say "moved back from merging". A retro held after passing the last step records no such
+// mark and loads without the flag.
 func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
 	t.Parallel()
 	for _, movedBack := range []bool{true, false} {

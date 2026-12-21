@@ -242,11 +242,8 @@ func (r *freshSessionRig) recordedPhase() (phase.Phase, phase.Phase) {
 	return current, *from
 }
 
-// wantsTheWorkerDiedAlone holds what a failure of a phase worker leaves now that the workflow core
-// takes it (worker_lost, INFRA-3570 S6): the issue still in implementing, held by nothing, and the
-// worker-died notice alone, carrying the failure's sentence in its failure record's `detail`, where
-// every reader of the notice finds it beside the cause word, so it names the status the provider
-// answered. No held notice goes to the architect: nothing is held.
+// wantsTheWorkerDiedAlone checks that the issue stays in implementing without a hold and that
+// the architect receives only worker-died, with the provider's status in failure.detail.
 func (r *freshSessionRig) wantsTheWorkerDiedAlone() {
 	r.t.Helper()
 	current, from := r.recordedPhase()
@@ -265,11 +262,10 @@ func (r *freshSessionRig) wantsTheWorkerDiedAlone() {
 	}
 }
 
-// A refused turn whose provider error cannot clear fails the claim at once, and the workflow core
-// takes the failure (worker_lost, INFRA-3570 S6): the issue stays in implementing, held by nothing,
-// and the worker-died notice names the status. The turn makes both reports an Oh My Pi worker's
-// refused turn makes: its producer's report of the turn, refused, and the result of the prompt the
-// turn ran, which names the status and is what decides (supervise's providerErrored). The claim
+// A non-retryable provider error fails the claim at once. The workflow core takes the failure
+// (worker_lost) without holding the issue, and worker-died names the status. The test sends both
+// reports from an Oh My Pi refusal: the producer's refused-turn report and the prompt result.
+// The prompt result supplies the HTTP status that supervise's providerErrored uses. The claim
 // keeps its session and the task it owes, and the refusal sends the task no second time. The
 // supervise tests of the same decision have no workflow, and the retry test below reads the same
 // failure after a run of refused turns that reaches launch_failure_limit, so this is the one test
@@ -339,7 +335,7 @@ func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testin
 // keeps that session at its retry, whoever retries it, unless the retry asks for a new one
 // (supervise's freshSession, dispatch://INFRA-4508's R5). The run of refusals fails no claim: this
 // one fails because the prompt those turns ran ended in a provider error that cannot clear, and
-// the workflow core takes the failure, holding nothing (worker_lost, INFRA-3570 S6). The
+// the workflow core takes the failure without holding the issue (worker_lost). The
 // operator's retry of the phase's worker (`legion claims retry`, the core's retry) resumes the
 // recorded session with fresh budgets and gives it the task the claim owes; if the provider refuses
 // it again, the claim fails again at once, and a new session stays the operator's or the

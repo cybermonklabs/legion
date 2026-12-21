@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,26 @@ func TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit(t *testing.T) {
 				if n := len(noticesOfKind(t, pool, root.Key, "worker-restarts-stopped")); n != wantStopped {
 					t.Fatalf("after failure %d, queued %d stop notices, want %d", attempt, n, wantStopped)
 				}
+			}
+
+			mustTake(t, "operator retry after the restart limit", applyFacts(t, pool, engine)("operator-retry",
+				intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer}))
+			if n := deliver(); n != 1 {
+				t.Fatalf("the operator's retry delivered %d starts, want one", n)
+			}
+			now = now.Add(spacing)
+			applyFacts(t, pool, engine)("implementer-failed-after-retry",
+				intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Reason: budgetRanOut, StartRow: 1001 + launchFailureLimit})
+			if n := deliver(); n != 0 {
+				t.Fatalf("after the operator's retry failed, delivered %d automatic restarts, want none", n)
+			}
+			stopped := noticesOfKind(t, pool, root.Key, "worker-restarts-stopped")
+			if len(stopped) != 2 {
+				t.Fatalf("queued %d stop notices, want one at the limit and one after the retry failed", len(stopped))
+			}
+			want := fmt.Sprintf("ended at least %d times", launchFailureLimit)
+			if !strings.Contains(stopped[1].Reason, want) {
+				t.Fatalf("the stop notice after the operator's retry failed says %q, want it to contain %q", stopped[1].Reason, want)
 			}
 		})
 	}

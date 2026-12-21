@@ -391,15 +391,14 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	}
 }
 
-// A failed claim's hold an earlier release left (heldByFailure; no release makes one now,
-// INFRA-3570 S6) holds the task of its role's step and no other, while a task of another role goes
-// on: tasks a, `implementer reviewer`, and b, `planner implementer:b`, run at their first steps,
-// and c, which needs both, waits (twoRunning). The implementer's hold holds a at its step, b runs
-// on, and the issue stands in planning with no hold. The owner's escalation holds a for that
-// reason and its held notice names the task and the step, `task a, step 1`, and a retry that names
-// no claim releases it. With the planner's hold and the implementer's both, a and b are both held
-// and the issue stands held; a retry that names no task is refused TASK_REQUIRED, naming a and b,
-// and changes nothing, and retries naming a and then b release each held task and start each one's
+// A stored failed-claim hold (heldByFailure) holds one task while a task of another role
+// keeps working. Tasks a, `implementer reviewer`, and b, `planner implementer:b`, run at their
+// first steps; c, which needs both, waits (twoRunning). The implementer's hold keeps a at its
+// step while b keeps the issue in planning without an issue hold. An escalation updates a's hold
+// reason and writes a held notice naming `task a, step 1`. A retry that names no claim releases a.
+// When a is held for the implementer's claim and b for the planner's, the issue stands held.
+// A retry that names no task changes nothing and returns TASK_REQUIRED naming both tasks.
+// Retries naming a and then b release each held task and start each one's
 // role again, told the retry's reason.
 //
 // The fault it catches is a hold of a task that holds every task of the issue (its control: a held
@@ -650,11 +649,9 @@ func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	}
 }
 
-// The new text of one of two running tasks reaches the retry of the hold of that task's role: while
-// a and b run at steps of different roles (twoRunning), a version changes only a's text; the hold a
-// failed claim of the implementer, a's role, left (heldByFailure; no release makes one now,
-// INFRA-3570 S6) holds a at its step and leaves b running, and the retry releases a and starts its
-// implementer again, told the new text and not the old.
+// While a and b run at steps of different roles (twoRunning), a new plan version changes only
+// a's text. A stored failed-claim hold (heldByFailure) holds a in place and leaves b running.
+// The retry releases a and starts its implementer with the new text, not the old.
 //
 // The fault it catches is a later start that reads the text of the version its task started with
 // (its control: the version keeping the stored text of a running task whose text alone it changes,

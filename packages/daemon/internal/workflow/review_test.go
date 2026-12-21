@@ -1085,8 +1085,7 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 			seedReview(t, pool, "green")
 			anEarlierReviewRead(t, pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			// The reviewer's failed claim held the issue before the workflow core took failed workers
-			// (heldByFailure): the retry of that hold is the path this release keeps.
+			// Seed a stored failed-claim hold for the retry to release.
 			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
 			for i, fact := range []intake.Fact{
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
@@ -1165,8 +1164,7 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 			} {
 				if i == 1 {
-					// The reviewer's failed claim held the issue after its completion, as an earlier
-					// release held it (heldByFailure).
+					// Seed a stored failed-claim hold after the reviewer completes.
 					heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
 				}
 				id := fmt.Sprintf("early-%d", i)
@@ -1208,8 +1206,7 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 		intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 	} {
 		if i == 1 {
-			// The reviewer's failed claim held the issue after its completion, as an earlier release
-			// held it (heldByFailure).
+			// Seed a stored failed-claim hold after the reviewer completes.
 			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
 		}
 		if result := apply(fmt.Sprintf("stuck-%d", i), fact); result.Refusal != nil {
@@ -1261,7 +1258,7 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
-			// The role's failed claim held the issue as an earlier release held it (heldByFailure).
+			// Seed a stored failed-claim hold before applying the review facts.
 			heldByFailure(t, pool, engine, "LEGION-208", role, "")
 			for i, fact := range []intake.Fact{
 				intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}},

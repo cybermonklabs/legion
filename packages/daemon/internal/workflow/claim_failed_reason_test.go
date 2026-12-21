@@ -117,10 +117,8 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 	}
 }
 
-// The role that works the issue's phase died: the workflow core takes the failure (worker_lost,
-// INFRA-3570 S6), which holds nothing, and the worker-died the architect reads names what ended
-// the worker. The negative control is the same code at the merge base, whose worker-died said
-// nothing of it.
+// When a phase worker fails, worker_lost leaves the phase unheld. The architect's worker-died
+// notice names both the failure reason and how the pod ended.
 func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -152,9 +150,8 @@ func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 
 // A phase worker's worker-died keeps from repeating the sentence its failure record already
 // carries: with a cause and no pod end, the worker-died's failure record names the sentence in its
-// detail and the reason is empty. A failure whose fact names no cause — a failure recorded before
-// the daemon kept one, replayed at a boot — carries no failure record at all, so its reason is the
-// sentence, quoted, as the tree architect's is.
+// detail and the reason is empty. A failure fact with no cause carries no failure record,
+// so its reason is the sentence, quoted, as the tree architect's is.
 func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

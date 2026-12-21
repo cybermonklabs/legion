@@ -525,11 +525,9 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		marked("a re-admission", readmitted, at(5))
 	})
 
-	// A claim that fails took its issue into held before the workflow core's worker_lost (INFRA-3570
-	// S6), which was a phase change and so a movement the record kept (dispatch://INFRA-2560, R3).
-	// Since S6 a failed claim holds nothing (INFRA-3570 R42): the issue stays in its phase and the
-	// core owes the step's entry again, so the failure is no phase change and the record keeps no
-	// movement of it, a second report of the same claim included.
+	// A failed claim does not hold or move the issue. The workflow core owes the step's entry
+	// again (worker_lost), and the recorded movement time stays unchanged even if the failure
+	// is reported twice.
 	t.Run("a failed claim moves no issue", func(t *testing.T) {
 		pool := migratedPool(t)
 		const issueKey = "LEGION-780"

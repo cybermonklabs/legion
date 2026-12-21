@@ -33,8 +33,8 @@
 //     fallback is left, and an error that carries no status is one the daemon sends the task
 //     again for.
 //   - malformed: once armed, requests return 400 with an `invalid_request_error` body. The
-//     tester's claim fails without holding the issue. The proof sets the restart limit to one
-//     so the first loss at its entered testing step stops automatic restarts.
+//     tester's claim fails without holding the issue. The proof sets launch_failure_limit to 1,
+//     so the first loss of the entered testing step stops automatic restarts for that entry.
 //
 // Each pane's Oh My Pi overlay sets `retry.enabled: false` (PI_CONFIG_FILES, the key an operator's
 // `runtime.tmux.pi_config_files` carries), so the host walks no fallback chain of its own and
@@ -598,8 +598,9 @@ func (r *providerErrorLive) refusalGoesAgain() {
 		gap.Round(time.Second), token, r.refused, issue.Phase)
 }
 
-// cannotClearFails drives a 400 on the entered testing step: the claim fails and the architect
-// is told why and that the restart limit was reached. The issue and task keep their place.
+// cannotClearFails drives an HTTP 400 on the entered testing step. The claim fails without a
+// restart or an issue hold, and the architect gets worker-died and worker-restarts-stopped.
+// The issue stays in testing and the task keeps the same entry.
 func (r *providerErrorLive) cannotClearFails() {
 	t := r.t
 	token := r.token(r.failing, claim.RoleTester)
@@ -661,7 +662,7 @@ func (r *providerErrorLive) cannotClearFails() {
 		died[0].Failure.Detail != failed.Failure.Detail {
 		t.Fatalf("the architect got worker-died %+v, want one for the tester in testing with failure %+v", died, failed.Failure)
 	}
-	wantStop := fmt.Sprintf("task default of %s, the claim %s at run %d of the step at place %d, ended %d times",
+	wantStop := fmt.Sprintf("task default of %s, the claim %s at run %d of the step at place %d, ended at least %d times",
 		r.failing, token, testerEntry, testerPlace, providerRestartLimit)
 	if len(stopped) != 1 || stopped[0].Role != claim.RoleTester || stopped[0].Phase != phase.Testing ||
 		!strings.Contains(stopped[0].Reason, wantStop) {
