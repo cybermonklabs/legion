@@ -116,7 +116,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 	// waits the client's request wait (bus.WithRequestWait), and the reads through the registry's
 	// legacy handle (WithSessionRequestWait): both wait until the test's shared give-up, not their
 	// 10 s defaults.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)))
 	for _, id := range []string{"ses_gone", "ses_back"} {
