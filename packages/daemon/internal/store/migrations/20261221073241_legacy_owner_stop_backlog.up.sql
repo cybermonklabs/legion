@@ -17,18 +17,36 @@
 -- delete from schema_version where version = 20261221073241;
 -- commit;
 
+-- One row for each owner stop the boot converts. The boot deletes a row once its conversion is
+-- taken or no longer owed. A conversion Dispatch refuses for good keeps its row: refused_at and
+-- refusal record the refusal, and told_at the moment the operator's alert of it went out; a
+-- told row is never tried again (internal/daemon's backlogLegacyOwnerStops).
 create table stopped_task_backlogs (
   issue text primary key,
   generation bigint not null,
   observed_seq bigint not null,
   stopped_no_earlier_than timestamptz not null,
-  write_id uuid not null default gen_random_uuid()
+  write_id uuid not null default gen_random_uuid(),
+  refused_at timestamptz,
+  refusal text,
+  told_at timestamptz,
+  constraint stopped_task_backlogs_refusal_check check ((refused_at is null) = (refusal is null)),
+  constraint stopped_task_backlogs_told_check check (told_at is null or refused_at is not null)
 );
 
+-- stopped_no_earlier_than is a moment no later than the issue's latest owner stop, which the boot
+-- reads a person's status move after as one that prevails over the stop. The old stop kept no
+-- time of its own: issues.moved_at moves with every later change the daemon applied, a person's
+-- todo among them, and issue_holds.held_at is the start of the issue's latest hold, which can be an
+-- older hold or a later one. Each stopped task's own times come before its stop: its generation's
+-- first plan, and the start of each run the task had in that generation. The latest of them over
+-- the issue's owner-stopped tasks is no later than the latest stop.
 insert into stopped_task_backlogs (issue, generation, observed_seq, stopped_no_earlier_than)
-select distinct i.key, i.generation, i.last_dispatch_seq, coalesce(h.held_at, i.moved_at)
+select i.key, i.generation, i.last_dispatch_seq, coalesce(max(greatest(planned.at, ran.at)), 'epoch')
 from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
-left join issue_holds h on h.issue = i.key
+left join lateral (select min(p.given_at) as at from issue_plans p where p.issue = i.key and p.generation = i.generation) planned on true
+left join lateral (select max(s.started_at) as at from step_starts s
+  where s.issue = t.issue and s.generation = t.generation and s.task = t.task) ran on true
 where i.status not in ('backlog', 'done', 'icebox', 'triage') and i.phase <> 'done'
   and t.state = 'stopped'
   and (
@@ -41,7 +59,8 @@ where i.status not in ('backlog', 'done', 'icebox', 'triage') and i.phase <> 'do
         || ' was stopped by its owner, which ends the wait of its start of '
         || started.phase || ' on the open Dispatch children of ' || i.key || ' and starts no other task in its place'
     )
-  );
+  )
+group by i.key, i.generation, i.last_dispatch_seq;
 
 -- The old stop ended the run, not its entry. The usual boot repair opens one continuation
 -- for the current place and keeps the entry, whereas reopening the old run would overwrite its

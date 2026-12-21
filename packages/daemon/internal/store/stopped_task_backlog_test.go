@@ -3,6 +3,7 @@ package store
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 const dispatchBacklogVersion = 20261221073240
@@ -20,12 +21,14 @@ func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 		('LEGION-203', 'LEGION-203', 'LEGION', 'closed', 'done', 1, 'done', 'C', 1, 'acme/widgets', 'acme/widgets', 'main', null, null),
 		('LEGION-204', 'LEGION-204', 'LEGION', 'unavailable role', 'held', 1, 'in_progress', 'D', 1, 'acme/widgets', 'acme/widgets', 'main', 'implementing', 'task-stopped'),
 		('LEGION-205', 'LEGION-205', 'LEGION', 'another hold', 'held', 1, 'in_progress', 'E', 1, 'acme/widgets', 'acme/widgets', 'main', 'implementing', 'escalated'),
-		('LEGION-206', 'LEGION-206', 'LEGION', 'new generation', 'implementing', 2, 'in_progress', 'F', 1, 'acme/widgets', 'acme/widgets', 'main', null, null)`)
+		('LEGION-206', 'LEGION-206', 'LEGION', 'new generation', 'implementing', 2, 'in_progress', 'F', 1, 'acme/widgets', 'acme/widgets', 'main', null, null),
+		('LEGION-207', 'LEGION-207', 'LEGION', 'two owner stops', 'implementing', 1, 'in_progress', 'G', 3, 'acme/widgets', 'acme/widgets', 'main', null, null)`)
 	for _, key := range []string{"LEGION-201", "LEGION-202", "LEGION-204", "LEGION-206"} {
 		execAll(t, st, planSQL(key, "a:stopped:step:1")...)
 	}
 	execAll(t, st, planSQL("LEGION-203", "a:left:step:1")...)
 	execAll(t, st, planSQL("LEGION-205", "a:held:step:1")...)
+	execAll(t, st, planSQL("LEGION-207", "a:stopped:step:1", "b:stopped:step:1")...)
 	execAll(t, st,
 		`update plan_tasks set stopped_reason = 'task a of LEGION-201 was stopped by its owner' where issue = 'LEGION-201'`,
 		`update plan_tasks set stopped_reason = 'step 1 (tester) failed and no earlier step of the type implementation can take the work' where issue = 'LEGION-202'`,
@@ -39,13 +42,43 @@ func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 			('notice', 'LEGION-201', '{"kind":"task-stopped","role":"implementer","stoppedBy":"legion-legion-legion-201-architect"}', 0, now(), ''),
 			('controller_notice', 'LEGION-202', '{"kind":"task-stopped","role":"tester"}', 0, now(), ''),
 			('supervise', 'LEGION-205', '{"op":"end_session","tree":"LEGION-205","role":"implementer","generation":1}', 0, now(), ''),
-			('notice', 'LEGION-205', '{"kind":"phase-finished","role":"implementer"}', 0, now(), '')`)
+			('notice', 'LEGION-205', '{"kind":"phase-finished","role":"implementer"}', 0, now(), '')`,
+		// LEGION-207's two tasks each ran before their owner stopped them. Its hold and its last
+		// movement are no times of either stop: an older hold, and the apply of a later todo.
+		`update plan_tasks set stopped_reason = 'task ' || task || ' of LEGION-207 was stopped by its owner' where issue = 'LEGION-207'`,
+		`update issue_plans set given_at = '2026-12-19T00:00:00Z' where issue = 'LEGION-207'`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, branch, role) values
+			('LEGION-207', 1, 'a', 'step', 1, 1, 'legion-legion-legion-207-implementer', '2026-12-20T01:00:00Z', 'ended', 1, 'legion/LEGION-207', 'implementer'),
+			('LEGION-207', 1, 'b', 'step', 1, 1, 'legion-legion-legion-207-implementer', '2026-12-20T02:00:00Z', 'ended', 2, 'legion/LEGION-207', 'implementer')`,
+		`insert into issue_holds (issue, held_at) values ('LEGION-207', '2026-12-19T12:00:00Z')`,
+		`update issues set moved_at = '2026-12-20T06:00:00Z' where key = 'LEGION-207'`)
 	if applied := migrateThrough(t, st, cut); applied != 1 {
 		t.Fatalf("first migration run applied %d migrations, want 1", applied)
 	}
 	const queueRows = `select issue || ' ' || generation::text from stopped_task_backlogs order by issue`
-	if got, want := rowsAsText(t, st, queueRows), []string{"LEGION-201 1"}; !slices.Equal(got, want) {
-		t.Fatalf("the conversion queue = %q, want %q: only the owner stop in the current generation qualifies", got, want)
+	if got, want := rowsAsText(t, st, queueRows), []string{"LEGION-201 1", "LEGION-207 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the conversion queue = %q, want %q: only the owner stops in the current generation qualify, one row for each issue", got, want)
+	}
+	const fences = `select b.issue || ' ' || (b.stopped_no_earlier_than = coalesce(r.started, p.given))::text
+		from stopped_task_backlogs b
+		join lateral (select min(given_at) as given from issue_plans where issue = b.issue and generation = b.generation) p on true
+		left join lateral (select max(started_at) as started from step_starts where issue = b.issue and generation = b.generation) r on true
+		order by b.issue`
+	if got, want := rowsAsText(t, st, fences), []string{"LEGION-201 true", "LEGION-207 true"}; !slices.Equal(got, want) {
+		t.Fatalf("the conversion queue's stop times = %q, want %q: the latest run start of an owner-stopped task, else its generation's first plan, never the issue's hold or its last movement", got, want)
+	}
+	var fence time.Time
+	if err := st.Pool().QueryRow(t.Context(), `select stopped_no_earlier_than from stopped_task_backlogs where issue = 'LEGION-207'`).Scan(&fence); err != nil ||
+		!fence.Equal(time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)) {
+		t.Fatalf("LEGION-207's stop time = %s, %v; want 2026-12-20T02:00:00Z, the later of its two stopped tasks' run starts", fence, err)
+	}
+	const queueDisposition = `select issue || ' ' || coalesce(refused_at::text, '-') || ' ' || coalesce(refusal, '-') || ' ' ||
+		coalesce(told_at::text, '-') from stopped_task_backlogs order by issue`
+	if got, want := rowsAsText(t, st, queueDisposition), []string{"LEGION-201 - - -", "LEGION-207 - - -"}; !slices.Equal(got, want) {
+		t.Fatalf("the conversion queue's refusal record = %q, want %q: the migration queues a conversion no boot has tried", got, want)
+	}
+	if _, err := st.Pool().Exec(t.Context(), `update stopped_task_backlogs set told_at = now() where issue = 'LEGION-201'`); !refusedBy(err, "23514", "stopped_task_backlogs_told_check") {
+		t.Fatalf("telling a conversion no refusal was recorded for = %v, want the table's check to refuse it", err)
 	}
 	const queueIDs = `select write_id::text from stopped_task_backlogs order by issue`
 	queued := rowsAsText(t, st, queueIDs)
@@ -65,6 +98,7 @@ func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 		{"LEGION-204", "running"},
 		{"LEGION-205", "held"},
 		{"LEGION-206", "left"},
+		{"LEGION-207", "running"},
 	} {
 		var state string
 		var position int
@@ -80,6 +114,7 @@ func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 		"LEGION-201 implementing in_progress - -", "LEGION-202 implementing in_progress - -",
 		"LEGION-203 done done - -", "LEGION-204 implementing in_progress - -",
 		"LEGION-205 held in_progress implementing escalated", "LEGION-206 implementing in_progress - -",
+		"LEGION-207 implementing in_progress - -",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("issues after migration = %q, want %q: only retired stop holds are cleared; Dispatch status stays unchanged", got, want)
 	}
