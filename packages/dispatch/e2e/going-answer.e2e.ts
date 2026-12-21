@@ -225,13 +225,17 @@ test("an issue cited in the answer text opens without reloading the dashboard", 
   browser,
 }) => {
   test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
-  const issue = await createIssue({ project: "CORE", title: "Quasar sightings log" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Quasar sightings log",
+    spec: "The observation schedule is Tuesday at dawn.",
+  });
   await setModelRules([
     {
       model,
       reply: {
         text: JSON.stringify({
-          answer: `Read ${issue.key} for the observation schedule.`,
+          answer: `Read [${issue.key}](/issues/${issue.key}) for the observation schedule.`,
           block: { kind: "none" },
         }),
       },

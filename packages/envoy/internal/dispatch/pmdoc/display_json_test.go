@@ -166,6 +166,44 @@ func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	}
 }
 
+func TestASearchSnippetTreeMarksOnlyEdgesWithOmittedWords(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	long := strings.Repeat("before ", 26)
+	for _, row := range []struct {
+		name, source, headline string
+		start, end            bool
+	}{
+		{"whole", "quasar middle.", start + "quasar" + stop + " middle", false, false},
+		{"start", long + "quasar middle", start + "quasar" + stop + " middle", true, false},
+		{"end", "quasar middle " + long, start + "quasar" + stop + " middle", false, true},
+		{"both", long + "quasar middle " + long, start + "quasar" + stop + " middle", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cut := SearchSnippet(row.headline, row.source, start, stop, DisplayBody)
+			data, _, err := DisplaySearchSnippetJSON(cut, row.source, start, stop, DisplayBody, SearchSource{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tree struct {
+				Attrs map[string]bool `json:"attrs"`
+			}
+			if err := json.Unmarshal(data, &tree); err != nil {
+				t.Fatalf("decode snippet tree %s: %v", data, err)
+			}
+			for name, want := range map[string]bool{"cutStart": row.start, "cutEnd": row.end} {
+				got, present := tree.Attrs[name]
+				if present != want || got != want {
+					t.Errorf("%s = %t (present %t), want only true edges on %s", name, got, present, data)
+				}
+			}
+			if _, marked := readHTMLSnippet(t, data); !slices.Equal(marked, []string{"quasar"}) {
+				t.Errorf("highlighted %q, want quasar", marked)
+			}
+		})
+	}
+}
+
 // An empty sentinel is none: it cuts nothing, so a snippet read with one comes back with its text
 // whole and the other sentinel taken out. An empty start opens no highlight, and an empty stop
 // closes none.
