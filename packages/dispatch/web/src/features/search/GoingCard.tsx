@@ -1,14 +1,24 @@
+import { type RefObject, useLayoutEffect, useState } from "react";
+
 import { ShortAnswerPanel } from "../going/card/AnswerPanel";
 import { type CardTrial, useGoingBar } from "./useGoingBar";
 
 export default function GoingCard({
-  focusSearch,
-  trial,
-}: {
-  readonly focusSearch: () => void;
-  readonly trial: CardTrial;
+  inputRef,
+  stopRef,
+  ...request
+}: Omit<CardTrial, "stopped"> & {
+  readonly inputRef: RefObject<HTMLInputElement | null>;
+  readonly stopRef: RefObject<(() => boolean) | undefined>;
 }) {
+  const [trial] = useState<CardTrial>(() => request);
   const { answer, recordPaintedAnswer, stoppable, stopAnswer } = useGoingBar(trial);
+  useLayoutEffect(() => {
+    stopRef.current = stopAnswer;
+    return () => {
+      stopRef.current = undefined;
+    };
+  }, [stopAnswer, stopRef]);
   return (
     <ShortAnswerPanel
       answer={answer}
@@ -17,7 +27,7 @@ export default function GoingCard({
         stoppable
           ? () => {
               stopAnswer();
-              focusSearch();
+              inputRef.current?.focus();
             }
           : undefined
       }

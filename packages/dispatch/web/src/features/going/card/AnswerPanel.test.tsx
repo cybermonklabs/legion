@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 function answerOf(frames: readonly ShortGoingEvent[]): GoingAnswer {
-  return frames.reduce(withFrame, freshAnswer("what is open in DEMO?", false, "run-1"));
+  return frames.reduce(withFrame, freshAnswer("what is open in DEMO?", "run-1"));
 }
 
 function draw(

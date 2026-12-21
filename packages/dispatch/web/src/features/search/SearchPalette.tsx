@@ -16,7 +16,6 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -92,7 +91,6 @@ import {
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
-import type { CardTrial } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
 
 // Mount the answer reader only when the typing pause asks for a card.
@@ -684,7 +682,7 @@ function PaletteDialog({
   // speak of one search.
   const {
     asked,
-    paused,
+    pausedAt,
     search,
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
@@ -708,22 +706,7 @@ function PaletteDialog({
   const project = filters.project ?? "";
   const cardInput = useRef({ context: scope.context, words: searchText });
   cardInput.current = { context: scope.context, words: searchText };
-  const trial = useMemo<CardTrial | undefined>(
-    () =>
-      answerAllowed && paused && configured === true && login !== undefined
-        ? { input: cardInput, login, project, words: searchText, started: performance.now() }
-        : undefined,
-    [answerAllowed, paused, configured, login, project, searchText]
-  );
-  const [stoppedBeforeDraw, setStoppedBeforeDraw] = useState<CardTrial>();
-  const stopAnswer = () => {
-    if (trial === undefined || trial.stopped) return false;
-    if (trial.stop !== undefined) return trial.stop();
-    trial.stopped = true;
-    setStoppedBeforeDraw(trial);
-    return true;
-  };
-  const focusSearch = () => inputRef.current?.focus();
+  const stopAnswer = useRef<() => boolean>(undefined);
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
   // `Close issue`, `status` in `Move card to the next status`) is a coincidence of words: it is
@@ -978,7 +961,7 @@ function PaletteDialog({
     if (inputMethodKey(event)) {
       return;
     }
-    if (event.key === "Escape" && stopAnswer()) {
+    if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -1070,34 +1053,26 @@ function PaletteDialog({
               {NO_MODEL_WORDS}
             </p>
           ) : null}
-          {trial === undefined ? null : (
+          {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
             <Suspense
               fallback={
-                <section aria-label="Answer" className="shrink-0 px-3 py-2">
-                  <p className={barNoteClassName} role="status">
-                    {stoppedBeforeDraw === trial ? "You stopped this answer." : "Answering…"}
-                  </p>
-                  {stoppedBeforeDraw === trial ? null : (
-                    <button
-                      onClick={() => {
-                        stopAnswer();
-                        focusSearch();
-                      }}
-                      type="button"
-                    >
-                      Stop
-                    </button>
-                  )}
-                </section>
+                <p className={barNoteClassName} role="status">
+                  Answering…
+                </p>
               }
             >
               <GoingCard
-                focusSearch={focusSearch}
-                key={`${trial.project}\0${trial.login}\0${trial.words}`}
-                trial={trial}
+                input={cardInput}
+                inputRef={inputRef}
+                key={`${project}\0${login}\0${searchText}`}
+                login={login}
+                project={project}
+                started={pausedAt}
+                stopRef={stopAnswer}
+                words={searchText}
               />
             </Suspense>
-          )}
+          ) : null}
           {rows.length === 0 ? null : (
             // Its options are out of the tab order (the arrows in the search box move through
             // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is

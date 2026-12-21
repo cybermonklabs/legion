@@ -32,13 +32,13 @@ test("an item the stream names twice is one source of the answer", () => {
     { data: { text: "DEMO\\-12" }, event: GOING_EVENT_TEXT },
     { data: item, event: GOING_EVENT_ITEM },
   ];
-  const answer = frames.reduce(withFrame, freshAnswer("q", false, "run-1"));
+  const answer = frames.reduce(withFrame, freshAnswer("q", "run-1"));
   expect(answer.items).toEqual([item]);
   expect(answer.state).toBe("streaming");
 });
 
 test("an error frame fails the answer with its code, and an end frame ends it with its counts", () => {
-  const asked = freshAnswer("q", false, "run-1");
+  const asked = freshAnswer("q", "run-1");
   const failed = withFrame(asked, {
     data: { code: GOING_ERROR_ANSWER_FAILED },
     event: GOING_EVENT_ERROR,

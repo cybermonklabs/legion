@@ -41,16 +41,16 @@ export interface GoingAnswer {
   readonly words: string;
   /** Whether this is the person's last answered run, drawn again from its stream as the bar
    *  opens with an empty box, rather than an answer to the words in the box. */
-  readonly replayed: boolean;
+  readonly replayed?: boolean;
   readonly state: GoingAnswerState;
   /** The answer's text so far: plain text whose every ASCII punctuation byte is escaped. */
   readonly text: string;
   /** What the answer cites, each its own link: the only links of its text. */
   readonly items: readonly GoingItemEvent["data"][];
   /** The words the answer was cut to, where it was cut. */
-  readonly cut: number | undefined;
+  readonly cut?: number | undefined;
   /** How many pieces of the answer the server did not pass on as the model wrote them. */
-  readonly changed: number | undefined;
+  readonly changed?: number | undefined;
   /** Whether the model wrote no answer text at all. */
   readonly none: boolean;
   /** Whether the server replaced an answer some of whose words had already streamed: its
@@ -58,35 +58,28 @@ export interface GoingAnswer {
    *  what this holds of them now is the answer that took its place. */
   readonly replaced: boolean;
   /** What the answer came to, once it ended. */
-  readonly end: GoingEndEvent["data"] | undefined;
+  readonly end?: GoingEndEvent["data"] | undefined;
   /** The `GOING_ERROR_*` code of a run that failed. */
-  readonly error: string | undefined;
+  readonly error?: string | undefined;
   /** Why the page could not ask or read the answer: a request that failed short of the stream. */
-  readonly unreachable: string | undefined;
+  readonly unreachable?: string | undefined;
   readonly stopFailed?: boolean;
   /** The moment the answer's wait on a 429 the model service answered ends, as its newest `wait`
    *  frame says it (RFC 3339, UTC), while its model call waits it out; undefined for an answer
    *  that waits on nothing: a `wait` frame with no `until` says its wait ended, and a later
    *  `text`, `replace`, `none`, `end` or `error` frame says it went on or ended. */
-  readonly waitingUntil: string | undefined;
+  readonly waitingUntil?: string | undefined;
 }
 
 /** The answer to `words` before any frame of it: asked, with nothing drawn. */
-export function freshAnswer(words: string, replayed: boolean, runId?: string): GoingAnswer {
+export function freshAnswer(words: string, runId?: string): GoingAnswer {
   return {
-    changed: undefined,
-    cut: undefined,
-    end: undefined,
-    error: undefined,
     items: [],
     none: false,
     replaced: false,
-    replayed,
     runId,
     state: "asking",
     text: "",
-    unreachable: undefined,
-    waitingUntil: undefined,
     words,
   };
 }

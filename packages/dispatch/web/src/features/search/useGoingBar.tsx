@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api, apiErrorMessage, isRefusal } from "../../api/client";
 import { rumMark } from "../../lib/rum";
@@ -24,14 +24,12 @@ export interface CardTrial {
   readonly words: string;
   readonly started: number;
   stopped?: boolean;
-  stop?: () => boolean;
 }
 
 type CancelReason = "stopped" | "superseded";
 
 interface Run {
   readonly controller: AbortController;
-  readonly wordStart: number;
   answer: GoingAnswer;
   cancel?: CancelReason;
   firstWord?: number;
@@ -41,21 +39,15 @@ interface Run {
 export function useGoingBar(trial: CardTrial) {
   const { input, login, project, words } = trial;
   const run = useRef<Run | undefined>(undefined);
-  const [answer, setShown] = useState(() => {
-    const first = freshAnswer(words, false);
-    return trial.stopped ? { ...first, state: "stopped" as const } : first;
-  });
+  const [answer, setShown] = useState(() => freshAnswer(words));
 
   useEffect(() => {
-    let asked: Run | undefined;
     const timer = window.setTimeout(() => {
       if (trial.stopped) return;
       const active: Run = {
-        answer: freshAnswer(words, false),
+        answer: freshAnswer(words),
         controller: new AbortController(),
-        wordStart: trial.started,
       };
-      asked = active;
       run.current = active;
       const show = (answer: GoingAnswer) => {
         active.answer = answer;
@@ -106,6 +98,7 @@ export function useGoingBar(trial: CardTrial) {
     }, 0);
     return () => {
       window.clearTimeout(timer);
+      const asked = run.current;
       if (asked === undefined) return;
       // Clear ownership before closing the read, including when the response to the POST is late.
       run.current = undefined;
@@ -119,24 +112,23 @@ export function useGoingBar(trial: CardTrial) {
   const recordPaintedAnswer = () => {
     const active = run.current;
     if (active === undefined || active.answer !== answer || active.reported) return;
-    const ms = Math.round(performance.now() - active.wordStart);
+    const ms = Math.round(performance.now() - trial.started);
     if (answer.text !== "") active.firstWord ??= ms;
     if (!answerSettled(answer)) return;
     active.reported = true;
-    if (answer.replaced) {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "replaced" });
-    } else if (answer.state === "stopped") {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "stopped" });
-    } else if (answer.state === "ended" && active.firstWord !== undefined) {
-      rumMark(TIMING_MARK.modelAid, {
-        aid: "bar-card",
-        first_word_ms: active.firstWord,
-        outcome: "shown",
-        whole_ms: ms,
-      });
-    } else {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "failed" });
-    }
+    const outcome = answer.replaced
+      ? "replaced"
+      : answer.state === "stopped"
+        ? "stopped"
+        : answer.state === "ended" && active.firstWord !== undefined
+          ? "shown"
+          : "failed";
+    rumMark(
+      TIMING_MARK.modelAid,
+      outcome === "shown" && active.firstWord !== undefined
+        ? { aid: "bar-card", first_word_ms: active.firstWord, outcome, whole_ms: ms }
+        : { aid: "bar-card", outcome: outcome === "shown" ? "failed" : outcome }
+    );
   };
 
   const stoppable = !answerSettled(answer);
@@ -158,12 +150,6 @@ export function useGoingBar(trial: CardTrial) {
     setShown(active.answer);
     return true;
   };
-  useLayoutEffect(() => {
-    trial.stop = stopAnswer;
-    return () => {
-      delete trial.stop;
-    };
-  });
   return { answer, recordPaintedAnswer, stoppable, stopAnswer };
 }
 
