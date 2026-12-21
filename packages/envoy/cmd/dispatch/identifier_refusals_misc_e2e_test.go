@@ -542,15 +542,16 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 		headProject = "FMXH"
 		baseProject = "FMXB"
 	)
-	famKeyedCreateProject(t, upgraded, headProject)
-	famKeyedCreateProject(t, baseOnUpgraded, baseProject)
+	writers := &famMiscWriterLog{}
+	writers.setUp(t, upgraded, "H", headProject)
+	writers.setUp(t, baseOnUpgraded, "B", baseProject)
 	idRefRegistryMu.Lock()
 	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
 	maps.Copy(builders, idRefEntryBuilders)
 	githubEntries := maps.Clone(idRefGitHubEntries)
 	idRefRegistryMu.Unlock()
 	m := famMiscMixed{h: h, builders: builders, settler: newFamKeyedSettler(t), warningCodes: famKeyedWarningCodes(t), refusedOnBase: famMiscRefusedOnBaseControls(t, h),
-		census: famMiscLoadReadCensus(t, h.Inputs.Base.DispatchCommit), windows: &famMiscWindowLog{}, writers: &famMiscWriterLog{}}
+		census: famMiscLoadReadCensus(t, h.Inputs.Base.DispatchCommit), windows: &famMiscWindowLog{}, writers: writers}
 
 	ownUnit := h.Inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: famMiscMixedBuildFamily})
 	var plain, hooked, grouped, apps, noControl []identifierInventoryEntry
@@ -583,7 +584,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 		if h.upgradedReference == "" {
 			t.Fatal("mixed-build: the upgraded database was not copied before H booted on it, so B-own has no database")
 		}
-		own := famMiscOwnOn(t, h, "plain", h.upgradedReference, identifierStackOptions{}, baseProject)
+		own := famMiscOwnOn(t, h, writers, "plain", h.upgradedReference, identifierStackOptions{}, baseProject)
 		for _, entry := range plain {
 			t.Run(entry.ID, func(t *testing.T) {
 				m.runEntry(t, entry, head, base, own, nil)
@@ -602,7 +603,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	baseOnUpgraded.stop(t)
 
 	if len(hooked) > 0 {
-		hookHead, hookBase, hookOwn := famMiscMixedHookPair(t, h, headProject, baseProject)
+		hookHead, hookBase, hookOwn := famMiscMixedHookPair(t, h, writers, headProject, baseProject)
 		for _, entry := range hooked {
 			t.Run(entry.ID, func(t *testing.T) {
 				m.runEntry(t, entry, hookHead, hookBase, hookOwn, nil)
@@ -614,7 +615,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 		hookHead.stack.stop(t)
 	}
 	if len(grouped) > 0 {
-		groupHead, groupBase, groupOwn, seeds := famMiscMixedGroupPair(t, h, builders, headProject, baseProject, grouped)
+		groupHead, groupBase, groupOwn, seeds := famMiscMixedGroupPair(t, h, writers, builders, headProject, baseProject, grouped)
 		for _, entry := range grouped {
 			t.Run(entry.ID, func(t *testing.T) {
 				seeded, ok := seeds[entry.ID]
@@ -642,9 +643,9 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			appHead := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Head.Role, h.Inputs.Head, db, entry.TestHook)
 			appOwn := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Base.Role+"-own", h.Inputs.Base, reference, entry.TestHook)
-			famKeyedCreateProject(t, appHead, headProject)
-			famKeyedCreateProject(t, appBase, baseProject)
-			famKeyedCreateProject(t, appOwn, baseProject)
+			writers.setUp(t, appHead, "H", headProject)
+			writers.setUp(t, appBase, "B", baseProject)
+			writers.setUp(t, appOwn, "B", baseProject)
 			m.runEntry(t, entry,
 				famMiscBuild{name: "H", stack: appHead, beside: []*identifierRoleStack{appBase}, project: headProject},
 				famMiscBuild{name: "B", stack: appBase, beside: []*identifierRoleStack{appHead}, project: baseProject, holdsOutbox: !entry.TestHook, startedFirst: true},
@@ -684,11 +685,17 @@ type famMiscWriterWindow struct {
 	time               identifierTimeWindow
 }
 
-// name is the writer as a row's class names it.
-func (w famMiscWriterWindow) name() string { return w.build + " " + w.step + " of " + w.entry }
+// name is the writer as a row's class names it: a case's step, or a step of the family's set-up,
+// which names no entry.
+func (w famMiscWriterWindow) name() string {
+	if w.entry == "" {
+		return w.build + " " + w.step
+	}
+	return w.build + " " + w.step + " of " + w.entry
+}
 
-// famMiscWriterLog is, by database URL, the writer windows of every mixed-build case on that
-// database, in the order they ran.
+// famMiscWriterLog is, by database URL, the writer windows of the family's set-up and of every
+// mixed-build case on that database, in the order they ran.
 type famMiscWriterLog struct {
 	mu   sync.Mutex
 	byDB map[string][]famMiscWriterWindow
@@ -707,6 +714,44 @@ func (l *famMiscWriterLog) of(databaseURL string) []famMiscWriterWindow {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.byDB[databaseURL])
+}
+
+// wrote runs step, the writer w names, on s's database, and records w with the window of
+// transactions and the time step ran in.
+func (l *famMiscWriterLog) wrote(t *testing.T, label string, s *identifierRoleStack, w famMiscWriterWindow, step func()) famMiscWriterWindow {
+	t.Helper()
+	ctx := context.Background()
+	before, err := identifierReadXact(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	w.time.Start = time.Now()
+	step()
+	w.time.End = time.Now()
+	after, err := identifierReadXact(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	w.xacts = identifierXactWindow{Before: before, After: after}
+	l.record(s.DatabaseURL, w)
+	return w
+}
+
+// started records, on s's database, the window of s's own start-up writes as build's set-up
+// (identifierRoleStack.setupXacts: its sign-in, which writes the person's people row, its token
+// mints, the seed project and the listener sessions).
+func (l *famMiscWriterLog) started(s *identifierRoleStack, build string) {
+	l.record(s.DatabaseURL, famMiscWriterWindow{build: build, step: famMiscSignInStep + s.Role, xacts: s.setupXacts, time: s.setupTime})
+}
+
+// setUp records s's start (started) and creates project there, with its revision row and event,
+// recording that window too as build's set-up, so a row either wrote is classed by its writer.
+func (l *famMiscWriterLog) setUp(t *testing.T, s *identifierRoleStack, build, project string) {
+	t.Helper()
+	l.started(s, build)
+	l.wrote(t, "mixed-build set-up of project "+project, s, famMiscWriterWindow{build: build, step: "set-up of project " + project}, func() {
+		famKeyedCreateProject(t, s, project)
+	})
 }
 
 // famMiscSeeded is the request W built for both of a group entry's databases, with the window of
@@ -771,7 +816,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 		hReq = seeded.req
 	} else {
 		release := fieldRowOwnProject(seq)
-		m.wrote(t, "mixed-build/"+entry.ID+"/head seed", head.stack, famMiscWriterWindow{build: "H", entry: entry.ID, step: "builder"}, func() {
+		m.writers.wrote(t, "mixed-build/"+entry.ID+"/head seed", head.stack, famMiscWriterWindow{build: "H", entry: entry.ID, step: "builder"}, func() {
 			hReq = reg.Builder(t, &identifierCaseEnv{Stack: head.stack, Project: head.project, Form: controlForm, Seq: seq}, entry, controlForm)
 		})
 		release()
@@ -864,30 +909,9 @@ func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry 
 		s.quiesce(t, label)
 	}
 	var req identifierBuiltRequest
-	w := m.wrote(t, label, b.stack, famMiscWriterWindow{build: "B", entry: entry, step: "builder"}, func() { req = build() })
+	w := m.writers.wrote(t, label, b.stack, famMiscWriterWindow{build: "B", entry: entry, step: "builder"}, func() { req = build() })
 	m.windows.record(b.stack.DatabaseURL, w.time, b.serving()...)
 	return req, w.xacts
-}
-
-// wrote runs step, the writer w names, on s's database, and records w on m's writer log with the
-// window of transactions and the time step ran in.
-func (m famMiscMixed) wrote(t *testing.T, label string, s *identifierRoleStack, w famMiscWriterWindow, step func()) famMiscWriterWindow {
-	t.Helper()
-	ctx := context.Background()
-	before, err := identifierReadXact(ctx, s.Pool)
-	if err != nil {
-		t.Fatalf("%s: %v", label, err)
-	}
-	w.time.Start = time.Now()
-	step()
-	w.time.End = time.Now()
-	after, err := identifierReadXact(ctx, s.Pool)
-	if err != nil {
-		t.Fatalf("%s: %v", label, err)
-	}
-	w.xacts = identifierXactWindow{Before: before, After: after}
-	m.writers.record(s.DatabaseURL, w)
-	return w
 }
 
 // famMiscSent is one build's answer to a request it was sent, with the request's window, the
@@ -1514,6 +1538,63 @@ func famMiscPriorTables(snap identifierEffectSnapshot) []string {
 		tables[table] = true
 	}
 	return slices.Sorted(maps.Keys(tables))
+}
+
+// famMiscHoldNamedEvents holds, in sel, each events row of snap that a held row names, until a
+// round holds no new row: the event a holder column holds the id of (famMiscIdentities.holds:
+// source_event and the other famMiscEventIDHolders), and the ask.opened event a held event's
+// payload.opened_event_id names where that is not its own id (api/events.go:85, :657 at B
+// e510ed74). The named event then pairs, and its id binds, through its own row, compared by value
+// like any held row; one that pairs with none is a finding. Each event no other hold holds is held
+// for "named by <table>.<column>".
+func famMiscHoldNamedEvents(sel *famMiscSelection, snap identifierEffectSnapshot, ids famMiscIdentities) {
+	events, ok := famMiscPriorTable(snap, "events")
+	if !ok {
+		return
+	}
+	byID := map[string]string{}
+	for key, cols := range events.Rows {
+		for col := range ids.own["events"] {
+			if raw, ok := cols[col]; ok {
+				byID[string(raw)] = key
+			}
+		}
+	}
+	for {
+		took := false
+		for _, table := range slices.Sorted(maps.Keys(sel.rows)) {
+			got, ok := famMiscPriorTable(snap, table)
+			if !ok {
+				continue
+			}
+			for _, key := range slices.Sorted(maps.Keys(sel.rows[table])) {
+				cols := got.Rows[key]
+				for _, col := range slices.Sorted(maps.Keys(ids.holds[table])) {
+					if ids.holds[table][col] != "events" {
+						continue
+					}
+					if named, ok := byID[string(cols[col])]; ok && !sel.holds("events", named) && sel.add("events", named, "named by "+table+"."+col) {
+						took = true
+					}
+				}
+				if table != "events" {
+					continue
+				}
+				var payload struct {
+					Opened json.RawMessage `json:"opened_event_id"`
+				}
+				if json.Unmarshal(cols["payload"], &payload) != nil || payload.Opened == nil {
+					continue
+				}
+				if named, ok := byID[string(payload.Opened)]; ok && named != key && !sel.holds("events", named) && sel.add("events", named, "named by events.payload.opened_event_id") {
+					took = true
+				}
+			}
+		}
+		if !took {
+			return
+		}
+	}
 }
 
 // famMiscRowScalars is each column of row whose JSON is a string, a number or a boolean, as its
@@ -2310,6 +2391,7 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 				famMiscTokenPrefixImage(table, value)
 				famMiscOpenedEventImage(table, value)
 				famMiscResolutionAtImage(table, value, got.XMin[key], in.writers[side])
+				famMiscSignInImage(table, value, got.XMin[key], in.writers[side])
 				if table == "issue_facts_computed" && in.factsAt != nil {
 					famMiscBindFactsBuild(side, key, value, in.factsAt, logf)
 				}
@@ -2562,19 +2644,26 @@ func famMiscTokenPrefixImage(table string, value map[string]any) {
 // famMiscOwnEventID is the image of an ask.opened event's opened_event_id that names its own row.
 const famMiscOwnEventID = "\x00the event's own id"
 
-// famMiscOpenedEventImage reads an events row's payload.opened_event_id where it is the row's own
-// id as famMiscOwnEventID: B's broker writes an ask.opened event's own id there
+// famMiscOpenedEventImage reads an events row's payload.opened_event_id. Where it is the row's own
+// id it is famMiscOwnEventID: B's broker writes an ask.opened event's own id there
 // (jsonb_set(payload, '{opened_event_id}', to_jsonb(id)), events/broker.go:323 at B e510ed74), and
 // each database numbers its events, so the event pairs, and its id binds, through its integer
-// identity alone. One that names another event stays as it is.
+// identity alone. In any other event it holds the id of the ask's ask.opened event (api/events.go:85,
+// :657 at B e510ed74), which binds only through that event's own pair (famMiscHoldNamedEvents). An
+// ask.opened event whose opened_event_id names another event stays as it is.
 func famMiscOpenedEventImage(table string, value map[string]any) {
 	if table != "events" {
 		return
 	}
 	payload, _ := value["payload"].(map[string]any)
 	id, _ := value["id"].(famMiscIntID)
-	if n, ok := payload["opened_event_id"].(json.Number); ok && id.own && n.String() == id.value {
+	n, ok := payload["opened_event_id"].(json.Number)
+	switch {
+	case !ok || !id.own:
+	case n.String() == id.value:
 		payload["opened_event_id"] = famMiscOwnEventID
+	case value["type"] != "ask.opened":
+		payload["opened_event_id"] = famMiscIntID{space: "events", value: n.String()}
 	}
 }
 
@@ -2610,6 +2699,44 @@ func famMiscResolutionAtImage(table string, value map[string]any, xmin string, w
 	}
 }
 
+// famMiscSignInStep begins the step of a stack's start-up writes (famMiscWriterLog.started), the
+// one window of its sign-in.
+const famMiscSignInStep = "set-up start of "
+
+// famMiscSignInImage reads the person's people row as the recorded sign-ins wrote it: its
+// refresh_token, a secret each sign-in mints at random, as one a recorded sign-in minted, where the
+// row's xmin committed no earlier than the latest sign-in window recorded on its side (writers),
+// and its signin_epoch as one per recorded sign-in where it equals their number. Every other
+// column, and an epoch of another number, is compared as it stands.
+func famMiscSignInImage(table string, value map[string]any, xmin string, writers []famMiscWriterWindow) {
+	if table != "people" || value["email"] != idRefPersonEmail {
+		return
+	}
+	var signIns int
+	var latest identifierXactWindow
+	var latestXmax uint64
+	for _, w := range writers {
+		before, _, ok := w.xacts.bounds()
+		if !strings.HasPrefix(w.step, famMiscSignInStep) || !ok {
+			continue
+		}
+		signIns++
+		if before.xmax >= latestXmax {
+			latest, latestXmax = w.xacts, before.xmax
+		}
+	}
+	x, err := strconv.ParseUint(xmin, 10, 64)
+	if signIns == 0 || err != nil || (identifierXactWindow{Before: latest.Before, After: latest.Before}).xid32Own(x, true) {
+		return
+	}
+	if value["refresh_token"] != nil {
+		value["refresh_token"] = "\x00a refresh token a recorded sign-in minted"
+	}
+	if n, ok := value["signin_epoch"].(json.Number); ok && n.String() == strconv.Itoa(signIns) {
+		value["signin_epoch"] = "\x00one epoch per recorded sign-in"
+	}
+}
+
 // famMiscBindKeptCountStorage binds each side's backlink_counts.storage to the other's, values, by
 // side, the backlink_counts rows held: a stored count's storage is its database's storage identity
 // (keptCountStorage, refs/kept_counts.go:73 at B e510ed74, which store.StorageIdentity hashes over
@@ -2637,6 +2764,107 @@ func famMiscBindKeptCountStorage(values [2][]map[string]any, binder *identifierI
 	}
 	if err := binder.BindPair(storages[0][0], storages[1][0], "backlink_counts.storage"); err != nil {
 		logf("prior state backlink_counts: storage binds no pair: %v", err)
+	}
+}
+
+// famMiscCoverageCountTables is the table each coverage kind that counts every row of its table
+// counts (notIndexedKinds' kept kinds, embedqueue/coverage.go:780-789 at B e510ed74), whose count the
+// counts loop keeps in search_coverage_counts (its fold, embedqueue/counts.go:278 at B).
+var famMiscCoverageCountTables = map[string]string{"component": "components", "document_version": "artifact_versions", "result": "check_results", "handoff": "handoffs"}
+
+// famMiscHWrote reports whether xmin committed in a window of H's: the first of writers whose
+// window holds it, as famMiscPriorStateClass places a row, is H's.
+func famMiscHWrote(xmin string, writers []famMiscWriterWindow) bool {
+	x, err := strconv.ParseUint(xmin, 10, 64)
+	if err != nil {
+		return false
+	}
+	for _, w := range writers {
+		if w.xacts.xid32Own(x, false) {
+			return w.build == "H"
+		}
+	}
+	return false
+}
+
+// famMiscDeriveCounts names each row of diffs a background pass derives from rows H wrote, which
+// famMiscPriorRecord classes h-writes under that name; any other row keeps its class. A
+// search_coverage_counts class both sides hold, of a kind that counts every row of its table
+// (famMiscCoverageCountTables), is derived where B-shared's items exceed B-own's by exactly
+// B-shared's rows of that table, in the full prior snapshot, whose xmin committed in an H window,
+// less B-own's. A backlink_counts row of B-shared's is derived where it counts an ask that is a
+// B-shared asks row whose xmin committed in an H window, with count 0 and no keys or deltas: the
+// kept-count worker's row of an ask H wrote (refs/kept_counts.go at B e510ed74).
+func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow) {
+	row := func(side int, table, key string) map[string]json.RawMessage {
+		got, _ := famMiscPriorTable(prior[side], table)
+		return got.Rows[key]
+	}
+	hRows := func(side int, table string) (int64, bool) {
+		got, ok := famMiscPriorTable(prior[side], table)
+		var n int64
+		for key := range got.Rows {
+			if famMiscHWrote(got.XMin[key], writers[side]) {
+				n++
+			}
+		}
+		return n, ok
+	}
+	coverage := map[string][2]int{}
+	for i, d := range diffs {
+		if d.table == "search_coverage_counts" {
+			p := coverage[d.key]
+			p[d.side] = i + 1
+			coverage[d.key] = p
+		}
+	}
+	for key, p := range coverage {
+		if p[0] == 0 || p[1] == 0 {
+			continue
+		}
+		var kind string
+		var items [2]int64
+		own, shared := row(0, "search_coverage_counts", key), row(1, "search_coverage_counts", key)
+		if json.Unmarshal(shared["kind"], &kind) != nil || json.Unmarshal(own["items"], &items[0]) != nil || json.Unmarshal(shared["items"], &items[1]) != nil {
+			continue
+		}
+		table := famMiscCoverageCountTables[kind]
+		hOwn, ownOK := hRows(0, table)
+		hShared, sharedOK := hRows(1, table)
+		if table == "" || !ownOK || !sharedOK || items[1]-items[0] != hShared-hOwn {
+			continue
+		}
+		name := fmt.Sprintf("a count of every %s row, B-shared's %d more being rows H wrote", table, hShared-hOwn)
+		diffs[p[0]-1].derived, diffs[p[1]-1].derived = name, name
+	}
+	asks, _ := famMiscPriorTable(prior[1], "asks")
+	for i, d := range diffs {
+		if d.table != "backlink_counts" || d.side != 1 {
+			continue
+		}
+		var count struct {
+			TargetID   string            `json:"target_id"`
+			TargetKind string            `json:"target_kind"`
+			Count      int64             `json:"count"`
+			Keys       []json.RawMessage `json:"keys"`
+			Deltas     []json.RawMessage `json:"deltas"`
+		}
+		cols := row(1, "backlink_counts", d.key)
+		values := map[string]json.RawMessage{}
+		for _, col := range []string{"target_id", "target_kind", "count", "keys", "deltas"} {
+			values[col] = cols[col]
+		}
+		raw, _ := json.Marshal(values)
+		if json.Unmarshal(raw, &count) != nil || count.TargetKind != "ask" || count.Count != 0 || len(count.Keys) != 0 || len(count.Deltas) != 0 {
+			continue
+		}
+		for key, ask := range asks.Rows {
+			var id string
+			if json.Unmarshal(ask["id"], &id) == nil && id == count.TargetID && famMiscHWrote(asks.XMin[key], writers[1]) {
+				diffs[i].derived = "the kept count of an ask H wrote"
+				break
+			}
+		}
 	}
 }
 
@@ -2754,13 +2982,15 @@ func famMiscBindFactsBuild(side int, key string, value map[string]any, factsAt f
 }
 
 // famMiscPriorDiff is a row one side's prior state holds that pairs with no row of the other's: its
-// table, key and xmin, its side, 0 for B-own and 1 for B-shared, why the check holds it, and for a
-// projects row its key column, which a VisibleProjectsSQL sees= difference names.
+// table, key and xmin, its side, 0 for B-own and 1 for B-shared, why the check holds it, for a
+// projects row its key column, which a VisibleProjectsSQL sees= difference names, and for a row a
+// background pass derives from rows H wrote, the rule that derives it (famMiscDeriveCounts).
 type famMiscPriorDiff struct {
 	table, key, xmin string
 	side             int
 	reasons          []string
 	project          string
+	derived          string
 }
 
 // famMiscPriorCase is one case's prior-state check: the entry and hStart, the transaction snapshot
@@ -2830,8 +3060,10 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 	for side := range 2 {
 		values := append(famMiscRequestValues(c.reqs[side], c.headers[side]), c.credentials[side]...)
 		kept[side] = famMiscSelectPriorRows(c.prior[side], c.seeds[side], c.reqs[side].inventoryEffects, sites, values, c.unique)
+		famMiscHoldNamedEvents(&kept[side], c.prior[side], c.identities)
 	}
 	diffs := famMiscPriorStateDiffs(c.prior[0], c.prior[1], famMiscPriorInput{kept: kept, identities: c.identities, factsAt: c.factsAt, writers: c.writers, logf: c.logf}, binder)
+	famMiscDeriveCounts(diffs, c.prior, c.writers)
 	var seesKept [2]int
 	if c.viewers[0] != nil && c.viewers[1] != nil {
 		viewers := [2]famMiscViewer{*c.viewers[0], *c.viewers[1]}
@@ -3325,6 +3557,9 @@ func famMiscPriorRecord(entry string, diffs []famMiscPriorDiff, unread []string,
 	}
 	for i, d := range diffs {
 		project, sees := strings.CutPrefix(d.key, "sees=")
+		if d.derived != "" && classes[i] != famMiscPriorHWrites {
+			classes[i], wrote[i] = famMiscPriorHWrites, d.derived
+		}
 		if w, ok := hWritten[[2]string{d.table, d.key}]; ok && d.side == 0 && classes[i] == famMiscPriorWSeeds {
 			classes[i], wrote[i] = famMiscPriorHWrites, "the copy's state of a row "+w+" changed"
 		}
@@ -4149,6 +4384,121 @@ func TestMixedBuildPriorStateClassesRowsByWriterAndBindsWhatTheyMint(t *testing.
 	failsNaming("counts of a side that holds two storages", counts("1105", ownStorage, ownStorage), counts("905", sharedStorage, otherStorage), on("backlink_counts", "target_id=T0", "B-own")+" (b-seeds;")
 }
 
+// TestMixedBuildPriorStateReadsNamedEventsDerivedCountsAndSignIns holds the prior-state check to
+// the rulings on what its writers leave behind. An event a held graph row's source_event names is
+// held, so it pairs and binds, and one that differs fails by name. A later event's opened_event_id
+// binds through the ask.opened event it names, and one naming another event fails. A coverage count
+// of artifact_versions may differ by exactly the rows H wrote of that table, and a count off by one
+// more, or of another kind, fails by name. A kept count B-shared alone holds is left out for an ask
+// H wrote with count 0, and fails by name with any other count. The person's people row pairs on
+// each side's refresh token and an epoch of one per recorded sign-in, and fails by name with another
+// epoch or another column.
+func TestMixedBuildPriorStateReadsNamedEventsDerivedCountsAndSignIns(t *testing.T) {
+	t.Parallel()
+	ids := famMiscIdentities{own: map[string]map[string]bool{"events": {"id": true}}, holds: map[string]map[string]string{"graph_nodes": {"source_event": "events"}}}
+	builders := [2]identifierXactWindow{{Before: "1201:1201:", After: "1210:1210:"}, {Before: "951:951:", After: "960:960:"}}
+	type rows = map[string][]famMiscTestRow
+	snap := func(tables rows) identifierEffectSnapshot {
+		out := map[string]famMiscTestTable{}
+		for name, rs := range tables {
+			out[name] = famMiscTestTable{pk: []string{"key"}, rows: rs}
+		}
+		return famMiscTestSnapshot(t, out)
+	}
+	judge := func(own, shared rows, writers *[2][]famMiscWriterWindow, sites ...string) *famMiscFakeJudgeT {
+		var read []famMiscReadSite
+		for _, table := range sites {
+			read = append(read, famMiscTestSite(table, table+".go:1"))
+		}
+		c := famMiscTestCase(snap(own), snap(shared), read...)
+		c.identities = ids
+		c.writers = famMiscTestBWriters(c, "r01-test", builders)
+		if writers != nil {
+			c.writers = *writers
+		}
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	passes := func(what string, fake *famMiscFakeJudgeT) {
+		t.Helper()
+		if fake.Failed() {
+			t.Errorf("%s must not fail the case: %v", what, fake.errors)
+		}
+	}
+	failsNaming := func(what string, fake *famMiscFakeJudgeT, named string) {
+		t.Helper()
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], named) {
+			t.Errorf("%s must fail the case naming %q: errors=%v logs=%v", what, named, fake.errors, fake.logs)
+			return
+		}
+		t.Logf("must-fail control %s: %s", what, fake.errors[0])
+	}
+	row := func(key, xmin string, cols map[string]any) famMiscTestRow {
+		return famMiscTestRow{key: key, xmin: xmin, cols: cols}
+	}
+	on := func(table, key, side string) string {
+		return table + "[sha256=" + sha256HexString(key)[:16] + "] on " + side
+	}
+
+	named := func(event int, eventType, xmin string) rows {
+		return rows{
+			"graph_nodes": {row("kind=session,id=S1", xmin, map[string]any{"kind": "session", "id": "S1", "source_event": 88 - 3*(event%2)})},
+			"events":      {row(fmt.Sprintf("id=%d", 88-3*(event%2)), xmin, map[string]any{"id": 88 - 3*(event%2), "type": eventType})},
+		}
+	}
+	passes("a graph row whose source_event names an event no read holds", judge(named(0, "session.registered", "1202"), named(1, "session.registered", "952"), nil, "graph_nodes"))
+	failsNaming("an event a held row names that differs", judge(named(0, "session.registered", "1202"), named(1, "session.renamed", "952"), nil, "graph_nodes"),
+		on("events", "id=88", "B-own")+" (b-seeds;")
+
+	asks := func(opened, later, names int, xmin string) rows {
+		return rows{"events": {
+			row(fmt.Sprintf("id=%d", opened), xmin, map[string]any{"id": opened, "type": "ask.opened", "payload": map[string]any{"opened_event_id": opened}}),
+			row(fmt.Sprintf("id=%d", later), xmin, map[string]any{"id": later, "type": "ask.resolved", "payload": map[string]any{"opened_event_id": names}}),
+		}}
+	}
+	passes("a later event whose opened_event_id names its ask.opened event", judge(asks(80, 81, 80, "1202"), asks(88, 89, 88, "952"), nil, "events"))
+	failsNaming("a later event whose opened_event_id names another event", judge(asks(80, 81, 70, "1202"), asks(88, 89, 88, "952"), nil, "events"),
+		on("events", "id=81", "B-own")+" (b-seeds;")
+
+	coverage := func(kind string, items int, xmin string, versions ...string) rows {
+		var out []famMiscTestRow
+		for i, v := range versions {
+			out = append(out, row(fmt.Sprintf("id=V%d", i), v, map[string]any{"id": fmt.Sprintf("0195d1a0-3242-7000-8000-%012x", i), "markdown": "x"}))
+		}
+		return rows{"artifact_versions": out, "issues": out, "search_coverage_counts": {row("kind="+kind, xmin, map[string]any{"kind": kind, "model": "", "matched": false, "dead": false, "items": items})}}
+	}
+	passes("a document_version count that differs by the one artifact_versions row H wrote", judge(coverage("document_version", 2, "1300", "700", "1202"), coverage("document_version", 3, "800", "700", "952", "900"), nil, "search_coverage_counts"))
+	failsNaming("a document_version count off by one more than the rows H wrote", judge(coverage("document_version", 2, "1300", "700", "1202"), coverage("document_version", 4, "800", "700", "952", "900"), nil, "search_coverage_counts"),
+		on("search_coverage_counts", "kind=document_version", "B-shared")+" (unclassed;")
+	failsNaming("a count of another kind that differs by the rows H wrote", judge(coverage("issue", 2, "1300", "700", "1202"), coverage("issue", 3, "800", "700", "952", "900"), nil, "search_coverage_counts"),
+		on("search_coverage_counts", "kind=issue", "B-shared")+" (unclassed;")
+
+	kept := func(count int) rows {
+		return rows{
+			"asks":            {row("id=A9", "900", map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000a9"})},
+			"backlink_counts": {row("target=A9", "800", map[string]any{"target_id": "0195d1a0-3242-7000-8000-0000000000a9", "target_kind": "ask", "count": count, "keys": []any{}, "deltas": []any{}})},
+		}
+	}
+	passes("a kept count of an ask H wrote, with count 0", judge(rows{"asks": nil, "backlink_counts": nil}, kept(0), nil, "backlink_counts"))
+	failsNaming("a kept count of an ask H wrote, with count 1", judge(rows{"asks": nil, "backlink_counts": nil}, kept(1), nil, "backlink_counts"), on("backlink_counts", "target=A9", "B-shared")+" (unclassed;")
+
+	signIn := func(role string, from, to int) famMiscWriterWindow {
+		return famMiscWriterWindow{build: role[:1], step: famMiscSignInStep + role, xacts: identifierXactWindow{Before: fmt.Sprintf("%d:%d:", from, from), After: fmt.Sprintf("%d:%d:", to, to)}}
+	}
+	signIns := [2][]famMiscWriterWindow{{signIn("B-own", 1101, 1110)}, {signIn("H-upgraded", 901, 905), signIn("B-on-1", 905, 910)}}
+	people := func(token string, epoch int, kind, xmin string) rows {
+		return rows{"people": {row("email="+idRefPersonEmail, xmin, map[string]any{"email": idRefPersonEmail, "refresh_token": token, "signin_epoch": epoch, "member_kind": kind})}}
+	}
+	passes("the person's row as each side's sign-ins wrote it", judge(people("v1:own", 1, "full", "1105"), people("v1:shared", 2, "full", "907"), &signIns, "people"))
+	failsNaming("an epoch that is not one per recorded sign-in", judge(people("v1:own", 1, "full", "1105"), people("v1:shared", 3, "full", "907"), &signIns, "people"),
+		on("people", "email="+idRefPersonEmail, "B-shared")+" (b-seeds; B set-up start of B-on-1; xmin 907;")
+	failsNaming("another column of the person's row", judge(people("v1:own", 1, "full", "1105"), people("v1:shared", 2, "restricted", "907"), &signIns, "people"),
+		on("people", "email="+idRefPersonEmail, "B-own")+" (b-seeds; B set-up start of B-own; xmin 1105;")
+}
+
 // TestMixedBuildPriorStateFindingsFailByName holds the prior-state check's classes to their rules
 // and its findings to failing by name: B's own two seed rows that pair with none are b-seeds of
 // B's builder, a B-own row in no recorded window is unclassed, and each fails the case naming its
@@ -4274,12 +4624,12 @@ func famMiscStartGitHubOn(t *testing.T, h *identifierRefusalsHarness, id, role s
 
 // famMiscOwnOn starts B with opts on reference, the copy of a phase's shared database that B alone
 // migrates (famMiscReference): the side of the phase's cases that compareWithOwn sends to. It
-// creates there the project its builders seed in.
-func famMiscOwnOn(t *testing.T, h *identifierRefusalsHarness, phase, reference string, opts identifierStackOptions, project string) famMiscBuild {
+// creates there the project its builders seed in, recording that set-up on writers.
+func famMiscOwnOn(t *testing.T, h *identifierRefusalsHarness, writers *famMiscWriterLog, phase, reference string, opts identifierStackOptions, project string) famMiscBuild {
 	t.Helper()
 	opts.DatabaseURL = reference
 	s := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-"+phase+"-own", h.Inputs.Base, h.Rig, opts)
-	famKeyedCreateProject(t, s, project)
+	writers.setUp(t, s, "B", project)
 	return famMiscBuild{name: "B-own", stack: s, project: project}
 }
 
@@ -4713,7 +5063,10 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		ownHolder := snap([]famMiscTestRow{event(3, "ask.answered", "1100")}, []famMiscTestRow{agreement(3, "1102")})
 		sharedHolder := snap([]famMiscTestRow{event(9, "ask.answered", "950")}, []famMiscTestRow{agreement(9, "952")})
 		rec, _ = check(withIDs(famMiscTestCase(ownHolder, sharedHolder, sites[1])), nil)
-		notComparable(t, "a holder of an event no pair binds", rec, row("answer_agreements", "answer_event_id=9", "B-shared", famMiscPriorHWrites, "read answers.go:2"))
+		comparable(t, "a holder whose event no site reads, that event held as the holder names it", rec)
+		editedHolder := snap([]famMiscTestRow{event(9, "ask.edited", "950")}, []famMiscTestRow{agreement(9, "952")})
+		rec, _ = check(withIDs(famMiscTestCase(ownHolder, editedHolder, sites[1])), nil)
+		notComparable(t, "a holder of a held event that differs", rec, row("events", "id=9", "B-shared", famMiscPriorHWrites, "named by answer_agreements.answer_event_id"))
 		rec, _ = check(withIDs(famMiscTestCase(ownHolder, sharedHolder, sites...)), nil)
 		comparable(t, "the same holders with their events held and paired", rec)
 	})
@@ -5156,17 +5509,17 @@ func TestMixedBuildHeadBuildsInAProjectOfItsOwn(t *testing.T) {
 // NATS-backed H or B answers them 503 STREAM_UNAVAILABLE. H's hook stack migrates a database of its
 // own and B's hook stack serves it beside H; own is a B hook stack on that database's copy, taken
 // before H booted on it (famMiscReference).
-func famMiscMixedHookPair(t *testing.T, h *identifierRefusalsHarness, headProject, baseProject string) (head, base, own famMiscBuild) {
+func famMiscMixedHookPair(t *testing.T, h *identifierRefusalsHarness, writers *famMiscWriterLog, headProject, baseProject string) (head, base, own famMiscBuild) {
 	t.Helper()
 	db := storetest.Empty(t)
 	reference := famMiscReference(t, db, "_ref")
 	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-hook", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
 	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-hook", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
-	famKeyedCreateProject(t, headStack, headProject)
-	famKeyedCreateProject(t, baseStack, baseProject)
+	writers.setUp(t, headStack, "H", headProject)
+	writers.setUp(t, baseStack, "B", baseProject)
 	return famMiscBuild{name: "H", stack: headStack, beside: []*identifierRoleStack{baseStack}, project: headProject},
 		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject},
-		famMiscOwnOn(t, h, "hook", reference, identifierStackOptions{DisableNATS: true}, baseProject)
+		famMiscOwnOn(t, h, writers, "hook", reference, identifierStackOptions{DisableNATS: true}, baseProject)
 }
 
 // famMiscMixedGroupEntries are the mixed-build entries whose builder names the rows it seeds, or
@@ -5200,7 +5553,7 @@ var famMiscMixedGroupEntries = map[string]bool{
 // migrates the copy and answers there as own. The copy holds W's rows with their ids and xmins, so
 // each request, by entry ID, serves both databases, with the window of W's build as its seed on
 // both.
-func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, headProject, baseProject string, entries []identifierInventoryEntry) (head, base, own famMiscBuild, seeds map[string]famMiscSeeded) {
+func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, writers *famMiscWriterLog, builders map[string]registeredEntryBuilder, headProject, baseProject string, entries []identifierInventoryEntry) (head, base, own famMiscBuild, seeds map[string]famMiscSeeded) {
 	t.Helper()
 	db := storetest.Empty(t)
 	seeds = func() map[string]famMiscSeeded {
@@ -5237,6 +5590,9 @@ func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders 
 	famMiscAwaitOutboxHold(t, baseStack)
 	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
 	ownStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups-own", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: reference})
+	writers.started(baseStack, "B")
+	writers.started(headStack, "H")
+	writers.started(ownStack, "B")
 	return famMiscBuild{name: "H", stack: headStack, beside: []*identifierRoleStack{baseStack}, project: headProject},
 		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject, holdsOutbox: true, startedFirst: true},
 		famMiscBuild{name: "B-own", stack: ownStack, project: baseProject}, seeds
