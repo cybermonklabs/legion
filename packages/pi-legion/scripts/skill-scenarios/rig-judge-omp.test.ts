@@ -13,12 +13,13 @@ import {
   rowLimit,
 } from "./test-limit";
 
-// The rows of rig.sh judge-omp that start its Docker container: the Docker daemon is the host's,
-// so //packages/pi-legion:bun_test_external runs this file outside the sandbox, and the rows of
-// judge-omp that start no container (bwrap, the refusals) stay in rig.test.ts. Each row waits for
-// the bounds of a judge (JUDGE_OMP: the row's measured normal work and one Docker call's bound,
-// since a stalled call ends the row at once), and each row's wait ends before that limit
-// (rowWaits).
+// The rows of rig.sh judge-omp that start its Docker container:
+// //packages/pi-legion:bun_test_judge_docker runs this file with the judge image loaded into its
+// test Docker (requires-docker), which rig.sh starts by the loaded tag (SKILL_SCENARIOS_JUDGE_IMAGE),
+// and the rows of judge-omp that start no container (bwrap, the refusals) stay in rig.test.ts. Each
+// row waits for the bounds of a judge (JUDGE_OMP: the row's measured normal work and one Docker
+// call's bound, since a stalled call ends the row at once), and each row's wait ends before that
+// limit (rowWaits).
 rowWaits(fileLimit(rowLimit(JUDGE_OMP)));
 
 // Only the judge rows that need an actual Docker daemon are skipped without Docker.
@@ -29,6 +30,19 @@ const withoutDocker = skipWithout("docker");
 // and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
 const { work, operatorHome, callerPath, childEnv, childSpawn } =
   useRigChildren("rig-judge-omp.test.ts");
+
+// The Docker the judges start their containers on, and the tag it holds the judge image under, as
+// this process has them: DOCKER_HOST (under a requires-docker target, the test Docker with-tools.sh
+// names) and SKILL_SCENARIOS_JUDGE_IMAGE (the tag that target loads the image under), each only
+// where it is set. childEnv keeps neither, and a judge without them would start its container on
+// the default daemon, which is in none of the target's inputs, by judge_image's digest, which a
+// Docker that loaded the image and cannot pull refuses.
+const judgeDocker = Object.fromEntries(
+  ["DOCKER_HOST", "SKILL_SCENARIOS_JUDGE_IMAGE"].flatMap((name) => {
+    const value = process.env[name];
+    return value === undefined ? [] : [[name, value]];
+  })
+);
 
 let dirs = 0;
 /** A new directory under the file's work directory. */
@@ -148,6 +162,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output],
       {
         ...JUDGE_OMP_ENVIRONMENT,
+        ...judgeDocker,
         USER: "rig",
         SKILL_SCENARIOS_WORK: work,
         SKILL_SCENARIOS_JUDGE_OMP: omp,
@@ -214,7 +229,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     const result = childSpawn(
       JUDGE_IMAGE,
       ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
-      { ...JUDGE_IMAGE_ENVIRONMENT, SKILL_SCENARIOS_WORK: work }
+      { ...JUDGE_IMAGE_ENVIRONMENT, ...judgeDocker, SKILL_SCENARIOS_WORK: work }
     );
     console.log(`judge-omp: rig.sh judge-image took ${(performance.now() - start).toFixed(2)} ms`);
     expect(judged(result)).toEqual(judgedCleanly);
@@ -292,6 +307,80 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(docker.calls()).toEqual(["image inspect", "run --rm"]);
     expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
     expect(existsSync(`${dir}.key`)).toBe(false);
+  });
+
+  /** rig.sh's judge_image, a digest reference, and the first eight hex of its digest, which a
+   *  loaded tag of it ends in. */
+  const [judgeImage, judgeDigestStart] = ((): [string, string] => {
+    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
+    const found = /^judge_image=(\S+@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(rig);
+    if (found?.[1] === undefined || found[2] === undefined) {
+      throw new Error("rig.sh assigns judge_image no digest reference");
+    }
+    return [found[1], found[2]];
+  })();
+  /** A `docker` first on PATH that writes each call to calls.txt beside it, one call a line, its
+   *  words quoted by printf %q (a judge's run passes a script with newlines in it), and answers
+   *  every call at once with success. No row of it needs Docker itself. */
+  function recordingDocker() {
+    const bin = freshDir("judge-recording-docker");
+    const calls = path.join(bin, "calls.txt");
+    writeFileSync(
+      path.join(bin, "docker"),
+      `#!/bin/bash\n{ printf '%q ' "$@"; printf '\\n'; } >>${JSON.stringify(calls)}\n`,
+      { mode: 0o755 }
+    );
+    return {
+      PATH: `${bin}:${childEnv.PATH}`,
+      /** Each call's words, as %q wrote them. */
+      calls: () =>
+        existsSync(calls)
+          ? readFileSync(calls, "utf8")
+              .split("\n")
+              .filter(Boolean)
+              .map((line) => line.trim().split(" "))
+          : [],
+    };
+  }
+
+  // Catches: a judge that starts judge_image's digest where the caller named the tag its Docker
+  // loaded the image under (SKILL_SCENARIOS_JUDGE_IMAGE), which a Docker that cannot pull refuses.
+  test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
+    const docker = recordingDocker();
+    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
+    const result = judge("bare", judgeDir(), "answer.json", {
+      ...SHORT,
+      PATH: docker.PATH,
+      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
+    });
+    expect(judged(result)).toEqual(judgedCleanly);
+    const calls = docker.calls();
+    expect(calls.map((words) => words.slice(0, 2).join(" "))).toEqual([
+      "image inspect",
+      "run --rm",
+    ]);
+    expect(calls[0]).toEqual(["image", "inspect", tag]);
+    expect(calls[1]).toContain(tag);
+    expect(calls.flat().join(" ")).not.toContain("@sha256:");
+  });
+
+  // Catches: a loaded tag of another image than judge_image's digest, whose pass would say nothing
+  // of the image a judge runs, taken without a word.
+  test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
+    const docker = recordingDocker();
+    const tag = "ghcr.io/cybermonklabs/legion/ci:ubuntu-00000000";
+    const result = judge("bare", judgeDir(), "answer.json", {
+      ...SHORT,
+      PATH: docker.PATH,
+      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
+    });
+    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
+      code: 1,
+      refusals: [
+        `skill-scenarios: SKILL_SCENARIOS_JUDGE_IMAGE is ${tag}, which does not end in -${judgeDigestStart}, the start of judge_image's digest: it names another image than ${judgeImage}`,
+      ],
+    });
+    expect(docker.calls()).toEqual([]);
   });
 
   // The gateway route with the real installer and key command, and a stand-in hawk-token first on

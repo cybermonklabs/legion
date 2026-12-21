@@ -58,8 +58,8 @@
 # and the services and scripts that run pgvector-textsearch, move in that push or stay where
 # they are. A row whose image a loader of //bazel/images loads is different: its oci.pull in
 # MODULE.bazel, its tag in bazel/images/tags.bzl and the test constant its test holds that tag
-# to (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) move in the same push, because
-# rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
+# to (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST, rig.sh's judge_image) move in the
+# same push, because rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new
@@ -186,7 +186,8 @@ images:
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
-  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image.
+  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image, which
+  # //bazel/images:ci_ubuntu_24_04 loads for //packages/pi-legion:bun_test_judge_docker.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
     tag: ubuntu-534baea6
     digest: sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55

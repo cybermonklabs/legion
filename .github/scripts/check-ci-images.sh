@@ -135,15 +135,17 @@
 #      Bazel kept fetching the old one. This rule is numbered after the package mode's two,
 #      because other files cite those by number.
 #  12. a constant a loader's test holds its loaded tag to, at a digest that tag does not carry.
-#      Outside Bazel, testpg starts the image its constant Image names, and the NATS helper of
-#      packages/envoy-client the image NATS_IMAGE_DIGEST names. Under Bazel each starts its
-#      loader's tag instead, and refuses a tag that does not end in the first eight hex of the
-#      constant's digest, so that a cached pass of the target speaks for the image the helper's
-#      other callers start. Rule 9 lets such a constant name any digest the package holds, so a
-#      loader that moved without it passed this check and failed its test.
+#      Outside Bazel, testpg starts the image its constant Image names, the NATS helper of
+#      packages/envoy-client the image NATS_IMAGE_DIGEST names, and pi-legion's rig.sh judges in
+#      the image judge_image names. Under Bazel each starts its loader's tag instead, and refuses
+#      a tag that does not end in the first eight hex of the constant's digest, so that a cached
+#      pass of the target speaks for the image the helper's other callers start. Rule 9 lets such
+#      a constant name any digest the package holds, so a loader that moved without it passed
+#      this check and failed its test.
 #      So each LOADED_CONSTANTS entry whose loader IMAGE_TAGS tags must be a string constant of
 #      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
-#      `-`-separated part of that loader's tag.
+#      `-`-separated part of that loader's tag: `const <name> = "<reference>"` in Go and
+#      TypeScript, `<name>=<reference>` at the start of a line in a shell script.
 #
 # IN PACKAGE MODE:
 #
@@ -441,6 +443,7 @@ LOADERS = "//bazel/images"
 LOADED_CONSTANTS = {
     "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
+    "ci_ubuntu_24_04": (Path("packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge_image"),
 }
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
@@ -1932,26 +1935,32 @@ for name, (path, constant) in LOADED_CONSTANTS.items():
     tag = (split_reference(loaders[name][1]) or ("", "", "", ""))[2]
     suffix = tag.rpartition("-")[2]
     text = read_text(path) if path.is_file() else None
-    found = re.search(rf'^(?:export\s+)?const\s+{constant}\s*=\s*"([^"\n]*)"', text or "", re.M)
+    found = re.search(
+        rf'^(?:(?:export\s+)?const\s+{constant}\s*=\s*"([^"\n]*)"|{constant}=([^\s"\'#;]+)$)',
+        text or "",
+        re.M,
+    )
     if found is None:
         problems.append(
             f"{path}:1: the test of {LOADERS}:{name} holds its loaded tag to this file's constant "
             f"{constant}, and the file assigns {constant} no string literal. Write "
-            f'const {constant} = "{REGISTRY}@<the digest of the oci.pull {name}>".'
+            f'const {constant} = "{REGISTRY}@<the digest of the oci.pull {name}>" (in a shell '
+            f"script, {constant}={REGISTRY}@<that digest>)."
         )
         continue
     constants_held += 1
-    line = text.count("\n", 0, found.start(1)) + 1
-    host, repository, _, digest = split_reference(found.group(1)) or ("", "", "", "")
+    group = 1 if found.group(1) is not None else 2
+    line = text.count("\n", 0, found.start(group)) + 1
+    host, repository, _, digest = split_reference(found.group(group)) or ("", "", "", "")
     named = f"{host}/{repository}" if host else repository
     if named != REGISTRY or not suffix or not digest.startswith(f"sha256:{suffix}"):
         pull = pulled.get(name) if pulls is not None else None
         wanted = f"{REGISTRY}@{pull.digest}" if pull and pull.digest else f"{REGISTRY}@<digest>"
         problems.append(
-            f"{path}:{line}: {constant} is {one_line(found.group(1))}, and {LOADERS}:{name} loads "
-            f"its image under {one_line(loaders[name][1])}, whose digest starts with {suffix}. The "
-            f"test refuses that tag at run time, because it does not end in the start of "
-            f"{constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
+            f"{path}:{line}: {constant} is {one_line(found.group(group))}, and {LOADERS}:{name} "
+            f"loads its image under {one_line(loaders[name][1])}, whose digest starts with "
+            f"{suffix}. The test refuses that tag at run time, because it does not end in the "
+            f"start of {constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
         )
 
 # ---------------------------------------------------------------- the mirror.gcr.io sweep

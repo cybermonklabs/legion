@@ -118,6 +118,18 @@ oci.pull(
         "linux/arm64",
     ],
 )
+
+# The ubuntu-534baea6 row: rig.sh's judge_image, the container each judge of
+# //packages/pi-legion:bun_test_judge_docker runs in.
+oci.pull(
+    name = "ci_ubuntu_24_04",
+    digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
@@ -138,6 +150,9 @@ use_repo(
     "ci_redpanda_connect",
     "ci_redpanda_connect_linux_amd64",
     "ci_redpanda_connect_linux_arm64",
+    "ci_ubuntu_24_04",
+    "ci_ubuntu_24_04_linux_amd64",
+    "ci_ubuntu_24_04_linux_arm64_v8",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
