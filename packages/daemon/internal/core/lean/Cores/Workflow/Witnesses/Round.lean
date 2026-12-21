@@ -416,8 +416,8 @@ def beforeMergeWithSavedVote : State :=
   { issue [task "a" entryLine 5] [run "a" 4 Reviewer 1, run "a" 5 Implementer 2] with
     pullRequest := { pull "h2" MergeStateClean with
       approval := { yes := true, head := "h2" }, resetWhy := "the head changed without a forward merge of main" },
-    rows := [{ reviewRow { state := DecisionApproved, head := "h2", review := 11, entry := 1 } with
-      place := 4, commit := "", record := "" }] }
+    rows := [{ reviewRow { (default : ReviewDecision) with state := DecisionApproved, head := "h2", review := 11,
+                                                         entry := 1 } with place := 4, commit := "", record := "" }] }
 
 def retroEnteringMerge : Event :=
   NewReport 400 { reportOf "retro" Implementer "a" 2 "" "retro" with
@@ -617,8 +617,8 @@ theorem rerun_evidence_at_merge_refuted : ¬ RerunEvidencePosition attestationsK
 
 def expiryFixture : State :=
   let base := at_ 2 1 "behind"
-  { base with rows := [priorReview VerdictPass],
-    pullRequest := { base.pullRequest with checks := "build", approval := { yes := true, head := "h2" } } }
+  let pr := { base.pullRequest with checks := "build", approval := { yes := true, head := "h2" } }
+  { base with rows := [priorReview VerdictPass], pullRequest := pr }
 
 def expiryNoticeOnly (next : State → Event → State × List Effect) : Prop :=
   let fact : PullRequestEvent := {
@@ -665,5 +665,7 @@ theorem expired_observation_plant_refuted : ¬ expiryNoticeOnly appliesExpiredOb
 #print axioms moved_link_plant_refuted
 #print axioms rerun_records_evidence_at_review
 #print axioms rerun_evidence_at_merge_refuted
+#print axioms sibling_recovery_keeps_approval
+#print axioms sibling_rebinding_refuted
 
 end Workflow.Witnesses.Round

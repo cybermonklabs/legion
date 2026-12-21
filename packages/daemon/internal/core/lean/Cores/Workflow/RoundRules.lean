@@ -454,32 +454,42 @@ private theorem linkedRounds_inactive (t : Core.Time) (row : Row) (entry : Run) 
 
 theorem drafts_decide_nothing : DraftsDecideNothing reviewRound := by
   intro s T row t L' h
-  simp only [reviewRound, Id.run, pure]
-  by_cases h₁ : (!roundStands T || !reviewRerunDecisionCurrent s T row) = true
-  · simp only [h₁, ↓reduceIte]
-  · simp only [h₁, ↓reduceIte]
+  unfold reviewRound
+  dsimp only
+  split
+  · rename_i blocked
+    rw [if_pos blocked]
+  · rename_i ready
+    rw [if_neg ready]
     split
-    · rfl
-    · exact (linkedRounds_drafts _ _ _ h _ _).symm
+    · rename_i own
+      rw [if_pos own]
+    · rename_i useLinks
+      rw [if_neg useLinks, linkedRounds_drafts _ _ _ h]
 
 theorem drafts_alone_judge_nothing : DraftsAloneJudgeNothing reviewRound := by
   intro s T row t h
-  simp only [reviewRound, Id.run, pure]
-  by_cases h₁ : (!roundStands T || !reviewRerunDecisionCurrent s T row) = true
-  · simp only [h₁, ↓reduceIte]
-  · simp only [h₁, ↓reduceIte]
+  unfold reviewRound
+  dsimp only
+  split
+  · rename_i blocked
+    rw [if_pos blocked]
+  · rename_i ready
+    rw [if_neg ready]
     split
-    · rfl
-    · exact linkedRounds_inactive _ _ _ _ (fun pr hm => by simp [linkedInRound, h pr hm]) _ _
+    · rename_i own
+      rw [if_pos own]
+    · rename_i useLinks
+      rw [if_neg useLinks, linkedRounds_inactive _ _ _ _ (fun pr hm => by simp [linkedInRound, h pr hm])]
+      rfl
 
 theorem round_names_only_own (s : State) (T : Task) (row : Row) (t : Core.Time)
     (inactive : ∀ pr ∈ s.linked, linkedInRound pr = false) :
     (reviewRound s T row t).other = 0 := by
-  simp only [reviewRound, Id.run, pure]
-  by_cases h₁ : (!roundStands T || !reviewRerunDecisionCurrent s T row) = true
-  · simp only [h₁, ↓reduceIte]; rfl
-  · simp only [h₁, ↓reduceIte]
-    split
+  unfold reviewRound
+  split
+  · rfl
+  · split
     · apply pullRound_other
     · rw [linkedRounds_inactive _ _ _ _ inactive]
       apply pullRound_other

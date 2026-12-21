@@ -455,13 +455,16 @@ theorem carryLegacyApproval_changed_site (st : Stepping) (ti : Nat) (head : Stri
   constructor
   · cases hs : isStepPlace (st.s.tasks.getD ti default) (rolePlace (st.s.tasks.getD ti default) Reviewer)
     · exfalso
-      exact changed (by simp only [carryLegacyApproval, hs, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run, pure])
+      exact changed (by simp only [carryLegacyApproval, hs, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run, pure, ite_self])
     · rfl
   · apply Classical.byContradiction
     intro h
     have hg : (st.s.tasks.getD ti default).«at» ≤ rolePlace (st.s.tasks.getD ti default) Reviewer :=
-      le_of_not_gt h
-    exact changed (by simp [carryLegacyApproval, hg, Id.run, pure])
+      by omega
+    have hb : decide ((st.s.tasks.getD ti default).«at» ≤ rolePlace (st.s.tasks.getD ti default) Reviewer) = true :=
+      decide_eq_true hg
+    exact changed (by simp only [carryLegacyApproval, ge_iff_le, hb, Bool.or_true, Bool.true_or,
+      ↓reduceIte, Id.run, pure, ite_self])
 
 theorem checkMergerApproval_changed_site (st : Stepping) (ti : Nat)
     (changed : (checkMergerApproval st ti).2.s.tasks ≠ st.s.tasks) :
@@ -583,8 +586,8 @@ theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : Lis
 /-- S3: what follows an entry at a step that is no merge changes nothing. -/
 theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :
     afterEntry st t step = st := by
-  have h' : (step.phase == Merging) = false := by simpa using h
-  simp only [afterEntry, h', Bool.not_false, ↓reduceIte]
+  have h' : (step.phase != Merging) = true := bne_iff_ne.mpr h
+  simp only [afterEntry, h', ↓reduceIte]
 
 /-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
 theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
