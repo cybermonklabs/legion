@@ -34,8 +34,11 @@ go_test(
         "refusals_test.go",
         "routes_test.go",
     ],
+    # It parses the non-test Go files of the packages its pages name and of every Envoy package
+    # they import (source.go, codes.go), from the module's directory: the module's go_tree, every
+    # non-test Go file of it, so a change to a test file or a document does not run it.
     data = [
-        "//packages/envoy:tree",  # keep
+        "//packages/envoy:go_tree",  # keep
     ],
     embed = [":cipher-refgen_lib"],
 )

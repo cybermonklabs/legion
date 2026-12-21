@@ -41,7 +41,8 @@ go_test(
 # The type walk loads every package of the daemon module and everything it imports from source
 # with the declared go and module proxy (the go tool, with //:go_work), in the tree of the files
 # declared here (source_tree, testcheckout): //packages/daemon:tree, every file under
-# packages/daemon, and //packages/envoy:go_tree, the Envoy sources the daemon imports. So it runs in
+# packages/daemon, and //packages/daemon:go_tree, whose go_tree_srcs hold the Envoy sources the
+# daemon's Go targets import, the ones packages.Load lists beside the daemon's own. So it runs in
 # the sandbox, which denies it the network, and its passes are cached. Its own tags, not
 # storetext_test's: no x86_64, so it runs in test-arm64 beside pg_source_walk_test.
 # resources:memory: its processes held 1,528 MB at once (run 50601219288's test-arm64 (7), its
@@ -56,7 +57,7 @@ go_test_part(
     ],
     data = [
         "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
+        "//packages/daemon:go_tree",
     ],
     tags = ["resources:memory:1700"],
     tools = [
