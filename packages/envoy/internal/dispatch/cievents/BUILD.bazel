@@ -38,6 +38,7 @@ go_test(
     name = "cievents_test",
     srcs = [
         "apply_test.go",
+        "changed_test.go",
         "copy_subject_test.go",
         "delivery_repo_test.go",
         "helpers_test.go",
