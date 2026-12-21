@@ -1691,10 +1691,9 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			Role:   role,
 			Window: identifierTimeWindow{Start: start, End: end},
 			Tables: map[string][]r4TableRow{
-				"backfill_log": {{Key: "line=window", Columns: map[string]any{
-					"msg": warn["msg"], "step": warn["step"], "error": r4NativeFront(t, eph.Stack, "backfill warning error", warn["error"]),
-					"window_start": warn["window_start"], "window_end": warn["window_end"],
-				}}},
+				"backfill_log": {r4NativeBackfillLogRow(warnLine, func(text string) string {
+					return r4NativeFront(t, eph.Stack, "backfill warning", text)
+				})},
 				"delivery_reconcile_progress": {{Key: "step=" + step, Columns: map[string]any{
 					"scope": scope, "exact_matches": float64(exactMatches),
 				}}},
@@ -1766,6 +1765,16 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 	r4NativeAssertHeadWitnessed(t, raw, "r4/github/workflow/backfill", wCmp, bCmp, hOut.obs, wToB, bToH)
 	r4NativeAssertShown(t, raw, "r4/github/workflow/backfill", "D14", r4NativeShown{lines: left.allLogs}, r4NativeShown{lines: hOut.allLogs},
 		[]identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}, nil)
+}
+
+// r4NativeBackfillLogRow is line, the backfill window warning a pass logged, as the backfill case's
+// row holds it, each text named as front names its side's GitHub front.
+func r4NativeBackfillLogRow(line string, front func(text string) string) r4TableRow {
+	warn := parseSlogTextLine(line)
+	return r4TableRow{Key: "line=window", Columns: map[string]any{
+		"msg": warn["msg"], "step": warn["step"], "error": front(warn["error"]),
+		"window_start": warn["window_start"], "window_end": warn["window_end"],
+	}}
 }
 
 func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefusalsHarness) {
