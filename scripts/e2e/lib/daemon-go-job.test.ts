@@ -1969,6 +1969,28 @@ test("the client reports zero module cache misses when all downloads were staged
   expect(cached.stdout.toString()).toContain("Go module cache misses: 0\nVERDICT pass");
 });
 
+test.each([
+  ["missing", {}],
+  ["malformed", { go_module_cache_miss_count: 0, go_module_cache_misses: false }],
+] as const)(
+  "the client reports %s cache telemetry as not reported without changing the verdict",
+  (kind, telemetry) => {
+    const { dir, fixture, step } = artifactJob();
+    writeFileSync(
+      join(fixture, "run.json"),
+      JSON.stringify({ step_exit_codes: [0], ...telemetry })
+    );
+    const result = step(join(dir, "out"));
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString()).toContain(
+      "Go module cache misses: not reported\nVERDICT pass\n"
+    );
+    expect(
+      result.stderr.toString().includes("warning: could not format Go module cache misses")
+    ).toBe(kind === "malformed");
+  }
+);
+
 test("the client exits 3 on a failed Job and prints its failure reason", () => {
   const { dir, step } = artifactJob();
   const failedJob = step(join(dir, "failed-job"), { JOB_FAILED: "1" });
@@ -2742,12 +2764,11 @@ test.each([
     const escaped = "example.test/!tools/@v";
     const version = "v1.0.0";
     const proxy = join(dir, "proxy", escaped);
-    const seed = join(dir, "seed");
+    const staged = join(cache, "download", escaped);
     mkdirSync(bin);
     mkdirSync(remote);
-    mkdirSync(cache, { recursive: true });
     mkdirSync(proxy, { recursive: true });
-    mkdirSync(join(seed, "download", escaped), { recursive: true });
+    mkdirSync(staged, { recursive: true });
     fakePostgres(bin);
     writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2\ncp "$1" "$2"\n', { mode: 0o755 });
@@ -2768,14 +2789,8 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     ]);
     expect(zip.exitCode).toBe(0);
     for (const ext of cached) {
-      copyFileSync(
-        join(proxy, `${version}.${ext}`),
-        join(seed, "download", escaped, `${version}.${ext}`)
-      );
+      copyFileSync(join(proxy, `${version}.${ext}`), join(staged, `${version}.${ext}`));
     }
-    const archive = join(dir, "gomodcache.tar");
-    expect(Bun.spawnSync(["tar", "-cf", archive, "-C", seed, "download"]).exitCode).toBe(0);
-    expect(Bun.spawnSync(["tar", "-xf", archive, "-C", cache]).exitCode).toBe(0);
     writeFileSync(
       join(dir, "go.mod"),
       `module example.test/fixture\n\ngo 1.24\n\nrequire ${modulePath} ${version}\n`
@@ -2828,6 +2843,96 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     });
   },
   60_000
+);
+
+test.each(["before the step", "after the step", "at comparison"])(
+  "the runner still publishes evidence when cache telemetry fails %s",
+  (fault) => {
+    const dir = scratch();
+    const bin = join(dir, "bin");
+    const out = join(dir, "out");
+    const remote = join(dir, "remote");
+    const cache = join(dir, "gomod");
+    const evidence = join(out, "artifacts/evidence.txt");
+    const injected = join(dir, "injected");
+    mkdirSync(bin);
+    mkdirSync(remote);
+    mkdirSync(join(cache, "cache/download"), { recursive: true });
+    fakePostgres(bin);
+    writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(
+      join(bin, "gcloud"),
+      '#!/bin/sh\nshift 2\nif [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, "go"),
+      `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/fixture"}}'; exit 0; fi
+printf 'step evidence\\n' > "$STEP_EVIDENCE"
+echo '{"Action":"pass","Package":"example.test/fixture","Test":"TestCache"}'
+`,
+      { mode: 0o755 }
+    );
+    const fail = 'printf "injected cache failure\\n" > "$CACHE_FAULT"; exit 42';
+    if (fault === "at comparison") {
+      writeFileSync(join(bin, "comm"), `#!/bin/bash\n${fail}\n`, { mode: 0o755 });
+    } else {
+      const trigger = fault === "after the step" ? '-f "$STEP_EVIDENCE"' : '! -f "$STEP_EVIDENCE"';
+      writeFileSync(
+        join(bin, "find"),
+        `#!/bin/bash
+if [[ "$1" == "$GOMODCACHE/cache/download" && ${trigger} ]]; then ${fail}; fi
+PATH=\${PATH#*:}
+exec find "$@"
+`,
+        { mode: 0o755 }
+      );
+    }
+    const config = join(dir, "config.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        nats: false,
+        race: false,
+        timeout: "1m",
+        steps: [{ dir: ".", packages: ["."], tests: ["TestCache"] }],
+      })
+    );
+    const result = Bun.spawnSync(
+      ["bash", stagedRunner(dir), config, out, remote, join(dir, "work")],
+      {
+        cwd: dir,
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GOMODCACHE: cache,
+          STEP_EVIDENCE: evidence,
+          CACHE_FAULT: injected,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    expect(readFileSync(injected, "utf8")).toBe("injected cache failure\n");
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stderr.toString()).toContain("Go module cache misses not reported");
+    const record = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+    expect(record.step_exit_codes).toEqual([0]);
+    expect(record).not.toHaveProperty("go_module_cache_miss_count");
+    expect(record).not.toHaveProperty("go_module_cache_misses");
+    expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe("1\tTestCache\tPASS\t.\n");
+    expect(readFileSync(join(remote, "step-1.log"), "utf8")).toContain('"Action":"pass"');
+    expect(readFileSync(join(remote, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
+    const archive = Bun.spawnSync([
+      "tar",
+      "-xOf",
+      join(remote, "artifacts.tar"),
+      "artifacts/evidence.txt",
+    ]);
+    expect(archive.exitCode).toBe(0);
+    expect(archive.stdout.toString()).toBe("step evidence\n");
+  }
 );
 
 test("the runner sets LEGION_PREPUSH_STRACE to the recorder it fetched only when it has the digest the client read", () => {

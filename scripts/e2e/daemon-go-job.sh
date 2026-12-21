@@ -375,10 +375,17 @@ done < "$out/verdict.tsv"
 # A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
 # verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
-jq -r '
-  if .go_module_cache_misses == null then "Go module cache misses: not reported"
-  else .go_module_cache_misses | "Go module cache misses: \(length)", (.[] | "  \(.)") end
-' "$out/run.json" || exit 3
+cache_report=$(jq -er '
+  .go_module_cache_misses as $misses |
+  if $misses == null and .go_module_cache_miss_count == null then "Go module cache misses: not reported"
+  elif ($misses | type) == "array" and all($misses[]; type == "string") and .go_module_cache_miss_count == ($misses | length)
+  then "Go module cache misses: \($misses | length)", ($misses[] | "  \(.)")
+  else empty end
+' "$out/run.json" 2>/dev/null) || {
+  echo 'warning: could not format Go module cache misses' >&2
+  cache_report='Go module cache misses: not reported'
+}
+printf '%s\n' "$cache_report"
 case "$result" in
   0) echo 'VERDICT pass' ;;
   4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;

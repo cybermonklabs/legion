@@ -58,8 +58,9 @@ The Go module cache comes from the bucket too: a tar of a module download cache 
 It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
 The Job keeps the default `GOPROXY`, so tests can fetch modules the cache lacks, including when a test builds another revision.
 After the steps, `run.json` lists the module paths and versions with download files added to the cache in `go_module_cache_misses`, and counts them in `go_module_cache_miss_count`.
-The client prints the same count and list, including when the verdict is pass.
-A cache miss does not change the verdict.
+If the Job cannot measure the cache misses, it warns and omits both fields.
+The client prints the count and list, or `Go module cache misses: not reported` if it cannot read them.
+Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
