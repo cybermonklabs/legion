@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubreceipts"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -227,14 +228,14 @@ func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, 
 }
 
 // A linked person's user-token reads, sent through the production client into the native receipt
-// stream and read back by githubrate.ReadNativeCost, leave an otherwise-complete installation-cost
-// interval complete: the judged caller's installation charges and budget verdicts are those of its
-// installation-token calls alone, and the user-token reads, made by the judged caller and by
-// another caller, the GraphQL ones unpriced, and one sent after more than the counter keeps a
-// registration, are totalled apart with no installation. The same token bytes sent as a credential
-// a fresh counter never registered still make the interval incomplete. The receipts, manifest and
-// membership are the test's artifacts (go test -artifacts), so the github-native-cost command can
-// read them too.
+// stream and read back by githubreceipts.ReadNativeCost, leave an otherwise-complete
+// installation-cost interval complete: the judged caller's installation charges and budget
+// verdicts are those of its installation-token calls alone, and the user-token reads, made by the
+// judged caller and by another caller, the GraphQL ones unpriced, and one sent after more than the
+// counter keeps a registration, are totalled apart with no installation. The same token bytes sent
+// as a credential a fresh counter never registered still make the interval incomplete. The
+// receipts, manifest and membership are the test's artifacts (go test -artifacts), so the
+// github-native-cost command can read them too.
 func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -305,25 +306,25 @@ func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 				}
 			}
 			limit := func(n int64) *int64 { return &n }
-			write("manifest.json", githubrate.NativeManifest{
+			write("manifest.json", githubreceipts.NativeManifest{
 				Schema: githubrate.ManifestSchema, Registration: "Invented prospective approval of this test's interval",
 				ApprovedAt: start.Add(-time.Hour), Start: start, End: end, Revision: identity.Revision, App: "4242",
 				Caller: judged, Repositories: []string{"acme/widgets"}, Installations: []string{"7"},
 				Population: "test-senders", Membership: "membership.json", Receipts: []string{"receipts.jsonl"},
-				Budgets: []githubrate.NativeBudget{
+				Budgets: []githubreceipts.NativeBudget{
 					{Installation: "7", API: "rest", Unit: githubrate.RESTRequests, Limit: limit(1)},
 					{Installation: "7", API: "graphql", Unit: githubrate.GraphQLPoints, Limit: limit(7)},
 				},
 			})
-			write("membership.json", githubrate.NativeMembership{
-				Schema: githubrate.MembershipSchema, Evidence: "Invented census of this test's one process", Population: "test-senders",
+			write("membership.json", githubreceipts.NativeMembership{
+				Schema: githubreceipts.MembershipSchema, Evidence: "Invented census of this test's one process", Population: "test-senders",
 				Start: start.Add(-time.Minute), End: end.Add(time.Minute),
-				Participants: []githubrate.NativeParticipant{{ProcessIdentity: identity, Joined: start.Add(-time.Minute)}},
+				Participants: []githubreceipts.NativeParticipant{{ProcessIdentity: identity, Joined: start.Add(-time.Minute)}},
 			})
 			if err := os.WriteFile(filepath.Join(dir, "receipts.jsonl"), []byte(out.String()), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			result := githubrate.ReadNativeCost(filepath.Join(dir, "manifest.json"))
+			result := githubreceipts.ReadNativeCost(filepath.Join(dir, "manifest.json"))
 			if result.Verdict != row.verdict || result.Complete != row.user {
 				t.Fatalf("verdict %s complete %v, want %s: %+v\n%s", result.Verdict, result.Complete, row.verdict, result, out.String())
 			}

@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubreceipts"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -27,7 +27,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: github-native-cost --manifest PATH")
 		return 2
 	}
-	result := githubrate.ReadNativeCost(*manifest)
+	result := githubreceipts.ReadNativeCost(*manifest)
 	if err := json.NewEncoder(stdout).Encode(result); err != nil {
 		fmt.Fprintf(stderr, "github-native-cost: write result: %v\n", err)
 		return 4

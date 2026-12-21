@@ -1,6 +1,6 @@
 # Native GitHub cost receipts
 
-`githubrate.ReadNativeCost` is the one reader of the receipts that Dispatch and the daemon emit.
+`githubreceipts.ReadNativeCost` (`packages/envoy/githubreceipts`) is the one reader of the receipts that Dispatch and the daemon emit.
 `cmd/github-native-cost` only parses its flag, calls that reader, writes its JSON and returns its exit status.
 There is no second accumulator in the command or in the daemon.
 
@@ -22,7 +22,7 @@ Its verdict is `PASS`/exit 0, `FAIL`/exit 3, or `UNKNOWN`/exit 4.
 An unreadable or malformed evidence file returns an `UNKNOWN` JSON result, not an empty success.
 Invalid command-line arguments exit 2.
 
-The shared fixture manifests are `testdata/native/pass.json`, `testdata/native/fail.json` and `testdata/native/unknown.json`, relative to this package.
+The shared fixture manifests are `testdata/native/pass.json`, `testdata/native/fail.json` and `testdata/native/unknown.json`, relative to `packages/envoy/githubreceipts`.
 Their paths resolve relative to each manifest, not the command's working directory.
 Run the command on each manifest to exercise all three result statuses.
 These fixtures use invented inputs and are not production evidence or an approval.

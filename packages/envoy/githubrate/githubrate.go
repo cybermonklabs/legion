@@ -25,8 +25,9 @@
 // whatever signs it and whatever budget GitHub names, for a program's metrics.
 //
 // Native cost receipts retain sent attempts, answered REST request units and received GraphQL
-// primary points independently of those legacy counts. ReadNativeCost checks their stream and
-// independent process membership against a prospectively registered interval and native budgets.
+// primary points independently of those legacy counts. githubreceipts.ReadNativeCost checks their
+// stream and independent process membership against a prospectively registered interval and
+// native budgets.
 //
 // It is a package of its own, outside internal/, because the daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it from

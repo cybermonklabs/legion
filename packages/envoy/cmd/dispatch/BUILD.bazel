@@ -366,7 +366,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     # (merge_bot_runtime_control_anchors_test.go).
     "//:.github/workflows/ci.yaml",
     "//packages/envoy/cmd/github-native-cost",
-    "//packages/envoy/githubrate:all_files",
+    "//packages/envoy/githubreceipts:all_files",
     "//packages/envoy/infra/gcp:dispatch.go",
     "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",
     # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go of
@@ -423,6 +423,7 @@ go_test(
     deps = [
         "//packages/envoy/dispatchlog",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubreceipts",
         "//packages/envoy/going",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",

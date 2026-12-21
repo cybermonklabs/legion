@@ -6,11 +6,9 @@ go_library(
         "githubrate.go",
         "limits.go",
         "native.go",
-        "native_reader.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/dispatchlog"],
 )
 
 go_test(
@@ -29,7 +27,6 @@ go_test(
     embed = [":githubrate"],
     deps = [
         "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
     ],
 )

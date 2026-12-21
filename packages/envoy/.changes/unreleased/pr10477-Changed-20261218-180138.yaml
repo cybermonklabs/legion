@@ -30,6 +30,9 @@ body: |-
   their shared readers instead of matching encoded attributes separately. The excerpt-write
   check now finds block-index deferral lines in structured stderr as well as earlier text logs.
   `card-questions.sh ask` reads the card's frozen seed, steps line and run record in either form.
+  The receipt reader `ReadNativeCost`, with its manifest and membership types, moves from
+  `githubrate` to a public package of its own, `githubreceipts`, so the Go `legion`, which writes
+  receipts through `githubrate`, links no log reader.
 
   One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
   form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
