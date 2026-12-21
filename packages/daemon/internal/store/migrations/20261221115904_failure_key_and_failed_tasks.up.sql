@@ -15,7 +15,7 @@
 -- alter table phases drop column if exists failed_tasks;
 -- drop index if exists defects_failure_key;
 -- alter table defects drop column if exists failure_key;
--- delete from schema_version where version = 20261220120907;
+-- delete from schema_version where version = 20261221115904;
 -- commit;
 
 alter table defects add column failure_key text check (failure_key is null or failure_key <> '');
