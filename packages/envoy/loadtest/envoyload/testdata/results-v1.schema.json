@@ -1213,6 +1213,31 @@
         }
       }
     },
+    "node_watch": {
+      "$comment": "The end of the launcher's watch of the run's node, which it writes under the run's cluster folder as node-watch.json when the watch ends. The Job ends after the driver writes the run's record, so no record holds it. end is complete or failed where a read of the Job answered so, deleted where a read answered that the Job was not found before any read answered complete or failed, and unended where one watch interval past the Job's active deadline from its admission passed first; ended_at is when. job_state is the last read of the Job that answered, null where none did. readings is how many readings of the node's pods the watch wrote, and failed_reads how many reads of the Job or of the node's pods, or writes of a reading, failed. `envoy-job launch` fails for every end but complete.",
+      "type": "object",
+      "required": ["end", "ended_at", "job_state", "readings", "failed_reads"],
+      "properties": {
+        "end": { "enum": ["complete", "failed", "deleted", "unended"] },
+        "ended_at": { "$ref": "#/$defs/time" },
+        "job_state": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["state", "reason", "read_at"],
+              "properties": {
+                "state": { "enum": ["active", "complete", "failed"] },
+                "reason": { "type": "string" },
+                "read_at": { "$ref": "#/$defs/time" }
+              }
+            }
+          ]
+        },
+        "readings": { "type": "integer", "minimum": 0 },
+        "failed_reads": { "type": "integer", "minimum": 0 }
+      }
+    },
     "node_pods": {
       "$comment": "One reading of the pods on the run's node other than the run's own, as the issue pod's kubectl answered it from the cluster it runs in: when, the node, and each pod that had not ended, with its namespace, name and CPU request, its containers' requests summed, in millicores, the kind of its controlling owner (owner_kind, empty for none) and the Job its batch.kubernetes.io/job-name label names (job_name, empty for none). A deciding run's record whose readings hold a Job's pod of any namespace, by its owner or its label, is refused by the judge; a DaemonSet's pod or a static pod does not count.",
       "type": "object",

@@ -42,11 +42,12 @@ func (w *world) fullCheckpoint(t *testing.T, partition uint32) listenerwire.Fano
 	return checkpoint
 }
 
-// contextState is the committed state of sid's context named n, the zero one for none, read at
-// envoy_fanout's leader.
+// contextState is the committed state of sid's context named n, a context of partition 0, the zero
+// one for none, read at envoy_fanout's leader under the partition's context key
+// (store.ContextPrefix).
 func (w *world) contextState(t *testing.T, sid, n string) listenerwire.FanoutContextState {
 	t.Helper()
-	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+".context."+sid+"."+contextOf(t, sid, n)
+	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.ContextPrefix(0)+sid+"."+contextOf(t, sid, n)
 	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutContextState{}

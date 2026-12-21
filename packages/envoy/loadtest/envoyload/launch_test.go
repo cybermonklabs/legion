@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,9 +28,10 @@ import (
 // admitted, so not yet placed, and it fails the first read of each admitted Job's pods, as one
 // before the worker is named. It answers each object's events from events, by the object's name,
 // the class build-nosandbox-c4d as launchTestComputeClass, the pods on each node from nodePods,
-// the run's own pod beside them once it is Ready, and each Job as complete once ended names it; a
-// delete of a Job it keeps in deleted. Production's reads and every node and storage class it
-// answers as production does; calls is the kind of each call in order.
+// the run's own pod beside them once it is Ready, and each Job as complete from the time complete
+// names for it, failed from fail's and not found from gone's, by clock's time, the wall clock's
+// where clock is nil; a delete of a Job it keeps in deleted. Production's reads and every node and
+// storage class it answers as production does; calls is the kind of each call in order.
 type launchTestKubectl struct {
 	t          *testing.T
 	mu         sync.Mutex
@@ -43,7 +45,10 @@ type launchTestKubectl struct {
 	podReads   map[string]int
 	events     map[string][]string
 	nodePods   map[string][]string
-	ended      map[string]bool
+	complete   map[string]time.Time
+	fail       map[string]time.Time
+	gone       map[string]time.Time
+	clock      AuditClock
 	production *productionTestKubectl
 	calls      []string
 }
@@ -172,10 +177,20 @@ func (k *launchTestKubectl) run(ctx context.Context, stdin []byte, args ...strin
 		return []byte(`{"items":[` + strings.Join(pods, ",") + `]}`), nil
 	case len(args) == 7 && args[0] == "-n" && args[1] == "builds" && args[2] == "get" && args[3] == "job":
 		k.calls = append(k.calls, "job")
-		if !k.ended[args[4]] {
-			return []byte(`{"status":{"active":1}}`), nil
+		now, name := time.Now(), args[4]
+		if k.clock != nil {
+			now = k.clock.Now()
 		}
-		return fmt.Appendf(nil, `{"status":{"conditions":[%s]}}`, condition("Complete", "True", "CompletionsReached", "Reached expected number of succeeded pods", time.Now())), nil
+		reached := func(times map[string]time.Time) bool { at, ok := times[name]; return ok && !now.Before(at) }
+		switch {
+		case reached(k.gone):
+			return nil, fmt.Errorf("kubectl %s: exit status 1: Error from server (NotFound): jobs.batch %q not found", strings.Join(args, " "), name)
+		case reached(k.fail):
+			return fmt.Appendf(nil, `{"status":{"conditions":[%s]}}`, condition("Failed", "True", "DeadlineExceeded", "Job was active longer than specified deadline", k.fail[name])), nil
+		case reached(k.complete):
+			return fmt.Appendf(nil, `{"status":{"conditions":[%s]}}`, condition("Complete", "True", "CompletionsReached", "Reached expected number of succeeded pods", k.complete[name])), nil
+		}
+		return []byte(`{"status":{"active":1}}`), nil
 	}
 	k.t.Errorf("kubectl %v", args)
 	return nil, fmt.Errorf("kubectl %v: not a call the launcher makes", args)
@@ -498,7 +513,7 @@ func TestTheLauncherRecordsTheNodesPodsAndDisks(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{name: at}, ready: map[string]time.Time{name: at.Add(time.Second)},
-				evict: map[string]time.Time{}, podReads: map[string]int{}, nodePods: map[string][]string{node: {daemon, static}}, ended: map[string]bool{},
+				evict: map[string]time.Time{}, podReads: map[string]int{}, nodePods: map[string][]string{node: {daemon, static}}, complete: map[string]time.Time{},
 				production: &productionTestKubectl{natsImage: served, zones: zones, localSSD: map[string]bool{node: row.localSSD}}}
 			store := newMemoryStore()
 			var prefix string
@@ -547,15 +562,15 @@ func TestTheLauncherRecordsTheNodesPodsAndDisks(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 				kubectl.mu.Lock()
 				defer kubectl.mu.Unlock()
-				kubectl.ended[name] = true
+				kubectl.complete[name] = time.Now()
 			}()
-			count, err := WatchNode(ctx, opts, record)
-			if err != nil {
-				t.Fatal(err)
+			w, err := WatchNode(ctx, opts, record)
+			if err != nil || w.End != watchComplete {
+				t.Fatalf("the watch ended %q (%v), want complete", w.End, err)
 			}
 			readings, err := readNodePods(ctx, store.at(prefix))
-			if err != nil || len(readings) != count || count < 2 {
-				t.Fatalf("the launcher wrote %d readings of the node's pods during the run and %d read (%v), want at least two", count, len(readings), err)
+			if err != nil || len(readings) != w.Readings || w.Readings < 2 {
+				t.Fatalf("the launcher wrote %d readings of the node's pods during the run and %d read (%v), want at least two", w.Readings, len(readings), err)
 			}
 			for i, r := range readings {
 				if r.Node != node || len(r.Pods) < 2 || !slices.Equal(r.Pods[:2], resident) || (i > 0 && r.ReadAt.Before(readings[i-1].ReadAt)) {
@@ -600,7 +615,7 @@ func TestTheLauncherRefusesANodeOutsideC4DOnceThePodIsPlaced(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{name: at}, place: map[string]time.Time{name: at.Add(time.Second)},
-				ready: map[string]time.Time{}, evict: map[string]time.Time{}, podReads: map[string]int{}, ended: map[string]bool{name: true},
+				ready: map[string]time.Time{}, evict: map[string]time.Time{}, podReads: map[string]int{},
 				production: &productionTestKubectl{natsImage: served, zones: zones, machines: map[string]string{node: row.machine}}}
 			if !row.refused {
 				go func() {
@@ -644,8 +659,123 @@ func TestTheLauncherRefusesANodeOutsideC4DOnceThePodIsPlaced(t *testing.T) {
 			if err := resultsSchema(t, "#/$defs/native_jobs/properties/admission").Validate(doc); err != nil {
 				t.Errorf("the admission record %s violates the schema: %v", raw, err)
 			}
-			if count, err := WatchNode(ctx, opts, record); count != 0 || err != nil || slices.Contains(kubectl.calls, "job") {
-				t.Errorf("the launcher watched the refused node: %d readings (%v), calls %v", count, err, kubectl.calls)
+			if w, err := WatchNode(ctx, opts, record); w.End != "" || w.Readings != 0 || err != nil || slices.Contains(kubectl.calls, "job") {
+				t.Errorf("the launcher watched the refused node: ended %q with %d readings (%v), calls %v", w.End, w.Readings, err, kubectl.calls)
+			}
+		})
+	}
+}
+
+// launchTestClock is a clock whose waits pass at once, moving it on by their length, but for the
+// first wait that would move it past stop: that one never passes and cancels cancel, so that a
+// watch still waiting there ends with its context.
+type launchTestClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	stop   time.Time
+	cancel context.CancelFunc
+}
+
+func (c *launchTestClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *launchTestClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	if c.now.Add(d).After(c.stop) {
+		c.cancel()
+		return ch
+	}
+	c.now = c.now.Add(d)
+	ch <- c.now
+	return ch
+}
+
+// The launcher's watch of the run's node reads the Job every Poll and the node's pods every Watch,
+// on its clock, and ends at the first read of the Job that answers complete, which leaves it no
+// error, failed, or not found, which it records as deleted, with the time and the last state it
+// read of the Job, and fails, so that a Job deleted before a read saw it complete never reads as
+// complete. It writes that end under the run's cluster folder. A watch still waiting two Polls
+// after the read that should have ended it is cut off there, and so fails the test.
+func TestTheWatchEndsAtTheFirstReadOfTheJobsEnd(t *testing.T) {
+	t.Parallel()
+	manifest, err := RenderJobManifest(nativeTestOptions(t, nativeTestRunFiles[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, folder, run, _, err := launchManifest([]byte(manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const poll, watch = 15 * time.Second, time.Minute
+	name, admitted := "envoy-harness-job-test-1-x7k2p", time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	end := admitted.Add(4*time.Minute + poll)
+	deleted := fmt.Sprintf("the Job %s read not found at 2026-12-21T09:04:15Z, last read active at 2026-12-21T09:04:00Z: a Job deleted before it read complete is no complete run", name)
+	for _, row := range []struct {
+		name                 string
+		complete, fail, gone time.Duration
+		end                  string
+		last                 JobState
+		failure              string
+	}{
+		{"a Job that completes and is deleted a minute later", 4*time.Minute + 5*time.Second, 0, 5*time.Minute + 5*time.Second,
+			watchComplete, JobState{State: watchComplete, Reason: "CompletionsReached", ReadAt: end}, ""},
+		{"a Job deleted while it runs", 0, 0, 4*time.Minute + 5*time.Second,
+			watchDeleted, JobState{State: jobActive, ReadAt: end.Add(-poll)}, deleted},
+		{"a Job that completes and is deleted between two reads", 4*time.Minute + 3*time.Second, 0, 4*time.Minute + 10*time.Second,
+			watchDeleted, JobState{State: jobActive, ReadAt: end.Add(-poll)}, deleted},
+		{"a Job that fails", 0, 4*time.Minute + 5*time.Second, 5*time.Minute + 5*time.Second,
+			watchFailed, JobState{State: watchFailed, Reason: "DeadlineExceeded", ReadAt: end}, fmt.Sprintf("the Job %s read failed (DeadlineExceeded) at 2026-12-21T09:04:15Z", name)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			clock := &launchTestClock{now: admitted.Add(time.Minute), stop: end.Add(2 * poll), cancel: cancel}
+			at := func(d time.Duration) map[string]time.Time {
+				if d == 0 {
+					return nil
+				}
+				return map[string]time.Time{name: admitted.Add(d)}
+			}
+			kubectl := &launchTestKubectl{t: t, nodePods: map[string][]string{name + "-node": {launchTestPod("kube-system", "fluentbit-gke-x1", "100m", "DaemonSet", "")}},
+				complete: at(row.complete), fail: at(row.fail), gone: at(row.gone), clock: clock}
+			store := newMemoryStore()
+			opts := LaunchOptions{Manifest: []byte(manifest), Kubectl: kubectl.run, Store: func(_, p string) ObjectStore { return store.at(p) },
+				Poll: poll, Watch: watch, clock: clock}
+			record := AdmissionRecord{SubmittedAt: admitted.Add(-time.Minute), BoundS: 1800, ReadAt: admitted.Add(time.Minute), WithinBound: true, End: launchReady,
+				Jobs: []JobAdmission{{Name: name, Role: "driver", AdmittedAt: new(admitted), ReadyAt: new(admitted.Add(30 * time.Second)), Pod: name + "-pod", Node: name + "-node"}}}
+			w, err := WatchNode(ctx, opts, record)
+			if w.End != row.end || !w.EndedAt.Equal(end) {
+				t.Fatalf("the watch ended %q at %s (%v), want %s at %s, the first read of the Job after its end", w.End, w.EndedAt.Format(time.RFC3339), err, row.end, end.Format(time.RFC3339))
+			}
+			if row.failure == "" && err != nil || row.failure != "" && (err == nil || !strings.Contains(err.Error(), row.failure)) {
+				t.Errorf("the watch answers %v, want %q", err, cmp.Or(row.failure, "no error"))
+			}
+			if s := w.JobState; s == nil || *s != row.last || w.Readings != 3 || w.FailedReads != 0 {
+				t.Errorf("the watch read the Job last as %s, with %d readings of the node's pods and %d failed reads; want %s, 3 readings and none failed", workloadRaw(s), w.Readings, w.FailedReads, workloadRaw(row.last))
+			}
+			cluster := store.at(ClusterPrefix(folder, run))
+			if readings, err := readNodePods(ctx, cluster); err != nil || len(readings) != w.Readings {
+				t.Errorf("the cluster folder holds %d readings of the node's pods (%v), want the watch's %d", len(readings), err, w.Readings)
+			}
+			raw, err := cluster.ReadObject(ctx, nodeWatchObject, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != string(workloadRaw(w)) {
+				t.Errorf("the cluster folder's end of the watch is %s, want %s", raw, workloadRaw(w))
+			}
+			doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := resultsSchema(t, "#/$defs/node_watch").Validate(doc); err != nil {
+				t.Errorf("the end of the watch %s violates the schema: %v", raw, err)
 			}
 		})
 	}

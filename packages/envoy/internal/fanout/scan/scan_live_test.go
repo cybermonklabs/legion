@@ -905,9 +905,10 @@ func TestThePartitionCopiesNothingPastAnUnstoredAuthorityChange(t *testing.T) {
 // past the refresh interval, so the refresh's store of the copy fence is refused for room. Then it
 // lets the pulls go: while the refresh waits, the owner copies the whole backlog, in order, in
 // batches of four, its checkpoint passes the backlog's last mail, it renews its liveness, and it
-// keeps running, the copy fence's newest version still the one it held. Once
-// ENVOY_NOTIFICATIONS' filler is taken away, the refresh lands: the copy fence's newest version is
-// the owner's, of its term, past the one it held.
+// keeps running, the copy fence's newest version still the one it held. Once the operator lifts
+// ENVOY_NOTIFICATIONS' byte limit (fanouttest.LiftNotificationsByteLimit), which keeps the stream's
+// refusal of deletes and purges, the refresh lands: the copy fence's newest version is the owner's,
+// of its term, past the one it held.
 func TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying(t *testing.T) {
 	const partition, batch, mails = 1, 4, 100
 	w := startWorld(t, 2, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit})
@@ -988,7 +989,7 @@ func TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying(t *testing.T) {
 		t.Fatalf("the copy fence's newest version is at %d once the owner renewed its liveness, want the one it held while its refresh waits, at %d", now, held)
 	}
 
-	w.purgeFiller(t, bus.Stream)
+	fanouttest.LiftNotificationsByteLimit(t, w.ops)
 	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the refresh to land once ENVOY_NOTIFICATIONS has room", func() bool {
 		fake.Advance(cfg.RetryEvery)
 		return copyFence().Sequence > held

@@ -1,0 +1,20 @@
+Control renew-behind-refresh of fanout-v-soft-limit: an owner's liveness renewal waits for the fence
+refresh under way, so while ENVOY_NOTIFICATIONS refuses the refresh's store for room the owner
+renews nothing.
+It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying, its check that the owner
+renews its liveness while the refresh waits:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -1207,6 +1207,10 @@ func (o *Owner) renew(ctx context.Context) error {
+ 			return ctx.Err()
+ 		case <-ticks.C():
+ 			ticks.Took()
++			// Control renew-behind-refresh: each renewal waits for the fence refresh under way, and
++			// so for every retry of a store it makes while its stream refuses it for room.
++			o.cleanupMu.Lock()
++			o.cleanupMu.Unlock()
+ 			renewed, err := o.renewLiveness(ctx, revision)
+ 			if stop := o.Err(); stop != nil {
+ 				return stop
