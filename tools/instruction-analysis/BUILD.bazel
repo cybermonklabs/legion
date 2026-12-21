@@ -1,0 +1,17 @@
+load("//bazel/sh:defs.bzl", "deadline_test")
+
+deadline_test(
+    name = "unittest_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools/instruction-analysis",
+        "instruction_analysis_test",
+    ],
+    data = glob(["**"], exclude = ["**/__pycache__/**"]),
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"], exclude = ["**/__pycache__/**"]),
+    visibility = ["//visibility:public"],
+)
