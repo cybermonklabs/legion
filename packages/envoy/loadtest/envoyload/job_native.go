@@ -22,6 +22,15 @@ const benchmarkCommitWord = "benchmark"
 // NATS container of its pod runs in place of the worker image's own.
 const jobNATSBin = "/work/builds/" + programNATSServer
 
+// jobWorkDir is where every container of the Job mounts its work volume, and the driver's work
+// directory there (envoy-run's -work-dir by default), under which each NATS server keeps its store.
+const jobWorkDir = "/work"
+
+// nativeStoreDir is server's JetStream store directory under the driver's work directory workDir.
+func nativeStoreDir(workDir, server string) string {
+	return filepath.Join(workDir, "nats", server)
+}
+
 // workerPattern is a cluster name a native run's Job is pinned to.
 var workerPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 

@@ -147,7 +147,7 @@ func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 	}
 	routesErr := w.readRoutes(ctx)
 	w.recordMu.Lock()
-	record := w.nativeJobsRecord(nil)
+	record := w.nativeJobsRecord(nil, nil)
 	w.recordMu.Unlock()
 	read, readings := map[string]bool{}, map[[2]string][]float64{}
 	var excess []float64
@@ -388,5 +388,57 @@ func TestANativeRecordOfANodeOutsideC4DFailsItsEnd(t *testing.T) {
 				t.Errorf("the record's admission is %s, want the launcher's with node %s of machine type %s", workloadRaw(a), pod.Node, row.machine)
 			}
 		})
+	}
+}
+
+// A native run's record holds each reading of the other pods on its node that the launcher wrote
+// under the cluster folder during the run, in the order taken, beside the admission record's
+// reading at the launch's end.
+func TestANativeRecordHoldsTheLaunchersReadingsOfItsNode(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := newMemoryStore()
+	pod := NativePod{Name: "envoy-harness-run-1-abcde-xyz12", UID: "uid-1", Node: "gk3-node-1", Job: "envoy-harness-run-1-abcde"}
+	submitted := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	resident := NodePod{Namespace: "kube-system", Name: "fluentbit-gke-x1", CPURequestM: 100, OwnerKind: "DaemonSet"}
+	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, End: launchReady,
+		Jobs: []JobAdmission{{Name: pod.Job, Role: "driver", CreatedAt: new(submitted), AdmittedAt: new(submitted.Add(time.Second)), ReadyAt: new(submitted.Add(2 * time.Minute)),
+			Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-nosandbox-c4d", MachineType: "c4d-highmem-32",
+			NodePods: &NodePods{ReadAt: submitted.Add(3 * time.Minute), Node: pod.Node, Pods: []NodePod{resident}}}}}
+	readings := []NodePods{
+		{ReadAt: submitted.Add(8 * time.Minute), Node: pod.Node, Pods: []NodePod{resident}},
+		{ReadAt: submitted.Add(13 * time.Minute), Node: pod.Node, Pods: []NodePod{resident, {Namespace: "ci-builds", Name: "infra-build-q7", CPURequestM: 1500, OwnerKind: "Job", JobName: "infra-build"}}},
+	}
+	for object, value := range map[string]any{admissionObject: admission, nodePodsFolder + "000002.json": readings[1], nodePodsFolder + "000001.json": readings[0]} {
+		if _, err := store.InsertOnce(ctx, object, "application/json", workloadRaw(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{NATSVersion: "2.15.4", RouteRTT: nativeTestRouteRTT,
+		Settings: NativeSettings{MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}}},
+		opts: WorkloadRuntimeOptions{ClusterFolder: store}, nativePod: pod}
+	w.startNativeCluster()
+	var load LoadSections
+	if failures := w.finishNativeRecord(ctx, &load); len(failures) != 0 {
+		t.Fatalf("the record's end fails %v", failures)
+	}
+	var record struct {
+		Jobs NativeJobsRecord `json:"native_jobs"`
+	}
+	if err := json.Unmarshal(load.Cluster, &record); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(record.Jobs)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resultsSchema(t, "#/$defs/native_jobs").Validate(doc); err != nil {
+		t.Errorf("the record's native_jobs %s violates the schema: %v", workloadRaw(record.Jobs), err)
+	}
+	if !reflect.DeepEqual(record.Jobs.NodePods, readings) {
+		t.Errorf("the record's readings of the node's pods are %s, want the launcher's %s in order", workloadRaw(record.Jobs.NodePods), workloadRaw(readings))
+	}
+	if a := record.Jobs.Admission; a == nil || a.Jobs[0].NodePods == nil || !slices.Equal(a.Jobs[0].NodePods.Pods, []NodePod{resident}) {
+		t.Errorf("the record's admission is %s, want the launcher's reading at the launch's end", workloadRaw(a))
 	}
 }

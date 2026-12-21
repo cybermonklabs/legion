@@ -207,8 +207,12 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	if _, ok := pod["runtimeClassName"]; ok {
 		t.Error("the pod names a runtimeClassName")
 	}
-	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-timing-c4d"}) {
-		t.Errorf("nodeSelector %v", sel)
+	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-nosandbox-c4d"}) {
+		t.Errorf("nodeSelector %v, want the class build-nosandbox-c4d alone", sel)
+	}
+	harness := []any{map[string]any{"labelSelector": map[string]any{"matchLabels": map[string]any{"example.com/kind": "envoy-harness"}}, "topologyKey": "kubernetes.io/hostname"}}
+	if terms := at("spec", "template", "spec", "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"); !reflect.DeepEqual(terms, harness) {
+		t.Errorf("the listener run's pod anti-affinity is %v, want no other harness pod on its node", terms)
 	}
 	for _, v := range pod["volumes"].([]any) {
 		vol := v.(map[string]any)

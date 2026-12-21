@@ -39,6 +39,10 @@ const (
 	// admissionObject is the launcher's record of the Job's admission and Ready times, under the
 	// cluster folder (LaunchJobs).
 	admissionObject = "admission.json"
+	// nodePodsFolder holds, under the cluster folder, each reading of the other pods on the run's
+	// node that the launcher takes while the run's pod runs (WatchNode), one object each, named by
+	// its sequence so that a listing reads them in order.
+	nodePodsFolder = "node-pods/"
 	// routeProxiesContainer is the container that runs every server's route delay proxies, outside
 	// each NATS container's limits (job.yaml.tmpl); the driver writes each server's route proxy file
 	// to its control directory (routeProxyFile).
@@ -69,9 +73,10 @@ func ClusterPrefix(folder, run string) string {
 // delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once
 // the cluster served, and each link those routes cross as the gate reads it (routeGate); the run's
 // pod; production's spread and served NATS version as the launcher read them; whether the run was
-// gate-only; each reach of a NATS server's addresses (reachNATSServers); and the launcher's record
-// of the Job's admission, null where the cluster folder holds none. The record holds each part read
-// before a failure, whatever failed.
+// gate-only; each reach of a NATS server's addresses (reachNATSServers); the launcher's record of
+// the Job's admission, null where the cluster folder holds none; and each reading of the other
+// pods on the run's node that the launcher took while the run's pod ran (WatchNode). The record
+// holds each part read before a failure, whatever failed.
 type NativeJobsRecord struct {
 	ProductionRouteRTT *ProductionRouteRTT `json:"production_route_rtt"`
 	Routes             []NATSRouteRTT      `json:"routes"`
@@ -81,6 +86,7 @@ type NativeJobsRecord struct {
 	GateOnly           bool                `json:"gate_only"`
 	Reach              []NATSReach         `json:"reach"`
 	Admission          *AdmissionRecord    `json:"admission"`
+	NodePods           []NodePods          `json:"node_pods"`
 }
 
 // NativePod is the run's pod as the downward API names it to the driver: its name and UID, its
@@ -110,34 +116,53 @@ type NATSRouteRTT struct {
 }
 
 // AdmissionRecord is what the launcher writes once the run's Job is admitted and its pod Ready,
-// once Kueue has evicted its Workload, or once its bound has passed: when it submitted it, the
-// bound, how the launch ended (End: launchReady, launchEvicted or launchTimedOut), the Job's
-// compute class as read at that end, and the Job's. WithinBound says the pod was Ready within the
-// bound of the submission.
+// once it has refused the node the scheduler placed the pod on, once Kueue has evicted its
+// Workload, or once its bound has passed: when it submitted it, the bound, how the launch ended
+// (End: launchReady, launchRefused, launchEvicted or launchTimedOut), the refused node, null where
+// it refused none, the Job's compute class as read at that end, and the Job's. WithinBound says the
+// pod was Ready within the bound of the submission.
 type AdmissionRecord struct {
 	SubmittedAt  time.Time           `json:"submitted_at"`
 	BoundS       float64             `json:"bound_s"`
 	ReadAt       time.Time           `json:"read_at"`
 	WithinBound  bool                `json:"within_bound"`
 	End          string              `json:"end"`
+	Refused      *NodeRefusal        `json:"refused"`
 	ComputeClass *LaunchComputeClass `json:"compute_class"`
 	Jobs         []JobAdmission      `json:"jobs"`
 }
 
-// The ways a launch ends: its pod Ready, its Workload evicted by Kueue before that, or neither
-// within the bound.
+// The ways a launch ends: its pod Ready, its pod placed on a node the launcher refuses
+// (timingMachineErr), its Workload evicted by Kueue before either, or none of them within the
+// bound.
 const (
 	launchReady    = "ready"
+	launchRefused  = "refused"
 	launchEvicted  = "evicted"
 	launchTimedOut = "timed_out"
 )
 
+// NodeRefusal is the launcher's refusal of the node the scheduler placed the run's pod on, which it
+// reads before the pod's containers start: the node, its machine family and machine type, when the
+// launcher refused it, the time from the submission to then, which the run lost, and whether the
+// launcher deleted the Job then, so that nothing of the run started on that node.
+type NodeRefusal struct {
+	Node          string    `json:"node"`
+	MachineFamily string    `json:"machine_family"`
+	MachineType   string    `json:"machine_type"`
+	RefusedAt     time.Time `json:"refused_at"`
+	LostS         float64   `json:"lost_s"`
+	JobDeleted    bool      `json:"job_deleted"`
+}
+
 // JobAdmission is one Job's: its name and role, when the manager created it, when Kueue admitted
 // its Workload, and when its first pod was Ready, each null where it has not been, and that pod's
 // node, or where no pod was Ready the node of one the scheduler placed, with the node's zone, the
-// compute class that made it, its machine type and when it was created. Workload is its Kueue
-// Workload as the launcher read it on the manager, and Events each event of its pods, its
-// Workload and itself as kubectl answered them at the launch's end, each null where not read.
+// compute class that made it, its machine type, when it was created and its disks. NATSStores is
+// each NATS server's JetStream store as the Job declares it, NodePods the other pods on the node at
+// the launch's end, Workload the Job's Kueue Workload as the launcher read it on the manager, and
+// Events each event of its pods, its Workload and itself as kubectl answered them at the launch's
+// end, each null where not read.
 type JobAdmission struct {
 	Name          string          `json:"name"`
 	Role          string          `json:"role"`
@@ -150,9 +175,70 @@ type JobAdmission struct {
 	ComputeClass  string          `json:"compute_class"`
 	MachineType   string          `json:"machine_type"`
 	NodeCreatedAt *time.Time      `json:"node_created_at"`
+	NodeDisks     *NodeDisks      `json:"node_disks"`
+	NATSStores    []NATSStore     `json:"nats_stores"`
+	NodePods      *NodePods       `json:"node_pods"`
 	Workload      *LaunchWorkload `json:"workload"`
 	Events        []LaunchEvent   `json:"events"`
 }
+
+// NodeDisks is a node's disks as its labels and status show them: its boot disk's type and size in
+// GB (cloud.google.com/gke-boot-disk and cloud.google.com/gke-boot-disk-size, the size null where
+// the node names none), whether its ephemeral storage, which holds every emptyDir of default
+// medium, is on local SSD (cloud.google.com/gke-ephemeral-storage-local-ssd), and that storage's
+// capacity (status.capacity).
+type NodeDisks struct {
+	BootDiskType      string `json:"boot_disk_type"`
+	BootDiskSizeGB    *int   `json:"boot_disk_size_gb"`
+	EphemeralLocalSSD bool   `json:"ephemeral_local_ssd"`
+	EphemeralStorage  string `json:"ephemeral_storage"`
+}
+
+// NATSStore is a NATS server's JetStream store as the Job declares it: its directory, the mount
+// that holds it with the volume's name, kind, medium and size limit, and the disk that backs it on
+// the run's node (Disk: the storeDisk values, "" where the node's disks were not read).
+type NATSStore struct {
+	Server    string `json:"server"`
+	Dir       string `json:"dir"`
+	MountPath string `json:"mount_path"`
+	Volume    string `json:"volume"`
+	Kind      string `json:"kind"`
+	Medium    string `json:"medium"`
+	SizeLimit string `json:"size_limit"`
+	Disk      string `json:"disk"`
+}
+
+// The disks that back a NATS store: the node's boot disk or local SSD for an emptyDir of default
+// medium, as the node's ephemeral storage lies, memory for an emptyDir of medium Memory, and other
+// for any other volume.
+const (
+	storeDiskBoot     = "boot_disk"
+	storeDiskLocalSSD = "local_ssd"
+	storeDiskMemory   = "memory"
+	storeDiskOther    = "other"
+)
+
+// NodePods is one reading of the pods on the run's node other than the run's own, as the issue
+// pod's kubectl answered it: when, the node, and each pod that had not ended.
+type NodePods struct {
+	ReadAt time.Time `json:"read_at"`
+	Node   string    `json:"node"`
+	Pods   []NodePod `json:"pods"`
+}
+
+// NodePod is a pod on the run's node: its namespace, name and CPU request, its containers'
+// requests summed, in millicores, the kind of its controlling owner ("" for none, as a static
+// pod's), and the Job its batch.kubernetes.io/job-name label names ("" for none).
+type NodePod struct {
+	Namespace   string `json:"namespace"`
+	Name        string `json:"name"`
+	CPURequestM int64  `json:"cpu_request_m"`
+	OwnerKind   string `json:"owner_kind"`
+	JobName     string `json:"job_name"`
+}
+
+// jobPod is whether the pod is a Job's, a build's in any namespace, as its owner or its label says.
+func (p NodePod) jobPod() bool { return p.OwnerKind == "Job" || p.JobName != "" }
 
 // LaunchWorkload is a Job's Kueue Workload as the launcher read it on the manager at each poll: its
 // name, the worker MultiKueue placed it on ("" where none), each state of its conditions that a
@@ -222,8 +308,8 @@ type ComputeClassPriority struct {
 
 // timingMachineFamily is the prefix of the machine types of C4D, the one family a timing run
 // measures on: the benchmark compares its runs' times, which another family's processors and disks
-// would change, so the Job's class (job.yaml.tmpl) holds no other family, and a record of a node of
-// another is no measurement.
+// would change, so the launcher refuses a node of another family, to which the Job's class falls
+// back, as soon as the run's pod is placed on it, and a record of such a node is no measurement.
 const timingMachineFamily = "c4d-"
 
 // timingMachineErr refuses a Job whose pod's node has no C4D machine type, or none read.
@@ -243,6 +329,42 @@ func (a *AdmissionRecord) timingMachineErr() error {
 	var errs []error
 	for _, j := range a.Jobs {
 		errs = append(errs, j.timingMachineErr())
+	}
+	return errors.Join(errs...)
+}
+
+// decidingNodeErr refuses a deciding run's readings of its node's pods, the admission record's at
+// the launch's end and those taken during the run, that do not show the run's pod alone among the
+// Jobs' pods there, of any namespace: a run with no reading at the launch's end or none during the
+// run, since nothing then shows who shared the node, and a run whose readings hold another Job's
+// pod, named once each at the first reading that held it. A DaemonSet's pod and a static pod do
+// not count.
+func decidingNodeErr(admission *AdmissionRecord, during []NodePods) error {
+	var readings []NodePods
+	if admission != nil {
+		for _, j := range admission.Jobs {
+			if j.NodePods != nil {
+				readings = append(readings, *j.NodePods)
+			}
+		}
+	}
+	switch {
+	case len(readings) == 0:
+		return errors.New("the launcher read no pods on the run's node at the launch's end: a deciding run measures only on a node no other build pod shares")
+	case len(during) == 0:
+		return errors.New("the launcher read no pods on the run's node during the run: a deciding run measures only on a node no other build pod shares")
+	}
+	var errs []error
+	named := map[string]bool{}
+	for _, r := range append(readings, during...) {
+		for _, p := range r.Pods {
+			if !p.jobPod() || named[p.Namespace+"/"+p.Name] {
+				continue
+			}
+			named[p.Namespace+"/"+p.Name] = true
+			errs = append(errs, fmt.Errorf("node %s held the build pod %s/%s of Job %q, requesting %dm CPU, at %s: a deciding run measures only on a node no other build pod shares",
+				r.Node, p.Namespace, p.Name, p.JobName, p.CPURequestM, r.ReadAt.Format(time.RFC3339)))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -279,11 +401,11 @@ func checkServerVersion(cmd *exec.Cmd, bin, want string) (string, error) {
 	return got, nil
 }
 
-// nativeJobsRecord is the record's cluster.native_jobs of what the run has read, with admission.
-// w.recordMu is held.
-func (w *loadWorkload) nativeJobsRecord(admission *AdmissionRecord) NativeJobsRecord {
+// nativeJobsRecord is the record's cluster.native_jobs of what the run has read, with admission
+// and the launcher's readings of the node's pods. w.recordMu is held.
+func (w *loadWorkload) nativeJobsRecord(admission *AdmissionRecord, nodePods []NodePods) NativeJobsRecord {
 	return NativeJobsRecord{ProductionRouteRTT: w.native.run.RouteRTT, Routes: nonNilSlice(w.natsRoutes), Links: nonNilSlice(w.natsLinks), Pod: w.nativePod, Production: w.production,
-		GateOnly: w.native.run.GateOnly, Reach: nonNilSlice(w.natsReach), Admission: admission}
+		GateOnly: w.native.run.GateOnly, Reach: nonNilSlice(w.natsReach), Admission: admission, NodePods: nonNilSlice(nodePods)}
 }
 
 // startNativeCluster makes a native run's cluster section, which the record holds from the run's
@@ -293,7 +415,7 @@ func (w *loadWorkload) startNativeCluster() {
 	w.recordMu.Lock()
 	defer w.recordMu.Unlock()
 	w.cluster = map[string]any{"chart_archive": natsChartArchive, "servers": []any{}, "accounts": []any{}, "streams": []any{},
-		"native_jobs": w.nativeJobsRecord(nil), "native_storage": nativeStorage(w.native.run.Settings)}
+		"native_jobs": w.nativeJobsRecord(nil, nil), "native_storage": nativeStorage(w.native.run.Settings)}
 }
 
 // nativeCluster is a native run's cluster section with native_jobs as the run has read it so far,
@@ -304,7 +426,7 @@ func (w *loadWorkload) nativeCluster() map[string]any {
 	}
 	w.recordMu.Lock()
 	defer w.recordMu.Unlock()
-	w.cluster["native_jobs"] = w.nativeJobsRecord(nil)
+	w.cluster["native_jobs"] = w.nativeJobsRecord(nil, nil)
 	return w.cluster
 }
 
@@ -324,23 +446,28 @@ func (w *loadWorkload) readNativeProduction(ctx context.Context) error {
 	return nil
 }
 
-// finishNativeRecord fills the record's cluster.native_jobs with the launcher's admission record
-// and its reading of production where the run read none, into load where the run has its
-// sections. A read that fails fails the finalization without holding the rest of it, and so does
-// an admission record that does not show the run's Job on a C4D node (timingMachineErr). A run
-// whose servers its runtime options give, as a test's are, has no cluster folder and reads neither.
+// finishNativeRecord fills the record's cluster.native_jobs with the launcher's admission record,
+// its readings of the node's pods and its reading of production where the run read none, into load
+// where the run has its sections. A read that fails fails the finalization without holding the
+// rest of it, and so does an admission record that does not show the run's Job on a C4D node
+// (timingMachineErr). A run whose servers its runtime options give, as a test's are, has no cluster
+// folder and reads none of them.
 func (w *loadWorkload) finishNativeRecord(ctx context.Context, load *LoadSections) []FailureRecord {
 	var failures []FailureRecord
 	fail := func(err error) {
 		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})
 	}
 	var admission *AdmissionRecord
+	var nodePods []NodePods
 	if w.opts.ClusterFolder != nil {
 		var err error
 		if admission, err = readAdmission(ctx, w.opts.ClusterFolder); err != nil {
 			fail(err)
 		} else if err := admission.timingMachineErr(); err != nil {
 			fail(fmt.Errorf("the run is no timing measurement: %w", err))
+		}
+		if nodePods, err = readNodePods(ctx, w.opts.ClusterFolder); err != nil {
+			fail(err)
 		}
 		w.recordMu.Lock()
 		read := w.production != nil
@@ -360,11 +487,31 @@ func (w *loadWorkload) finishNativeRecord(ctx context.Context, load *LoadSection
 	}
 	w.recordMu.Lock()
 	defer w.recordMu.Unlock()
-	w.cluster["native_jobs"] = w.nativeJobsRecord(admission)
+	w.cluster["native_jobs"] = w.nativeJobsRecord(admission, nodePods)
 	if load != nil {
 		load.Cluster = workloadRaw(w.cluster)
 	}
 	return failures
+}
+
+// readNodePods reads each reading of the node's pods that the launcher wrote under the cluster
+// folder store while the run's pod ran, in the order it took them, keeping those read before a
+// failure.
+func readNodePods(ctx context.Context, store ObjectReader) ([]NodePods, error) {
+	objects, err := store.ListObjects(ctx, nodePodsFolder)
+	if err != nil {
+		return nil, fmt.Errorf("list the launcher's readings of the node's pods: %w", err)
+	}
+	slices.SortFunc(objects, func(a, b ObjectInfo) int { return strings.Compare(a.Object, b.Object) })
+	readings := make([]NodePods, 0, len(objects))
+	for _, o := range objects {
+		var reading NodePods
+		if err := readJSON(ctx, store, o.Object, o.Generation, &reading); err != nil {
+			return readings, fmt.Errorf("the launcher's reading of the node's pods %s: %w", o.Object, err)
+		}
+		readings = append(readings, reading)
+	}
+	return readings, nil
 }
 
 // routeProxyAddress is the loopback address of server's delay proxy that peer's routes dial.

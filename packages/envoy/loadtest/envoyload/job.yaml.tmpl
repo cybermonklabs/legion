@@ -68,18 +68,34 @@ spec:
       automountServiceAccountToken: false
       activeDeadlineSeconds: {{.PodDeadlineSeconds}}
       terminationGracePeriodSeconds: 30
+      # The class takes C4D first and falls back to N4D, C3D, N4 and C4N; the worker refuses a
+      # machine family or type selector beside a compute class, so the launcher refuses a node of
+      # another family as soon as the pod is placed on it.
       nodeSelector:
-        cloud.google.com/compute-class: build-timing-c4d
+        cloud.google.com/compute-class: build-nosandbox-c4d
       # No two harness pods share a node: two runs on one node slowed each other's session
       # registrations from about 20 to about 5 a second on each listener, so a run's measurements
-      # would carry the other run's load on the node's disk and network.
+      # would carry the other run's load on the node's disk and network. A deciding run's pod shares
+      # its node with no pod of a Job in any namespace, since build pods of several namespaces share
+      # these nodes: the scheduler also holds an existing pod's term against each pod it places
+      # later, so none joins it either. The selector takes Job pods alone, since one matching every
+      # pod would match each node's DaemonSet pods and place the pod nowhere.
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
+{{- if .Deciding}}
+            - labelSelector:
+                matchExpressions:
+                  - key: batch.kubernetes.io/job-name
+                    operator: Exists
+              namespaceSelector: {}
+              topologyKey: kubernetes.io/hostname
+{{- else}}
             - labelSelector:
                 matchLabels:
                   {{.LabelDomain}}/kind: envoy-harness
               topologyKey: kubernetes.io/hostname
+{{- end}}
       volumes:
         - name: work
           emptyDir:

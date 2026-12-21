@@ -711,7 +711,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			ServerName: server.Name, ClusterName: "envoy-load",
 			ClientPort: server.ClientPort, MonitorPort: server.MonitorPort,
 			ProfPort: server.ProfPort, ClusterPort: server.ClusterPort,
-			StoreDir: filepath.Join(w.oc.WorkDir, "nats", server.Name), Routes: routes, ClusterAdvertise: advertise,
+			StoreDir: nativeStoreDir(w.oc.WorkDir, server.Name), Routes: routes, ClusterAdvertise: advertise,
 		}, "auth")
 		if w.native != nil {
 			opts.NativeAccounts = w.native.accounts

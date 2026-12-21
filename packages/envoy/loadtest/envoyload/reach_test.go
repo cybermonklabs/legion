@@ -123,7 +123,7 @@ func TestTheGateOnlyRunReachesEachNATSServerFromTheDriverAndEachReplica(t *testi
 		t.Fatal(err)
 	}
 	w.recordMu.Lock()
-	got := w.nativeJobsRecord(nil)
+	got := w.nativeJobsRecord(nil, nil)
 	w.recordMu.Unlock()
 	if !got.GateOnly {
 		t.Error("the record does not say the run was gate-only")

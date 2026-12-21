@@ -6,6 +6,7 @@ native:
   layout: router
   partitions: 32
   stopped_replicas: 0
+  deciding: true
 builds:
   - program: fanoutproto
     commit: benchmark

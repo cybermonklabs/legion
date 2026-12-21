@@ -99,13 +99,16 @@ type RunFile struct {
 }
 
 // RunNative is a native run's arm: its layout and partition count, and how many of fan-out's
-// replicas it stops once they are all ready, before its first phase. GateOnly, which only the
-// render stages (-gate-only), stops the run once every NATS server serves and is reached, before
-// any phase. RouteRoundTrip, which only the render stages, is production's route round trip, which
-// the run adds on each route of its cluster.
+// replicas it stops once they are all ready, before its first phase. Deciding marks a run of the
+// deciding benchmark, whose pod shares its node with no other pod of its namespace and whose
+// record the judge refuses where one did. GateOnly, which only the render stages (-gate-only),
+// stops the run once every NATS server serves and is reached, before any phase. RouteRoundTrip,
+// which only the render stages, is production's route round trip, which the run adds on each route
+// of its cluster.
 type RunNative struct {
 	NativeSetup     `yaml:",inline"`
 	StoppedReplicas int                 `yaml:"stopped_replicas"`
+	Deciding        bool                `yaml:"deciding,omitempty"`
 	GateOnly        bool                `yaml:"gate_only,omitempty"`
 	RouteRoundTrip  *ProductionRouteRTT `yaml:"route_round_trip,omitempty"`
 }
@@ -385,6 +388,7 @@ type EffectiveNative struct {
 	StoppedReplicas int
 	Settings        NativeSettings
 	NATSVersion     string
+	Deciding        bool
 	GateOnly        bool
 	RouteRTT        *ProductionRouteRTT
 }
@@ -2008,7 +2012,7 @@ func RunCommand(args []string) error {
 	} {
 		fs.StringVar(f.value, f.name, os.Getenv(f.env), f.description+" ($"+f.env+")")
 	}
-	fs.StringVar(&o.WorkDir, "work-dir", "/work", "the attempt's working directory")
+	fs.StringVar(&o.WorkDir, "work-dir", jobWorkDir, "the attempt's working directory")
 	fs.BoolVar(&o.DryRun, "dry-run", false, "print the run as the driver applies it, and write nothing")
 	if err := fs.Parse(args); err != nil {
 		return err

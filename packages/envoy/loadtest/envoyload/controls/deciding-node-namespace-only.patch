@@ -1,0 +1,16 @@
+Control deciding-node-namespace-only of the judge: it counts only the pods of the run's namespace on
+a deciding run's node, so a Job's pod of another namespace there goes unrefused.
+It must fail TestTheJudgeRefusesADecidingRecordWhoseNodeHeldAnotherBuildPod:
+  go -C packages/envoy test -count=1 -run '^TestTheJudgeRefusesADecidingRecordWhoseNodeHeldAnotherBuildPod$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/cluster.go
++++ b/packages/envoy/loadtest/envoyload/cluster.go
+@@ -358,7 +358,7 @@
+ 	named := map[string]bool{}
+ 	for _, r := range append(readings, during...) {
+ 		for _, p := range r.Pods {
+-			if !p.jobPod() || named[p.Namespace+"/"+p.Name] {
++			if p.Namespace != jobNamespace || named[p.Namespace+"/"+p.Name] {
+ 				continue
+ 			}
+ 			named[p.Namespace+"/"+p.Name] = true

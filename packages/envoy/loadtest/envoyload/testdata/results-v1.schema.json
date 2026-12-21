@@ -924,7 +924,7 @@
       "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } }]
     },
     "native_jobs": {
-      "$comment": "A native run's one Job and its one pod, whose containers share the pod's network: production's reading of the round trip of each ordered link of its hub (production_route_rtt: the PromQL query, its window, the hub pod each of the rig's servers stands for, in order, and each link's median), which the route delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once the cluster served; the run's pod; production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve); whether the run was gate-only; each reach of a NATS server's client, cluster, route proxy and control addresses from the driver and from each replica's supervisor, through its proxy and directly (reach); and the launcher's record of the Job's admission and Ready times with its node's class, machine type and creation time, how the launch ended, its Workload's conditions and requeues, its events and its compute class's status (admission, null where the cluster folder holds none). The record holds each part read before a failure.",
+      "$comment": "A native run's one Job and its one pod, whose containers share the pod's network: production's reading of the round trip of each ordered link of its hub (production_route_rtt: the PromQL query, its window, the hub pod each of the rig's servers stands for, in order, and each link's median), which the route delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once the cluster served; the run's pod; production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve); whether the run was gate-only; each reach of a NATS server's client, cluster, route proxy and control addresses from the driver and from each replica's supervisor, through its proxy and directly (reach); the launcher's record of the Job's admission and Ready times with its node's class, machine type, creation time and disks, the other pods on the node and each NATS server's store, how the launch ended, its Workload's conditions and requeues, its events and its compute class's status (admission, null where the cluster folder holds none); and each reading of the other pods on the node the launcher took during the run (node_pods). The record holds each part read before a failure.",
       "type": "object",
       "required": ["production_route_rtt", "routes", "pod", "production", "gate_only", "reach", "admission"],
       "properties": {
@@ -1042,7 +1042,7 @@
           "oneOf": [
             { "type": "null" },
             {
-              "$comment": "end, compute_class and each Job's node_created_at, workload and events are not required, since an earlier record holds no such keys.",
+              "$comment": "end, refused, compute_class and each Job's node_created_at, node_disks, nats_stores, node_pods, workload and events are not required, since an earlier record holds no such keys.",
               "type": "object",
               "required": ["submitted_at", "bound_s", "read_at", "within_bound", "jobs"],
               "properties": {
@@ -1050,7 +1050,25 @@
                 "bound_s": { "type": "number", "minimum": 0 },
                 "read_at": { "$ref": "#/$defs/time" },
                 "within_bound": { "type": "boolean" },
-                "end": { "enum": ["ready", "evicted", "timed_out"] },
+                "end": { "enum": ["ready", "refused", "evicted", "timed_out"] },
+                "refused": {
+                  "$comment": "The node of another family than C4D that the scheduler placed the run's pod on, which the launcher refused before the pod's containers started, null where it refused none: the node, its machine family (cloud.google.com/machine-family) and type, when the launcher refused it, the seconds from the submission to then, which the run lost, and whether the launcher deleted the Job then.",
+                  "oneOf": [
+                    { "type": "null" },
+                    {
+                      "type": "object",
+                      "required": ["node", "machine_family", "machine_type", "refused_at", "lost_s", "job_deleted"],
+                      "properties": {
+                        "node": { "type": "string", "minLength": 1 },
+                        "machine_family": { "type": "string" },
+                        "machine_type": { "type": "string" },
+                        "refused_at": { "$ref": "#/$defs/time" },
+                        "lost_s": { "type": "number", "minimum": 0 },
+                        "job_deleted": { "type": "boolean" }
+                      }
+                    }
+                  ]
+                },
                 "compute_class": {
                   "$comment": "The compute class the Job's pod selects as read at the launch's end, null where the pod selects none or the read failed: its conditions, and each priority's, where GKE says why it scales up no machine of that priority, such as an active capacity cooldown.",
                   "oneOf": [
@@ -1094,6 +1112,49 @@
                       "compute_class": { "type": "string" },
                       "machine_type": { "type": "string" },
                       "node_created_at": { "$ref": "#/$defs/nullable_time" },
+                      "node_disks": {
+                        "$comment": "The node's disks as its labels and status show them, null where the node was not read: its boot disk's type and size in GB (cloud.google.com/gke-boot-disk and cloud.google.com/gke-boot-disk-size, the size null where the node names none), whether its ephemeral storage, which holds every emptyDir of default medium, is on local SSD (cloud.google.com/gke-ephemeral-storage-local-ssd), and that storage's capacity (status.capacity).",
+                        "oneOf": [
+                          { "type": "null" },
+                          {
+                            "type": "object",
+                            "required": ["boot_disk_type", "boot_disk_size_gb", "ephemeral_local_ssd", "ephemeral_storage"],
+                            "properties": {
+                              "boot_disk_type": { "type": "string" },
+                              "boot_disk_size_gb": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }] },
+                              "ephemeral_local_ssd": { "type": "boolean" },
+                              "ephemeral_storage": { "type": "string" }
+                            }
+                          }
+                        ]
+                      },
+                      "nats_stores": {
+                        "$comment": "Each NATS server's JetStream store as the Job declares it: its directory under the driver's work directory, the mount of the server's container that holds it with the volume's name, kind, medium and size limit, and the disk that backs it on the node: boot_disk or local_ssd for an emptyDir of default medium, as the node's ephemeral storage lies, memory for one of medium Memory, other for any other volume, and empty where the node's disks were not read.",
+                        "oneOf": [
+                          { "type": "null" },
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": ["server", "dir", "mount_path", "volume", "kind", "medium", "size_limit", "disk"],
+                              "properties": {
+                                "server": { "type": "string", "minLength": 1 },
+                                "dir": { "type": "string", "minLength": 1 },
+                                "mount_path": { "type": "string" },
+                                "volume": { "type": "string" },
+                                "kind": { "type": "string" },
+                                "medium": { "type": "string" },
+                                "size_limit": { "type": "string" },
+                                "disk": { "enum": ["boot_disk", "local_ssd", "memory", "other", ""] }
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "node_pods": {
+                        "$comment": "The other pods on the node at the launch's end, null where the launch placed no pod on a node or the read failed.",
+                        "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/node_pods" }]
+                      },
                       "workload": {
                         "$comment": "The Job's Kueue Workload as the launcher read it on the manager at each poll, null where no read found one: the worker MultiKueue placed it on, each state of its conditions a read answered, in the order first read, and its requeue state and evictions as the last read answered them.",
                         "oneOf": [
@@ -1144,6 +1205,34 @@
               }
             }
           ]
+        },
+        "node_pods": {
+          "$comment": "Each reading of the other pods on the run's node that the launcher took while the run's Job ran, in the order taken. Not required, since an earlier record holds no such key.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/node_pods" }
+        }
+      }
+    },
+    "node_pods": {
+      "$comment": "One reading of the pods on the run's node other than the run's own, as the issue pod's kubectl answered it from the cluster it runs in: when, the node, and each pod that had not ended, with its namespace, name and CPU request, its containers' requests summed, in millicores, the kind of its controlling owner (owner_kind, empty for none) and the Job its batch.kubernetes.io/job-name label names (job_name, empty for none). A deciding run's record whose readings hold a Job's pod of any namespace, by its owner or its label, is refused by the judge; a DaemonSet's pod or a static pod does not count.",
+      "type": "object",
+      "required": ["read_at", "node", "pods"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/time" },
+        "node": { "type": "string", "minLength": 1 },
+        "pods": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["namespace", "name", "cpu_request_m", "owner_kind", "job_name"],
+            "properties": {
+              "namespace": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "cpu_request_m": { "type": "integer", "minimum": 0 },
+              "owner_kind": { "type": "string" },
+              "job_name": { "type": "string" }
+            }
+          }
         }
       }
     },
@@ -1175,7 +1264,7 @@
       }
     },
     "production_pod": {
-      "$comment": "One production pod as the launcher read it: its node and its node's zone, and a hub NATS pod's image with the version its tag names.",
+      "$comment": "One production pod as the launcher read it: its node and its node's zone, and a hub NATS pod's image with the version its tag names and its JetStream store (store): the claim of the one persistent volume its nats container mounts, the claim's storage class and capacity, and the class's provisioner and disk type, each empty where its object names none. store is not required, since an earlier record holds no such key.",
       "type": "object",
       "required": ["pod", "node", "zone"],
       "properties": {
@@ -1183,7 +1272,18 @@
         "node": { "type": "string", "minLength": 1 },
         "zone": { "type": "string", "minLength": 1 },
         "image": { "type": "string", "minLength": 1 },
-        "version": { "type": "string", "minLength": 1 }
+        "version": { "type": "string", "minLength": 1 },
+        "store": {
+          "type": "object",
+          "required": ["claim", "storage_class", "capacity", "provisioner", "disk_type"],
+          "properties": {
+            "claim": { "type": "string", "minLength": 1 },
+            "storage_class": { "type": "string" },
+            "capacity": { "type": "string" },
+            "provisioner": { "type": "string" },
+            "disk_type": { "type": "string" }
+          }
+        }
       }
     },
     "program": {

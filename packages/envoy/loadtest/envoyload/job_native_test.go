@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -181,6 +182,43 @@ func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 	}
 }
 
+// A deciding run's pod shares its node with no Job's pod of any namespace: its one required anti-
+// affinity term matches each pod that carries the Job controller's job-name label, in every
+// namespace by an empty namespace selector, on the node's host name, and so no DaemonSet's pod.
+// The same run file without deciding, a smoke's, keeps only other harness pods off its node.
+func TestADecidingRunsPodSharesItsNodeWithNoOtherBuildPod(t *testing.T) {
+	t.Parallel()
+	deciding := []any{map[string]any{
+		"labelSelector":     map[string]any{"matchExpressions": []any{map[string]any{"key": "batch.kubernetes.io/job-name", "operator": "Exists"}}},
+		"namespaceSelector": map[string]any{},
+		"topologyKey":       "kubernetes.io/hostname",
+	}}
+	harness := []any{map[string]any{"labelSelector": map[string]any{"matchLabels": map[string]any{"example.com/kind": "envoy-harness"}}, "topologyKey": "kubernetes.io/hostname"}}
+	for _, name := range nativeTestRunFiles {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			opts := nativeTestOptions(t, name)
+			if !bytes.Contains(opts.RunFileData, []byte("\n  deciding: true\n")) {
+				t.Fatalf("%s is not marked deciding", name)
+			}
+			for _, row := range []struct {
+				name string
+				data []byte
+				want []any
+			}{
+				{"the deciding run", opts.RunFileData, deciding},
+				{"its smoke", bytes.Replace(opts.RunFileData, []byte("\n  deciding: true\n"), []byte("\n"), 1), harness},
+			} {
+				opts.RunFileData = row.data
+				job := renderJobForTest(t, opts)
+				if terms := yamlAt(t, job, "spec", "template", "spec", "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"); !reflect.DeepEqual(terms, row.want) {
+					t.Errorf("%s's pod anti-affinity is %v, want %v", row.name, terms, row.want)
+				}
+			}
+		})
+	}
+}
+
 // renderJobsForTest is each document of the rendered manifest, in order.
 func renderJobsForTest(t *testing.T, opts JobRenderOptions) []map[string]any {
 	t.Helper()
@@ -202,18 +240,19 @@ func renderJobsForTest(t *testing.T, opts JobRenderOptions) []map[string]any {
 }
 
 // With its inputs, the render of each arm's run file writes one Job, pinned to the run's worker by
-// its pod template's annotation, in the compute class build-timing-c4d alone, whose one machine
-// type is C4D, with Kueue's wait-for-pods-ready annotation at the pod's Ready bound, no queue label
-// and no node affinity. The Job stages the measured profiles file whole with its SHA-256, the
-// benchmark commit as the fanoutproto build's, the image and version as the nats-server build's,
-// and production's route round trip. Its one pod holds every container, each with requests equal
-// to limits: the driver; each NATS server at the deciding run's recorded NATS limits under the
-// hub's GOMEMLIMIT for them, running the nats-server the driver fetched and no delay proxy; one
-// route-proxies container at its own 2 CPU and 1Gi, whose supervisor runs every server's route
-// delay proxies from its control directory, so no proxy spins inside a server's limits; and each
-// replica of the measured count at the deciding run's recorded replica limits, under the supervisor
-// that starts its program on the driver's request. Each container carries a size annotation of its
-// own, and the pod requests 25 CPU.
+// its pod template's annotation, in the compute class build-nosandbox-c4d alone, which the
+// worker's admission takes with no machine family or type beside it, with Kueue's
+// wait-for-pods-ready annotation at the pod's Ready bound, no queue label and no node affinity.
+// The Job stages the measured profiles file whole with its SHA-256, the benchmark commit as the
+// fanoutproto build's, the image and version as the nats-server build's, and production's route
+// round trip. Its one pod holds every container, each with requests equal to limits: the driver;
+// each NATS server at the deciding run's recorded NATS limits under the hub's GOMEMLIMIT for them,
+// running the nats-server the driver fetched and no delay proxy; one route-proxies container at
+// its own 2 CPU and 1Gi, whose supervisor runs every server's route delay proxies from its control
+// directory, so no proxy spins inside a server's limits; and each replica of the measured count at
+// the deciding run's recorded replica limits, under the supervisor that starts its program on the
+// driver's request. Each container carries a size annotation of its own, and the pod requests 25
+// CPU.
 func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 	t.Parallel()
 	for _, name := range nativeTestRunFiles {
@@ -268,8 +307,8 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 			if pin := yamlAt(t, job, "spec", "template", "metadata", "annotations", "example.com/cluster"); pin != "worker-1" {
 				t.Errorf("the Job is pinned to %v, want the run's worker", pin)
 			}
-			if sel := yamlAt(t, job, "spec", "template", "spec", "nodeSelector"); !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-timing-c4d"}) {
-				t.Errorf("the native pod's nodeSelector is %v, want the timing class build-timing-c4d alone", sel)
+			if sel := yamlAt(t, job, "spec", "template", "spec", "nodeSelector"); !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-nosandbox-c4d"}) {
+				t.Errorf("the native pod's nodeSelector is %v, want the class build-nosandbox-c4d alone", sel)
 			}
 			for _, meta := range []any{yamlAt(t, job, "metadata"), yamlAt(t, job, "spec", "template", "metadata")} {
 				for key := range yamlAt(t, meta, "labels").(map[string]any) {

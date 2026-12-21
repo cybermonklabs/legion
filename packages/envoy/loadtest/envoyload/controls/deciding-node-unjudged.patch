@@ -1,0 +1,19 @@
+Control deciding-node-unjudged of the judge: it takes a deciding run's record whatever the
+launcher's readings show of the run's node, another build pod there or no reading at all.
+It must fail TestTheJudgeRefusesADecidingRecordWhoseNodeHeldAnotherBuildPod:
+  go -C packages/envoy test -count=1 -run '^TestTheJudgeRefusesADecidingRecordWhoseNodeHeldAnotherBuildPod$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/judge.go
++++ b/packages/envoy/loadtest/envoyload/judge.go
+@@ -434,11 +434,6 @@
+ 	if err := cluster.NativeJobs.Admission.timingMachineErr(); err != nil {
+ 		return fmt.Errorf("run %s's record is no timing measurement: %w", rec.RunID, err)
+ 	}
+-	if native, _ := rec.Run.Effective["native"].(map[string]any); native["deciding"] == true {
+-		if err := decidingNodeErr(cluster.NativeJobs.Admission, cluster.NativeJobs.NodePods); err != nil {
+-			return fmt.Errorf("run %s's record is no deciding measurement: %w", rec.RunID, err)
+-		}
+-	}
+ 	return nil
+ }
+ 

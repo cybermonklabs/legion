@@ -1,0 +1,15 @@
+Control deciding-pod-shares-node of the deciding run's node: a deciding run's pod keeps the Job pods
+of its own namespace alone off its node, so a build pod of another namespace may share it.
+It must fail TestADecidingRunsPodSharesItsNodeWithNoOtherBuildPod:
+  go -C packages/envoy test -count=1 -run '^TestADecidingRunsPodSharesItsNodeWithNoOtherBuildPod$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/job.yaml.tmpl
++++ b/packages/envoy/loadtest/envoyload/job.yaml.tmpl
+@@ -88,7 +88,6 @@
+                 matchExpressions:
+                   - key: batch.kubernetes.io/job-name
+                     operator: Exists
+-              namespaceSelector: {}
+               topologyKey: kubernetes.io/hostname
+ {{- else}}
+             - labelSelector:

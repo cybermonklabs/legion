@@ -6,6 +6,7 @@ native:
   layout: scan
   partitions: 13
   stopped_replicas: 1
+  deciding: true
 builds:
   - program: fanoutproto
     commit: benchmark

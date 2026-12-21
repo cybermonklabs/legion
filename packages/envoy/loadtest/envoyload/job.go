@@ -415,11 +415,13 @@ type jobTemplateData struct {
 	ReplicaCPU    string
 	ReplicaMemory string
 	// Native says the run is native: its Job is pinned to Worker by its pod template's annotation
-	// and held by Kueue to PodsReadyTimeoutSeconds. RouteProxies is its route-proxies container, ""
-	// on the listener, at RouteProxiesCPU and RouteProxiesMemory, whose supervisor runs the route
-	// delay proxies of each of RouteProxyFiles, every server's, so that none runs in a NATS
-	// container.
+	// and held by Kueue to PodsReadyTimeoutSeconds. Deciding says it is a run of the deciding
+	// benchmark, whose pod shares its node with no other pod of its namespace. RouteProxies is its
+	// route-proxies container, "" on the listener, at RouteProxiesCPU and RouteProxiesMemory, whose
+	// supervisor runs the route delay proxies of each of RouteProxyFiles, every server's, so that
+	// none runs in a NATS container.
 	Native                  bool
+	Deciding                bool
 	Worker                  string
 	PodsReadyTimeoutSeconds int64
 	RouteProxies            string
@@ -507,7 +509,7 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		for i := range plan.Native.Settings.Replicas {
 			data.Replicas = append(data.Replicas, fanoutInstanceID(i))
 		}
-		data.Native, data.Worker = true, opts.Worker
+		data.Native, data.Deciding, data.Worker = true, plan.Native.Deciding, opts.Worker
 		data.RouteProxies, data.RouteProxiesCPU, data.RouteProxiesMemory = routeProxiesContainer, routeProxiesCPU, routeProxiesMemory
 		for _, server := range jobServers {
 			data.RouteProxyFiles = append(data.RouteProxyFiles, "/work/control/"+routeProxiesContainer+"/"+routeProxyFile(server))

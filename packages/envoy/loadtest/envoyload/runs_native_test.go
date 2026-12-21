@@ -28,7 +28,8 @@ var (
 )
 
 // nativeRunHead is the part every native run file opens with: its check, driver, seed and arm,
-// with stopped of its replicas stopped, and its builds and program.
+// with stopped of its replicas stopped, marked deciding, since every file of the generator is a run
+// of the deciding benchmark, and its builds and program.
 func nativeRunHead(layout string, partitions, seed, stopped int) string {
 	return fmt.Sprintf(`checks: [fanout-v-bench-run]
 driver: native
@@ -38,6 +39,7 @@ native:
   layout: %s
   partitions: %d
   stopped_replicas: %d
+  deciding: true
 builds:
   - program: fanoutproto
     commit: %s
@@ -138,17 +140,18 @@ func TestWriteNativeRunFiles(t *testing.T) {
 }
 
 // A committed native run file of each arm and kind renders, with its measured inputs, into the
-// run the driver executes: its arm, partition count and seed, its stopped replicas (one, but none
-// in a file that kills or pauses a replica), the benchmark commit's fanoutproto, and the phases,
-// scales, events and fault the file names, the read-once arm's kill of the router's owner among
-// them. The first load file of seed 20903 at each count holds, after its ten-times phase, the
-// full-store phase: one-times load with no ramp for 11 minutes, its fill_mailboxes event at its
-// start holding the store full for a minute with a drain bound of 10, and no fault; no other file
-// holds one. Fan-out's decision trace is off in every measured phase, the load files' one-times and
-// ten-times phases and each stress profile's and fault's phase, and on in the full-store phase.
-// Each replica's proxy file the driver writes for the run adds no delay between fan-out and any
-// server, and each server's route proxy file adds production's reading of its link alone; the
-// driver writes both from the run alone, so every phase runs through the same proxies.
+// deciding run the driver executes, each file being the generator's: its arm, partition count and
+// seed, its stopped replicas (one, but none in a file that kills or pauses a replica), the
+// benchmark commit's fanoutproto, and the phases, scales, events and fault the file names, the
+// read-once arm's kill of the router's owner among them. The first load file of seed 20903 at each
+// count holds, after its ten-times phase, the full-store phase: one-times load with no ramp for 11
+// minutes, its fill_mailboxes event at its start holding the store full for a minute with a drain
+// bound of 10, and no fault; no other file holds one. Fan-out's decision trace is off in every
+// measured phase, the load files' one-times and ten-times phases and each stress profile's and
+// fault's phase, and on in the full-store phase. Each replica's proxy file the driver writes for
+// the run adds no delay between fan-out and any server, and each server's route proxy file adds
+// production's reading of its link alone; the driver writes both from the run alone, so every
+// phase runs through the same proxies.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
@@ -179,8 +182,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		t.Run(c.file, func(t *testing.T) {
 			t.Parallel()
 			eff := renderedNativeRun(t, nativeTestOptions(t, c.file))
-			if eff.Run.Seed != c.seed || eff.Native == nil || eff.Native.Setup.Layout != c.layout || eff.Native.Setup.Partitions != c.partitions || eff.Native.StoppedReplicas != c.stopped {
-				t.Errorf("the rendered run is seed %d, native %+v; want seed %d, layout %s, %d partitions, %d replicas stopped", eff.Run.Seed, eff.Native, c.seed, c.layout, c.partitions, c.stopped)
+			if eff.Run.Seed != c.seed || eff.Native == nil || eff.Native.Setup.Layout != c.layout || eff.Native.Setup.Partitions != c.partitions || eff.Native.StoppedReplicas != c.stopped || !eff.Native.Deciding {
+				t.Errorf("the rendered run is seed %d, native %+v; want seed %d, layout %s, %d partitions, %d replicas stopped, deciding", eff.Run.Seed, eff.Native, c.seed, c.layout, c.partitions, c.stopped)
 			}
 			for _, b := range eff.Builds {
 				if b.Program == programFanout && b.Commit != nativeTestBenchmarkCommit {
@@ -240,6 +243,9 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		})
 	}
 	for name, content := range nativeRunFiles() {
+		if committed, err := os.ReadFile(name); err != nil || string(committed) != content {
+			t.Errorf("%s is not the generator's file (%v); write runs/native/ again", name, err)
+		}
 		var partitions, seed int
 		_, err := fmt.Sscanf(filepath.Base(name), "load-p%d-s%d.yaml", &partitions, &seed)
 		full := err == nil && seed == nativeFullStoreSeed

@@ -1,0 +1,17 @@
+Control node-pods-unrecorded of a native run's record: the driver reads none of the launcher's
+readings of the node's pods during the run into the record.
+It must fail TestANativeRecordHoldsTheLaunchersReadingsOfItsNode:
+  go -C packages/envoy test -count=1 -run '^TestANativeRecordHoldsTheLaunchersReadingsOfItsNode$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/cluster.go
++++ b/packages/envoy/loadtest/envoyload/cluster.go
+@@ -466,9 +466,6 @@
+ 		} else if err := admission.timingMachineErr(); err != nil {
+ 			fail(fmt.Errorf("the run is no timing measurement: %w", err))
+ 		}
+-		if nodePods, err = readNodePods(ctx, w.opts.ClusterFolder); err != nil {
+-			fail(err)
+-		}
+ 		w.recordMu.Lock()
+ 		read := w.production != nil
+ 		w.recordMu.Unlock()
