@@ -159,23 +159,12 @@ func (s *keyStore) apply(run string, targets []runner.TargetResult, keys map[str
 	return out
 }
 
-// save writes the store whole: a reader finds the file before or after the write, never part of it.
+// save writes the store whole: a reader, or the volume after a power loss, finds the file before
+// or after the write, never part of it.
 func (s *keyStore) save() error {
 	data, err := json.Marshal(s.keys)
 	if err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(filepath.Dir(s.path), ".keys-*")
-	if err != nil {
-		return err
-	}
-	_, err = temp.Write(data)
-	err = errors.Join(err, temp.Close())
-	if err == nil {
-		err = os.Rename(temp.Name(), s.path)
-	}
-	if err != nil {
-		_ = os.Remove(temp.Name())
-	}
-	return err
+	return writeWhole(s.path, data)
 }

@@ -4,8 +4,9 @@
 // Its API admits a caller by a projected token of an account MERGE_BOT_RUNNER_OIDC_ACCOUNTS lists,
 // Dispatch's, from the cluster's issuer for the runner's own audience.
 //
-// It reads the settings of settingsTable alone; -help prints them. It refuses to start without a
-// readable operator's file, with an architecture that is not the host's, with a checkout whose
+// It reads the settings of settingsTable alone; -help prints them. It refuses to start without an
+// operator's file that it and the staging user can read, with a staging user that cannot execute
+// bazel or enter the workdir, with an architecture that is not the host's, with a checkout whose
 // .bazelrc names a remote executor, and without the issuer, audience and accounts its API admits a
 // caller by.
 package main
@@ -49,9 +50,9 @@ func settingsTable() []serviceboot.Setting {
 	return []serviceboot.Setting{
 		{Name: "MERGE_BOT_RUNNER_REPO", Type: "string", Default: "none", RuleText: "owner/name", Required: required, Description: "the repository it tests"},
 		{Name: "MERGE_BOT_RUNNER_ORIGIN", Type: "URL", Default: defaultOrigin, RuleText: "the URL of a git server", Description: "the server it fetches the repository from"},
-		{Name: "MERGE_BOT_RUNNER_STAGING_USER", Type: "user", Default: "none", RuleText: "a user of the host who cannot read the runner's credentials", Required: required, Description: "the user that runs the staging's Bazel clients and checks"},
+		{Name: "MERGE_BOT_RUNNER_STAGING_USER", Type: "user", Default: "none", RuleText: "a user of the host who cannot read the runner's credentials, and can enter the workdir and execute bazel", Required: required, Description: "the user that runs the staging's Bazel clients and checks"},
 		{Name: "MERGE_BOT_RUNNER_WORKDIR", Type: "path", Default: "none", RuleText: "an absolute path", Required: required, Description: "its volume: the checkouts, Bazel's output bases, the runs"},
-		{Name: "MERGE_BOT_RUNNER_BAZELRC", Type: "file", Default: "none", RuleText: "a readable file; the checkout's .bazelrc names no remote executor", Required: required, Description: "the operator's file, which names the executor service"},
+		{Name: "MERGE_BOT_RUNNER_BAZELRC", Type: "file", Default: "none", RuleText: "a file the runner and the staging user can read; the checkout's .bazelrc names no remote executor", Required: required, Description: "the operator's file, which names the executor service"},
 		{Name: "MERGE_BOT_RUNNER_ARCH", Type: "string", Default: "none", RuleText: "x86_64 or arm64, the host's uname -m", Required: required, Description: "the architecture of the host and of every test it runs"},
 		{Name: "MERGE_BOT_RUNNER_EXCLUDE_TAGS", Type: "list", Default: "none", RuleText: "comma-separated tags", Description: "the tags of the tests it leaves out"},
 		{Name: "MERGE_BOT_RUNNER_DETECT_BOUND", Type: "duration", Default: strconv.Itoa(int(defaultDetectBound/time.Second)) + "s", RuleText: "a positive duration", Description: "the time from a run's request in which its executor must start its work"},

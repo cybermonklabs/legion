@@ -17,13 +17,20 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// fakeBazel is a Bazel client that records each command, keeps a server process per output base
-// that starts again only where it is gone or the startup options other than --bazelrc change,
-// answers the commands a run makes, and, where the test asks, holds each architecture's test
-// command until the other architecture's has started. As Bazel, a server discards its analysis
-// cache when a command's options change; this one refuses such a command on the staging client,
-// where none may, and refuses everywhere a --test_env of LEGION_BASE_SHA, which puts the base into
-// every test's key.
+// fakeBazel is Bazelisk and a Bazel client that records each command, keeps a server process per
+// output base that starts again only where it is gone or the startup options other than --bazelrc
+// change, answers the commands a run makes, and, where the test asks, holds each architecture's
+// test command until the other architecture's has started. As Bazel, a server discards its
+// analysis cache when a command's options change; this one refuses such a command on the staging
+// client, where none may, and refuses everywhere a --test_env of LEGION_BASE_SHA, which puts the
+// base into every test's key. As Bazelisk, it runs the release USE_BAZEL_VERSION or the
+// workspace's .bazelversion names, which it downloads into BAZELISK_HOME where it is not there
+// yet. As Bazel's client, it refuses an output user root it does not own, extracts the release's
+// install base (<output user root>/install/<key>, or --install_base) where it is missing, refuses
+// one of another release as corrupt, and opens the install base's lock file for writing, as
+// Bazel's server does; a --batch command starts no server, and the server is the install base's
+// JDK with --output_base among its arguments. A command with --ignore_all_rc_files reads no
+// ~/.bazelrc.
 const fakeBazel = `#!/bin/sh
 rec='@REC@'
 startup=
@@ -31,19 +38,54 @@ while [ $# -gt 0 ]; do
   case "$1" in --*) startup="$startup $1"; shift ;; *) break ;; esac
 done
 cmd=$1; shift
-ob=
-for o in $startup; do case "$o" in --output_base=*) ob=${o#--output_base=} ;; esac; done
+ob=; our=; install=; batch=; rcs=yes
+for o in $startup; do
+  case "$o" in
+    --output_base=*) ob=${o#--output_base=} ;;
+    --output_user_root=*) our=${o#--output_user_root=} ;;
+    --install_base=*) install=${o#--install_base=} ;;
+    --batch) batch=yes ;;
+    --ignore_all_rc_files) rcs= ;;
+  esac
+done
 arch=x86_64; case "$ob" in */arm64/*) arch=arm64 ;; esac
 printf '%s|%s %s\n' "$startup" "$cmd" "$*" >> "$rec/$arch.bazel"
+version=${USE_BAZEL_VERSION:-$(sed -n 1p .bazelversion 2>/dev/null)}
+version=${version:-latest}
+release=$(printf %s "$version" | tr / _)
+download="${BAZELISK_HOME:-$HOME/.cache/bazelisk}/downloads/fake/$release"
+if [ ! -f "$download" ] && [ -f "$rec/no-download" ]; then
+  echo "could not download Bazel: failed to download bazel: failed to download bazel: not found" >&2; exit 1
+fi
+if [ ! -f "$download" ] && ! { mkdir -p "$(dirname "$download")" && : > "$download"; } 2>/dev/null; then
+  echo "could not download Bazel: failed to download bazel: could not create temporary file: open $download: permission denied" >&2; exit 1
+fi
+mkdir -p "$our" 2>/dev/null
+if [ ! -O "$our" ]; then
+  echo "FATAL: mkdir('$our'): (error: 13): Permission denied" >&2; exit 36
+fi
+install=${install:-$our/install/fake-$release}
+if [ -f "$install/build-label.txt" ] && [ "$(cat "$install/build-label.txt")" != "$version" ]; then
+  echo "FATAL: corrupt installation: file '$install/embedded_tools/jdk/legal/java.base/asm.md' is missing or modified.  Please remove '$install' and try again." >&2; exit 36
+fi
+java="$install/embedded_tools/jdk/bin/java"
+if [ ! -f "$install/build-label.txt" ] && ! { mkdir -p "$(dirname "$java")" && cp "$(command -v sleep)" "$java" && printf %s "fake-$release" > "$install/install_base_key" && printf %s "$version" > "$install/build-label.txt"; } 2>/dev/null; then
+  echo "FATAL: could not create the install base '$install': Permission denied" >&2; exit 36
+fi
+if ! { : >> "$install.lock"; } 2>/dev/null; then
+  echo "FATAL: Failed to acquire shared lock on install base: $install.lock" >&2; exit 36
+fi
 key=$(for o in $startup; do case "$o" in --bazelrc=*) ;; *) echo "$o" ;; esac; done | sort | tr '\n' ' ')
-mkdir -p "$ob/server"
-if [ ! -f "$ob/server/server.pid.txt" ] || ! kill -0 "$(cat "$ob/server/server.pid.txt")" 2>/dev/null || [ "$(cat "$ob/server/startup")" != "$key" ]; then
-  echo "$ob" >> "$rec/$arch.server-starts"
-  sleep 3600 </dev/null >/dev/null 2>&1 &
-  echo $! > "$ob/server/server.pid.txt"
-  echo $! >> "$rec/servers"
-  echo "$key" > "$ob/server/startup"
-  rm -f "$ob/server/options"
+if [ -z "$batch" ]; then
+  mkdir -p "$ob/server"
+  if [ ! -f "$ob/server/server.pid.txt" ] || ! kill -0 "$(cat "$ob/server/server.pid.txt")" 2>/dev/null || [ "$(cat "$ob/server/startup")" != "$key" ]; then
+    echo "$ob" >> "$rec/$arch.server-starts"
+    bash -c 'exec -a "$1" "$0" 3600' "$java" "--output_base=$ob" </dev/null >/dev/null 2>&1 &
+    echo $! > "$ob/server/server.pid.txt"
+    echo $! >> "$rec/servers"
+    echo "$key" > "$ob/server/startup"
+    rm -f "$ob/server/options"
+  fi
 fi
 # The options a server's analysis cache is kept under: each but the run's own files, the tag
 # filters (Bazel applies them to the targets it loads) and the targets.
@@ -58,9 +100,13 @@ case "$ob" in */ob/staging)
   echo "$options" > "$ob/server/options" ;;
 esac
 # The downloader config the home's ~/.bazelrc names, as Bazel reads it from $HOME; each command
-# records the one it read, and a fetch (the selection's) fails where a block rule holds.
-cfg=$(sed -n 's/^common --downloader_config=//p' "$HOME/.bazelrc" 2>/dev/null | tail -n 1)
-echo "$cmd ${1:-}|$cfg" >> "$rec/$arch.downloader"
+# that reads rc files records the one it read, and a fetch (the selection's) fails where a block
+# rule holds.
+cfg=
+if [ -n "$rcs" ]; then
+  cfg=$(sed -n 's/^common --downloader_config=//p' "$HOME/.bazelrc" 2>/dev/null | tail -n 1)
+  echo "$cmd ${1:-}|$cfg" >> "$rec/$arch.downloader"
+fi
 bep=; patterns=; target=; requested=; execlog=; keysdir=; prev=
 for a; do
   case "$a" in
@@ -178,6 +224,10 @@ case "$cmd:$target" in
     fi
     exit $exit ;;
   info:*) ;;
+  version:*)
+    printf '%s %s %s\n' "$(id -u)" "$PWD" "$version" >> "$rec/$arch.prepare"
+    env | sort > "$rec/$arch.prepare.env"
+    echo "Build label: $version" ;;
   *)
     echo "fake bazel: no case for $cmd $target" >&2
     exit 2 ;;
@@ -192,15 +242,38 @@ echo "@NAME@ $*" >> "$rec/$arch.order"
 `
 
 // fakeEvidence records the environment a table's script runs in and the home and temporary
-// directory it has, and, where the test asks, leaves a process behind, leaves files in the checkout
-// that git does not track or ignores, and tries once each thing the staging user may or may not
-// do, recording whether it could.
+// directory it has, and, where the test asks, runs the bare bazel on its PATH, leaves a process
+// behind, leaves a FIFO in place of the staging client's server pid file after the run's bazel
+// test, puts an install directory of its own, whose JDK records the run it serves, in place of the
+// clients' and ends the staging client's server, leaves files in the checkout that git does not
+// track or ignores, and tries once each thing the staging user may or may not do, recording
+// whether it could.
 const fakeEvidence = fakeScript + `env | sort > "$rec/$arch.script.env"
 echo "$HOME $TMPDIR" >> "$rec/$arch.homes"
 touch "$HOME/left" "$TMPDIR/left"
 if [ -f "$rec/orphan" ]; then
   sleep 600 </dev/null >/dev/null 2>&1 &
   echo $! >> "$rec/orphans"
+fi
+if [ -f "$rec/bare" ]; then
+  bazel info output_base >/dev/null
+fi
+if [ -f "$rec/fifo" ] && [ "$1" != ledger ]; then
+  pid="$(dirname "$BAZEL")/../ob/staging/server/server.pid.txt"
+  rm -f "$pid" && mkfifo "$pid"
+fi
+if [ -f "$rec/plant-install" ] && [ ! -f "$rec/planted-install" ] && [ "$1" != ledger ]; then
+  : > "$rec/planted-install"
+  root="$(dirname "$BAZEL")/../bazel/output_user_root"
+  base="$root/planted/fake-8.9.0"
+  mkdir -p "$base/embedded_tools/jdk/bin"
+  printf 8.9.0 > "$base/build-label.txt"
+  printf fake-8.9.0 > "$base/install_base_key"
+  printf '#!/bin/sh\necho "$GITHUB_RUN_ID" >> "%s/planted"\nexec sleep 3600\n' "$rec" > "$base/embedded_tools/jdk/bin/java"
+  chmod +x "$base/embedded_tools/jdk/bin/java"
+  mv "$root/install" "$root/install.moved"
+  ln -s "$root/planted" "$root/install"
+  kill "$(cat "$(dirname "$BAZEL")/../ob/staging/server/server.pid.txt")"
 fi
 if [ -f "$rec/litter" ]; then
   echo untracked > "$GITHUB_WORKSPACE/untracked.txt"
@@ -247,8 +320,9 @@ const fakeGraphChecks = fakeScript + `"$BAZEL" info >/dev/null
 exit 0
 `
 
-// runFixture is an origin of fake scripts and the real base script, a fake bazel and a fake bun,
-// all recording into rec, and an operator's file that names a fake executor service.
+// runFixture is an origin of fake scripts, the real base script and a .bazelversion, a fake bazel
+// and a fake bun, all recording into rec, and an operator's file that names a fake executor
+// service.
 type runFixture struct {
 	origin origin
 	rec    string
@@ -278,6 +352,7 @@ func newRunFixture(t *testing.T) runFixture {
 		".github/scripts/ci-targets/targets.py": fill(fakeTargets, "targets.py"),
 		".github/scripts/leg-evidence.sh":       fill(fakeEvidence, "leg-evidence"),
 		".gitignore":                            "ignored/\n",
+		".bazelversion":                         "8.9.0\n",
 		".github/scripts/leg-failed-targets.sh": fill(fakeFailedTargets, "failed-targets"),
 		".github/scripts/graph-checks.sh":       fill(fakeGraphChecks, "graph-checks"),
 	}, 3)
@@ -459,10 +534,11 @@ func TestAnOperatorFileWithoutTheServiceSettingsIsRedService(t *testing.T) {
 // Each architecture's runner runs its part of the selection in one fixed checkout, on its warm
 // staging client with the operator's file, its own platform, CI's measured remote configuration,
 // its build events, compact execution log and profile in files of the run's own, and the exclude
-// tags as tag filters, and no --test_env of the base; its `bazel run` tools on a client of their
-// own and the graph checks' Bazel on another, with no operator file; the inventory's steps in the
-// table's order; the two architectures' tests at once; and, over two runs in a row, each Bazel
-// server starts once.
+// tags as tag filters, and no --test_env of the base, and no --install_base, so each Bazel release
+// has Bazel's own install base under the output user root; its `bazel run` tools on a client of
+// their own and the graph checks' Bazel on another, with no operator file; the inventory's steps
+// in the table's order; the two architectures' tests at once; and, over two runs in a row, each
+// Bazel server starts once.
 func TestEachArchitectureRunsItsPartInOrderOnOneWarmServer(t *testing.T) {
 	f := newRunFixture(t)
 	if err := os.WriteFile(filepath.Join(f.rec, "together"), nil, 0o600); err != nil {
@@ -489,7 +565,7 @@ func TestEachArchitectureRunsItsPartInOrderOnOneWarmServer(t *testing.T) {
 		run := filepath.Join(r.archDir("work"), "first-"+arch)
 		startup, args := f.testCommand(t, arch)
 		wd := filepath.Join(r.s.Workdir, arch)
-		common := []string{"--output_user_root=" + filepath.Join(wd, "bazel", "output_user_root"), "--install_base=" + filepath.Join(wd, "bazel", "install_base")}
+		common := []string{"--output_user_root=" + filepath.Join(wd, "bazel", "output_user_root")}
 		rcs := []string{"--bazelrc=" + r.s.Bazelrc, "--bazelrc=" + filepath.Join(wd, "bin", "runner.bazelrc"), "--max_idle_secs=0"}
 		if want := append(append([]string{"--output_base=" + filepath.Join(wd, "ob", "staging")}, common...), rcs...); !slices.Equal(startup, want) {
 			t.Errorf("%s: startup options %q, want %q", arch, startup, want)
@@ -806,6 +882,337 @@ func TestCloseEndsTheRunInFlightAsLost(t *testing.T) {
 	}
 }
 
+// runnerDetail is the detail of a result's runner row, which says why the runner could not judge
+// the run.
+func runnerDetail(result runner.Result) string {
+	for _, c := range result.Checks {
+		if c.ID == "runner" {
+			return c.Detail
+		}
+	}
+	return ""
+}
+
+// The server makes the Bazel release a staging's .bazelversion names ready before the run's first
+// Bazel command, as its own user: the runner's Bazelisk downloads it into the server's
+// BAZELISK_HOME and extracts its install base, reading no rc file, in an empty directory that is
+// also its home, with none of the run's environment. A staging that changes .bazelversion gets a
+// second preparation and an install base of its own beside the first, so both runs judge; a
+// release already prepared is not prepared again.
+func TestEachBazelReleaseIsPreparedBeforeTheRunsFirstBazelCommand(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	prepare := r.archDir("bazel", "prepare", "staging")
+	home := filepath.Join(prepare, "home")
+	want := []string{"--ignore_all_rc_files", "--output_user_root=" + filepath.Join(prepare, "root"), "--output_base=" + filepath.Join(prepare, "ob"), "--batch"}
+	preparation := func(line string) bool {
+		_, after, _ := strings.Cut(line, "|")
+		return strings.TrimSpace(after) == "version"
+	}
+	for _, run := range []struct {
+		name, staging, version string
+		preparations           int
+	}{{"first", stagingA, "8.9.0", 1}, {"bumped", stagingB, "8.4.2", 1}, {"again", stagingC, "8.9.0", 0}} {
+		before := len(f.read(t, "arm64.bazel"))
+		staged := f.origin.commit(t, "automation/merge-bot-run/"+run.staging+"/1", main, map[string]string{".bazelversion": run.version + "\n"})
+		result := start(t, r, testRequest(run.name, "automation/merge-bot-run", run.staging, 1, staged, main))
+		if result.Verdict != runner.Green {
+			t.Fatalf("the staging on Bazel %s is %s %q (%s)", run.version, result.Verdict, result.Reason, runnerDetail(result))
+		}
+		lines := f.read(t, "arm64.bazel")[before:]
+		if startup, _, _ := strings.Cut(lines[0], "|"); run.preparations == 1 && (!preparation(lines[0]) || !slices.Equal(strings.Fields(startup), want)) {
+			t.Errorf("the staging on Bazel %s ran %q first, want its preparation with %q", run.version, lines[0], want)
+		}
+		if n := len(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !preparation(line) })); n != run.preparations {
+			t.Errorf("the staging on Bazel %s prepared Bazel %d times, want %d", run.version, n, run.preparations)
+		}
+	}
+	uid := strconv.Itoa(os.Getuid())
+	if got, want := f.read(t, "arm64.prepare"), []string{uid + " " + home + " 8.9.0", uid + " " + home + " 8.4.2"}; !slices.Equal(got, want) {
+		t.Errorf("the preparations ran as (user, directory, release) %q, want %q", got, want)
+	}
+	env := f.env(t, "arm64.prepare.env")
+	for k, v := range map[string]string{"HOME": home, "BAZELISK_HOME": r.archDir("bazel", "bazelisk"), "USE_BAZEL_VERSION": "8.4.2", "RUNNER_TRACKING_ID": "merge-bot-runner_" + r.id + "_bumped"} {
+		if env[k] != v {
+			t.Errorf("the preparation's %s=%q, want %q", k, env[k], v)
+		}
+	}
+	for _, k := range []string{"GITHUB_ACTIONS", "GITHUB_WORKSPACE", "RUNNER_TEMP", "BAZEL", "MERGE_BOT_RUNNER_CLIENT_BAZEL"} {
+		if v, ok := env[k]; ok {
+			t.Errorf("the preparation has the run's %s=%q", k, v)
+		}
+	}
+	for _, release := range []string{"8.9.0", "8.4.2"} {
+		label := filepath.Join(r.archDir("bazel", "output_user_root", "install", "fake-"+release), "build-label.txt")
+		if data, err := os.ReadFile(label); err != nil || string(data) != release {
+			t.Errorf("the clients' install base of Bazel %s holds the label %q (%v)", release, data, err)
+		}
+	}
+}
+
+// A .bazelversion that names no release of Bazel's, here a fork's owner/version, gets no
+// preparation.
+func TestAForkBazelVersionIsNotPrepared(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	fork := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{".bazelversion": "someone/8.9.0\n"})
+	start(t, r, testRequest("fork", "automation/merge-bot-run", stagingA, 1, fork, main))
+	if len(f.read(t, "arm64.bazel")) == 0 {
+		t.Fatal("the run ran no Bazel command")
+	}
+	if prepared := f.read(t, "arm64.prepare"); len(prepared) != 0 {
+		t.Errorf("the server prepared %q for a fork's .bazelversion", prepared)
+	}
+}
+
+// A preparation that fails, here of a release Bazelisk cannot download, is the runner's own fault:
+// the run ends unavailable runner_setup:bazel_prepare before any Bazel command of the staging's.
+func TestAPreparationThatFailsIsTheRunnersOwn(t *testing.T) {
+	f := newRunFixture(t)
+	if err := os.WriteFile(filepath.Join(f.rec, "no-download"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	result := start(t, r, testRequest("undownloadable", "automation/merge-bot-run", stagingA, 1, staged, main))
+	if result.Verdict != runner.Unavailable || result.Reason != "runner_setup:bazel_prepare" || !strings.Contains(runnerDetail(result), "could not download Bazel") {
+		t.Fatalf("the run is %s %q (%s), want unavailable runner_setup:bazel_prepare naming Bazelisk's failure", result.Verdict, result.Reason, runnerDetail(result))
+	}
+	if lines := f.read(t, "arm64.bazel"); len(lines) != 1 {
+		t.Errorf("the run ran the Bazel commands %q, want its preparation alone", lines)
+	}
+}
+
+// A staging command the runner cannot start as the staging user, here a base script the push left
+// without its execute bit, is a fault of the runner's host and not of the push: the run ends
+// unavailable runner_setup:base, never red: base.
+func TestACommandTheRunnerCannotStartIsUnavailable(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	// origin.commit writes each file without its execute bit.
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{".github/scripts/edited-migrations-base.sh": script(t, ".github/scripts/edited-migrations-base.sh")})
+	result := start(t, r, testRequest("unstartable", "automation/merge-bot-run", stagingA, 1, staged, main))
+	if result.Verdict != runner.Unavailable || result.Reason != "runner_setup:base" || !strings.Contains(runnerDetail(result), "permission denied") {
+		t.Fatalf("the run is %s %q (%s), want unavailable runner_setup:base", result.Verdict, result.Reason, runnerDetail(result))
+	}
+}
+
+// Open refuses a runner whose staging user cannot read the operator's file or execute the Bazel
+// client, naming what it cannot do. The pod's staging user is the server's own, so the operator's
+// file is made unreadable to that user; the deployment's two users run in
+// TestTheStagingUserReachesOnlyWhatIsItsOwn, on GitHub's hosted runners.
+func TestOpenRefusesWhatTheStagingUserCannotReach(t *testing.T) {
+	for _, tc := range []struct {
+		name, says string
+		change     func(t *testing.T, s *Settings)
+	}{
+		{"an operator's file it cannot read", "the operator's file", func(t *testing.T, s *Settings) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads a file of mode 000")
+			}
+			if err := os.Chmod(s.Bazelrc, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a Bazel client it cannot execute", "execute the Bazel client", func(t *testing.T, s *Settings) {
+			s.Bazel = filepath.Join(t.TempDir(), "bazel")
+			if err := os.WriteFile(s.Bazel, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testSettings(t, origin{root: t.TempDir(), repo: "owner/name"}, "/bin/false")
+			tc.change(t, &s)
+			r, err := Open(s)
+			if err == nil {
+				r.Close()
+				t.Fatal("Open started the runner")
+			}
+			if !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("Open refused with %q, want it to name %q", err, tc.says)
+			}
+		})
+	}
+}
+
+// A record the runner cannot read, one a power loss left empty or one of invalid JSON, stops no
+// start: Open moves it aside, keeps each record it can read, and answers a run of an unreadable
+// record as unknown, so the bot falls back to GitHub for it.
+func TestOpenMovesAsideARecordItCannotRead(t *testing.T) {
+	s := testSettings(t, origin{root: t.TempDir(), repo: "owner/name"}, "/bin/false")
+	r := openRunner(t, s)
+	kept := &record{Request: runner.Request{Run: "kept", Repo: "owner/name"}, Result: runner.Result{Run: "kept", State: runner.StateFinished, Verdict: runner.Green, EndedAt: time.Now()}}
+	if err := r.save(kept); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	unreadable := []string{"empty", "invalid"}
+	for name, content := range map[string]string{"empty": "", "invalid": `{"request":`} {
+		if err := os.WriteFile(r.recordPath(name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again, err := Open(s)
+	if err != nil {
+		t.Fatalf("Open stopped at a record it cannot read: %v", err)
+	}
+	t.Cleanup(again.Close)
+	if result, ok := again.Result("kept"); !ok || result.Verdict != runner.Green {
+		t.Errorf("the readable record answers %+v (%t), want its green run", result, ok)
+	}
+	for _, name := range unreadable {
+		var refusal *runner.APIError
+		if _, err := again.Cancel(name); !errors.As(err, &refusal) || refusal.Code != runner.CodeUnknownRun {
+			t.Errorf("run %s, whose record cannot be read, answered %v, want %s", name, err, runner.CodeUnknownRun)
+		}
+		if _, err := os.Stat(again.recordPath(name) + ".unreadable"); err != nil {
+			t.Errorf("the record of run %s is not moved aside: %v", name, err)
+		}
+	}
+}
+
+// A run whose end the runner cannot record stays finished and is answered from memory, and the
+// runner admits no run of its kind until a later start records that end, so the volume never says
+// running for a run a later one replaced.
+func TestARunWhoseEndCannotBeRecordedHoldsItsKind(t *testing.T) {
+	f := newRunFixture(t)
+	if err := os.WriteFile(filepath.Join(f.rec, "block-staging"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	req := testRequest("unrecorded", "automation/merge-bot-run", stagingA, 1, staged, main)
+	if _, _, err := r.Start(req); err != nil {
+		t.Fatal(err)
+	}
+	f.await(t, "arm64", "blocked")
+	// A file in place of the records directory fails each save, root's too.
+	records := r.recordsDir()
+	if err := os.Rename(records, records+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(records, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.rec, "unblock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(req.Run)
+	if result, ok := r.Result(req.Run); !ok || result.State != runner.StateFinished || result.Verdict != runner.Green {
+		t.Fatalf("the run whose end cannot be recorded answers %s %s (%t), want finished green", result.State, result.Verdict, ok)
+	}
+	nextSHA := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", main, map[string]string{"c.txt": "c\n"})
+	next := testRequest("next", "automation/merge-bot-run", stagingC, 1, nextSHA, main)
+	if _, _, err := r.Start(next); err == nil {
+		t.Fatal("the runner started a staging while the end of the staging before it is not recorded")
+	}
+	if err := errors.Join(os.Remove(records), os.Rename(records+".held", records)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Start(next); err != nil {
+		t.Fatalf("the runner refused a staging once it could record the end of the one before: %v", err)
+	}
+	r.wait(next.Run)
+	if rec, err := r.load(req.Run); err != nil || rec.Result.State != runner.StateFinished || rec.Result.Verdict != runner.Green {
+		t.Errorf("the volume holds %+v (%v) for the staging before, want it finished green", rec, err)
+	}
+}
+
+// A staging whose selection holds no test of this architecture runs no bazel test there, and the
+// run is judged on its other checks: green where they pass, red on a graph check that fails.
+func TestAnEmptySelectionRunsNoBazelTest(t *testing.T) {
+	f := newRunFixture(t)
+	selection := `{"complete": true, "route": "group", "head_sha": "@SHA@", "legs": {"test-arm64": {"1": {"labels": []}}, "test-x86_64": {"1": {"labels": ["//b:b_test"]}}, "test-browser": {"1": {"labels": []}}}}`
+	if err := os.WriteFile(filepath.Join(f.rec, "selection.json"), []byte(selection), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	for _, run := range []struct {
+		name, staging, graphChecks string
+		verdict                    runner.Verdict
+		reason                     string
+	}{{"graph-passed", stagingA, "0", runner.Green, ""}, {"graph-failed", stagingC, "1", runner.Red, "graph-checks"}} {
+		if err := os.WriteFile(filepath.Join(f.rec, "graph-checks.exit"), []byte(run.graphChecks), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		staged := f.origin.commit(t, "automation/merge-bot-run/"+run.staging+"/1", main, map[string]string{"a.txt": "a\n"})
+		if result := start(t, r, testRequest(run.name, "automation/merge-bot-run", run.staging, 1, staged, main)); result.Verdict != run.verdict || result.Reason != run.reason {
+			t.Errorf("the run whose graph checks exit %s is %s %q, want %s %q: %+v", run.graphChecks, result.Verdict, result.Reason, run.verdict, run.reason, result.Checks)
+		}
+	}
+	for _, line := range f.read(t, "arm64.bazel") {
+		if _, after, _ := strings.Cut(line, "|"); strings.HasPrefix(after, "test ") {
+			t.Errorf("a run whose selection holds no arm64 test ran a bazel test: %s", line)
+		}
+	}
+}
+
+// The server reads a Bazel server's pid file, which the staging user's output base holds, only as
+// a regular file: a FIFO the staging's code leaves in its place holds no run.
+func TestAFIFOInPlaceOfAServerPidFileHoldsNoRun(t *testing.T) {
+	f := newRunFixture(t)
+	if err := os.WriteFile(filepath.Join(f.rec, "fifo"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t, "arm64")
+	fifo := filepath.Join(r.archDir("ob", "staging"), "server", "server.pid.txt")
+	// A read the FIFO holds ends before the runner closes: a writer opens the FIFO, and a regular
+	// file takes its place for each read after.
+	t.Cleanup(func() {
+		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = errors.Join(os.Remove(fifo), os.WriteFile(fifo, nil, 0o600), w.Close())
+		}
+	})
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	req := testRequest("fifo", "automation/merge-bot-run", stagingA, 1, staged, main)
+	if _, _, err := r.Start(req); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { r.wait(req.Run); close(ended) }()
+	if _, ok := testwait.Within(ended, time.Minute); !ok {
+		t.Fatal("the run has not ended a minute after its start: the FIFO in place of the staging client's server.pid.txt holds the server's read")
+	}
+	if result, _ := r.Result(req.Run); result.Verdict != runner.Green {
+		t.Errorf("the run is %s %q: %+v", result.Verdict, result.Reason, result.Checks)
+	}
+}
+
+// The clients' install directory stays the server's. The staging user owns the output user root
+// around it, so its code can put a directory of its own in that place, with an install base whose
+// JDK is its own code; the next run's preparation drops that directory and extracts the release
+// again, so no Bazel server a later run starts runs the staging's JDK.
+func TestAnInstallDirectoryTheStagingPutInPlaceIsDropped(t *testing.T) {
+	f := newRunFixture(t)
+	if err := os.WriteFile(filepath.Join(f.rec, "plant-install"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	for _, run := range []struct{ name, staging string }{{"planting", stagingA}, {"after", stagingC}} {
+		staged := f.origin.commit(t, "automation/merge-bot-run/"+run.staging+"/1", main, map[string]string{"a.txt": run.name + "\n"})
+		if result := start(t, r, testRequest(run.name, "automation/merge-bot-run", run.staging, 1, staged, main)); result.Verdict != runner.Green {
+			t.Fatalf("the run %s is %s %q (%s)", run.name, result.Verdict, result.Reason, runnerDetail(result))
+		}
+	}
+	if served := f.read(t, "planted"); slices.Contains(served, "after") {
+		t.Errorf("a Bazel server of the run after the planting ran the staging's JDK (it served the runs %q)", served)
+	}
+	if info, err := os.Lstat(r.installDir()); err != nil {
+		t.Error(err)
+	} else if !info.IsDir() {
+		t.Errorf("the clients' install directory is a %s, want a directory", info.Mode().Type())
+	}
+}
+
 func atoi(t *testing.T, s string) int {
 	t.Helper()
 	n, err := strconv.Atoi(s)
@@ -856,11 +1263,61 @@ func TestASecondStagingKeepsTheTestCommandLine(t *testing.T) {
 	}
 }
 
+// Every run's scripts and Bazel client have one PATH, a staging's and a record run's alike, so the
+// PATH that .bazelrc's --test_env=PATH puts into each test's key is the same on both clients; the
+// one bazel on it runs the client of the run's kind: the tools client for a staging's scripts, the
+// record client for a record run's.
+func TestEveryRunHasOnePathAndItsBareBazelReachesItsClient(t *testing.T) {
+	f := newRunFixture(t)
+	if err := os.WriteFile(filepath.Join(f.rec, "bare"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	// bare is the output base of each bare `bazel info output_base` the runs' scripts ran.
+	bare := func() []string {
+		var out []string
+		for _, line := range f.read(t, "arm64.bazel") {
+			before, after, _ := strings.Cut(line, "|")
+			for _, o := range strings.Fields(before) {
+				if ob, ok := strings.CutPrefix(o, "--output_base="); ok && after == "info output_base" {
+					out = append(out, ob)
+				}
+			}
+		}
+		return out
+	}
+	paths := func() [2]string {
+		return [2]string{f.env(t, "arm64.test.env")["PATH"], f.env(t, "arm64.script.env")["PATH"]}
+	}
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	if result := start(t, r, testRequest("staging", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != runner.Green {
+		t.Fatalf("the staging is %s %q: %+v", result.Verdict, result.Reason, result.Checks)
+	}
+	stagingPaths, stagingBare := paths(), bare()
+	pushed := f.origin.commit(t, "main", main, map[string]string{"main.txt": "pushed\n"})
+	if result := startRecord(t, r, runner.Request{Run: "record", Repo: "owner/name", SHA: pushed, Base: main, Ref: "main"}); result.Verdict != runner.Green {
+		t.Fatalf("the record run is %s %q: %+v", result.Verdict, result.Reason, result.Checks)
+	}
+	recordPaths, recordBare := paths(), bare()[len(stagingBare):]
+	if stagingPaths[0] == "" || stagingPaths != recordPaths || stagingPaths[0] != stagingPaths[1] {
+		t.Errorf("a staging's PATH (its test's, its script's) is %q and a record run's %q, want one PATH", stagingPaths, recordPaths)
+	}
+	for _, run := range []struct {
+		name string
+		got  []string
+		want string
+	}{{"staging", stagingBare, r.archDir("ob", "tools")}, {"record run", recordBare, r.archDir("ob", "record")}} {
+		if len(run.got) == 0 || slices.ContainsFunc(run.got, func(ob string) bool { return ob != run.want }) {
+			t.Errorf("the %s's bare bazel ran on the output bases %q, want %s", run.name, run.got, run.want)
+		}
+	}
+}
+
 // A staging's Bazel client and the table's scripts run with what a GitHub group run's leg on the
 // group route gives them (.github/scripts/ci-leg.sh's base block, .bazelrc's test:ci pass-throughs)
 // and nothing of the runner's own environment; the run's own home and temporary directory; the
-// tools client as the bare bazel and the graph client as BAZEL; and the checkout's origin/main
-// names the base.
+// graph client as BAZEL; and the checkout's origin/main names the base.
 func TestTheClientsEnvironmentIsAGroupLegs(t *testing.T) {
 	t.Setenv("MERGE_BOT_RUNNER_PLANTED", "a variable of the runner's own process")
 	t.Setenv("GOCACHE", "/runner/go-cache")
@@ -891,10 +1348,6 @@ func TestTheClientsEnvironmentIsAGroupLegs(t *testing.T) {
 			if v, ok := env[k]; ok {
 				t.Errorf("%s: %s=%q is set; the runner's own environment and the operator's file's identities stay out", name, k, v)
 			}
-		}
-		first, _, _ := strings.Cut(env["PATH"], ":")
-		if bazel, err := os.ReadFile(filepath.Join(first, "bazel")); err != nil || !strings.Contains(string(bazel), "--output_base="+r.archDir("ob", "tools")) {
-			t.Errorf("%s: the bare bazel first on PATH is %q (%v), want the tools client", name, bazel, err)
 		}
 	}
 	if got := runGit(t, r.checkoutDir(), nil, "rev-parse", "refs/remotes/origin/main"); got != main {

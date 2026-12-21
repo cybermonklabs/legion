@@ -73,10 +73,14 @@ type Runner struct {
 	detectBound func(at time.Time, w *startSignal) <-chan time.Time
 	// mirror is held by the run that updates the mirror and fetches from it.
 	mirror sync.Mutex
+	// prepare is held by the run that reads or changes the clients' install directory.
+	prepare sync.Mutex
 
 	mu sync.Mutex
 	// runs is each run the volume holds a record of, by its identity.
-	runs          map[string]runner.Request
+	runs map[string]runner.Request
+	// activeStaging and activeRecord hold the run of their kind in flight, or one whose end the
+	// runner could not record yet.
 	activeStaging *record
 	activeRecord  *record
 	// closed refuses every start once Close has begun.
@@ -102,9 +106,10 @@ var (
 // once, at its verdict, so an older record serves no reader.
 const recordsKept = 30 * 24 * time.Hour
 
-// Open opens the runner of s: it refuses settings it cannot run with and a checkout whose
-// .bazelrc names a remote executor, and ends each run its volume holds as running, since this
-// process did not start it.
+// Open opens the runner of s: it refuses settings it cannot run with, a staging user that cannot
+// read the operator's file, execute the Bazel client or enter the work directory, and a checkout
+// whose .bazelrc names a remote executor, and ends each run its volume holds as running, since
+// this process did not start it. A record it cannot read it moves aside, so its run is unknown.
 func Open(s Settings) (*Runner, error) {
 	switch {
 	case !repoName.MatchString(s.Repo):
@@ -150,6 +155,9 @@ func Open(s Settings) (*Runner, error) {
 	if err := r.layout(); err != nil {
 		return nil, err
 	}
+	if err := r.reachable(); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(r.recordsDir())
 	if err != nil {
 		return nil, err
@@ -161,7 +169,11 @@ func Open(s Settings) (*Runner, error) {
 		}
 		rec, err := r.load(name)
 		if err != nil {
-			return nil, err
+			slog.Error("merge bot runner: a run's record cannot be read, and is moved aside", "run", name, "error", err)
+			if err := os.Rename(r.recordPath(name), r.recordPath(name)+".unreadable"); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		if rec.Result.State == runner.StateRunning {
 			rec.Result.State, rec.Result.Verdict, rec.Result.Reason, rec.Result.EndedAt = runner.StateFinished, runner.Unavailable, runner.ReasonRunnerLost, r.now()
@@ -179,6 +191,30 @@ func Open(s Settings) (*Runner, error) {
 		r.runs[name] = rec.Request
 	}
 	return r, nil
+}
+
+// reachable refuses a staging user that cannot read the operator's file, execute the Bazel client
+// or enter the work directory and each directory above it, naming what it cannot: each run would
+// fail there, as the staging user's Bazel or as the chdir of each of its commands.
+func (r *Runner) reachable() error {
+	const probe = `true 2>/dev/null <"$1" || { echo "read the operator's file $1"; exit 1; }
+[ -x "$2" ] || { echo "execute the Bazel client $2"; exit 1; }
+cd "$3" 2>/dev/null || { echo "enter the work directory $3"; exit 1; }`
+	cmd := exec.Command("/bin/sh", "-c", probe, "sh", r.s.Bazelrc, r.s.Bazel, r.archDir("work"))
+	cmd.Env = []string{}
+	if r.user.credential != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: r.user.credential}
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := children.run(cmd)
+	switch {
+	case err == nil:
+		return nil
+	case cmd.Process == nil:
+		return fmt.Errorf("no command starts as the staging user %s: %w", r.s.StagingUser, err)
+	}
+	return fmt.Errorf("the staging user %s cannot %s", r.s.StagingUser, strings.TrimSpace(out.String()))
 }
 
 func quoteAll(args []string) []string {
@@ -216,7 +252,8 @@ func (r *Runner) recordMirrorDir() string { return r.archDir("record", "mirror.g
 func (r *Runner) gitconfig() string { return r.archDir("bin", "gitconfig") }
 
 // layout makes the volume's fixed paths, each owned as the staging user may touch it: the
-// server's records, logs and tools out of its reach, and the Bazel clients' state its own.
+// server's records, logs, tools and Bazel releases out of its reach, and the Bazel clients' state
+// its own.
 func (r *Runner) layout() error {
 	for _, dir := range []struct {
 		path string
@@ -224,13 +261,13 @@ func (r *Runner) layout() error {
 	}{
 		{r.s.Workdir, 0o755}, {r.recordsDir(), 0o700}, {r.archDir(), 0o755}, {r.archDir("bin"), 0o755}, {r.archDir("logs"), 0o700},
 		{r.archDir("ob"), 0o755}, {r.archDir("record"), 0o755}, {r.archDir("work"), 0o755},
+		{r.archDir("bazel"), 0o755}, {r.bazeliskHome(), 0o755}, {r.archDir("bazel", "prepare"), 0o700},
 	} {
 		if err := errors.Join(os.MkdirAll(dir.path, dir.mode), os.Chmod(dir.path, dir.mode)); err != nil {
 			return err
 		}
 	}
-	staging := []string{r.archDir("bazel"), r.archDir("bazel", "output_user_root"), r.archDir("bazel", "install_base"),
-		r.archDir("bazel", "repository_cache"), r.archDir("bazel", "bazelisk"), r.downloaderDir()}
+	staging := []string{r.outputUserRoot(), r.archDir("bazel", "repository_cache"), r.downloaderDir()}
 	for _, c := range clients {
 		staging = append(staging, r.archDir("ob", string(c)))
 	}
@@ -238,6 +275,9 @@ func (r *Runner) layout() error {
 		if err := r.user.own(dir, 0o755); err != nil {
 			return err
 		}
+	}
+	if err := r.ownInstall(); err != nil {
+		return err
 	}
 	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 	var config strings.Builder
@@ -275,25 +315,42 @@ func (r *Runner) save(rec *record) error {
 	if err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(r.recordsDir(), ".run-*")
+	return writeWhole(r.recordPath(rec.Request.Run), data)
+}
+
+// writeWhole writes data to path through a file beside it, synced before its rename and its
+// directory after, so a reader, or the volume after a power loss, finds the old file or the new
+// one and never part of either.
+func writeWhole(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	temp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
 	_, err = temp.Write(data)
+	if err == nil {
+		err = temp.Sync()
+	}
 	err = errors.Join(err, temp.Close())
 	if err == nil {
-		err = os.Rename(temp.Name(), r.recordPath(rec.Request.Run))
+		err = os.Rename(temp.Name(), path)
 	}
 	if err != nil {
 		_ = os.Remove(temp.Name())
+		return err
 	}
-	return err
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // Start starts the run req names, or answers the run of that name where the runner holds it: a
 // repeat of a start whose answer was lost finds the same run. It refuses another request under a
-// name it holds, and a new run while one of its kind is in flight: a staging refuses only a
-// staging, and a record run of main only a record run.
+// name it holds, and a new run while one of its kind is in flight or ended with its end not yet
+// recorded, which each start tries to record again: a staging refuses only a staging, and a record
+// run of main only a record run.
 func (r *Runner) Start(req runner.Request) (runner.Result, bool, error) {
 	if err := check(req, r.s.Repo); err != nil {
 		return runner.Result{}, false, err
@@ -324,6 +381,12 @@ func (r *Runner) begin(req runner.Request) (runner.Result, bool, error) {
 	slot := &r.activeStaging
 	if recordRun(req) {
 		slot = &r.activeRecord
+	}
+	if active := *slot; active != nil && active.Result.State == runner.StateFinished {
+		if err := r.save(active); err != nil {
+			return runner.Result{}, false, fmt.Errorf("the end of run %s cannot be recorded yet: %w", active.Request.Run, err)
+		}
+		*slot = nil
 	}
 	if active := *slot; active != nil {
 		what := "staging " + active.Request.Staging
@@ -358,7 +421,8 @@ func (r *Runner) Result(run string) (runner.Result, bool) {
 	return r.resultLocked(run)
 }
 
-// inFlight is the run of that name where it is in flight, nil where it is not.
+// inFlight is the run of that name the runner holds in its kind's place, in flight or ended with
+// its end not yet recorded, and nil where it holds none.
 func (r *Runner) inFlight(run string) *record {
 	for _, active := range []*record{r.activeStaging, r.activeRecord} {
 		if active != nil && active.Request.Run == run {
@@ -409,7 +473,7 @@ func (r *Runner) Health(ctx context.Context) runner.Health {
 
 // Close stops the runs in flight, which end unavailable: runner_lost, as a run this runner held
 // when its process stopped ends at its next start, refuses every later start, and returns once
-// the runs have ended and their records are written.
+// the runs have ended, each end recorded where the volume takes it.
 func (r *Runner) Close() {
 	r.mu.Lock()
 	r.closed = true
@@ -542,13 +606,16 @@ func (p *pass) outcomes() map[string]bazelOutcome {
 }
 
 // finish records the run's end, as set sets it, and frees the runner for the next run of its kind.
+// An end it cannot record keeps the run in its kind's place, answered from memory, until a later
+// start records it, so the volume never says running for a run that a later one replaced.
 func (r *Runner) finish(rec *record, set func(*runner.Result)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	set(&rec.Result)
 	rec.Result.State, rec.Result.EndedAt = runner.StateFinished, r.now()
 	if err := r.save(rec); err != nil {
-		slog.Error("merge bot runner: a run's end cannot be recorded", "run", rec.Request.Run, "error", err)
+		slog.Error("merge bot runner: a run's end cannot be recorded, and the runner admits no run of its kind until it is", "run", rec.Request.Run, "error", err)
+		return
 	}
 	if r.activeStaging == rec {
 		r.activeStaging = nil
@@ -756,17 +823,18 @@ func (p *pass) fresh() error {
 // env is the environment of the repository's scripts and of Bazel, and no variable of the
 // runner's own process: what a GitHub group run's leg gives its steps for the push the run tests
 // (.github/scripts/ci-leg.sh's base block, and each pass-through of .bazelrc's test:ci at the value
-// that holds on the executors), the run's own home and temporary directory, the run's client
-// first on PATH, and git's admission of the server's repositories. The base goes to Bazel's
-// client, never to a test's key. A staging sets REGISTRY_MODE as ci-leg.sh sets it for a staging
-// push on the group route, merged-range; a record run as for a push to main.
+// that holds on the executors), the run's own home and temporary directory, the one PATH of every
+// run with the client its bare bazel runs, and git's admission of the server's repositories. The
+// base goes to Bazel's client, never to a test's key. A staging sets REGISTRY_MODE as ci-leg.sh
+// sets it for a staging push on the group route, merged-range; a record run as for a push to main.
 func (p *pass) env() []string {
-	bazel, mode := p.r.wrapper(clientGraph), "merged-range"
+	bazel, bare, mode := p.r.wrapper(clientGraph), p.r.wrapper(clientTools), "merged-range"
 	if p.recordRun {
-		bazel, mode = p.r.wrapper(clientRecord), "head"
+		bazel, bare, mode = p.r.wrapper(clientRecord), p.r.wrapper(clientRecord), "head"
 	}
 	env := []string{
-		"PATH=" + p.r.pathDir(p.recordRun) + ":" + p.r.s.Path,
+		"PATH=" + p.r.runPath(),
+		clientVar + "=" + bare,
 		"HOME=" + p.home(),
 		"TMPDIR=" + p.tmp(),
 		"LANG=C.UTF-8",
@@ -786,7 +854,7 @@ func (p *pass) env() []string {
 		"REGISTRY_MODE=" + mode,
 		"REGISTRY_HEAD_SHA=" + p.req.SHA,
 		"BAZEL=" + bazel,
-		"BAZELISK_HOME=" + p.r.archDir("bazel", "bazelisk"),
+		"BAZELISK_HOME=" + p.r.bazeliskHome(),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + p.r.gitconfig(),
 		"GIT_TERMINAL_PROMPT=0",
@@ -800,11 +868,13 @@ func (p *pass) env() []string {
 // command runs argv in dir as the staging user, with the run's environment, extra's variables
 // over it, its output kept in the server's log of step, and answers its exit status, its standard
 // output and the tail of its standard error. A run that ends (cancelled, or past its bound)
-// interrupts the command as a step's timeout interrupts it on GitHub: SIGINT, then a kill.
+// interrupts the command as a step's timeout interrupts it on GitHub: SIGINT, then a kill. A
+// command the runner cannot start makes the run unavailable, a fault of its host and never of the
+// push, whatever the caller then records of its exit.
 func (p *pass) command(ctx context.Context, step, dir string, extra []string, argv ...string) (int, []byte, string) {
 	log, err := os.OpenFile(filepath.Join(p.logs, step+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return -1, nil, "the step's log cannot be written: " + err.Error()
+		return -1, nil, p.notStarted(step, "the step's log cannot be written: "+err.Error())
 	}
 	defer log.Close()
 	_, _ = fmt.Fprintf(log, "$ %s\n", strings.Join(argv, " "))
@@ -813,9 +883,9 @@ func (p *pass) command(ctx context.Context, step, dir string, extra []string, ar
 	if !strings.ContainsRune(argv[0], '/') {
 		// exec finds a bare name on this process's PATH; the run's command is the one on the
 		// run's PATH, the run's bazel first.
-		found, err := lookPath(argv[0], p.r.pathDir(p.recordRun)+":"+p.r.s.Path)
+		found, err := lookPath(argv[0], p.r.runPath())
 		if err != nil {
-			return 127, nil, err.Error()
+			return 127, nil, p.notStarted(step, err.Error())
 		}
 		cmd.Path, cmd.Err = found, nil
 	}
@@ -834,11 +904,19 @@ func (p *pass) command(ctx context.Context, step, dir string, extra []string, ar
 		return 0, stdout.Bytes(), ""
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		return exit.ExitCode(), stdout.Bytes(), tail(stderr.Bytes())
-	}
-	if ctx.Err() != nil {
+	case ctx.Err() != nil:
 		return -1, stdout.Bytes(), "stopped: " + context.Cause(ctx).Error()
+	case cmd.Process == nil:
+		return -1, nil, p.notStarted(step, fmt.Sprintf("%s did not start as the staging user: %v", argv[0], err))
 	}
 	return -1, stdout.Bytes(), err.Error()
+}
+
+// notStarted marks the run unavailable where the runner could not start a command of step, and
+// answers detail.
+func (p *pass) notStarted(step, detail string) string {
+	p.unavailable(runner.ReasonRunnerSetup+":"+step, detail)
+	return detail
 }
 
 // bazelRun is one Bazel command of the run as the verdict reads it: its exit status, its build
@@ -913,14 +991,18 @@ func (p *pass) test() []string {
 // GitHub job and the downloader config it names (`common --downloader_config=<path>`).
 const downloaderScript = ".github/actions/setup-bazel/home-rc.sh"
 
-// downloader runs the tree's own setup-bazel script before the run's first Bazel command, as
-// each job's setup-bazel step runs it, into the run's home, which every Bazel command of the run
-// (and of its scripts) reads as ~/.bazelrc: so each rule a GitHub job's downloader config holds (a
-// rewrite, an allow, a block) holds the runner's fetches too, from the same source and never a
-// copy. RUNNER_TEMP is one directory of the architecture's, so the config's path, and Bazel's
-// options with it, stay the same from one run to the next. A script that fails is the tree's
-// failure, as on GitHub: `red: downloader`.
+// downloader makes the Bazel release the tree names ready (prepareBazel), then runs the tree's own
+// setup-bazel script before the run's first Bazel command, as each job's setup-bazel step runs it,
+// into the run's home, which every Bazel command of the run (and of its scripts) reads as
+// ~/.bazelrc: so each rule a GitHub job's downloader config holds (a rewrite, an allow, a block)
+// holds the runner's fetches too, from the same source and never a copy. RUNNER_TEMP is one
+// directory of the architecture's, so the config's path, and Bazel's options with it, stay the
+// same from one run to the next. A script that fails is the tree's failure, as on GitHub: `red:
+// downloader`.
 func (p *pass) downloader(ctx context.Context) bool {
+	if !p.prepareBazel(ctx) {
+		return false
+	}
 	exit, stdout, detail := p.command(ctx, "downloader", p.checkout.dir, []string{"RUNNER_TEMP=" + p.r.downloaderDir()}, "bash", downloaderScript)
 	if exit != 0 {
 		p.record("downloader", runner.Failed, fmt.Sprintf("%s exited %d: %s", downloaderScript, exit, detail))
