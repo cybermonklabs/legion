@@ -408,6 +408,9 @@ def images_targets():
         src = "check-ci-images.sh",
         args = ["package"],
         data = _CI_IMAGES_PACKAGE_DATA,
+        # Its subject is the package's state, which changes under a run that changes none of its
+        # data (a row deleted or never copied there): requires-network, so it runs on every run
+        # and its result is never reused from the cache.
         tags = ["requires-network"],
         tools = _PYYAML,
     )
