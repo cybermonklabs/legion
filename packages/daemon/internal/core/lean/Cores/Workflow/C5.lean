@@ -2883,7 +2883,7 @@ theorem report_cases (s : State) (r : Report) :
     InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
       (Serves s r ∧
         (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
-      AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨
+      AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ StalePlace s r ∨
       (Judged s r ∧ RefusedLater s r) ∨
       Taken s r := by
   by_cases h0 : r.returnTo < 0
@@ -2922,9 +2922,13 @@ theorem report_cases (s : State) (r : Report) :
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a))))))
   by_cases h5b : StaleEntryBehind s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b)))))))
+  by_cases h9 : OtherPlace s r
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hW, h5a, h5b, h9⟩))))))))
   by_cases hRL : RefusedLater s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
 
 /-! ## The effects of every step -/
 
@@ -3086,7 +3090,7 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
   · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
-  rcases report_cases s e.report with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact good_refuse (ok_init _ he)
   · rw [report_noRun h]; exact good_servesNoRun he
   · obtain ⟨w, hw⟩ := report_stale (t := e.«at») h
@@ -3103,6 +3107,8 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     rw [hw]
     exact good_refuse (ok_ite (ok_ite (ok_resend (ok_init _ he) rfl) (ok_owe (ok_init _ he) (Or.inr rfl) rfl))
       (ok_init _ he))
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := e.«at») h
+    rw [hw]; exact good_refuse (ok_init _ he)
   · exact good_refShape he (report_later hJ hRL)
   · obtain ⟨st, hout, hok⟩ := taken_ok h he
     rw [hout]
@@ -4802,7 +4808,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
   rw [step_report_eq he]
   generalize e.«at» = t at hap ⊢
   generalize e.report = r at hA hap ⊢
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h, report_invalidReturnTo h]
     exact noOpen_refuse
   · rw [report_noRun h]
@@ -4896,6 +4902,12 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
       rw [hw', runsFreeAt_same hsame, hf']
       simp only [Bool.false_eq_true, ↓reduceIte]
       exact noOpen_refuse
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]
+    have h' : StalePlace (refuse { s, effects := [], «at» := t } 409 "HANDOFF_NOT_CURRENT_STEP" w).1 r := h
+    obtain ⟨w', hw'⟩ := report_stalePlace (t := t) h'
+    rw [hw']
+    exact noOpen_refuse
   · have hS := report_later (t := t) hJ hRL
     rcases hS with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw] at hap

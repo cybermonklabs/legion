@@ -111,7 +111,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	// A report read against a run whose entry is below a start the core owes the task at that place
 	// and role is of a superseded run: the record holds no run of the owed start, whose start was
 	// refused for a role or model the deployment lost. It is refused, unspent.
-	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); superseding > entry.Entry {
+	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
 	}
 	if r.Entry != 0 && entry.Entry != 0 && r.Entry != entry.Entry {
@@ -137,7 +137,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role))
+	// Phase alone would also read as current a report of another place of t whose phase is t's, or one
+	// another task running r.Role makes current, so past this rule a report of t's phase is of t's
+	// active place and of t's own current run there.
+	if reported == stands && !reportPlaced(s, t, place, r) {
+		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
+	}
+	current := reported == stands
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}
@@ -637,20 +643,22 @@ func stoodAt(t Task) Phase {
 	return standing(t)
 }
 
-// runsStep says t, running at step at its place, runs that step: it does not wait for its agent (a
+// runsStep says t, running at step at place, runs that step: it does not wait for its agent (a
 // held start, which raises no run while the agent is busy), and no start of it there is owed above
 // the run the record holds there (supersedingEntry: a refused start, whose run the record does not
-// hold). So a task whose owed start has no run makes no role current, and a task that runs no run
-// and is owed nothing (a carried task) still runs its step.
-func runsStep(s State, t Task, step LineStep) bool {
-	run, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-	return t.Wait != WaitAgent && supersedingEntry(s.Owed, t.ID, t.At, step.Role, run.Entry) == run.Entry
+// hold). So a task whose owed start has no run has no current run there (rule 9a, which passes the
+// place ActivePlace admitted) and makes no role run its phase (runsAt, rule 8, which passes the
+// task's own place), and a task that runs no run and is owed nothing (a carried task) still runs
+// its step.
+func runsStep(s State, t Task, place int64, step LineStep) bool {
+	run, _ := entryRun(s.Runs, t.ID, place, step.Role)
+	return t.Wait != WaitAgent && supersedingEntry(s.Owed, t.ID, place, step.Role, run.Entry) == run.Entry
 }
 
 // runsAt says some running task stands at p with role on its place and runs that step (runsStep).
 func runsAt(s State, p Phase, role string) bool {
 	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p && step.Role == role && runsStep(s, t, step) {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p && step.Role == role && runsStep(s, t, t.At, step) {
 			return true
 		}
 	}
@@ -806,6 +814,66 @@ func reportedRun(s State, r Report) (Run, bool) {
 		return Run{}, false
 	}
 	return *found, true
+}
+
+// ActivePlace says the place of task's line is one of t's active places, where t's current runs
+// stand (rule 9a): today t's own place on t's own line, the one place a task stands at, and never a
+// place off its line (0). It is rule 9a's one reading of where t stands: ReportPlaced reads every
+// place through it, t's own place, the report's role's and the report's run's, and runsStep reads
+// the place it admitted, so a task that stands at several places at once widens this function
+// alone. A wait for the agent is the task's own (Task.Wait), not its step's.
+func ActivePlace(t Task, task string, place int64) bool {
+	return task == t.ID && place >= 1 && place == t.At
+}
+
+// ReportPlace is what rule 9a reads of a report of the phase its task stands at, the one input the
+// core's report and the owed route each build: Task, the task; Place, the place the task's line
+// gives the report's role; RunsStep, that the task runs its step there (runsStep: a task that waits
+// for its agent has no current run, whatever another task runs); Own, that the report's own run of
+// its role is found; RunTask and RunPlace, that run's task and place.
+type ReportPlace struct {
+	Task     Task
+	Place    int64
+	RunsStep bool
+	Own      bool
+	RunTask  string
+	RunPlace int64
+}
+
+// ReportPlaced is rule 9a's condition, the one test the core's report and the owed route read:
+// p.Place is an active place of the task, the task runs its step there, and the report's own run,
+// where one is found, is at an active place of the task. A task whose own place is no active place
+// (it stands at no place of its line: an issue with no plan rows at admitted, a place a later plan
+// version took off the line) is outside rule 9a, and the rules after it answer its report as before.
+func ReportPlaced(p ReportPlace) bool {
+	t := p.Task
+	return !ActivePlace(t, t.ID, t.At) ||
+		ActivePlace(t, t.ID, p.Place) && p.RunsStep && (!p.Own || ActivePlace(t, p.RunTask, p.RunPlace))
+}
+
+// Superseded says a start the core owes at a run's place and role, of entry superseding, supersedes
+// the run of entry it is read against (rule 7a): the owed start's entry is above the run's.
+func Superseded(superseding, entry int64) bool {
+	return superseding > entry
+}
+
+// StepStands is the one test of whether a claim's completion of its step is read as its task's
+// current run, which the owed route reads to tell the claim it owes its step: no start the core owes
+// supersedes the run it is read against (Superseded, rule 7a, superseding and entry as there), and
+// the report is placed (ReportPlaced, rule 9a). The core's report refuses each failure with its own
+// code, HANDOFF_RUN_SUPERSEDED or HANDOFF_NOT_CURRENT_STEP.
+func StepStands(p ReportPlace, superseding, entry int64) bool {
+	return !Superseded(superseding, entry) && ReportPlaced(p)
+}
+
+// reportPlaced is ReportPlaced over s, with place rolePlace(t, r.Role) and r's own run reportedRun's
+// (an entry-0 run of r's claim included, which the loader reads only as r's own run or as the later
+// run at its task's place).
+func reportPlaced(s State, t Task, place int64, r Report) bool {
+	step, ok := stepAt(t, place)
+	run, found := reportedRun(s, r)
+	return ReportPlaced(ReportPlace{Task: t, Place: place, RunsStep: !ok || runsStep(s, t, place, step),
+		Own: found && run.Role == r.Role, RunTask: run.Task, RunPlace: run.Place})
 }
 
 // ReportSite is where a report is read on a state (ReportSiteOf): the index of the task it is read

@@ -361,6 +361,7 @@ go_test(
         "merged_chain_close_test.go",
         "merged_child_close_test.go",
         "merged_gate_settle_test.go",
+        "merged_into_issue_base_closes_no_task_test.go",
         "merged_new_work_test.go",
         "merger_owed_beside_read_test.go",
         "move_back_targets_test.go",
@@ -501,6 +502,7 @@ go_test(
         "silence_test.go",
         "silent_phase_worker_test.go",
         "stack_rebase_test.go",
+        "stacked_join_stranded_test.go",
         "stacked_merge_rename_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
@@ -531,6 +533,7 @@ go_test(
         "stop_task_test.go",
         "stop_waiting_step_test.go",
         "stranded_test.go",
+        "stream_facts_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",
         "sub_architect_revive_left_phase_test.go",
@@ -614,7 +617,16 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    tags = [],  # keep
+    # cpu:4: its Postgres server and its four parallel tests keep four CPUs busy, so it reserves all
+    # four of a leg's runner. Alone on a native arm64 pod of 4 CPUs (build-arm-spot), uncached at
+    # e8e1d26bdf25, it passed in 200.6, 213.2 and 205.3 s (runs 20261220T194737Z-e8e1d26bdf25-48b1,
+    # 20261220T194736Z-e8e1d26bdf25-5d8e and 20261220T194737Z-e8e1d26bdf25-3cd1), and its Postgres
+    # server and test binary used 646 and 147 CPU-seconds of the first: 3.95 of the 4 CPUs.
+    # Scheduled as one CPU, it ran 753 s of its 900 s deadline in group run 50656501393's
+    # test-arm64 (1) (job 156310041952): beside Lean builds at a load of 8.8 to 13.3 on the
+    # runner's 4 CPUs, its 1,287 CPU-seconds came to 1.7 cores. On the pod with its CPUs shared
+    # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
