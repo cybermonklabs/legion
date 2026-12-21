@@ -122,7 +122,7 @@ test.each([SNOOZED_UNTIL, null])(
       expect(
         view.getByRole("button", { name: until === null ? /^Snooze / : /^Un-snooze / })
       ).toBeVisible();
-      expect(client.getQueryData(key)).toBe(cached);
+      expect(client.getQueryData<AskRead>(key)).toBe(cached);
 
       const updated = until === null ? SNOOZED_UNTIL : null;
       act(() => {
