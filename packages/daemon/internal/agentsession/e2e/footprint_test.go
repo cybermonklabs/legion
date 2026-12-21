@@ -117,6 +117,9 @@ func TestStepOverhead(t *testing.T) {
 			c := r.dial()
 			fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
 			t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
+			if fresh.driverLast > 3*fresh.driverFirst+10*time.Millisecond {
+				t.Errorf("the driver's part grew over the turn from %s at p50 in its first tenth to %s in its last: a request must cost the driver no more as its window grows", fresh.driverFirst, fresh.driverLast)
+			}
 			r.file("work/e2e-file-steps.txt", "a line\n")
 			reads := r.steps(c, r.session(c), "e2e-file-steps", "file-steps", 100)
 			t.Logf("%s: 100 read steps: %s", m, reads)

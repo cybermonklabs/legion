@@ -483,9 +483,9 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 			}
 			s.workspace = set.Workspace
 			s.refreshAllowed()
-			s.window.Events = append(s.window.Events, ev)
+			s.window.Append(ev)
 		default:
-			s.window.Events = append(s.window.Events, ev)
+			s.window.Append(ev)
 		}
 	}
 	s.index(ev)

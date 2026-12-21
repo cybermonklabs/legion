@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/agentloop"
 
@@ -56,6 +57,53 @@ func (h Head) System() string {
 type Window struct {
 	Checkpoint *event.Checkpoint
 	Events     []event.Event
+	bodies     []body
+}
+
+type body struct {
+	seq    int64
+	input  *event.Input
+	reply  *event.ModelReply
+	result *event.ToolResult
+	err    error
+}
+
+var decodes atomic.Int64
+
+func decodeBody(ev event.Event) body {
+	b := body{seq: ev.Seq}
+	switch ev.Kind {
+	case event.KindInput:
+		decodes.Add(1)
+		in, err := event.Decode[event.Input](ev.Body)
+		b.input, b.err = &in, err
+	case event.KindModelReply:
+		decodes.Add(1)
+		reply, err := event.Decode[event.ModelReply](ev.Body)
+		b.reply, b.err = &reply, err
+	case event.KindToolResult:
+		decodes.Add(1)
+		result, err := event.Decode[event.ToolResult](ev.Body)
+		b.result, b.err = &result, err
+	}
+	return b
+}
+
+// Append keeps the decoded body alongside ev for later requests.
+func (w *Window) Append(ev event.Event) {
+	for i := len(w.bodies); i < len(w.Events); i++ {
+		w.bodies = append(w.bodies, decodeBody(w.Events[i]))
+	}
+	w.bodies = append(w.bodies[:len(w.Events)], decodeBody(ev))
+	w.Events = append(w.Events, ev)
+}
+
+func (w Window) body(i int) body {
+	ev := w.Events[i]
+	if i < len(w.bodies) && w.bodies[i].seq == ev.Seq {
+		return w.bodies[i]
+	}
+	return decodeBody(ev)
 }
 
 // WindowOf is the window the checkpoint event cp opens, out of events that hold every event after
@@ -68,7 +116,7 @@ func WindowOf(cp event.Event, events []event.Event) (Window, error) {
 	w := Window{Checkpoint: &body}
 	for _, ev := range events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
-			w.Events = append(w.Events, ev)
+			w.Append(ev)
 		}
 	}
 	return w, nil
@@ -79,7 +127,11 @@ func WindowOf(cp event.Event, events []event.Event) (Window, error) {
 // first window.
 func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 	if checkpoint == nil {
-		return Window{Events: tail}, nil
+		w := Window{Events: tail, bodies: make([]body, len(tail))}
+		for i, ev := range tail {
+			w.bodies[i] = decodeBody(ev)
+		}
+		return w, nil
 	}
 	return WindowOf(*checkpoint, tail)
 }
@@ -173,27 +225,25 @@ func Items(w Window, target Target) ([]event.Item, error) {
 		out = append(out, deferred...)
 		deferred = nil
 	}
-	events, err := placeInputs(w.Events)
+	order, err := placeInputs(w)
 	if err != nil {
 		return nil, err
 	}
-	for _, ev := range events {
+	for _, i := range order {
+		ev, b := w.Events[i], w.body(i)
+		if b.err != nil {
+			return nil, fmt.Errorf("seq %d: %w", ev.Seq, b.err)
+		}
 		switch ev.Kind {
 		case event.KindInput:
-			in, err := event.Decode[event.Input](ev.Body)
-			if err != nil {
-				return nil, fmt.Errorf("seq %d: %w", ev.Seq, err)
-			}
+			in := b.input
 			if len(pending) > 0 {
 				deferred = append(deferred, in.Items...)
 			} else {
 				out = append(out, in.Items...)
 			}
 		case event.KindModelReply:
-			reply, err := event.Decode[event.ModelReply](ev.Body)
-			if err != nil {
-				return nil, fmt.Errorf("seq %d: %w", ev.Seq, err)
-			}
+			reply := b.reply
 			if reply.Fault != nil {
 				continue
 			}
@@ -213,10 +263,7 @@ func Items(w Window, target Target) ([]event.Item, error) {
 				out = append(out, item)
 			}
 		case event.KindToolResult:
-			r, err := event.Decode[event.ToolResult](ev.Body)
-			if err != nil {
-				return nil, fmt.Errorf("seq %d: %w", ev.Seq, err)
-			}
+			r := b.result
 			if !answer(r.CallID) {
 				continue
 			}
@@ -237,7 +284,8 @@ func Items(w Window, target Target) ([]event.Item, error) {
 // only because the reply is written once its stream ends. A reply records the highest seq its
 // request held (request_seq); a failed attempt's reply adds nothing, so the next answered one
 // decides.
-func placeInputs(events []event.Event) ([]event.Event, error) {
+func placeInputs(w Window) ([]int, error) {
+	events := w.Events
 	answered := make([]bool, len(events))
 	nextRequestSeq := make([]int64, len(events))
 	next := int64(0)
@@ -246,23 +294,23 @@ func placeInputs(events []event.Event) ([]event.Event, error) {
 		if events[i].Kind != event.KindModelReply {
 			continue
 		}
-		reply, err := event.Decode[event.ModelReply](events[i].Body)
-		if err != nil {
-			return nil, fmt.Errorf("seq %d: %w", events[i].Seq, err)
+		b := w.body(i)
+		if b.err != nil {
+			return nil, fmt.Errorf("seq %d: %w", events[i].Seq, b.err)
 		}
-		if reply.Fault == nil {
+		if b.reply.Fault == nil {
 			answered[i] = true
-			next = reply.RequestSeq
+			next = b.reply.RequestSeq
 		}
 	}
-	out := make([]event.Event, 0, len(events))
-	var held []event.Event
+	out := make([]int, 0, len(events))
+	var held []int
 	for i, ev := range events {
 		if ev.Kind == event.KindInput && nextRequestSeq[i] > 0 && ev.Seq > nextRequestSeq[i] {
-			held = append(held, ev)
+			held = append(held, i)
 			continue
 		}
-		out = append(out, ev)
+		out = append(out, i)
 		if answered[i] {
 			out = append(out, held...)
 			held = nil

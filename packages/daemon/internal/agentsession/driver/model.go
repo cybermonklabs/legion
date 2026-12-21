@@ -75,7 +75,9 @@ func (s *session) callModel(e core.CallModel) error {
 		}
 		return req, nil
 	}
-	if _, err := build(s.routes[0]); err != nil {
+	firstRoute := s.routes[0]
+	firstReq, err := build(firstRoute)
+	if err != nil {
 		return s.failReply(e, fmt.Errorf("build the request: %w", err))
 	}
 	ctx, cancel := context.WithCancel(s.ctx())
@@ -85,9 +87,15 @@ func (s *session) callModel(e core.CallModel) error {
 	// A route whose known context window cannot hold the request is skipped with no call.
 	routes, done, size := s.routes, s.modelDone, s.requestTokens()
 	go func() {
+		request := func(route modelcall.Route) (modelcall.Request, error) {
+			if route.Route == firstRoute.Route {
+				return firstReq, nil
+			}
+			return build(route)
+		}
 		defer cancel()
 		var written []int64
-		out, err := client.Call(ctx, routes, size, build, func(a modelcall.Attempt) error {
+		out, err := client.Call(ctx, routes, size, request, func(a modelcall.Attempt) error {
 			if ctx.Err() != nil {
 				return nil
 			}

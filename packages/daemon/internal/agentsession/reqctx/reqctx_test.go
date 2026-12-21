@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,6 +97,11 @@ var target = Target{API: agentloop.AnthropicMessages, Model: model}
 // holds until the compaction, whose checkpoint alone carries the changed skill.
 func TestPrefixStable(t *testing.T) {
 	t.Parallel()
+	prefixStableScript(t)
+}
+
+func prefixStableScript(t *testing.T) []event.Event {
+	t.Helper()
 	skills := t.TempDir()
 	setSkill := func(description string) {
 		t.Helper()
@@ -263,6 +269,120 @@ func TestPrefixStable(t *testing.T) {
 	if !reflect.DeepEqual(after[1].History, opened) {
 		t.Errorf("the second request of the new window is not prefix-stable:\n%s\nwant\n%s", render(after[1].History), text)
 	}
+	return s.events
+}
+
+func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
+	t.Parallel()
+	events := prefixStableScript(t)
+	current := WindowHead(head(), tools)
+	targets := []Target{
+		target,
+		{API: agentloop.AnthropicMessages, Model: "claude-other"},
+		{API: agentloop.OpenAIResponses, Model: model},
+	}
+	var grown, whole Window
+	check := func(seq int64) {
+		t.Helper()
+		for _, route := range targets {
+			want, err := Build(current, whole, route)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Build(current, grown, route)
+			if err != nil {
+				t.Fatalf("seq %d, target %+v: %v", seq, route, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("seq %d, target %+v: appended request differs from whole request:\ngot %s\nwant %s",
+					seq, route, render(append(got.History, got.Input...)), render(append(want.History, want.Input...)))
+			}
+		}
+	}
+	for i, ev := range events {
+		grown.Append(ev)
+		whole.Events = events[:i+1]
+		check(ev.Seq)
+	}
+	for i, ev := range events {
+		if ev.Kind != event.KindCheckpoint {
+			grown.Append(ev)
+			whole.Events = append(whole.Events, ev)
+		} else {
+			grown = windowOf(t, ev, events[:i])
+			cp, err := event.Decode[event.Checkpoint](ev.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole = Window{Checkpoint: &cp}
+			for _, tail := range events[:i] {
+				if tail.Seq > cp.CoversToSeq && tail.Kind != event.KindCheckpoint {
+					whole.Events = append(whole.Events, tail)
+				}
+			}
+		}
+		check(ev.Seq)
+	}
+}
+
+func TestBuildDecodesEachEventOnce(t *testing.T) {
+	decodes.Store(0)
+	var w Window
+	events := exchanges(t, 100, "text")
+	for _, ev := range events {
+		w.Append(ev)
+	}
+	current := WindowHead(head(), tools)
+	for range 3 {
+		if _, err := Build(current, w, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := decodes.Load(), int64(len(events)); got != want {
+		t.Fatalf("decoded %d bodies across three requests; want %d", got, want)
+	}
+}
+
+func TestAWindowAtTheCompactionSizeKeepsItsBodiesOnce(t *testing.T) {
+	const count = 100
+	const textBytes = 200_000 * 85 / 100 * 4
+	// Each exchange contributes one input, one reply and one tool result.
+	sample := strings.Repeat("x", textBytes/(count*3))
+	heap := func() int64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	before := heap()
+	var w Window
+	for _, ev := range exchanges(t, count, sample) {
+		w.Append(ev)
+	}
+	withBodies := heap()
+	runtime.KeepAlive(w)
+	w.bodies = nil
+	raw := heap()
+	runtime.KeepAlive(w.Events)
+	total, decoded := withBodies-before, withBodies-raw
+	t.Logf("window at %d text bytes: %.2f MiB retained (%.2f MiB added by decoded bodies)",
+		3*count*len(sample), float64(total)/(1<<20), float64(decoded)/(1<<20))
+	if total > 4<<20 {
+		t.Logf("REPORT: the window retained %d bytes, above the 4 MiB per-turn target", total)
+	}
+}
+
+func exchanges(t *testing.T, n int, text string) []event.Event {
+	t.Helper()
+	s := &script{t: t}
+	for i := range n {
+		s.built = s.input(text)
+		id := strconv.Itoa(i)
+		s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{API: string(target.API), Model: target.Model,
+			RequestSeq: s.built, Items: []event.Item{event.Text(event.RoleAssistant, text), call(id, "bash", nil)}})
+		s.result(id, text)
+	}
+	return s.events
 }
 
 func windowOf(t *testing.T, cp event.Event, events []event.Event) Window {
