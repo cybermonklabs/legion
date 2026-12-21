@@ -24,7 +24,6 @@ type AcquireClaim struct {
 }
 
 type AcquireStart struct {
-	Row         int64
 	Issue, Role string
 	Acting      bool
 }
@@ -44,7 +43,6 @@ const (
 type AcquireDecision struct {
 	Outcome AcquireOutcome
 	Holder  string
-	Hold    []int64
 }
 
 // Acquire decides a take-in. A started claim holds the issue whether its session is live or silent,
@@ -64,12 +62,10 @@ func Acquire(r AcquireRequest) AcquireDecision {
 			return AcquireDecision{Outcome: AcquireHeld, Holder: acquireHolder(c)}
 		}
 	}
-	var hold []int64
 	for _, s := range r.Starts {
 		if s.Acting {
 			return AcquireDecision{Outcome: AcquireHeld, Holder: fmt.Sprintf("the start of the %s of %s, which runs now", s.Role, s.Issue)}
 		}
-		hold = append(hold, s.Row)
 	}
 	if i := slices.IndexFunc(r.PlannedBy, func(tree string) bool { return tree != r.Tree }); i >= 0 {
 		return AcquireDecision{Outcome: AcquirePlanned, Holder: "the plan the owner of the tree of " + r.PlannedBy[i] + " gave " + r.Issue}
@@ -77,7 +73,7 @@ func Acquire(r AcquireRequest) AcquireDecision {
 	if len(r.Children) > 0 && !r.IncludeChildren {
 		return AcquireDecision{Outcome: AcquireChildren, Holder: strings.Join(r.Children, ", ")}
 	}
-	return AcquireDecision{Outcome: AcquireTake, Hold: hold}
+	return AcquireDecision{Outcome: AcquireTake}
 }
 
 func acquireHolder(c AcquireClaim) string {

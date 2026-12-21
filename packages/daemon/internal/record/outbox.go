@@ -703,7 +703,7 @@ var validNoticeKinds = []NoticeKind{
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
-	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
+	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded", TakeInRefusedNotice,
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,

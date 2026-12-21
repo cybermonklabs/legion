@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -61,7 +60,9 @@ func (s *Postgres) SettleTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn, moved 
 		moved = map[string]uint64{}
 	}
 	tag, err := tx.Exec(ctx, `update take_ins set state = $2, generation = $3, moved = $4,
-		refusal_code = $5, refusal_message = $6 where operation = $1 and state = 'pending'`,
+		refusal_code = $5, refusal_message = $6,
+		issues = case when $2 = 'taken' then array(select unnest(issues) union select jsonb_object_keys($4) order by 1) else issues end
+		where operation = $1 and state = 'pending'`,
 		t.Operation, t.State, generation, moved, t.RefusalCode, t.RefusalMessage)
 	noteRowsWritten(ctx, tag)
 	return err
@@ -78,7 +79,7 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 	rows, err := tx.Query(ctx, `select i.key, t.tree, t.state from take_ins t
 		cross join unnest(t.issues) k(key) join issues i using (key)
 		where t.issues && $1::text[] and i.key = any($1::text[]) and t.state in ('pending','taken')
-		and (t.state = 'pending' or (i.tree = t.tree and t.moved->>i.key = i.generation::text and i.phase = 'admitted'))`, keys)
+		and (t.state = 'pending' or (i.tree = t.tree and (t.moved->>i.key)::bigint <= i.generation and i.phase = 'admitted'))`, keys)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -107,20 +108,19 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 func (s *Postgres) TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error) {
 	var taken bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from take_ins
-		where state = 'taken' and issues @> array[$1::text] and tree = $2 and moved->>$1 = $3::text)`,
-		issue.Key, issue.Tree, strconv.FormatUint(issue.Generation, 10)).Scan(&taken)
+		where state = 'taken' and issues @> array[$1::text] and tree = $2 and (moved->>$1)::bigint <= $3)`,
+		issue.Key, issue.Tree, issue.Generation).Scan(&taken)
 	return taken, err
 }
 
 type TakeInStart struct {
-	ID         int64
 	Role       claim.Role
 	Generation uint64
 	Acting     bool
 }
 
 func (s *Postgres) TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([]TakeInStart, error) {
-	rows, err := tx.Query(ctx, `select id, payload->>'role', (payload->>'generation')::bigint,
+	rows, err := tx.Query(ctx, `select payload->>'role', (payload->>'generation')::bigint,
 		coalesce(lease_token <> '' and lease_until > now(), false)
 		from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, issue)
 	if err != nil {
@@ -128,7 +128,7 @@ func (s *Postgres) TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TakeInStart, error) {
 		var start TakeInStart
-		err := row.Scan(&start.ID, &start.Role, &start.Generation, &start.Acting)
+		err := row.Scan(&start.Role, &start.Generation, &start.Acting)
 		return start, err
 	})
 }

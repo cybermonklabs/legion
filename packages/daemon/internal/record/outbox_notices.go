@@ -19,7 +19,7 @@ import (
 type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
-	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
+	// Claim identifies a worker's stored run or the fixed recipient of an architect notice.
 	Claim      claim.Token    `json:"claim,omitempty"`
 	Phase      phase.Phase    `json:"phase,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
@@ -226,16 +226,23 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
-// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
-// owner notice without its obligation or without a recipient claim of issue's project, and a claim
-// on any other kind.
+// validateObligation keeps fixed recipients on the notice kinds that must not walk the tree
+// to another architect.
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
+	if n.Kind == TakeInRefusedNotice {
+		project, hasProject := n.Claim.Project()
+		_, role, valid := n.Claim.Cut()
+		if !hasProject || !valid || role != claim.Agent(claim.RoleArchitect) || !claim.KeyOfProject(project, issue) || n.Obligation != nil {
+			return fmt.Errorf("a take-in refusal notice requires an architect claim of the same project and no obligation")
+		}
+		return nil
+	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+			return fmt.Errorf("a %s notice cannot name a fixed recipient claim", n.Kind)
 		}
 		return nil
 	}

@@ -1157,7 +1157,8 @@ export function createLegionTool(deps: {
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "take_in (issue, parent, includeChildren, task, operation) reserves an unplanned issue in your project as a child of a parent you own. " +
         "Set includeChildren only to bring its open descendants too. A live or silent holder keeps its work. " +
-        "Repeat with the operation from the answer while its state is pending; a refusal gives its reason. After state is taken, " +
+        "Set task only to a task in the parent's current plan. Legion tells the taking architect if Dispatch refuses the move. " +
+        "Repeat with the operation from the answer to check the result. After state is taken, " +
         "register_plan for the child. Its first step waits for that plan and does not run default steps. " +
         "Do not detach or give away a child. " +
         "An architect cannot end, park or fold a child. Legion closes the child when its work is done and its checks pass. " +

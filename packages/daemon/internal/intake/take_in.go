@@ -18,6 +18,7 @@ type TakeIn struct {
 
 type TakeInSettled struct {
 	Operation string
+	Architect claim.Token
 	Taken     bool
 	Refusal   *Refusal
 	Readings  []DispatchIssue

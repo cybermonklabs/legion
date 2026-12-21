@@ -23,7 +23,7 @@ func (a *operation) reserveTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeI
 	if err := a.store.PutTakeIn(ctx, tx, take); err != nil {
 		return nil, nil, err
 	}
-	return nil, nil, a.enqueue(ctx, tx, take.Issue, record.TakeInWrite{Operation: take.Operation}, a.now())
+	return nil, nil, a.enqueue(ctx, tx, take.Issue, record.TakeInWrite{Operation: take.Operation, Architect: f.Architect}, a.now())
 }
 
 func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeInSettled) ([]string, *intake.Refusal, error) {
@@ -39,7 +39,11 @@ func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn
 			return nil, nil, fmt.Errorf("refused take-in %s has no Dispatch refusal", f.Operation)
 		}
 		take.State, take.RefusalCode, take.RefusalMessage = record.TakeInRefused, f.Refusal.Code, f.Refusal.Message
-		return nil, nil, a.store.SettleTakeIn(ctx, tx, *take, nil)
+		if err := a.store.SettleTakeIn(ctx, tx, *take, nil); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, a.enqueue(ctx, tx, take.Parent, record.Notice{Kind: record.TakeInRefusedNotice, Claim: f.Architect,
+			Reason: fmt.Sprintf("Take-in of %s was refused: %s. %s", take.Issue, take.RefusalCode, take.RefusalMessage)}, a.now())
 	}
 	root, err := a.store.Issue(ctx, tx, take.Tree)
 	if err != nil {

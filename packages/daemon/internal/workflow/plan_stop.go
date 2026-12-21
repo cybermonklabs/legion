@@ -323,6 +323,16 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		if err != nil {
 			return intake.Result{}, err
 		}
+		if waiting == nil {
+			taken, err := e.store.TakenIn(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if taken {
+				return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: "AWAITING_PLAN",
+					Message: fmt.Sprintf("%s is waiting for its new tree to select a plan. There is no task to stop.", issue.Key)}}, nil
+			}
+		}
 		tasks := []string{defaultTask}
 		if waiting != nil {
 			tasks = tasks[:0]

@@ -101,9 +101,12 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	case core.AcquireChildren:
 		return refuse("TAKE_IN_CHILDREN", "open descendants require includeChildren: "+d.Holder)
 	case core.AcquireTake:
-		block, err := e.takeInBlock(ctx, tx, *parent, f.Task)
+		block, found, err := e.takeInBlock(ctx, tx, *parent, f.Task)
 		if err != nil {
 			return record.TakeIn{}, nil, err
+		}
+		if !found {
+			return refuse("TAKE_IN_TASK_NOT_FOUND", fmt.Sprintf("the plan in force for %s has no task %q", parent.Key, f.Task))
 		}
 		t.State, t.Issues, t.BlockID = record.TakeInPending, census.reserved, block
 		return t, nil, nil
@@ -220,7 +223,7 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 	}
 	for _, start := range starts {
 		if issue.Tree == "" || start.Generation == issue.GenerationOf("start", start.Role) {
-			r.Starts = append(r.Starts, core.AcquireStart{Row: start.ID, Issue: issue.Key, Role: string(start.Role), Acting: start.Acting})
+			r.Starts = append(r.Starts, core.AcquireStart{Issue: issue.Key, Role: string(start.Role), Acting: start.Acting})
 		}
 	}
 	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
@@ -286,6 +289,9 @@ func acquireClaim(issue string, role claim.Role, token claim.Token, c *record.Ro
 }
 
 func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, c *takeInCensus, r *core.AcquireRequest) error {
+	if c.seen[issue.Tree] {
+		return nil
+	}
 	live, read := c.live[issue.Tree]
 	if !read {
 		root, err := e.store.Issue(ctx, tx, issue.Tree)
@@ -322,16 +328,17 @@ func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, i
 	return nil
 }
 
-func (e *Engine) takeInBlock(ctx context.Context, tx pgx.Tx, parent record.Issue, name string) (string, error) {
+func (e *Engine) takeInBlock(ctx context.Context, tx pgx.Tx, parent record.Issue, name string) (string, bool, error) {
 	given, err := e.store.Plan(ctx, tx, parent.Key, parent.Generation)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if task, ok := given.TaskOf(name); ok {
-		return task.BlockID, nil
+	if name == "" {
+		task, _ := given.TaskOf(plan.DefaultTask)
+		return task.BlockID, true, nil
 	}
-	task, _ := given.TaskOf(plan.DefaultTask)
-	return task.BlockID, nil
+	task, found := given.TaskOf(name)
+	return task.BlockID, found, nil
 }
 
 func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue, take record.TakeIn, readings map[string]intake.DispatchIssue) (map[string]uint64, []string, error) {
@@ -349,9 +356,6 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 	}
 	var released []string
 	moved := make(map[string]uint64, len(take.Issues))
-	for _, key := range take.Issues {
-		moved[key] = 0
-	}
 	notified := false
 	for _, key := range take.Issues {
 		if moved[key] != 0 {
@@ -364,14 +368,18 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 		reading, read := readings[key]
 		if issue == nil {
 			if !read {
-				return nil, nil, fmt.Errorf("take-in %s has no Dispatch reading of %s", take.Operation, key)
+				continue
 			}
 			resolution, err := e.enterUnrecordedChild(ctx, tx, root, reading)
 			if err != nil {
 				return nil, nil, err
 			}
 			if resolution.Refusal != "" {
-				return nil, nil, fmt.Errorf("take-in %s cannot record %s: %s", take.Operation, key, resolution.Refusal)
+				if err := e.refuseChild(ctx, tx, root, key, reading.Parent, reading.ResolvedRepo, resolution); err != nil {
+					return nil, nil, err
+				}
+				notified = notified || key == take.Issue
+				continue
 			}
 			moved[key] = root.TreeRun()
 			continue
@@ -384,10 +392,8 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 		if err != nil {
 			return nil, nil, err
 		}
+		// A member can join the reserved tree before Dispatch answers; it leaves with that tree.
 		for _, member := range members {
-			if _, held := moved[member.Key]; !held {
-				return nil, nil, fmt.Errorf("take-in %s did not reserve %s", take.Operation, member.Key)
-			}
 			if slotted[member.Key] {
 				if err := e.store.ReleaseSlot(ctx, tx, member.Key); err != nil {
 					return nil, nil, err

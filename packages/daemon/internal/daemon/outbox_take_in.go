@@ -39,10 +39,17 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 		Parent: take.Parent, ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
 		Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren,
 	})
-	fact := intake.TakeInSettled{Operation: take.Operation}
+	fact := intake.TakeInSettled{Operation: take.Operation, Architect: write.Architect}
+	verdict := dispatch.VerdictOf(err)
+	committed := verdict == dispatch.Committed
+	permanent := verdict == dispatch.Refused || (err != nil && dispatch.NoRouteAtV2(err))
+	if committed {
+		answer.Issue, err = r.dispatch.IssueRow(ctx, take.Issue)
+		permanent = takeInIssueMissing(err)
+	}
 	if err != nil {
 		var refused *dispatch.Error
-		if !errors.As(err, &refused) || !permanentTakeInRefusal(refused) {
+		if !permanent || !errors.As(err, &refused) {
 			return err
 		}
 		code := refused.Code
@@ -50,8 +57,12 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 			code = "HTTP_" + strconv.Itoa(refused.Status)
 		}
 		fact.Refusal = &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}
-	} else if parent := intake.ParentKey(answer.Issue.Parent); answer.Issue.Key != take.Issue || parent != take.Parent ||
-		answer.TakenIn != (dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree}) {
+	} else if committed && (answer.Issue.Key != take.Issue || intake.ParentKey(answer.Issue.Parent) != take.Parent) {
+		fact.Refusal = &intake.Refusal{Status: http.StatusConflict, Code: "TAKE_IN_RECEIPT_MISMATCH",
+			Message: fmt.Sprintf("Dispatch committed operation %s, but the issue read names %q under %q, not %s under %s",
+				take.Operation, answer.Issue.Key, intake.ParentKey(answer.Issue.Parent), take.Issue, take.Parent)}
+	} else if parent := intake.ParentKey(answer.Issue.Parent); !committed && (answer.Issue.Key != take.Issue || parent != take.Parent ||
+		answer.TakenIn != (dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree})) {
 		fact.Refusal = &intake.Refusal{Status: http.StatusBadGateway, Code: "TAKE_IN_RECEIPT_MISMATCH",
 			Message: fmt.Sprintf("Dispatch's receipt for issue %q (tree %q, parent %q, operation %q) does not match the reservation for %s in tree %s under %s (operation %s), or its architect or task block",
 				answer.Issue.Key, answer.TakenIn.Tree, parent, answer.TakenIn.Operation, take.Issue, take.Tree, take.Parent, take.Operation)}
@@ -70,6 +81,9 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 				continue
 			}
 			child, err := r.dispatch.IssueRow(ctx, key)
+			if takeInIssueMissing(err) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -91,13 +105,7 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	return nil
 }
 
-func permanentTakeInRefusal(refused *dispatch.Error) bool {
-	switch refused.Status {
-	case http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooManyRequests:
-		return false
-	case http.StatusConflict:
-		return refused.Code != dispatch.IdempotencyKeyInFlight
-	default:
-		return refused.Status >= http.StatusBadRequest && refused.Status < http.StatusInternalServerError
-	}
+func takeInIssueMissing(err error) bool {
+	var refusal *dispatch.Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound
 }

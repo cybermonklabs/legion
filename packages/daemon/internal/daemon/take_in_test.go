@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,11 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const takeInPath = "/legion/v1/children/take-in"
 
-func newTakeInRig(t *testing.T, roots int, proxy func(*scratchDispatch) string) *tasksRig {
+func newTakeInRig(t *testing.T, roots int, proxy func(*scratchDispatch) string, configure ...func(*tasksRig)) *tasksRig {
 	t.Helper()
 	bus := workflowNATS(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus})
@@ -35,6 +37,9 @@ func newTakeInRig(t *testing.T, roots int, proxy func(*scratchDispatch) string) 
 	if proxy != nil {
 		r.cfg.DispatchURL = proxy(board)
 		board.acceptProofsAt(r.cfg.DispatchURL)
+	}
+	for _, setup := range configure {
+		setup(r)
 	}
 	r.boot()
 	r.registerArchitects()
@@ -59,9 +64,11 @@ func newTakeInChild(r *tasksRig) string {
 	return issue.Key
 }
 
-func queueTakeInRoot(r *tasksRig, issue string) {
+func queueTakeInRoot(r *tasksRig, issue string) int64 {
 	r.t.Helper()
-	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	var shown createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &shown)
+	return shown.LastSeq
 }
 
 func holdTakeInRootStarts(r *tasksRig) {
@@ -221,6 +228,8 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 	type tried struct{ key, proof string }
 	triedWrites := make(chan tried, len(refusals)+2)
 	var lostAnswers, replayed atomic.Int32
+	receiptHeld, releaseReceipt := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseReceipt) })
 	lost := errors.New("lost take-in response")
 	r := newTakeInRig(t, 2, func(board *scratchDispatch) string {
 		origin, err := url.Parse(board.base)
@@ -247,6 +256,14 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/take-in") {
 				n := int(attempts.Add(1))
+				if n == 1 {
+					close(receiptHeld)
+				}
+				select {
+				case <-releaseReceipt:
+				case <-req.Context().Done():
+					return
+				}
 				key := req.Header.Get(dispatch.IdempotencyKeyHeader)
 				select {
 				case triedWrites <- tried{key: key, proof: req.Header.Get("DPoP")}:
@@ -265,6 +282,7 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 			proxy.ServeHTTP(w, req)
 		}))
 		t.Cleanup(server.Close)
+		t.Cleanup(release)
 		return server.URL
 	})
 	child := newTakeInChild(r)
@@ -286,7 +304,6 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 			answers <- answer{parent, status, body}
 		}()
 	}
-	queueTakeInRoot(r, child)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "admission or take-in to wait at the fact lock", func() bool {
 		_, waiting, err := waiterOn(t.Context(), r.st.Pool(), "%pg_advisory_xact_lock%", barrier)
 		return err == nil && waiting
@@ -315,6 +332,24 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 		}
 		t.Fatalf("want one winner and one conflict for %s, got winner %q and %d refusals", child, winner, len(refused))
 	}
+	select {
+	case <-receiptHeld:
+	case <-time.After(stepRecordsWait):
+		t.Fatal("the winning reservation did not reach Dispatch")
+	}
+	awaitTakeInObservation(r, child, queueTakeInRoot(r, child))
+	awaitTakenIn(r, child, child)
+	var control createdIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project,
+		"title": "Independent operand diagnostics"}, http.StatusCreated, &control)
+	queueTakeInRoot(r, control.Key)
+	awaitTakeInSlot(r, control.Key)
+	var slot, lifecycle bool
+	if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from slots where issue = $1),
+		exists(select 1 from tree_lifecycles where tree = $1)`, child).Scan(&slot, &lifecycle); err != nil || slot || lifecycle {
+		t.Fatalf("independent admission crossed the reservation for %s: slot=%t lifecycle=%t err=%v", child, slot, lifecycle, err)
+	}
+	release()
 	var settled, code string
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the durable take-in to settle", func() bool {
 		return r.st.Pool().QueryRow(t.Context(), `select state, refusal_code from take_ins where issue = $1 and tree = $2`,
@@ -374,34 +409,65 @@ func TestTakeInRefusesLiveAndSilentArchitectsWithoutWriting(t *testing.T) {
 			name = "silent"
 		}
 		t.Run(name, func(t *testing.T) {
-			r := newTakeInRig(t, 1, nil)
+			r := newTakeInRig(t, 1, nil, func(r *tasksRig) { r.cfg.WorkerSilence = ownerBound })
 			root, child := r.key, newTakeInChild(r)
 			queueTakeInRoot(r, child)
 			owner := r.workerOf(root, claim.RoleArchitect)
 			holder := r.workerOf(child, claim.RoleArchitect)
 			awaitTakeInSlot(r, child)
 			awaitTakeInHolder(r, holder)
-			if silent {
-				held, found, err := r.st.ReadClaim(t.Context(), holder.token)
-				if err != nil || !found {
-					t.Fatalf("read %s: %v", holder.token, err)
-				}
-				held.State = supervise.StateIdle
-				if err := r.st.PutClaim(t.Context(), held); err != nil {
-					t.Fatal(err)
-				}
-			}
 			var before, after struct {
 				Parent  *string `json:"parent"`
 				LastSeq int64   `json:"last_seq"`
 			}
 			path := "/api/v1/issues/" + child
 			r.person(http.MethodGet, path, nil, http.StatusOK, &before)
+			holder.waitState(supervise.StateIdle)
+			held, found, err := r.st.ReadClaim(t.Context(), holder.token)
+			if err != nil || !found {
+				t.Fatalf("read %s: %v", holder.token, err)
+			}
+			if silent {
+				at := time.Now().Add(-2 * r.cfg.WorkerSilence)
+				if tag, err := r.st.Pool().Exec(t.Context(), `update claims set step_at = $2, turn_started_at = $2 where token = $1`,
+					holder.token, at); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("record the holder's last step: %v, %v", tag, err)
+				}
+			} else {
+				held.State = supervise.StateReady
+				if err := r.st.PutClaim(t.Context(), held); err != nil {
+					t.Fatal(err)
+				}
+			}
 			claimBefore, found, err := r.st.ReadClaim(t.Context(), holder.token)
 			if err != nil || !found {
 				t.Fatalf("read %s: %v", holder.token, err)
 			}
+			if silent {
+				now := time.Now()
+				if !workflow.PastBound(claimBefore.Step.LastStep(), r.cfg.WorkerSilence, now) ||
+					workflow.ReportExplainsQuiet(claimBefore.ActivityBackground, claimBefore.ActivityNextReminderAt, now) {
+					t.Fatal("the daemon's silence rule does not judge the holder silent")
+				}
+			} else if claimBefore.State != supervise.StateReady {
+				t.Fatalf("the live holder is %s, want ready", claimBefore.State)
+			}
 			issueBefore := r.d.state().Issues[child]
+			type lifecycleSnapshot struct {
+				epoch    uint64
+				index    int
+				cleaning bool
+			}
+			readLifecycle := func() lifecycleSnapshot {
+				var snapshot lifecycleSnapshot
+				if err := r.st.Pool().QueryRow(t.Context(), `select l.epoch, s.index, l.cleanup_started
+					from tree_lifecycles l join slots s on s.issue = l.tree where l.tree = $1`, child).
+					Scan(&snapshot.epoch, &snapshot.index, &snapshot.cleaning); err != nil {
+					t.Fatalf("read %s's slot and lifecycle: %v", child, err)
+				}
+				return snapshot
+			}
+			lifecycleBefore := readLifecycle()
 			status, body := r.d.request(http.MethodPost, takeInPath, takeInBody(owner.grant(), root, child), false)
 			if status != http.StatusConflict || !strings.Contains(string(body), "TAKE_IN_HELD") || !strings.Contains(string(body), holder.session) {
 				t.Fatalf("take_in = %d %s, want 409 TAKE_IN_HELD naming session %s", status, body, holder.session)
@@ -412,11 +478,15 @@ func TestTakeInRefusesLiveAndSilentArchitectsWithoutWriting(t *testing.T) {
 				t.Fatalf("read %s: %v", holder.token, err)
 			}
 			issueAfter := r.d.state().Issues[child]
-			if before.Parent != nil || after.Parent != nil || before.LastSeq != after.LastSeq || issueBefore.Tree != issueAfter.Tree ||
-				issueBefore.Generation != issueAfter.Generation || issueBefore.Phase != issueAfter.Phase || claimBefore.Session != claimAfter.Session || claimBefore.State != claimAfter.State {
-				t.Fatalf("refusal changed Dispatch, workflow, or the holder: Dispatch %+v → %+v; issue %+v → %+v; claim %s → %s", before, after, issueBefore, issueAfter, claimBefore.State, claimAfter.State)
+			if before.Parent != nil || after.Parent != nil || before.LastSeq != after.LastSeq ||
+				issueBefore.Tree != issueAfter.Tree || issueBefore.Generation != issueAfter.Generation ||
+				claimBefore.Session != claimAfter.Session || claimBefore.Tree != claimAfter.Tree ||
+				claimBefore.Generation != claimAfter.Generation || claimBefore.LastStartRow != claimAfter.LastStartRow {
+				t.Fatalf("refusal changed the attachment of %s, its run, or its architect's claim", child)
 			}
-			awaitTakeInSlot(r, child)
+			if got := readLifecycle(); got != lifecycleBefore {
+				t.Fatalf("refusal changed %s's slot or lifecycle: %+v → %+v", child, lifecycleBefore, got)
+			}
 			var reservations int
 			if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from take_ins where issues @> array[$1::text]`, child).Scan(&reservations); err != nil || reservations != 0 {
 				t.Fatalf("a started architect had %d take-in reservations: %v", reservations, err)
