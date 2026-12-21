@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from labels import weekly_batch
-from sources import SourceError, read_rows, redact_credentials, utc
+from sources import SourceError, WITHHELD_FIELD, read_rows, redact_credentials, utc
 
 
 RUBRIC = {
@@ -15,6 +15,35 @@ RUBRIC = {
     'parts': [{'title': 'Instructions', 'format': 'text',
                'text': 'Read the correction, turns, and tool results. Disagree if the proposed kind does not apply.'}],
 }
+
+
+def _sanitize(value):
+    if isinstance(value, dict):
+        keys = [_sanitize(key) for key in value]
+        reserved = set(keys)
+        result = {}
+        for key, item in zip(keys, value.values(), strict=True):
+            if key in result:
+                suffix = 2
+                while f'{key} ({suffix})' in reserved:
+                    suffix += 1
+                key = f'{key} ({suffix})'
+                reserved.add(key)
+            result[key] = _sanitize(item)
+        return result
+    if isinstance(value, (list, tuple)):
+        return [_sanitize(item) for item in value]
+    safe = redact_credentials(value)
+    if isinstance(safe, str) and safe.startswith(WITHHELD_FIELD):
+        raise SourceError('credential filter would withhold review evidence')
+    return safe
+
+
+def _cited(message, source):
+    line = f'[Source line {int(source["raw_line"])}]'
+    if message['content']:
+        line += '\n' + message['content']
+    return {**message, 'content': line}
 
 
 def _text(value):
@@ -66,8 +95,9 @@ def build_packet(batch, dataset):
     samples = []
     for episode, result in batch:
         correction = episode['message']['text']
-        messages = [*map(_turn, episode['before']), {'role': 'user', 'content': correction},
-                    *map(_turn, episode['after'])]
+        messages = [_cited(_turn(row), row) for row in episode['before']]
+        messages.append(_cited({'role': 'user', 'content': correction}, episode['message']))
+        messages.extend(_cited(_turn(row), row) for row in episode['after'])
         for proposal in result['labels']:
             samples.append({'id': proposal['case_id'], 'epoch': 1, 'input': correction, 'target': '',
                             'messages': messages,
@@ -84,7 +114,7 @@ def build_packet(batch, dataset):
     if len(set(ids)) != len(ids):
         raise ValueError('duplicate case ID in review batch')
     now = utc(datetime.now(timezone.utc).isoformat())
-    return redact_credentials({'status': 'success', 'eval': {
+    return _sanitize({'status': 'success', 'eval': {
         'eval_id': dataset, 'run_id': dataset, 'task_id': dataset, 'created': now,
         'task': 'instruction-review', 'model': 'none/none', 'config': {'epochs': 1},
         'dataset': {'name': dataset, 'samples': len(ids), 'sample_ids': ids, 'shuffled': False},

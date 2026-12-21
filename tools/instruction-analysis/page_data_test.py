@@ -87,9 +87,10 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(sample['scores']['label']['answer'], 'Evidence lines: 2')
         call, result, correction, answer = sample['messages']
         self.assertEqual(call['tool_calls'][0]['id'], result['tool_call_id'])
-        self.assertEqual(result['content'], 'exited 1')
-        self.assertEqual(correction['content'], 'Read the result before reporting.')
-        self.assertEqual(answer['content'], 'I will fix the failed check.')
+        self.assertEqual(call['content'], '[Source line 1]')
+        self.assertEqual(result['content'], '[Source line 2]\nexited 1')
+        self.assertEqual(correction['content'], '[Source line 3]\nRead the result before reporting.')
+        self.assertEqual(answer['content'], '[Source line 4]\nI will fix the failed check.')
 
     def test_export_preserves_tool_errors_and_distinguishes_background_results(self):
         from export import build_packet
@@ -98,6 +99,28 @@ class PageDataTest(unittest.TestCase):
         item['after'].append({'kind': 'async_result', 'raw_line': 5, 'text': 'Delayed check failed'})
         [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
         self.assertEqual(sample['messages'][1]['error']['type'], 'unknown')
-        self.assertEqual(sample['messages'][1]['content'], 'exited 1')
+        self.assertEqual(sample['messages'][1]['content'], '[Source line 2]\nexited 1')
         self.assertNotEqual(sample['messages'][-1]['role'], 'user')
         self.assertIn('Delayed check failed', sample['messages'][-1]['content'])
+
+    def test_export_redacts_all_argument_keys_without_losing_colliding_values(self):
+        from export import build_packet
+        item = episode(1)
+        keys = ['ghp_' + 'a' * 35, 'ghp_' + 'b' * 35]
+        item['before'][0] = {'kind': 'assistant', 'raw_line': 1, 'raw': {'content': [
+            {'type': 'toolCall', 'id': 'call', 'name': 'read',
+             'arguments': {'nested': [{keys[0]: 'first', keys[1]: 'second'}]}}]}}
+        sample, = build_packet([(item, proposal(1))], 'fixture-week')['samples']
+        arguments = sample['messages'][0]['tool_calls'][0]['arguments']['nested'][0]
+        self.assertEqual(set(arguments.values()), {'first', 'second'})
+        self.assertTrue(set(keys).isdisjoint(arguments))
+
+    def test_export_refuses_to_hide_evidence_on_rescan(self):
+        from export import build_packet
+        from sources import FIELD_LIMIT, SourceError
+        item = episode(1)
+        item['after'][0]['raw'] = {'content': [
+            {'type': 'text', 'text': 'a' * (FIELD_LIMIT // 2 + 1)},
+            {'type': 'text', 'text': 'b' * (FIELD_LIMIT // 2 + 1)}]}
+        with self.assertRaisesRegex(SourceError, 'withhold'):
+            build_packet([(item, proposal(1))], 'fixture-week')

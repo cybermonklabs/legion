@@ -79,6 +79,8 @@ python3 tools/instruction-analysis/instruction_analysis.py export \
 The output is a new `.eval` file. Publish it to the review page's log prefix.
 The sample covers up to 20 distinct classified episodes; an episode can have more than one proposed kind.
 Each review case keeps the classifier's case ID and proposal revision.
+Each exported turn shows its source line, so reviewers can find the evidence cited by the classifier.
+Export fails rather than silently withholding evidence that the credential filter cannot scan.
 
 Use `diagnose --phase finish --page-labels "$LABEL_STORE" --counted-identity "$REVIEWER"` to apply signed reviews.
 A disagreement removes the matching proposal from the reported counts; it does not overwrite classifier evidence.
