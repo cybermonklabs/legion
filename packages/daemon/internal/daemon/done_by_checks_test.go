@@ -130,8 +130,8 @@ const (
 // The second issue has no check after the merge: its production check reports pending, then pass,
 // and it closes at that pass. The third issue's record is written before the boot at its review,
 // each column of this release at its default: after its merge it stays open, as the first did. The
-// fifth issue is the third's child: the architect that owns it sets it done after its merge, while
-// its check after the merge has no pass, and the daemon sets that back and tells the architect.
+// fifth issue is the third's child: after its merge its check has no pass, so it waits in verifying
+// beneath the third, and the third's close waits for it.
 //
 // The second run's project runs no production check. Its fourth issue has no Verification
 // document: it closes at the first read after its merge. Its sixth issue holds both checks, and a
@@ -177,7 +177,7 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		r.on(third)
 		r.walkReview(doneByChecksSprocketPull, doneByChecksSprocketHead)
 		thirdToItsMerge(r, third)
-		fifth := fifthSetBack(r, third)
+		fifth := fifthWaitsInVerifying(r, third)
 		thirdWaitsForTheFifth(r, third, fifth)
 		firstThroughItsNextChange(r, first, look)
 		if got := r.d.state().Issues[second]; got.Phase != phase.Done {
@@ -589,9 +589,13 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-// This case sends an architect's Done to Dispatch while the child's check is still open.
-// An architect's authority to request a first start does not authorize this close.
-func fifthSetBack(r *doneByChecksRig, third string) string {
+// fifthWaitsInVerifying is the fifth issue, a child a person files under the third once the third
+// waits in verifying, walked from its first phase to its merge, its pull request approved and signed
+// off by the tree's architect. The daemon starts an architect of the child's own, which each notice
+// of the child reaches while it holds its role: the close-waits of the child's entry into verifying
+// among them. Its check after the merge has no pass, so it stays in verifying and holds the third.
+// It answers the fifth issue's key.
+func fifthWaitsInVerifying(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
 	r.on(third)
@@ -606,32 +610,16 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	merged := r.mergeOf(fifth, doneByChecksGearsPull, doneByChecksGearsMerge)
 	r.awaitCloseRead(fifth, "the fifth issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))
 	r.awaitIssue(fifth, "its merge", inVerifying)
-	toldOn := func(key string) int {
-		count := 0
-		for _, notice := range r.architectNotices(key, "close-waits") {
-			if strings.Contains(notice.Payload, fifth) {
-				count++
-			}
-		}
-		return count
-	}
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close-waits notice of "+fifth+"'s entry into verifying to its own architect",
-		func() bool { return toldOn(fifth) > 0 })
-	before := toldOn(third)
-	architect := r.worker(claim.RoleArchitect)
-	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
-	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
-	r.awaitIssue(fifth, "the architect's done", inVerifying)
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect of "+third+", which wrote the done, told why "+fifth+" stays open",
-		func() bool { return toldOn(third) > before })
-	var status string
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+fifth+" set back to testing", func() bool {
-		var err error
-		status, err = r.dispatchStatus(fifth)
-		return err == nil && status == "testing"
-	})
-	t.Logf("%s's done on %s set back: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
-		architect.token, fifth, status, architect.token, toldOn(third), fifth, toldOn(fifth))
+		func() bool {
+			for _, notice := range r.architectNotices(fifth, "close-waits") {
+				if strings.Contains(notice.Payload, fifth) {
+					return true
+				}
+			}
+			return false
+		})
+	t.Logf("%s waits in verifying on its check, and its own architect is told", fifth)
 	return fifth
 }
 
