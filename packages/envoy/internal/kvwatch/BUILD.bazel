@@ -51,6 +51,7 @@ go_test(
         "replaced_test.go",
         "reread_backoff_test.go",
         "retire_test.go",
+        "retired_scan_wait_test.go",
         "rewatch_outlives_run_test.go",
         "scan_end_test.go",
         "scan_whole_test.go",
