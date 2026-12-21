@@ -11,6 +11,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
@@ -84,12 +85,16 @@ import { UnsentText } from "./UnsentText";
 const AskReply = memo(function AskReply({
   comment,
   current = false,
+  inInbox,
   markRef,
   owner,
   threadOn,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
+  /** Whether the thread stands inside an Inbox scope, where the Inbox open's browser rows find
+   *  each reply by its id (`data-inbox-ask-reply`). */
+  inInbox: boolean;
   markRef?: DwellRef;
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
@@ -101,7 +106,7 @@ const AskReply = memo(function AskReply({
     <li
       aria-current={current ? "true" : undefined}
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
-      data-inbox-ask-reply={comment.id}
+      data-inbox-ask-reply={inInbox ? comment.id : undefined}
       data-reply=""
       ref={markRef}
     >
@@ -621,7 +626,9 @@ export interface AskThreadProps {
  * and had not sent before it opened again read-only in the composer's place (`useUnsentReply`) -
  * unless its host answers it elsewhere and draws no such composer (`repliesWhileOpen`), which
  * keeps the reply composer here. A reply typed in that host while the ask is open is drawn by no
- * other thread for the ask until the ask settles, when its composer picks it up.
+ * other thread for the ask until the ask settles, when its composer picks it up. Inside an Inbox
+ * scope a long thread draws in stages (`useStagedReplies`); a page outside the Inbox draws it
+ * whole.
  */
 export function AskThread({
   ask,
@@ -651,13 +658,15 @@ export function AskThread({
   // rather than behind a control the reader must find. Seeding, not overriding: once the reader
   // uses the control, their choice wins.
   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
+  const inInbox = useInboxOpenElementTiming() !== undefined;
   const later = useRef<HTMLDivElement>(null);
   const { drawn, finish } = useStagedReplies(
     shown,
     currentReplyId,
     ask.id,
     thread.dataUpdatedAt,
-    later
+    later,
+    inInbox
   );
 
   const replyList =
@@ -668,6 +677,7 @@ export function AskThread({
             <AskReply
               comment={comment}
               current={comment.id === currentReplyId}
+              inInbox={inInbox}
               key={comment.id}
               markRef={comment === newestReply ? markNewest : undefined}
               owner={owner}
@@ -694,6 +704,7 @@ export function AskThread({
             <AskReply
               comment={comment}
               current={comment.id === currentReplyId}
+              inInbox={inInbox}
               key={comment.id}
               owner={owner}
               threadOn={threadOn}
