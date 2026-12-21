@@ -120,12 +120,15 @@ func aNoteOn(pr record.PullRequest) intake.PullRequestReview {
 //     attempt raised, whose fresh review on main decides. Two arms: the report beside a request at
 //     its own head, and the control of the finding, a report at headOne beside GitHub's request at
 //     headTwo, whose evidence is GitHub's alone.
+//   - An explicit fail of the report (its verdict fail) is the report's own fail whatever GitHub
+//     holds: beside a request at another head it records the defect and C goes on, with no fresh
+//     review.
 //   - The control keeps A off main: GitHub decides C's step, its round stays undecided, and
 //     nothing is recorded.
 //
 // The fault it catches is fail evidence read as the report's whatever wrote it: an empty verdict
-// read as a pass drops a named fail, and evidence GitHub's request wrote read as named records a
-// defect the report never gave.
+// read as a pass drops a named fail, evidence GitHub's request wrote read as named records a defect
+// the report never gave, and an explicit fail beside a request sent to a fresh review drops it.
 func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 	t.Parallel()
 	request := func(head string) *record.ReviewDecision {
@@ -134,16 +137,18 @@ func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		onMain   bool
+		verdict  string
 		decision *record.ReviewDecision
 	}{
 		{name: "a's passed head on the base", onMain: true},
 		{name: "beside a request for changes", onMain: true, decision: request(headOne)},
 		{name: "control: github-only evidence beside a request at another head", onMain: true, decision: request(headTwo)},
+		{name: "an explicit fail beside a request at another head", onMain: true, verdict: "fail", decision: request(headTwo)},
 		{name: "control: a off main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := attesterReport{failed: []string{"a"}, decision: tc.decision}
+			r := attesterReport{verdict: tc.verdict, failed: []string{"a"}, decision: tc.decision}
 			if tc.onMain {
 				r.onMain = []string{"a"}
 			}
@@ -160,7 +165,7 @@ func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 				wantDefects(t, f.pool, f.issue.Key)
 				return
 			}
-			if tc.decision != nil {
+			if tc.decision != nil && tc.verdict != "fail" {
 				wantDefects(t, f.pool, f.issue.Key)
 				if c.StepWait != record.StepWaitJoin || c.JoinAttempt != before.JoinAttempt+1 {
 					t.Fatalf("beside a request for changes, after the comment C = place %+v, wait %q, attempt %d (was %d); want it joined again "+
