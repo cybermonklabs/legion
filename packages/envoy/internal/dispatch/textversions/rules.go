@@ -495,11 +495,34 @@ type decided struct {
 	Versions []version
 	Cut      int
 	Bytes    int64
+	// Entries is the entries of the keyword index the versions write, as keywordEntries and the
+	// lexemes of the primary document versions' vectors (specEntriesSQL) count them
+	// (decider.entries, decider.exactSpecs): the count batchEntries bounds.
+	Entries int64
+}
+
+// batchBound is what one batch's decision may count (decideVersions, decideReread): the bytes,
+// which batchBytes states, and the entries of the keyword index, which batchEntries states.
+type batchBound struct {
+	bytes, entries int64
+}
+
+// admit adds to d the bytes and the entries the index-th event of the batch counts and answers
+// true, or adds nothing and answers false where they would take either total past its bound: the
+// first event is in the batch whatever it counts, and the first after it that would pass either
+// bound ends the batch.
+func (d *decided) admit(bound batchBound, index int, bytes, entries int64) bool {
+	if index > 0 && (d.Bytes+bytes > bound.bytes || d.Entries+entries > bound.entries) {
+		return false
+	}
+	d.Bytes += bytes
+	d.Entries += entries
+	return true
 }
 
 // decideVersions decides, in the caller's transaction tx, the versions events start under rules:
 // events in ascending id order, as the fill reads the log, of which it decides those that fit in
-// maxBytes. Each event goes through the rule of its type (rules.rules) with the item's latest
+// bound. Each event goes through the rule of its type (rules.rules) with the item's latest
 // version, which is the latest of the item decided earlier in the same batch, else the item's
 // latest row in the table (latestVersions), so two events of one item in one batch each see the
 // other's change: an issue's title and its primary document version are carried forward from row
@@ -529,18 +552,22 @@ type decided struct {
 //     title, the issue's present title (bodyFromRow). An artifact.version of an issue whose
 //     latest version names no primary document is held to artifacts.is_primary the same way.
 //
-// Each event counts against maxBytes, in order, what decider.size gives it, the count batchBytes
-// states. The first event after the first whose count would take the total past maxBytes ends the
-// events decided, and the next batch starts at it. Only an event decided is warned of, so the
-// batch that writes an event warns of it once, and Cut counts the versions decided alone.
+// Each event counts against bound's bytes, in order, what decider.size gives it, the count
+// batchBytes states, and against its entries what decider.entries gives it, the count batchEntries
+// states (decided.admit). The first event after the first whose count would take either total
+// past its bound ends the events decided, and the next batch starts at it. That first cut counts
+// each spec by its stored vector; the batch then counts the specs it admitted exactly and can cut
+// again (decider.exactSpecs). Only an event decided is warned of, so the batch that writes an
+// event warns of it once, and Cut counts the versions decided alone.
 //
 // logger takes the warnings. The first event whose payload a rule cannot read
 // (errUnreadablePayload) ends the events decided too, where the bound has not ended them before
-// it. It answers the versions decided with their bytes (decided.Bytes), how many events, from
-// the first, it decided, and the error naming an unreadable payload where one ended them; with
-// every event decided, that count is len(events). Any other error, a statement that failed,
-// events out of id order or an ask's event read with no body (askVersion), answers no version.
-func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, maxBytes int64) (decided, int, error) {
+// it. It answers the versions decided with their bytes and their entries (decided.Bytes,
+// decided.Entries), how many events, from the first, it decided, and the error naming an
+// unreadable payload where one ended them; with every event decided, that count is len(events).
+// Any other error, a statement that failed, events out of id order or an ask's event read with no
+// body (askVersion), answers no version.
+func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, bound batchBound) (decided, int, error) {
 	// A first pass runs each event through the rule of its type with no latest version
 	// (noLatest), as though the event were its item's first, and names the item of each version
 	// it starts, so the table's latest rows of all of them are read in one statement. That names
@@ -552,11 +579,11 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	//
 	// It names, too, the primary document version each version it starts reads. With those of
 	// the latest rows read, these are every version a row of the batch can read the markdown of,
-	// so they are measured in one statement (readSpecVersions): an issue.created's or an
-	// artifact.version's version reads the same one whatever the latest version is, a version
-	// that carries one forward carries that of a version of the batch or of a row read, and a
-	// version of an issue with no version yet measures the one it reads of the issue's rows
-	// itself (seedIssue).
+	// so they are measured in one statement (readSpecVersions), which reads their bytes and their
+	// stored vectors' lengths: an issue.created's or an artifact.version's version reads the same
+	// one whatever the latest version is, a version that carries one forward carries that of a
+	// version of the batch or of a row read, and a version of an issue with no version yet
+	// measures the one it reads of the issue's rows itself (seedIssue).
 	var items []item
 	named := map[item]bool{}
 	var specs []specVersion
@@ -606,7 +633,9 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	if err != nil {
 		return decided{}, 0, err
 	}
-	d := &decider{tx: tx, logger: logger, rules: rules, stored: stored, batch: map[item]*version{}, specs: texts}
+	d := &decider{tx: tx, logger: logger, rules: rules, stored: stored, batch: map[item]*version{}, specs: texts,
+		tokens: map[uint64]struct{}{}}
+	n := len(events)
 	for index, e := range events {
 		v, starts, err := d.start(ctx, e)
 		if err != nil {
@@ -616,16 +645,33 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 		if err != nil {
 			return decided{}, 0, eventError(e, err)
 		}
-		if index > 0 && d.out.Bytes+size > maxBytes {
-			return d.out, index, nil
+		entries := d.entries(v, starts)
+		if !d.out.admit(bound, index, size, entries) {
+			n, unreadable = index, nil
+			break
 		}
-		d.out.Bytes += size
-		d.flush()
+		d.held = append(d.held, d.warnings...)
+		d.warnings = d.warnings[:0]
 		if starts {
 			d.keep(v)
 		}
+		counted := countedEvent{bytes: size, entries: entries, versions: len(d.out.Versions), cut: d.out.Cut, warnings: len(d.held)}
+		if key, ok := v.spec(); starts && ok {
+			counted.spec, counted.hasSpec = key, true
+		}
+		d.counted = append(d.counted, counted)
 	}
-	return d.out, read, unreadable
+	kept, err := d.exactSpecs(ctx, bound)
+	if err != nil {
+		return decided{}, 0, err
+	}
+	if kept < n {
+		n, unreadable = kept, nil
+	}
+	for _, w := range d.held {
+		d.logger.Warn(w.message, w.args...)
+	}
+	return d.out, n, unreadable
 }
 
 func eventError(e event, err error) error {
@@ -635,8 +681,11 @@ func eventError(e event, err error) error {
 // decider is one batch's decision as decideVersions makes it: the rules it decides under, the
 // latest versions the table held of the batch's items, the latest each item has taken in this
 // batch and the seq of the first, the primary document versions the batch's rows can name,
-// measured, the versions decided so far, and the warnings of the event being decided, which wait
-// until it is known to be in the batch.
+// measured, the versions decided so far, the warnings of the event being decided, which wait
+// until it is known to be in the batch, those of the events admitted, which wait for the batch's
+// last cut (held), what each event admitted counted (counted), and the set each version's lexemes
+// are counted in (keywordEntries), kept so the count of each allocates nothing once the set has
+// grown.
 //
 // A re-read batch (decideReread) gives it, in place of the latest versions, the row each event's
 // item held just before the event's own seq (before, by event id), and the event being decided
@@ -653,6 +702,9 @@ type decider struct {
 	specs    map[specVersion]specText
 	out      decided
 	warnings []warning
+	held     []warning
+	counted  []countedEvent
+	tokens   map[uint64]struct{}
 }
 
 type warning struct {
@@ -784,11 +836,12 @@ func (d *decider) firstSeq(kind, id string, seq int32) int32 {
 	return seq
 }
 
-// warn holds a warning of the event being decided until flush logs it, once the event is known
-// to be in the batch: an event the bound leaves to the next batch is warned of by that batch.
-// Each warning the decider logs of an event goes through it, from the code that decides the
-// version (start and what it calls), since that code runs for the first event the bound leaves
-// out too.
+// warn holds a warning of the event being decided until the event is known to be in the batch: an
+// event the bound leaves to the next batch is warned of by that batch. decideVersions logs the
+// warnings of the events it keeps after its last cut (held, decider.exactSpecs), and decideReread
+// each event's as it admits it (flush). Each warning the decider logs of an event goes through
+// it, from the code that decides the version (start and what it calls), since that code runs for
+// the first event the bound leaves out too.
 func (d *decider) warn(message string, args ...any) {
 	d.warnings = append(d.warnings, warning{message: message, args: args})
 }
@@ -823,7 +876,7 @@ func (d *decider) seedIssue(ctx context.Context, e event, v *version) (bool, err
 			v.SpecVersion = rows.specVersion
 			if key, ok := v.spec(); ok {
 				if _, measured := d.specs[key]; !measured {
-					d.specs[key] = specText{bytes: rows.specBytes}
+					d.specs[key] = specText{bytes: rows.specBytes, entries: rows.specEntries}
 				}
 			}
 		}
@@ -838,22 +891,24 @@ type issueRows struct {
 	primary     *string
 	specVersion *int32
 	specBytes   int64
+	specEntries int64
 }
 
 const issueRowsQuery = `
-	select i.title, a.id::text, s.number, coalesce(s.bytes, 0)
+	select i.title, a.id::text, s.number, coalesce(s.bytes, 0), coalesce(s.entries, 0)
 	  from public.issues i
 	  left join public.artifacts a on a.issue_key = i.key and a.is_primary
 	  left join lateral (
-	        select av.number, octet_length(av.markdown) as bytes from public.artifact_versions av
-	         where av.artifact_id = a.id and av.created_at <= $2
-	         order by av.number desc
+	        select v.number, octet_length(v.markdown) as bytes, ` + specStoredEntriesSQL + ` as entries
+	          from public.artifact_versions v
+	         where v.artifact_id = a.id and v.created_at <= $2
+	         order by v.number desc
 	         limit 1) s on true
 	 where i.key = $1`
 
 func readIssueRows(ctx context.Context, tx pgx.Tx, key string, at time.Time) (issueRows, bool, error) {
 	var rows issueRows
-	err := tx.QueryRow(ctx, issueRowsQuery, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes)
+	err := tx.QueryRow(ctx, issueRowsQuery, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes, &rows.specEntries)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return issueRows{}, false, nil
@@ -876,57 +931,6 @@ func (v *version) spec() (specVersion, bool) {
 		return specVersion{}, false
 	}
 	return specVersion{artifact: *v.SpecArtifactID, number: *v.SpecVersion}, true
-}
-
-// specText is what a batch measures of a version of a primary document (readSpecVersions): the
-// bytes of its markdown, 0 where no such version is or it holds none, and when it was made, nil
-// where no such version is.
-type specText struct {
-	bytes int64
-	made  *time.Time
-}
-
-// specVersionsQuery measures each primary document version ($1 its documents' ids and $2 its
-// numbers): the bytes of its markdown, read from the column's own length without reading the
-// markdown, and when it was made. A version that is not there is answered with nulls.
-const specVersionsQuery = `
-	select s.artifact_id, s.number, octet_length(v.markdown), v.created_at
-	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
-	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
-
-// readSpecVersions measures specs in tx, in one statement (specVersionsQuery): each of them is in
-// the map.
-func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[specVersion]specText, error) {
-	texts := make(map[specVersion]specText, len(specs))
-	if len(specs) == 0 {
-		return texts, nil
-	}
-	artifacts := make([]string, len(specs))
-	numbers := make([]int32, len(specs))
-	for index, key := range specs {
-		artifacts[index], numbers[index] = key.artifact, key.number
-	}
-	rows, err := tx.Query(ctx, specVersionsQuery, artifacts, numbers)
-	if err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key specVersion
-		var bytes *int64
-		var text specText
-		if err := rows.Scan(&key.artifact, &key.number, &bytes, &text.made); err != nil {
-			return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-		}
-		if bytes != nil {
-			text.bytes = *bytes
-		}
-		texts[key] = text
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	return texts, nil
 }
 
 const latestVersionsQuery = `

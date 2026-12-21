@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -949,3 +951,66 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 			response.Code, response.Body.String())
 	}
 }
+
+// A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
+// bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
+// threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
+// it marks nothing. The test holds the row until the press has answered, so only the bound can end
+// the wait, and its server runs on production's bound, so the bound it proves is the one production
+// runs. It reads how that statement ended from a tracer (batchStatementTrace) once the press has
+// answered, rather than watching the press queue, so none of its own reads has to land inside that
+// bound.
+func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
+	t.Parallel()
+	trace := &statementTrace{}
+	seed := seedInboxReadOn(t, testServerOptions{tracer: batchStatementTrace{trace}})
+	awaitSettledDocuments(t, seed.database)
+	unread := []string{seed.first, seed.second, seed.other, seed.document, seed.agent}
+	slices.Sort(unread)
+	if before := unreadThreads(t, seed.handler, "alice"); !slices.Equal(before, unread) {
+		t.Fatalf("still unread before the press = %#v, want the seed's five threads %#v", before, unread)
+	}
+	held := holdGateThread(t, seed.database, seed.first)
+	through := seed.cutoff.UTC().Format(time.RFC3339Nano)
+	press := startRequest(func() *httptest.ResponseRecorder {
+		return postInboxRead(t, seed.handler, "alice", map[string]any{"read_through": through})
+	})
+	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.done)
+	var ends []statementTraceEvent
+	for _, event := range trace.recorded() {
+		if event.ended && event.sql == inboxReadLockThreads {
+			ends = append(ends, event)
+		}
+	}
+	// A cancel of the request ends the statement with 57014 too, "due to user request": only a
+	// statement_timeout's message names the statement timeout.
+	var timeout *pgconn.PgError
+	if len(ends) != 1 || !errors.As(ends[0].err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
+		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (57014)", ends)
+	}
+	if press.response.Code != http.StatusInternalServerError {
+		t.Fatalf("the press whose wait outlasted its statement bound answered %s, want 500", press)
+	}
+	held.release()
+	if after := unreadThreads(t, seed.handler, "alice"); !slices.Equal(after, unread) {
+		t.Fatalf("still unread after the cancelled press = %#v, want the seed's five threads %#v", after, unread)
+	}
+}
+
+// batchStatementTrace is a statementTrace that also records the end of each statement a batch sends,
+// which pgx traces through TraceBatchQuery rather than TraceQueryEnd: the mark-all's lock of the
+// caller's threads is a lock-only wait (store.ExecLockWait), sent in one batch with the lift and
+// the restore of the role's default statement_timeout.
+type batchStatementTrace struct{ *statementTrace }
+
+func (b batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.mu.Lock()
+	b.events = append(b.events, statementTraceEvent{ended: true, pid: conn.PgConn().PID(), sql: data.SQL, err: data.Err})
+	b.mu.Unlock()
+}
+
+func (b batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

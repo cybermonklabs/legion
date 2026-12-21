@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The reader of the event horizon that starts an observation now returns once the observation's
+  write of the horizon to the database (event_horizon, at most once a second) has ended, rather
+  than as soon as the observation has its answer. Before, that write ran after the reader had
+  returned, so it landed after the request that made the observation: a trace of the request's
+  writes, such as the one the visual review's read check takes, could miss it.
+time: 2026-12-03T00:05:00Z
+custom:
+    Issue: INFRA-7443

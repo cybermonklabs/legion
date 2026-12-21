@@ -143,15 +143,19 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 	// present. The row moves judged a second past the moment the assertion itself names.
 	judged.Set(iap.pastExpiry(t, expiring))
 	// Both sockets, the short and the control, arm the first heartbeat before the clock moves to it.
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
+	// The short socket's check closes it there and arms no heartbeat after, so the row drives that
+	// heartbeat as the control's alone, which arms the next once its check finds the control.
+	first := opened.Add(heartbeat)
+	awaitArmedCountAt(t, fake, "both sockets' first heartbeat", first, 2)
+	next := driveHeartbeats(t, fake, first, 1, heartbeat, 1)
 	closed := short.closeError(t)
 	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != liveSocketCredentialExpiredReason {
 		t.Fatalf("the socket whose upgrade's assertion expired closed with %d %q, want %d %q, which a page answers by reopening at once",
 			closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
 	}
 	// Three more heartbeats: the control is re-checked on each and stays open. Each heartbeat the
-	// row sees armed proves the checks two or more heartbeats before it returned with the control
-	// still resolving (driveHeartbeats), and a check that closed the socket would arm no more.
+	// row sees armed proves the checks before it returned with the control still resolving
+	// (driveHeartbeats), and a check that closed the socket would arm no more.
 	driveHeartbeats(t, fake, next, 3, heartbeat, 1)
 	select {
 	case <-long.ended:
@@ -526,8 +530,11 @@ func iapDocumentEnd(t *testing.T) iapDocumentEnded {
 	ended := rig.documents.served(t)
 	long := rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	judged.Set(rig.iap.pastExpiry(t, expiring))
-	// Both sockets arm the first heartbeat before the clock moves to it.
-	next := driveHeartbeats(t, fake, opened.Add(rig.heartbeat), 1, rig.heartbeat, 2)
+	// Both sockets arm the first heartbeat before the clock moves to it. Short's check closes it
+	// there and arms no heartbeat after, so the row drives that heartbeat as long's alone.
+	first := opened.Add(rig.heartbeat)
+	awaitArmedCountAt(t, fake, "both document sockets' first heartbeat", first, 2)
+	next := driveHeartbeats(t, fake, first, 1, rig.heartbeat, 1)
 	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
 	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
 		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)
