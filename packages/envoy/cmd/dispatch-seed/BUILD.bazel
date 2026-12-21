@@ -71,6 +71,7 @@ go_test(
         "expert_press_test.go",
         "inbox_reader_test.go",
         "keyword_fill_test.go",
+        "meaning_copies_test.go",
         "meaning_partitions_test.go",
         "refusal_test.go",
         "report_test.go",
