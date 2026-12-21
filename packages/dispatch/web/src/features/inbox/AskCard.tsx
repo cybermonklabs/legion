@@ -15,6 +15,7 @@ import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { compareTimestamps } from "../../lib/timestamps";
 import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -233,9 +234,13 @@ export function AskCard({
   // box goes is the layout's own rule, which this card reads rather than works out again.
   const [threadOrder] = useThreadOrder();
   const answerFirst = composerFirst(threadOrder);
+  // Inside an Inbox scope a settled card's Referenced by stands beside its record, outside the
+  // record's element, so it carries the ask's id as part of the ask's result
+  // (`inboxOpenResultSelector`).
+  const inInbox = useInboxOpenElementTiming() !== undefined;
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
-      <div className="mt-3">
+      <div className="mt-3" data-inbox-ask-references={inInbox ? displayedAsk.id : undefined}>
         <ReferencedByToggle
           controls={referencesPanelId}
           count={referencedByCount}
