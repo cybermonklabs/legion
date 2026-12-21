@@ -384,7 +384,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			}
 			cursor, _ := body.Variables["cursor"].(string)
 			start, _ := strconv.Atoi(cursor)
-			end := min(start+100, len(state.pulls))
+			first, _ := body.Variables["first"].(float64)
+			if first <= 0 {
+				t.Error("the open list did not specify its page size")
+				return
+			}
+			end := min(start+int(first), len(state.pulls))
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				node := windowWritersPull(body.Query, pull, state.readers)

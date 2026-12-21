@@ -171,6 +171,17 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 				}
 			}
 			normalized := githubLaneEnvelopes(t, row.event, delivery, row.body)
+			if row.event == "status" {
+				var body map[string]any
+				if err := json.Unmarshal(row.body, &body); err != nil {
+					t.Fatal(err)
+				}
+				item, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: row.event, Delivery: delivery, Body: body})
+				if !ok {
+					t.Fatal("the authorized status has no readiness envelope")
+				}
+				normalized[item.Topic] = item
+			}
 			var subjects []string
 			for _, msg := range rig.notificationMessages(t) {
 				subjects = append(subjects, msg.Subject)
@@ -332,6 +343,9 @@ func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testi
 				topics = append(topics, item.Topic)
 			}
 			want := slices.Collect(maps.Keys(githubLaneEnvelopes(t, row.event, delivery, row.body)))
+			if row.event == "status" {
+				want = append(want, "notifications.github.example-org.Hello-World.repository")
+			}
 			slices.Sort(topics)
 			slices.Sort(want)
 			if !slices.Equal(topics, want) {

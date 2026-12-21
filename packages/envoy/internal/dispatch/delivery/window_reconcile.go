@@ -1382,7 +1382,7 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // or reviews beyond the first page, so readPull can finish their reviews within windowReviewPages,
 // and in a repository WithEveryPullRequest names every pull request the list answers. It answers
 // the numbers it read, whether or not their reads failed: readRetained reads none of them again in
-// the pass. No query asks for statusCheckRollup.
+// the pass.
 //
 // A pull request whose read fails does not stop the list: readPull has recorded what it could of
 // it, its reviews unread where a page of them failed, and readOpen reads and records every pull
@@ -1396,7 +1396,10 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // page of the list that fails stops it there, answering no numbers; either answers the failures
 // before it first, then its own.
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
-	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
+	// Two rollups plus the original pull request fields can exceed the client's response bound
+	// on a 100-subject page. Read the expanded census in smaller pages without per-head REST calls.
+	const pageSize = 20
+	query := `query($owner:String!,$name:String!,$cursor:String,$first:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:$first,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
 	// failed holds the error of each pull request whose read failed and that the list went on past.
@@ -1410,7 +1413,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 	for {
 		var data windowOpenRead
 		started, err := r.query(ctx, repo, query,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor, "first": pageSize}, &data, cost)
 		if err != nil {
 			return nil, err
 		}

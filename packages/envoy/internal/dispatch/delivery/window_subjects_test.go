@@ -117,7 +117,7 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 			t.Errorf("#2's run = %s %q\n%s\nwant a failure held by #1, whose change to s.txt #2's conflicts with", run2.Conclusion, run2.Title, run2.Summary)
 		}
 	})
-	t.Run("a second-page pull request approved at an earlier commit gets a verdict and holds a lower-ranked one", func(t *testing.T) {
+	t.Run("a later-page pull request approved at an earlier commit gets a verdict and holds a lower-ranked one", func(t *testing.T) {
 		run102 := verdict(t, "#102", head102)
 		if line := lineOf(run102, 102); !strings.Contains(line, "; approved at "+earlier[:7]+")") {
 			t.Errorf("#102's line = %q; want #102 ready at its head %s on its approval at %s", line, head102[:7], earlier[:7])
@@ -163,8 +163,8 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		if err := json.Unmarshal([]byte(lines[0]), &logged); err != nil {
 			t.Fatalf("the pass's line %q: %v", lines[0], err)
 		}
-		if logged.OpenPages != 2 {
-			t.Errorf("the pass logged %d pages of the open pull request list, want 2: #1 to #100, then #101 and #102\n%s", logged.OpenPages, lines[0])
+		if logged.OpenPages != 6 {
+			t.Errorf("the pass logged %d pages of the open pull request list, want six 20-subject pages for 102 pull requests\n%s", logged.OpenPages, lines[0])
 		}
 	})
 }
