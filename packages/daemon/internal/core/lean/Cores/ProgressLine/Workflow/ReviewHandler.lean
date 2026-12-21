@@ -465,13 +465,25 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := t.«at» + 1, wait := "" } }
   return engineEnter (arrived st) ti
 
+/-- A rejoin's round reset changes only its rows and linked pull requests. Each selected row keeps its key and
+completion, as `rejoinedRow` specifies. -/
+theorem clearRejoinedRound_frame (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
+    clearRejoinedRound st t place step =
+      { st with s.rows := st.s.rows.map (fun row =>
+          if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row else row),
+        s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked } := by
+  unfold clearRejoinedRound
+  dsimp only [Id.run, pure, bind]
+  split <;> rfl
+
 /-- LEGION's decision of 2026-12-19 01:28:29Z, on ProgressProof's heads invariant: a rejection that fails an input
 whose work is not on main keeps failing it, and in the same step moves an attester that implements nothing and whose
 own work is on main by its 2026-12-18 20:16Z rejoin form (`reach-rules-for-go.md` §1: back to its first attesting
 place, running, its Pass and JoinAttempt raised, its join asked, keeping its id, its own pull request's state and
 merge, `passedHeadOnMain` and its passed head), in place of the plain wait for an attestation that would leave it at
 the passed head "" for ever. The rejection is not refused: a failed review keeps its failure. The join is the engine's
-ask, so it mints no effect of the core's (`engineTell`), and the move marks the issue moved. -/
+ask, so it mints no effect of the core's (`engineTell`), and the move marks the issue moved. Like the core's rejoin,
+it clears the round of the first attesting step while retaining the fields `rejoinedRow` keeps. -/
 def engineRejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let place := firstAttesting t
@@ -479,7 +491,9 @@ def engineRejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if implements t || !ok then
     return engineWait st ti
   let «from» := engineStanding t
-  let mut st := { st with s.tasks := putTask st.s.tasks ti (SettleAttest.Rejoined t) }
+  let rejoined := SettleAttest.Rejoined t
+  let mut st := { st with s.tasks := putTask st.s.tasks ti rejoined }
+  st := clearRejoinedRound st rejoined place step
   st := engineTell st { (default : Effect) with
     kind := EffectJoin
     join := { task := t.id, attempt := t.joinAttempt + 1, role := step.role, place, phase := step.phase, «from»,
@@ -936,6 +950,144 @@ theorem handler_cases :
 
 /-- info: 'ProgressLine.Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_cases
+
+/-! ## A review rejoin clears the first attesting step's row -/
+
+namespace RejoinReset
+
+def testStep : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-9/tester", attests := true }
+
+def oldTestRow : Row :=
+  { (default : Row) with task := "m", place := 1, role := Tester, claim := "LEG-9/tester",
+    reviewedHead := "older-head", reviews := [{ claim := "LEG-9/tester", head := "older-head", entry := 1 }] }
+
+def otherRow : Row :=
+  { (default : Row) with task := "z", place := 1, role := Tester, version := 9, completed := 50 }
+
+/-- The tester runs the first attesting step; the attester's own work is on main, and its input is not. -/
+def beforeTest : State :=
+  { reviewing with
+    tasks := [inputA, { reviewer with line := [testStep, reviewStep, mergeStep], pullState := PullRequestMerged }],
+    rows := [oldTestRow, otherRow],
+    runs := [{ (default : Run) with
+                 task := "a", place := 1, role := Implementer, claim := "LEG-9/impl", entry := 1, given := true },
+             { (default : Run) with
+                 task := "m", place := 1, role := Tester, claim := "LEG-9/tester", entry := 1, given := true }],
+    openRuns := [] }
+
+def testReport : Report :=
+  { (default : Report) with key := "test-1", claim := "LEG-9/tester", role := Tester, task := "m",
+    generation := 2, serving := 2, entry := 1, commit := "m1", verdict := VerdictPass,
+    body := "{\"test\":\"passed\"}", record := "test-record", version := 7, session := "test-session" }
+
+def afterTest : State := (step beforeTest (NewReport 100 testReport)).1
+
+/-- The loader's no-verdict tester-row snapshot, after the tester's report and move. This projection is explicit:
+the mirror's `NewReport` above moves on `VerdictPass`; it does not model the newer no-verdict route. -/
+def noVerdictSnapshot : State :=
+  { afterTest with rows := afterTest.rows.map fun row =>
+      if row.task == "m" && row.place == 1 && row.role == Tester then { row with verdict := "" } else row }
+
+/-- Plant: the old engine rejoin, which does not clear the row or linked decisions. -/
+def faultyUnclearedRejoin (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if implements t || !ok then
+    return engineWait st ti
+  let «from» := engineStanding t
+  let mut st := { st with s.tasks := putTask st.s.tasks ti (SettleAttest.Rejoined t) }
+  st := engineTell st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt + 1, role := step.role, place, phase := step.phase, «from»,
+              reason := rejoinReason } }
+  return arrived st
+
+def faultOut : Stepping := faultyUnclearedRejoin { s := noVerdictSnapshot, effects := [], «at» := 200 } 1
+
+/-- The tester's actual pass reaches review. The rejection rejoins at the test, clears its report and keeps its
+verdict, completion time and review history. A row of another task stays unchanged. -/
+theorem test_pass_rejection_clears_first_row :
+    (afterTest.tasks.getD 1 default).«at» = 2 ∧
+    (rowAt afterTest.rows "m" 1 Tester).version = 7 ∧
+    (rowAt afterTest.rows "m" 1 Tester).verdict = VerdictPass ∧
+    ((reviewHandler afterTest 200 changesRequested).1.tasks.getD 1 default).«at» = 1 ∧
+    ((reviewHandler afterTest 200 changesRequested).1.tasks.getD 1 default).wait = WaitJoin ∧
+    ((reviewHandler afterTest 200 changesRequested).2.any fun e =>
+      e.kind == EffectJoin && e.join.task == "m" && e.join.place == 1) = true ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).version = 0 ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).commit = "" ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).record = "" ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).report = "" ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).session = "" ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).claim = "LEG-9/tester" ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).verdict = VerdictPass ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).completed = 100 ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).reviewedHead = "older-head" ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).reviews =
+      [{ claim := "LEG-9/tester", head := "older-head", entry := 1 }] ∧
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "z" 1 Tester) = otherRow := by
+  decide +kernel
+
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.test_pass_rejection_clears_first_row' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms test_pass_rejection_clears_first_row
+
+/-- On the no-verdict snapshot, the planted old rejoin leaves the tester's serial and head despite asking a join
+without opening a bound; the real review rejection clears them and keeps the completion. -/
+theorem no_verdict_trace_refutes_uncleared_rejoin :
+    (rowAt noVerdictSnapshot.rows "m" 1 Tester).version = 7 ∧
+    (rowAt noVerdictSnapshot.rows "m" 1 Tester).verdict = "" ∧
+    (faultOut.s.tasks.getD 1 default).«at» = 1 ∧
+    (faultOut.s.tasks.getD 1 default).wait = WaitJoin ∧
+    (faultOut.effects.any fun e => e.kind == EffectJoin && e.join.task == "m" && e.join.place == 1) = true ∧
+    (faultOut.effects.any fun e => e.kind == EffectOpen) = false ∧
+    (faultOut.s.owed.any fun o => o.task == "m" && o.place == 1 && o.role == Tester) = false ∧
+    (rowAt faultOut.s.rows "m" 1 Tester).version = 7 ∧
+    (rowAt faultOut.s.rows "m" 1 Tester).commit = "m1" ∧
+    (rowAt faultOut.s.rows "m" 1 Tester).verdict = "" ∧
+    (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).version = 0 ∧
+    (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).commit = "" ∧
+    (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).verdict = "" ∧
+    (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).completed = 100 := by
+  decide +kernel
+
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.no_verdict_trace_refutes_uncleared_rejoin' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms no_verdict_trace_refutes_uncleared_rejoin
+
+/-- A reviewer-first rejoin also clears the linked round; it keeps the old row's verdict and completion. -/
+theorem reviewer_rejoin_clears_linked_round :
+    let row : Row := { (default : Row) with task := "m", place := 1, role := Reviewer, claim := "LEG-9/reviewer",
+      commit := "m1", record := "review-record", version := 7, verdict := VerdictFail, completed := 100,
+      decision := { (default : ReviewDecision) with state := DecisionChangesRequested } }
+    let pr : PullRequest := { linkedPull with decision := { (default : ReviewDecision) with state := DecisionApproved } }
+    let st : Stepping := { s := { mergedReviewing with rows := [row], linked := [pr] }, effects := [], «at» := 200 }
+    let out := engineRejoinAttester st 1
+    (out.s.tasks.getD 1 default).wait = WaitJoin ∧
+    (rowAt out.s.rows "m" 1 Reviewer).version = 0 ∧
+    (rowAt out.s.rows "m" 1 Reviewer).record = "" ∧
+    (rowAt out.s.rows "m" 1 Reviewer).verdict = VerdictFail ∧
+    (rowAt out.s.rows "m" 1 Reviewer).completed = 100 ∧
+    (rowAt out.s.rows "m" 1 Reviewer).decision = default ∧
+    (out.s.linked.getD 0 default).decision = default := by
+  decide +kernel
+
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.reviewer_rejoin_clears_linked_round' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms reviewer_rejoin_clears_linked_round
+
+end RejoinReset
 
 /-- `a`'s next pass, at `a2`, as its implementer's completion and the read of its own head write it: `a` passed at
 `a2`, its join and its read at `a2`. -/

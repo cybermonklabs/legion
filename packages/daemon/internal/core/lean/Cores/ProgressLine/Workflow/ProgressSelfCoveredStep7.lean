@@ -423,7 +423,8 @@ theorem KS.engineRejoinAttester {a x : Stepping} {ti : Nat} (h : KS a x)
   dsimp only [Id.run, bind, pure]
   split
   · exact KS.engineWait h (MoveOK.nonImpl himp) (NoAttAfter.nonImpl himp)
-  · exact KS.arrived (KS.engineTell (KS.put h rfl rfl rfl
+  · rw [clearRejoinedRound_frame]
+    exact KS.arrived (KS.engineTell (KS.put h rfl rfl rfl
       (TaskOK.nonImpl (KS.task h ti) rfl rfl himp)))
 
 theorem KS.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : KS a x)

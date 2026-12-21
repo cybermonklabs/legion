@@ -1197,8 +1197,12 @@ theorem KeepsPN.engineMergeAttested {a st : Stepping} {ti : Nat} (h : KeepsPN a 
 join (`engineRejoinAttester`), or the wait for its attestation. -/
 theorem KeepsPN.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsPN a st) :
     KeepsPN a (_root_.ProgressLine.Workflow.engineRejoinAttester st ti) := by
-  ok_unfold [_root_.ProgressLine.Workflow.engineRejoinAttester]
-  repeat' kp_step
+  unfold _root_.ProgressLine.Workflow.engineRejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact KeepsPN.engineWait h
+  · rw [clearRejoinedRound_frame]
+    exact KeepsPN.arrived (KeepsPN.engineTell (KeepsPN.put h rfl (TaskPN.rejoined (h.task ti))))
 
 /-! ### The engine's moves, which may err (`Option`) -/
 

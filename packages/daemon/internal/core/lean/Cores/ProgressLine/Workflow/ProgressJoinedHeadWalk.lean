@@ -2086,7 +2086,8 @@ theorem KeepsJH.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsJH a
       rcases hc with hi | hk'
       · exact hasHead_of_implements h hi
       · rw [hk] at hk'; exact absurd hk' (by decide)
-  · refine KeepsJH.arrived (KeepsJH.engineTell (KeepsJH.put h rfl rfl ?_))
+  · rw [clearRejoinedRound_frame]
+    refine KeepsJH.arrived (KeepsJH.engineTell (KeepsJH.put h rfl rfl ?_))
     exact TaskJH.joinWait (KeepsJH.task h ti) rfl rfl rfl rfl rfl
 
 /-! ### The engine's moves, which may err (`Option`) -/

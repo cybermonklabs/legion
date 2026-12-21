@@ -1517,6 +1517,7 @@ theorem moves_engineRejoinAttester {s : State} {y : Stepping} {ti : Nat} (h : Mo
   · rename_i hg
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hg
     obtain ⟨-, hok⟩ := hg
+    rw [clearRejoinedRound_frame]
     refine Moves.arrived (?_ : Moves s (engineTell _ _).s)
     show Moves s _
     refine h.put (by frame_rfl) rfl ⟨rfl, rfl, Or.inr (Or.inl (settled_join rfl rfl ?_))⟩

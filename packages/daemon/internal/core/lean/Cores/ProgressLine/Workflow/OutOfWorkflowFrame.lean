@@ -880,11 +880,12 @@ theorem Ow.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :
   opt_ow [owOpt_gate (O := O)]
 
 theorem Ow.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O (engineRejoinAttester st ti) := by
-  ok_unfold [_root_.ProgressLine.Workflow.engineRejoinAttester]
-  repeat' ow_step
-  all_goals first
-    | exact Ow.engineWait ‹_›
-    | (unfold _root_.ProgressLine.Workflow.engineTell; repeat' ow_step)
+  unfold _root_.ProgressLine.Workflow.engineRejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Ow.engineWait h
+  · rw [clearRejoinedRound_frame]
+    exact h
 
 theorem Ow.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :
     OwOpt (Ow O) (engineReturnAttested st ti row) := by
