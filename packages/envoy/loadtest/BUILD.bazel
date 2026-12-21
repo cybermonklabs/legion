@@ -7,9 +7,9 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
 # Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
-# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
-# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
-# and ci-excluded, so no CI run reports their skip as a pass.
+# loopTestDBAt or loopWriteTestSeed: loadtest_test skips them, and they run only in
+# loadtest_seed_db_test, on a server given by hand, tagged manual and ci-excluded, so no CI run
+# reports their skip as a pass.
 # keep
 LOOPSEED_DB = [
     "TestLoopSeedCheckLive",
@@ -286,6 +286,7 @@ go_test(
         anchored(ALONE + LOOPSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         # heaponly_test.go runs this script's heap-only-judge mode, which sources run-common.sh.
         "job/issue-list-run.sh",  # keep
@@ -295,20 +296,29 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # It starts no server and skips LOOPSEED_DB, which loadtest_seed_db_test runs by hand; the
-    # variable stays empty so no other row finds a server.
-    # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
-    # ENVOY_TEST_BINARIES).
+    # oidcmint_test.go runs the listener Bazel built, and issuelist_test.go the Dispatch, not a
+    # host go build of either (cmdtest's ENVOY_TEST_BINARIES).
     env = {
-        "ENVOY_TEST_BINARIES": json.encode({
-            "command": "envoy-listener",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            }],
-        }),
-        "LEGION_TEST_PG_DSN": "",
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "envoy-listener",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                }],
+            },
+            {
+                "command": "envoy-dispatch",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+            },
+        ]),
     },  # keep
+    # The issue list's seed tests write their corpora on the server its services start
+    # (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -317,11 +327,13 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
@@ -364,6 +376,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
+    services = [],
     tags = ["exclusive"],
 )
 
@@ -380,6 +393,7 @@ go_test_part(
     ],
     env = {},
     env_inherit = ["LEGION_TEST_PG_DSN"],
+    services = [],
     tags = [
         "ci-excluded",
         "manual",
