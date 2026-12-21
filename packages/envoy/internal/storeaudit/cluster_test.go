@@ -354,10 +354,14 @@ func (c *cluster) consumersOf(t *testing.T, acc *runAccount) []string {
 }
 
 // startCallout starts the calloutd of a run, or of its makers, which places each service entries
-// lists in acc.
-func (c *cluster) startCallout(t *testing.T, acc *runAccount, tokens string, entries []string) {
+// lists in acc, with the grants of the directory grants names where it names one (calloutd
+// -service-grants) and the release's grants where it is "".
+func (c *cluster) startCallout(t *testing.T, acc *runAccount, tokens, grants string, entries []string) {
 	t.Helper()
 	args := []string{"-account", acc.name, "-services", strings.Join(entries, " "), "-service-tokens", tokens}
+	if grants != "" {
+		args = append(args, "-service-grants", grants)
+	}
 	if err := c.StartCallout(t, args...); err != nil {
 		t.Fatalf("start the calloutd of %s: %v", acc.name, err)
 	}

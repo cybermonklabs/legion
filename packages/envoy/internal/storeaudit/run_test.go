@@ -38,6 +38,14 @@ type run struct {
 	// serving is how long a start waits for the serving point before it goes on without it: a
 	// process that waits for a store it needs serves no point.
 	serving time.Duration
+	// grant names the grant the run's calloutd answers with, for the report: "" is the release's.
+	grant string
+	// grants is the directory the run's calloutd reads its grants from (calloutd -service-grants),
+	// "" for the release's grant of each service.
+	grants string
+	// during, where set, is called once for each start, after its events and its window, while the
+	// process still runs.
+	during func(t *testing.T, start int, s *started)
 }
 
 // operatorMade is the setting the switch reads.
@@ -101,6 +109,8 @@ type result struct {
 	Took      string `json:"took"`
 	reached   map[storesites.SiteKey]bool
 	requested map[storeVerb]bool
+	// records are the storeaudit pass's records, nil in the untagged pass.
+	records []siteRecord
 }
 
 // startReport is one start of a run's process.
@@ -137,8 +147,12 @@ func (res *result) writes() int {
 // execute runs r on acc, whose stores the caller has made, and logs its report line.
 func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r run, fill []string) *result {
 	t.Helper()
+	grant := r.grant
+	if grant == "" {
+		grant = "release"
+	}
 	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
-		Account: acc.name, Grant: "release", Writes: map[string][]string{}, Fill: fill}
+		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill}
 	ran := time.Now()
 	defer func() {
 		res.Took = time.Since(ran).Round(time.Second).String()
@@ -168,7 +182,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	}
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
 	began := time.Now()
-	c.startCallout(t, acc, tokens, []string{id.entry()})
+	c.startCallout(t, acc, tokens, r.grants, []string{id.entry()})
 	stores := storeNames(list)
 	for i := range 2 {
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
@@ -208,6 +222,9 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			}
 			wait.Stop()
 		}
+		if r.during != nil {
+			r.during(t, i, s)
+		}
 		close(stop)
 		if failures != nil {
 			res.Readiness = append(res.Readiness, <-failures...)
@@ -236,6 +253,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	slices.Sort(res.Requested)
 	if r.build == storeaudit {
 		records := readRecords(t, conn.sitesFile)
+		res.records = records
 		res.Unrecorded = unrecorded(res.requested, records)
 		res.reached = attribute(t, list, r.process, records)
 		for key := range res.reached {

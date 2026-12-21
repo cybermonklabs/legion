@@ -168,7 +168,7 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 		}
 		launches = append(launches, newLaunch(t, r.process, r.settings, untagged, conn))
 	}
-	c.startCallout(t, acc, tokens, entries)
+	c.startCallout(t, acc, tokens, "", entries)
 	defer c.StopCallout(t)
 	var did []string
 	var starts []*started
