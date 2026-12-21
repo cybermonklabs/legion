@@ -383,8 +383,10 @@ function withoutPlacedLists(
   return clean;
 }
 
-/** A structured list with only Stop-withdrawn message items removed. All other kinds and ids,
- *  including a person's identical words on another item, retain their normal rendering. */
+/** A structured list with only Stop-withdrawn person's posts removed: message items, and items
+ *  Dispatch marks targeted, as it lists a post of the session's direct conversation. All other
+ *  kinds and ids, including a person's identical words on another item, retain their normal
+ *  rendering. */
 function withoutWithdrawn(
   carried: CarriedAnswers | undefined,
   withdrawn: ReadonlySet<string>
@@ -393,7 +395,7 @@ function withoutWithdrawn(
   if (snapshot === undefined || withdrawn.size === 0) return carried;
   let items: SessionAnswersSnapshot["items"][number][] | undefined;
   for (const [index, item] of snapshot.items.entries()) {
-    if (item.kind === "message" && withdrawn.has(item.id)) {
+    if ((item.kind === "message" || item.targeted === true) && withdrawn.has(item.id)) {
       items ??= snapshot.items.slice(0, index);
     } else {
       items?.push(item);
@@ -420,16 +422,22 @@ function withoutWithdrawn(
   };
 }
 
-/** Whether a record actually showed a withdrawn message, or an older record's comparison words
- *  name one when no shown identities were recorded. */
+/** Whether a record actually showed a withdrawn post, a message or a comment, or an older record's
+ *  comparison words name one when no shown identities were recorded. */
 function hasWithdrawnWord(sent: AnswersSent, withdrawn: ReadonlySet<string>): boolean {
   if (sent.snapshot !== undefined) {
-    return sent.snapshot.shown.some((item) => item.kind === "message" && withdrawn.has(item.id));
+    return sent.snapshot.shown.some(
+      (item) => (item.kind === "message" || item.kind === "comment") && withdrawn.has(item.id)
+    );
   }
   return (
     sent.words?.some((word) => {
       const item = decodeSessionAnswerWord(word);
-      return item?.kind === "message" && item.id !== undefined && withdrawn.has(item.id);
+      return (
+        (item?.kind === "message" || item?.kind === "comment") &&
+        item.id !== undefined &&
+        withdrawn.has(item.id)
+      );
     }) === true
   );
 }
@@ -491,11 +499,11 @@ function safeSent(
   return resent(sent, filtered);
 }
 
-/** One take decision shared by every list in the request: `targeted`, each message item the
- *  request's read or a list sent before it marks targeted, by its Dispatch id, and `takes`, what
- *  the session's record proves, read at most once, and only for a list that prints such an item.
- *  Target identities and final outcomes come from those structured lists, never from rendered
- *  text. */
+/** One take decision shared by every list in the request: `targeted`, each item the request's
+ *  read or a list sent before it marks targeted, a message or a direct post, by its Dispatch id,
+ *  and `takes`, what the session's record proves, read at most once, and only for a list that
+ *  prints such an item. Target identities and final outcomes come from those structured lists,
+ *  never from rendered text. */
 interface TakeGate {
   readonly targeted: ReadonlyMap<string, SessionAnswer>;
   readonly takes: () => SessionAnswersTakes;
@@ -579,13 +587,11 @@ function takeGate(
   entries: readonly unknown[],
   request: SessionAnswersRequest
 ): TakeGate {
-  const known = (carried?.snapshot?.items ?? []).filter(
-    (item) => item.kind === "message" && item.targeted === true
-  );
+  const known = (carried?.snapshot?.items ?? []).filter((item) => item.targeted === true);
   for (const sent of customEntries(entries, ANSWERS_SENT_ENTRY)) {
     if (!isAnswersSent(sent)) continue;
     for (const item of sent.snapshot?.items ?? []) {
-      if (item.kind === "message" && item.targeted === true) known.push(item);
+      if (item.targeted === true) known.push(item);
     }
   }
   let takes: SessionAnswersTakes | undefined;
@@ -676,7 +682,11 @@ function takenSent(
       ? [...gate.targeted.keys()].some(held)
       : sent.words.some((word) => {
           const item = decodeSessionAnswerWord(word);
-          return item?.kind === "message" && item.id !== undefined && held(item.id);
+          return (
+            (item?.kind === "message" || item?.kind === "comment") &&
+            item.id !== undefined &&
+            held(item.id)
+          );
         });
   return shows ? standIn(sent, carried) : sent;
 }
@@ -1395,8 +1405,7 @@ async function placedLegacy(
   const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
   const structured =
     snapshot !== undefined &&
-    (withdrawn.size > 0 ||
-      snapshot.items.some((item) => item.kind === "message" && item.targeted === true));
+    (withdrawn.size > 0 || snapshot.items.some((item) => item.targeted === true));
   const carried: CarriedAnswers = {
     text,
     reason,

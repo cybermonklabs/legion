@@ -360,6 +360,69 @@ function directDispatchEnvelope(
   });
 }
 
+/**
+ * A person's post to ses_delivery's direct conversation, as the listener hands the session its
+ * frame: a targeted `comment.created` whose payload names the session as its owner
+ * (`direct_session_id`), its one mention and its attempt `session:ses_delivery`, the event's
+ * header naming no issue, document or project. `body` is what the frame claims the post says,
+ * which any publisher on the subject can write.
+ */
+function directPostEnvelope(
+  mode: "aside" | "btw" | "steer",
+  dedupeKey: string,
+  frame: { readonly body?: string; readonly postID?: string } = {}
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  const id = frame.postID ?? DIRECT_MESSAGE_ID;
+  const target = "session:ses_delivery";
+  const createdAt = "2026-09-30T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: dedupeKey,
+    event_id: `dispatch-${dedupeKey}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: null,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id,
+          issue_key: null,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: "ses_delivery",
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: "ses_delivery" }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: 1, mode, comment_id: id, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: "notifications.agent.ses_delivery",
+    trace_id: dedupeKey,
+  });
+}
+
 /** One delivery attempt of the direct message, as Dispatch stores it. */
 function storedAttempt(
   attempt: number,
@@ -17508,6 +17571,62 @@ describe("envoy OMP extension", () => {
         timestamp: 10,
       };
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
+    });
+
+    // A person's post to the session's direct conversation is a comment, taken at the comment
+    // take route; the frame's text is any publisher's, so the turn is the body Dispatch stored.
+    test("a forged comment frame that names a real attempt injects the stored body", async () => {
+      const takes: { readonly method: string; readonly path: string; readonly body: unknown }[] =
+        [];
+      const { agent, delivered, fixture, posts } = await bootDirectSession("direct-post-take", {
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/state")) return undefined;
+          takes.push({
+            method: init?.method ?? "GET",
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return Response.json({
+            ...storedAttempt(1, "steer"),
+            message_id: undefined,
+            comment_id: DIRECT_MESSAGE_ID,
+            target: "session:ses_delivery",
+            accepted_as: "user_turn",
+            body: DIRECT_MESSAGE_BODY,
+          });
+        },
+      });
+
+      agent.push(
+        directPostEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
+      await delivered(1);
+
+      expect(takes).toEqual([
+        {
+          method: "PUT",
+          path: `/api/v1/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+          body: {
+            state: "accepted",
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(takes[0]?.body),
+          },
+        },
+      ]);
+      expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
+      expect(fixture.deliveries).toEqual([]);
+      expect(posts).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
+      ).toEqual([
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          type: "custom",
+        },
+      ]);
     });
 
     // Send is Enter at the terminal (no deliverAs); Aside lands at the next step. The frame's

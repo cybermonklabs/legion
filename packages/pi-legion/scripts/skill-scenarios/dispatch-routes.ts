@@ -47,14 +47,17 @@ const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 
 // The third column says how the route can tie a text to an issue. A handoff is a record for the
-// workflow, not a text to the owner on X; direct agent messages and broadcasts have no issue.
+// workflow, not a text to the owner on X; direct agent messages, direct posts and broadcasts have
+// no issue.
 export const TEXT_ROUTES = [
+  ["POST", "/api/v1/agents/{session_id}/comments", "none", BODY],
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v1/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v1/artifacts/{id}/comments", "document", COMMENT],
   ["PATCH", "/api/v1/asks/{id}", "text", ASK],
   ["POST", "/api/v1/broadcasts", "none", BODY],
   ["PATCH", "/api/v1/comments/{id}", "text", BODY],
+  ["POST", "/api/v1/comments/{id}/direct-replies", "text", REPLY],
   ["POST", "/api/v1/comments/{id}/reply", "text", REPLY],
   ["POST", "/api/v1/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v1/issues/{key}/comments", "issue", COMMENT],
@@ -62,6 +65,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v1/issues/{key}/messages", "issue", BODY],
   ["PATCH", "/api/v1/messages/{id}", "text", BODY],
   ["POST", "/api/v1/messages/{id}/reply", "text", REPLY],
+  ["POST", "/api/v2/agents/{session_id}/comments", "none", BODY],
   ["POST", "/api/v2/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
@@ -69,6 +73,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
   ["PUT", "/api/v2/comments/{id}/body", "text", BODY],
+  ["POST", "/api/v2/comments/{id}/direct-replies", "text", REPLY],
   ["POST", "/api/v2/comments/{id}/replies", "text", REPLY],
   ["POST", "/api/v2/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],

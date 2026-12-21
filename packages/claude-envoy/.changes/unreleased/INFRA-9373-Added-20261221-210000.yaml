@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Claude Code and Codex sessions take a person's post to the session's direct conversation, a
+  comment, as the person's own turn at `PUT /api/v1/comments/{id}/deliveries/{attempt}/state`, and
+  inject the body Dispatch stored; the take is sent again while a process without the route answers
+  no route. Its card and its take record name the post as a message's do. A comment's answer goes to
+  `POST /api/v1/comments/{id}/direct-replies` when its frame names the session as the post's owner
+  or names no owner, and to the comment reply route otherwise.
+time: 2026-12-21T21:00:00Z
+custom:
+    Issue: INFRA-9373

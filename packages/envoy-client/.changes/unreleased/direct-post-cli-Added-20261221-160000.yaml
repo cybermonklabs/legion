@@ -10,7 +10,11 @@ body: |-
   conversation, a direct one by its root, as this session. `dispatch issue-update` posts the
   closing reason as a comment. A direct post's frame decodes with its direct-reply address and an
   issue-less reply hint, and its card gives its body as its words. The client treats an /api/v2
-  `404 NO_ROUTE` as no route, on reads and on the write loop alike.
+  `404 NO_ROUTE` as no route, on reads and on the write loop alike. `DispatchClient` gains
+  `acceptCommentDelivery`, a session's take of a direct post as its user's turn at
+  `PUT /api/v1/comments/{id}/deliveries/{attempt}/state`, and the list of people's answers holds
+  back every item Dispatch marks targeted, a direct post listed as a comment among them, until the
+  session takes it.
 time: 2026-12-21T16:00:00Z
 custom:
     Issue: INFRA-9373

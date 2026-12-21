@@ -2543,6 +2543,10 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
+  // `dispatch comment --session`, and a bare `--reply-to` to a direct post: a person's post at
+  // `POST /api/v1/agents/{session}/comments`, a session's answer at its direct-reply route.
+  agentComment: "comment",
+  directReply: "comment",
   artifact: "artifact",
   projectArtifact: "artifact",
   deleteArtifact: "artifact-delete",
@@ -2595,6 +2599,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   sendRoute: "comment",
   // No named command sends these requests, so `dispatch api --method` is the one to use.
   acceptMessageDelivery: "api",
+  acceptCommentDelivery: "api",
   nameArtifactVersion: "api",
 };
 

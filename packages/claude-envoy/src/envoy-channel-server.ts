@@ -102,8 +102,10 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
+  withAnswerRoute,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
@@ -795,18 +797,19 @@ interface WaitingPersonDelivery {
 }
 
 /**
- * The Dispatch message a card of `rendered` delivers to this session, whoever wrote it, read off
- * the delivery's structured fields alone and never off the card's words: any client on the bus can
- * write words, and a card's words are no evidence of who sent them. The live view tags the row the
- * card becomes with it, and the page checks that row's body against its own stored copy before
- * the row takes the message's place
+ * The Dispatch post a card of `rendered` delivers to this session, whoever wrote it, read off the
+ * delivery's structured fields alone and never off the card's words: any client on the bus can
+ * write words, and a card's words are no evidence of who sent them. A message is such a post, and
+ * so is a post of the session's direct conversation (`isTargetedPost`). The live view tags the row
+ * the card becomes with it, and the page checks that row's body against its own stored copy before
+ * the row takes the post's place
  * (`packages/dispatch/web/src/features/agent-view/conversation.ts`, `matchTurnBody`). Undefined
  * for every other card, and for one whose payload the card shows as its sender's text, which holds
- * no body to compare. A card whose body its event carried in part names its message all the same:
+ * no body to compare. A card whose body its event carried in part names its post all the same:
  * the page compares that part with its own cut of the stored body (`dispatchEventBody`).
  */
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
-  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
+  if (rendered.envelope?.source !== "dispatch" || !isTargetedPost(rendered.delivery)) {
     return undefined
   }
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
@@ -932,7 +935,7 @@ export function createChannelDelivery(input: {
       content,
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
       ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-      ...(rendered.delivery?.resource === "message"
+      ...(isTargetedPost(rendered.delivery)
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
         : {}),
     }
@@ -949,7 +952,7 @@ export function createChannelDelivery(input: {
     input.dispatch === undefined
       ? rendered
       : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
-          renderInbound(raw, recipient, subject, whole),
+          withAnswerRoute(renderInbound(raw, recipient, subject, whole)),
         )
 
   // A late BTW is never answered: the question was asked while this session was not taking
@@ -1104,7 +1107,8 @@ export function createChannelDelivery(input: {
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
-      const rendered = renderInbound(raw, recipient, subject)
+      // A comment's delivery carries the route its answer goes to (`withAnswerRoute`).
+      const rendered = withAnswerRoute(renderInbound(raw, recipient, subject))
       if (rendered.skip) return tail.then(() => false)
       if (rendered.rejectedDelivery !== undefined) {
         const rejected = rendered.rejectedDelivery
@@ -1303,11 +1307,7 @@ export function createChannelDelivery(input: {
         }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
-        if (
-          write === undefined &&
-          outcome === "taken" &&
-          rendered.delivery?.resource === "message"
-        ) {
+        if (write === undefined && outcome === "taken" && isTargetedPost(rendered.delivery)) {
           input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
         }
         list(rendered)

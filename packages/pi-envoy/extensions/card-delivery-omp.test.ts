@@ -201,6 +201,69 @@ function dispatchMessageEnvelope(
   });
 }
 
+/**
+ * A person's post to session `sid`'s direct conversation, as the listener relays the frame a
+ * direct post's sender builds: a targeted `comment.created` whose payload names the session as
+ * its owner (`direct_session_id`) and whose one mention and attempt are `session:<sid>`. `body` is
+ * what the frame claims the post says, which any publisher on the subject can write; the take
+ * answers the body Dispatch stored.
+ */
+function directPostEnvelope(
+  sid: string,
+  postID: string,
+  body: string,
+  label: string,
+  mode: "aside" | "steer"
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const target = `session:${sid}`;
+  const createdAt = "2026-10-26T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: `post-${label}`,
+    event_id: `dispatch-post-${label}`,
+    issued_at: Date.now(),
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: null,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id: postID,
+          issue_key: null,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: sid,
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: sid }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: 1, mode, comment_id: postID, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: `notifications.agent.${sid}`,
+    trace_id: `post-${label}`,
+  });
+}
+
 /** One Messages request the stand-in holds until the test answers it. */
 interface Turn {
   readonly request: Request;
@@ -285,6 +348,11 @@ interface CardSession {
     message?: PersonMessage,
     options?: { readonly mode?: "aside" | "steer"; readonly storedAt?: string }
   ): Promise<string>;
+  /** Publishes `message` as a person's post to the session's direct conversation, its frame
+   *  claiming other words than the body Dispatch stored, and resolves with the stored body once
+   *  the session asked Dispatch to take it (`PUT /api/v1/comments/{id}/deliveries/{n}/state`).
+   *  The take answers the stored body and the mode. */
+  post(label: string, message?: PersonMessage): Promise<string>;
   /** Publishes `message` as a person's message on issue `issueKey` (ISSUE by default) targeted at
    *  the session, or at `target` where given (a role the session holds, `role:<name>`), in
    *  `steer`, stored by the listener at `storedAt` (now by default), and resolves once the
@@ -484,6 +552,20 @@ async function startSession(
         delivery: stored?.mode ?? "steer",
         accepted_as: "user_turn",
         attempt: Number(accept[2]),
+      });
+    }
+    // The take of a person's direct post (`PUT /api/v1/comments/{id}/deliveries/{n}/state`): the
+    // attempt with the body the post stored, as the accept answers a message.
+    const take = url.pathname.match(/^\/api\/v1\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/);
+    if (take !== null && request.method === "PUT") {
+      const postID = take[1] as string;
+      const stored = sends.get(postID);
+      return Response.json({
+        comment_id: postID,
+        body: stored?.body ?? "",
+        delivery: stored?.mode ?? "steer",
+        accepted_as: "user_turn",
+        attempt: Number(take[2]),
       });
     }
     // The session's reply to a person's message (`POST /api/v1/messages/{id}/reply`): what a
@@ -716,6 +798,22 @@ async function startSession(
       );
       return message.body;
     },
+    async post(label, message = personMessage("POST", label)) {
+      sends.set(message.id, { body: message.body, mode: "steer" });
+      await relayFrame(
+        `the session to take post ${label}`,
+        directPostEnvelope(currentSid(), message.id, `FRAME-${label}`, label, "steer")
+      );
+      await until(
+        `Dispatch's take of post ${label}`,
+        () =>
+          requests.some((request) => request.path.includes(`/comments/${message.id}/deliveries/`))
+            ? true
+            : undefined,
+        closed
+      );
+      return message.body;
+    },
     async issueMessage(label, message, issueOptions = {}) {
       const { storedAt, issueKey = ISSUE.key, target } = issueOptions;
       await relayFrame(
@@ -926,6 +1024,45 @@ test.skipIf(skip)(
     next.reply([text("Read the Send and the cards.")]);
 
     // Every card was read in a run: none gets a wake.
+    const request = await probe(session, next.index + 1);
+    expect(conversation(request)).not.toMatch(WAKE_TEXT);
+  }
+);
+
+// A person's post to the session's direct conversation is a comment, taken at the comment take
+// route as the person's own turn: it reaches the model as the body Dispatch stored, never the
+// frame's words, at the first step after it was posted, ahead of the cards queued before it.
+test.skipIf(skip)(
+  "a person's direct post sent after five cards is taken as the turn with its stored body, ahead of all five",
+  async () => {
+    const session = await startSession();
+    await session.command({ type: "prompt", message: "Start the direct post's case." });
+    const held = await session.nextTurn("the first model request");
+
+    const cards: string[] = [];
+    for (let n = 1; n <= 5; n += 1) cards.push(await session.card(`p${n}`));
+    const post = await session.post("p");
+    await session.until("the post in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((chip) => chip.includes(post))
+        ? true
+        : undefined
+    );
+    expect(
+      session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
+    ).toEqual([expect.stringMatching(/^\/api\/v1\/comments\/[^/]+\/deliveries\/1\/state$/)]);
+    held.reply([call("read", { path: "." })]);
+
+    const next = await session.nextTurn("the model request after the held one");
+    const firstWithPost = session.turns.find((turn) => conversation(turn.request).includes(post));
+    expect(firstWithPost?.index).toBe(held.index + 1);
+    const messages = conversation(next.request);
+    expect(messages).not.toContain("FRAME-p");
+    for (const card of cards) {
+      expect(messages).toContain(card);
+      expect(messages.indexOf(post)).toBeLessThan(messages.indexOf(card));
+    }
+    next.reply([text("Read the post and the cards.")]);
+
     const request = await probe(session, next.index + 1);
     expect(conversation(request)).not.toMatch(WAKE_TEXT);
   }

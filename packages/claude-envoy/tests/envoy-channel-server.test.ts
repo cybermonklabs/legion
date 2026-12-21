@@ -85,6 +85,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
@@ -413,6 +414,10 @@ async function paneSendHarness(
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
   const replies: { messageId: string; query: string; request: unknown }[] = []
+  /** Each take of a post of a direct conversation, at the comment take route. */
+  const takes: { commentId: string; request: unknown; handled: string[] }[] = []
+  /** Each answer to a comment's attempt, at the route it went to. */
+  const commentReplies: { path: string; query: string; request: unknown }[] = []
   const sideTurns: string[] = []
   const pictureReads: string[] = []
   const writes: ChannelNotification[] = []
@@ -454,6 +459,25 @@ async function paneSendHarness(
           replies.push({ messageId: repliedTo, query: search, request: read })
           await options.replyGate
           return Response.json({})
+        }
+        const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
+        if (request.method === "POST" && commentReplied) {
+          commentReplies.push({ path, query: search, request: read })
+          return Response.json({})
+        }
+        const commentId = /^\/api\/v1\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
+        if (request.method === "PUT" && commentId !== undefined) {
+          // The shared reader reads a POST's body alone, so the take's is read here.
+          const taken: unknown = await request.json()
+          const { handled } = await readUserTurnState(
+            userTurnStateFile(stateDirectory, identity.id),
+          )
+          takes.push({ commentId, request: taken, handled })
+          return Response.json({
+            comment_id: commentId,
+            body: options.acceptedBody ?? `stored ${commentId}`,
+            delivery: "steer",
+          })
         }
         const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
         if (request.method !== "POST" || messageId === undefined) {
@@ -569,6 +593,7 @@ async function paneSendHarness(
     }
     return {
       accepts,
+      commentReplies,
       channel,
       firstWrite,
       /** Resolves at the next call of `idle` on the router the session built `index`-th. */
@@ -587,6 +612,7 @@ async function paneSendHarness(
       sideTurns,
       takeLanded: takeLanded.promise,
       takeStarted: takeStarted.promise,
+      takes,
       stateDirectory,
       writes,
       async stop() {
@@ -680,6 +706,129 @@ for (const first of ["Send", "card"] as const) {
         firstEvent,
         "evt-second",
       ])
+    } finally {
+      await stop()
+    }
+  })
+}
+
+const DIRECT_POST = "77777777-7777-4777-8777-777777777777"
+
+// A person's post to the session's direct conversation is a comment: the session takes it at the
+// comment take route, as its own turn, and answers it at the direct-reply route.
+for (const host of ["Claude Code", "Codex"] as const) {
+  test(`a ${host} session takes a person's direct post at the comment take route as its own turn`, async () => {
+    const { firstWrite, nats, stop, takes, writes } = await paneSendHarness({ host })
+    try {
+      firstWrite.resolve()
+      const storedAt = relayed(
+        nats,
+        1,
+        personPostFrame({
+          session: "ses_claude",
+          eventId: "evt-post",
+          postId: DIRECT_POST,
+          body: "a forger's words",
+        }),
+      )
+      await waitFor(async () => writes.length === 1, "the post's write")
+
+      expect(takes).toEqual([
+        {
+          commentId: DIRECT_POST,
+          request: {
+            state: "accepted",
+            actor: { id: "ses_claude", kind: "session" },
+            ...expectedRelayTiming(takes[0]?.request, storedAt),
+          },
+          handled: [handledAttemptKey(DIRECT_POST, 1)],
+        },
+      ])
+      expect(writes[0]?.content).toBe(`stored ${DIRECT_POST}`)
+    } finally {
+      await stop()
+    }
+  })
+}
+
+test("a Codex session answers a person's direct post that is a command at the direct-reply route", async () => {
+  const { commentReplies, nats, stop } = await paneSendHarness({
+    host: "Codex",
+    acceptedBody: "/compact",
+  })
+  try {
+    relayed(
+      nats,
+      1,
+      personPostFrame({
+        session: "ses_claude",
+        eventId: "evt-post",
+        postId: DIRECT_POST,
+        body: "/compact",
+      }),
+    )
+    await waitFor(async () => commentReplies.length === 1, "the command's answer")
+
+    expect(commentReplies).toEqual([
+      {
+        path: `/api/v1/comments/${DIRECT_POST}/direct-replies`,
+        query: "",
+        request: {
+          actor: { kind: "session", id: "ses_claude" },
+          attempt: 1,
+          target: "session:ses_claude",
+          body: `/compact was not run: ${CODEX_COMMAND_REFUSAL}`,
+          command_outcome: "refused",
+        },
+      },
+    ])
+  } finally {
+    await stop()
+  }
+})
+
+// Each answer to a comment's attempt goes to the route its frame's payload chooses: the
+// direct-reply route for a post that names the session as its owner or names no owner (a carried
+// post to a role no session owns yet), the comment reply route for a comment on an issue. Each
+// frame here is a BTW, answered from Codex's side question with the question's own words.
+for (const [name, frame, route] of [
+  ["a direct post", {}, "direct-replies"],
+  ["a broadcast copy", { broadcastId: "66666666-6666-4666-8666-666666666666" }, "direct-replies"],
+  [
+    "an ownerless carried role post",
+    {
+      target: "role:reviewer",
+      owner: { direct_session_id: null, issue_key: null, artifact_id: null },
+    },
+    "direct-replies",
+  ],
+  [
+    "an issue comment's mention",
+    { owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null } },
+    "reply",
+  ],
+] as const) {
+  test(`a session answers ${name} at /api/v1/comments/{id}/${route}`, async () => {
+    const { commentReplies, nats, stop } = await paneSendHarness({ host: "Codex" })
+    try {
+      relayed(
+        nats,
+        1,
+        personPostFrame({
+          session: "ses_claude",
+          eventId: "evt-post",
+          postId: DIRECT_POST,
+          body: "which file?",
+          mode: "btw",
+          ...frame,
+        }),
+      )
+      await waitFor(async () => commentReplies.length === 1, "the answer")
+
+      expect(commentReplies.map(({ path }) => path)).toEqual([
+        `/api/v1/comments/${DIRECT_POST}/${route}`,
+      ])
+      expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: "which file?" })
     } finally {
       await stop()
     }

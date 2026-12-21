@@ -1,5 +1,6 @@
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
+  AcceptedCommentDelivery,
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
@@ -3474,6 +3475,36 @@ export class DispatchClient {
     );
   }
 
+  /** `PUT /api/v1/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
+   *  session records that it took that attempt of a post of its direct conversation as its user's
+   *  own turn, and gets back the attempt with the post's stored body, which is what it injects.
+   *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
+   *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
+   *  build without the route answers no route, and the take goes again after each of
+   *  `NO_ROUTE_RETRY_DELAYS_MS`. Optional timing is only for logs. If `beforeFirstSend` throws
+   *  after the credential is ready, no PUT is sent. */
+  async acceptCommentDelivery(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor },
+    beforeFirstSend?: () => void,
+    timing?: {
+      readonly envoy_stored_at: string;
+      readonly plugin_receipt_to_accept_ms: number;
+    }
+  ): Promise<AcceptedCommentDelivery> {
+    return this.#json(
+      "PUT",
+      ["api", "v1", "comments", id, "deliveries", String(attempt), "state"],
+      { state: "accepted", ...input, ...timing },
+      undefined,
+      undefined,
+      {},
+      undefined,
+      beforeFirstSend
+    );
+  }
+
   async artifact(
     issue: string,
     input: CreateArtifactInput
@@ -4373,7 +4404,8 @@ export class DispatchClient {
    *  `as_of` sends (`#read`): `as_of` goes where it names a cut, and the answer is read as the
    *  answer at that cut (`#answerAtCut`), and a read of one document is told whether it is retired
    *  (`DocumentRead`). `headers` are a read's own request headers, which it sends beside the
-   *  credential's (`#liveText`'s `Dispatch-Asks`). */
+   *  credential's (`#liveText`'s `Dispatch-Asks`). `beforeFirstSend` runs once the credential of
+   *  the first send is ready, and a throw from it sends nothing. */
   async #json<T>(
     request: JsonRequest,
     path: readonly string[],
@@ -4381,13 +4413,17 @@ export class DispatchClient {
     query?: object,
     signal?: AbortSignal,
     read: DocumentRead = {},
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    beforeFirstSend?: () => void
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
+    let beforeSend = beforeFirstSend;
     return this.#noRoute(async () => {
+      const first = beforeSend;
+      beforeSend = undefined;
       const { answer: response } = await this.#send(
         method,
         url,
@@ -4395,7 +4431,8 @@ export class DispatchClient {
         encoded,
         undefined,
         signal,
-        headers
+        headers,
+        first
       );
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
@@ -4741,6 +4778,7 @@ export class DispatchClient {
    * or a CONNECT the airlock proxy refused, `AirlockTunnelRefusedError`). A gateway's 5xx or 408
    * stays its `DispatchGatewayError`, whose advice already says the write may or may not have
    * reached Dispatch. A read is never unsettled: each of its other endings is thrown as it came.
+   * `beforeFirstSend` runs before the first send alone, once its credential is ready (`#sendOnce`).
    */
   async #send(
     method: string,
@@ -4749,13 +4787,23 @@ export class DispatchClient {
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    beforeFirstSend?: () => void
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
-      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+      let sent = await this.#sendOnce(
+        method,
+        url,
+        body,
+        accept,
+        signal,
+        headers,
+        writes,
+        attempt === 1 ? beforeFirstSend : undefined
+      );
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         // The presentation the dead token went out in, so the credential drops that token alone.
         toldStale = true;
@@ -4833,7 +4881,8 @@ export class DispatchClient {
    *  A write's answer comes back with its body read whole under that same signal. A read's comes
    *  back unread, for its caller to read. A write that got no definitive answer is thrown as
    *  `#send` says: a `DispatchWriteUnsettledError` of one attempt, naming the request and how it
-   *  ended, or the failure itself. */
+   *  ended, or the failure itself. `beforeSend` runs once the credential is ready, and a throw
+   *  from it sends nothing. */
   async #sendOnce(
     method: string,
     url: string,
@@ -4841,7 +4890,8 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     headers: Readonly<Record<string, string>> | undefined,
-    writes: boolean
+    writes: boolean,
+    beforeSend?: () => void
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
     // The call's own deadline and the client's, which the credential is given too, less the
     // request's reserve (`#credentialSignal`): a broker credential waiting on a pod's missing
@@ -4854,6 +4904,7 @@ export class DispatchClient {
       undefined,
       this.#credentialSignal(limit)
     );
+    beforeSend?.();
     this.#sent.note(presented);
     const requested = {
       Accept: accept,

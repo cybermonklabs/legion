@@ -2107,6 +2107,56 @@ test("a targeted message whose frame has not reached the plugin has no take and 
   expect(reads).toBe(0);
 });
 
+// A person's post to the session's direct conversation is a comment Dispatch lists targeted, as
+// it lists a direct message; a base Dispatch lists the same post as a targeted message.
+const waitingPost: SessionAnswer = {
+  ...ITEM,
+  kind: "comment",
+  id: "post-waiting",
+  at: "2026-10-27T11:20:00.000Z",
+  text: "Run the migration first.",
+  targeted: true,
+};
+
+test("a direct post the session has not taken leaves the list as a targeted message does; the request after its take appends one that holds it", async () => {
+  const session = {};
+  const read = async () => answeredWith(waitingPost, takenSend, threadComment);
+
+  const first = await withSessionAnswers([skill, ask], {
+    ...requestOf(read, branchOf(ask), session),
+    takes: () => takesOf(takenSend.id),
+  });
+  expect(first).toEqual([skill, ask, listOf(listText(takenSend, threadComment))]);
+
+  expect(
+    await withSessionAnswers([skill, ask, answer], {
+      ...requestOf(read, branchOf(ask, answer), session),
+      takes: () => takesOf(takenSend.id, waitingPost.id),
+    })
+  ).toEqual([
+    skill,
+    ask,
+    listOf(listText(takenSend, threadComment)),
+    answer,
+    listOf(listText(waitingPost, takenSend, threadComment)),
+  ]);
+});
+
+test("a direct post a Stop withdrew leaves the list, though the session's record holds its take", async () => {
+  const branch = branchOf(ask, {
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { turnId: "post-stop", messageIds: [waitingPost.id], at: TAKE_NOW },
+  });
+  const result = await withSessionAnswers([skill, ask], {
+    ...requestOf(async () => answeredWith(waitingPost, takenSend, threadComment), branch),
+    takes: () => takesOf(takenSend.id, waitingPost.id),
+  });
+
+  expect(JSON.stringify(result)).not.toContain(waitingPost.text);
+  expect(result).toEqual([skill, ask, listOf(listText(takenSend, threadComment))]);
+});
+
 test("rollout: a message whose typed turn or card the session file holds is taken; one with only a handled attempt is not", async () => {
   const handledSend: SessionAnswer = { ...waitingSend, id: "message-handled", text: "Ship today." };
   const typedSend: SessionAnswer = { ...takenSend, id: "message-typed" };

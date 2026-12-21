@@ -1,8 +1,20 @@
+import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
+
+/**
+ * How long a host waits on Dispatch's take of a person's Send or Aside before the frame arrives as
+ * a card instead: the frames on the agent subject reach a session one at a time, so a hung
+ * Dispatch must not hold every frame behind this one for the client's own minute. It holds the
+ * 10 s a take is given and the waits between the sends of a take that a process of a build without
+ * the route answered with no route (`NO_ROUTE_RETRY_DELAYS_MS`, each at its longest jitter), well
+ * inside the minute Dispatch takes an attempt in. Each host bounds its client for the take by it.
+ */
+export const USER_TURN_ACCEPT_TIMEOUT_MS =
+  10_000 + NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0);
 
 /**
  * The accept step every Envoy plugin takes before a frame becomes a person's own user turn
@@ -25,11 +37,14 @@ import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
  *     message that arrived as a card. The record is not skipped when the accept answers 404:
  *     that route answers 404 for a transient database error too, and forgetting the attempt
  *     would let a later forged frame spend it. The record has one limit: it keys on the attempt
- *     a frame names, so a client on the bus that reads the `message.created` event and names its
- *     attempt before Dispatch's own frame does spends that attempt, and the person's message then
- *     stays a card.
+ *     a frame names, so a client on the bus that reads the post's `message.created` or
+ *     `comment.created` event and names its attempt before Dispatch's own frame does spends that
+ *     attempt, and the person's post then stays a card.
  *   - the accept itself, which is what makes a turn: Dispatch recording that this session
- *     accepted that very attempt.
+ *     accepted that very attempt, a message at its accept route and a post of the session's
+ *     direct conversation at the comment take route, which a process of a build without that
+ *     route answers with no route, so the client sends the take again on the rolling release's
+ *     waits, inside `USER_TURN_ACCEPT_TIMEOUT_MS`.
  *   - the stored body Dispatch answers with (`turnFromAccept`), never the frame's own text.
  */
 
@@ -90,11 +105,13 @@ export interface UserTurnAcceptOptions {
 
 /**
  * Whether a frame could be a person's direct Send or Aside, worth asking Dispatch to accept: a
- * Dispatch `message.created` delivery (renderInbound builds a message delivery for no other event)
- * on no issue, whose actor is a person, in aside or steer, and that names no broadcast. An issue
- * message and a comment mention keep their envelope, since their flow replies on the issue; a BTW
- * is a side turn; a broadcast keeps its envelope and its reply counts, and a frame that falsely
- * claims one only yields the card. It rules frames out and never in: Dispatch decides the rest.
+ * Dispatch delivery on no issue, whose actor is a person, in aside or steer, and that names no
+ * broadcast, of a `message.created` event (renderInbound builds a message delivery for no other
+ * event) or of a post of the session's direct conversation (a `direct` comment delivery) whose
+ * attempt names a session, never a role. An issue message and a comment mention keep their
+ * envelope, since their flow replies on the issue; a BTW is a side turn; a broadcast keeps its
+ * envelope and its reply counts, and a frame that falsely claims one only yields the card. It
+ * rules frames out and never in: Dispatch decides the rest.
  *
  * A true result permits preparation only. A host must call `acceptUserTurn` to take the frame
  * as a user turn.
@@ -103,9 +120,12 @@ export function isUserTurnCandidate(
   rendered: RenderInboundResult
 ): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
   const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
   return (
     rendered.envelope?.source === "dispatch" &&
-    delivery?.resource === "message" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
     delivery.issueKey === null &&
     delivery.broadcastId === undefined &&
     rendered.dispatchActor?.kind === "user" &&
@@ -113,22 +133,30 @@ export function isUserTurnCandidate(
   );
 }
 
-/** The fields of the accept's answer the session injects and tags, and nothing else. */
-const AcceptedDeliverySchema = z.object({
-  message_id: z.string(),
-  body: z.string(),
-  delivery: z.enum(["aside", "steer"]),
-});
+/** The fields of the take's answer the session injects and tags, and nothing else: the stored
+ *  body and mode, and the post's id, `message_id` for a message and `comment_id` for a comment. */
+const acceptedTurn = { body: z.string(), delivery: z.enum(["aside", "steer"]) };
+const ACCEPTED_DELIVERY_SCHEMAS = {
+  message: z
+    .object({ ...acceptedTurn, message_id: z.string() })
+    .transform(({ message_id, ...turn }) => ({ id: message_id, ...turn })),
+  comment: z
+    .object({ ...acceptedTurn, comment_id: z.string() })
+    .transform(({ comment_id, ...turn }) => ({ id: comment_id, ...turn })),
+} as const;
 
 /**
- * The turn Dispatch's 200 from the accept route says to inject: the message's stored body in the
+ * The turn Dispatch's 200 from the take route says to inject: the post's stored body in the
  * stored attempt's mode, never the frame's text or mode. The answer is JSON off the network, so
- * one without that shape injects nothing. Only an accept this module made reaches this check.
+ * one without that shape injects nothing. Only a take this module made reaches this check.
  */
-function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
-  const parsed = AcceptedDeliverySchema.safeParse(accepted);
+function turnFromAccept(
+  resource: DispatchDelivery["resource"],
+  accepted: unknown
+): AcceptedUserTurn | undefined {
+  const parsed = ACCEPTED_DELIVERY_SCHEMAS[resource].safeParse(accepted);
   if (!parsed.success) return undefined;
-  return { body: parsed.data.body, messageId: parsed.data.message_id, mode: parsed.data.delivery };
+  return { body: parsed.data.body, messageId: parsed.data.id, mode: parsed.data.delivery };
 }
 
 /**
@@ -159,14 +187,24 @@ export async function acceptUserTurn(
       frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
         ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
         : undefined;
-    const accepted = await dispatch.acceptMessageDelivery(
-      delivery.id,
-      delivery.attempt,
-      { actor: { id: options.actorId, kind: "session" } },
-      options.checkRecipient,
-      timing
-    );
-    const turn = turnFromAccept(accepted);
+    const take = { actor: { id: options.actorId, kind: "session" as const } };
+    const accepted =
+      delivery.resource === "comment"
+        ? await dispatch.acceptCommentDelivery(
+            delivery.id,
+            delivery.attempt,
+            take,
+            options.checkRecipient,
+            timing
+          )
+        : await dispatch.acceptMessageDelivery(
+            delivery.id,
+            delivery.attempt,
+            take,
+            options.checkRecipient,
+            timing
+          );
+    const turn = turnFromAccept(delivery.resource, accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });
       return undefined;

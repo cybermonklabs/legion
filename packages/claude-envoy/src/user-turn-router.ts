@@ -11,11 +11,11 @@
 // lands in both. The order of its steps - and why the attempt is recorded before Dispatch is
 // asked, a 404 included - is stated there. What this host puts into it: its own record of
 // handled attempts (`./user-turn-state`, a file that outlives the process), the session's
-// Dispatch bounded by `ACCEPT_TIMEOUT_MS`, the session id a `/clear` moves, and these warnings.
-// The listener takes an envelope's source from whoever publishes it and every session on the
-// bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
-// is Dispatch recording that this session accepted that very attempt, and what it injects is
-// the body Dispatch answers with, never the frame's own text.
+// Dispatch bounded by `USER_TURN_ACCEPT_TIMEOUT_MS` (`@legion/pi-shared/accept-user-turn`), the
+// session id a `/clear` moves, and these warnings. The listener takes an envelope's source from
+// whoever publishes it and every session on the bus holds that token, so a frame saying a person
+// wrote it proves nothing: what makes a turn is Dispatch recording that this session accepted that
+// very attempt, and what it injects is the body Dispatch answers with, never the frame's own text.
 import { comparableLines } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
@@ -37,6 +37,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
@@ -55,13 +56,6 @@ import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
-
-/**
- * How long a person's direct message waits on Dispatch's acceptance before it arrives as a card
- * instead, as the Oh My Pi plugin bounds the same call: the frames reach this session one at a
- * time, so a hung Dispatch must not hold every message behind this one.
- */
-const ACCEPT_TIMEOUT_MS = 10_000
 
 const PICTURES_TIMEOUT_MS = 20_000
 
@@ -521,7 +515,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     acceptUserTurn({
       actorId,
       checkRecipient,
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: () => options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS),
       frame,
       handle: state.handle,
       handled: state.handled,

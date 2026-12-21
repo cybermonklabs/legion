@@ -752,28 +752,31 @@ export function sessionAnswerHeld(item: SessionAnswer, takes: SessionAnswersTake
   return takes.newInput?.has(item.id) === true || !sessionAnswerTaken(item, takes.taken);
 }
 
-/** The message items `snapshot`'s list printed (its `shown`, so never one the cap or the window
- *  left out) that Dispatch marks targeted: the items a take decides (`sessionAnswersAfterTakes`),
- *  in the snapshot's order. */
+/** One item's identity as a set key: its kind and its id, so a comment and a message under one id
+ *  are two items. */
+function identityKey({ kind, id }: SessionAnswerIdentity): string {
+  return JSON.stringify([kind, id]);
+}
+
+/** The items `snapshot`'s list printed (its `shown`, so never one the cap or the window left out)
+ *  that Dispatch marks targeted, a message or a person's direct post, which a base Dispatch lists
+ *  as a message and this release as a comment: the items a take decides
+ *  (`sessionAnswersAfterTakes`), in the snapshot's order. */
 export function sessionAnswersPrintedTargeted(snapshot: SessionAnswersSnapshot): SessionAnswer[] {
-  const printed = new Set(
-    snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
-  );
-  return snapshot.items.filter(
-    (item) => item.kind === "message" && printed.has(item.id) && item.targeted === true
-  );
+  const printed = new Set(snapshot.shown.map(identityKey));
+  return snapshot.items.filter((item) => item.targeted === true && printed.has(identityKey(item)));
 }
 
 /**
- * `read` without each message item its list prints that Dispatch marks `targeted` (one the
- * session's own delivery reached: a direct message, one sent to the session or to a role it
- * holds, a broadcast copy) and that the list holds back (`sessionAnswerHeld`):
+ * `read` without each item its list prints that Dispatch marks `targeted` (one the session's own
+ * delivery reached: a direct message or post, one sent to the session or to a role it holds, a
+ * broadcast copy) and that the list holds back (`sessionAnswerHeld`):
  * the session has not taken it into its conversation, or the request carries it as its new
  * input. The model reads a person's targeted message in the list only once the session took it,
  * and never beside the turn or card that takes it. `newInput` names the Dispatch messages the
  * request carries after its last reply: such a message is left out however it was taken. An item
- * with no `targeted: true` (every item an older Dispatch sends, an untargeted issue message, a
- * comment, an answer) is never left out, and the read goes on as it is.
+ * with no `targeted: true` (every item an older Dispatch sends, an untargeted issue message, an
+ * issue's or a document's comment, an answer) is never left out, and the read goes on as it is.
  *
  * The list keeps its cut: each item it printed and left in prints with the same bytes, under the
  * same header and window, and the left-out line counts the same items, so no item the character
@@ -795,17 +798,16 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   const takes: SessionAnswersTakes = { taken, newInput };
   const held = new Set<string>();
   for (const item of sessionAnswersPrintedTargeted(snapshot)) {
-    if (sessionAnswerHeld(item, takes)) held.add(item.id);
+    if (sessionAnswerHeld(item, takes)) held.add(identityKey(item));
   }
   if (held.size === 0) return read;
-  const isHeld = (identity: SessionAnswerIdentity): boolean =>
-    identity.kind === "message" && held.has(identity.id);
+  const isHeld = (identity: SessionAnswerIdentity): boolean => held.has(identityKey(identity));
   const { options } = snapshot;
   const inWindow = sessionAnswersWithinWindow(snapshot.items, options.now);
   const leftOut = listedCount(snapshot.items, inWindow, options.total) - snapshot.shown.length;
-  const shownKeys = new Set(snapshot.shown.map(({ kind, id }) => JSON.stringify([kind, id])));
+  const shownKeys = new Set(snapshot.shown.map(identityKey));
   const blocks = inWindow
-    .filter((item) => shownKeys.has(JSON.stringify([item.kind, item.id])) && !isHeld(item))
+    .filter((item) => shownKeys.has(identityKey(item)) && !isHeld(item))
     .map((item) => renderSessionAnswerItemAt(item, options.asOf));
   const items = snapshot.items.filter((item) => !isHeld(item));
   // The items left out here are among those the server sent, so the count of the ones it did not

@@ -18,12 +18,13 @@
  *   holding `spec`, last_seq 1). Its key is the next of `world.filed`, then of `world.spareKeys`.
  * - `PATCH /api/v1/issues/{key}` (`dispatch issue-update`): 200 the issue with `advice`
  *   (route_api_v1_issues_{key}+patch.go).
- * - `POST /api/v1/issues/{key}/messages` (`dispatch issue-update --reason`): 201 the message with
+ * - `POST /api/v1/issues/{key}/messages` (`dispatch message --issue`): 201 the message with
  *   `advice`.
  * - `POST` and `DELETE /api/v1/issues/{key}/claim` (`dispatch claim`, `--release`): 200 the issue
  *   with its claim and `legion_managed_status` (route_api_v1_issues_{key}_claim+post.go).
- * - `POST /api/v1/issues/{key}/comments` (`dispatch comment`): comment-routes.ts `postComment`,
- *   which owns its anchor, reply and suggestion refusals.
+ * - `POST /api/v1/issues/{key}/comments` (`dispatch comment`, and the closing reason
+ *   `dispatch issue-update --reason` posts): comment-routes.ts `postComment`, which owns its
+ *   anchor, reply and suggestion refusals.
  * - `POST /api/v1/issues/{key}/artifacts` (`dispatch artifact`, JSON for `--content` and
  *   `--content-file`, multipart for `--path`): 201 `{artifact, version, advice}`; an upload over a
  *   held name writes its next version, and one naming a token that is not the document's

@@ -1,29 +1,94 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
+import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
+import { parseFrameJSON } from "@legion/envoy-client/frame-json";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
+import { z } from "zod";
 
 /**
- * A person's direct message from Dispatch's Agents page, delivered as the session's own user turn
- * (LEGION-394): the message a person types at the terminal, not an Envoy card. The frame that says
- * a person wrote it is not proof of that: the listener takes an envelope's source from whoever
- * sends it, and every session holds that token. So the session takes the turn only once Dispatch
- * records that this session accepted that very attempt
- * (`POST /api/v1/messages/{id}/deliveries/{attempt}/accept`): only that accept's success makes a
- * turn, and it answers the body Dispatch stored, which is what the session injects. Those steps
- * and their order are `acceptUserTurn`'s (`./accept-user-turn`), written once for every host.
+ * A person's direct message or post from Dispatch's Agents page, delivered as the session's own
+ * user turn (LEGION-394): the message a person types at the terminal, not an Envoy card. The frame
+ * that says a person wrote it is not proof of that: the listener takes an envelope's source from
+ * whoever sends it, and every session holds that token. So the session takes the turn only once
+ * Dispatch records that this session accepted that very attempt
+ * (`POST /api/v1/messages/{id}/deliveries/{attempt}/accept` for a message,
+ * `PUT /api/v1/comments/{id}/deliveries/{attempt}/state` for a post of the session's direct
+ * conversation): only that take's success makes a turn, and it answers the body Dispatch stored,
+ * which is what the session injects. Those steps and their order are `acceptUserTurn`'s
+ * (`./accept-user-turn`), written once for every host.
  *
  * What this file holds is what a host keeps of its own and hands to that step or says after it:
  * the attempts it already delivered, as a card or as a turn (`HANDLED_ATTEMPT_ENTRY`,
- * `handledAttemptKey`, `handledAttempts`), and what it answers a person on Dispatch for their
- * typed text (`typedInputReply`). A frame the accept does not make a turn keeps today's card,
- * which is the delivery.
+ * `handledAttemptKey`, `handledAttempts`), the route it answers a comment's attempt at
+ * (`withAnswerRoute`), and what it answers a person on Dispatch for their typed text
+ * (`typedInputReply`). A frame the accept does not make a turn keeps today's card, which is the
+ * delivery.
  */
 
 /** What an accepted attempt becomes: the body Dispatch stored, sent as Send (steer) or Aside,
- *  and the message it delivers, which tags its turn on the live stream. */
+ *  and the post it delivers, by its id, which tags its turn on the live stream: a message's id,
+ *  or a comment's, which is the id a moved message keeps. */
 export interface AcceptedUserTurn {
   readonly messageId: string;
   readonly body: string;
   readonly mode: "aside" | "steer";
+}
+
+/** The members of a `comment.*` frame's payload that name what owns the comment. */
+const CommentOwnerFrameSchema = z.object({
+  event: z.object({
+    payload: z.object({
+      direct_session_id: z.string().nullish(),
+      issue_key: z.string().nullish(),
+      artifact_id: z.string().nullish(),
+    }),
+  }),
+});
+
+/**
+ * `rendered` with the delivery a host answers marked `direct`, so `postDeliveryReply` answers it
+ * at `POST /api/v1/comments/{id}/direct-replies`, where its `comment.*` frame's payload names a
+ * session as the post's owner (`direct_session_id`, which the renderer already marks) or names no
+ * owner at all: a carried post to a role that no session owns yet, whose attempt the listener
+ * kept for the role. Every other comment, one whose payload names an issue or a document, is
+ * answered at the comment reply route, as its delivery says already, and `rendered` comes back as
+ * it was. Only those three members decide it: the event's header of a carried post names no
+ * issue even where the post is on one, and the frame names no route.
+ */
+export function withAnswerRoute(rendered: RenderInboundResult): RenderInboundResult {
+  const { delivery } = rendered;
+  const payload = rendered.envelope?.payload;
+  if (delivery?.resource !== "comment" || delivery.direct === true || payload === undefined) {
+    return rendered;
+  }
+  let frame: unknown;
+  try {
+    frame = parseFrameJSON(payload);
+  } catch {
+    return rendered;
+  }
+  const owner = CommentOwnerFrameSchema.safeParse(frame);
+  if (!owner.success) return rendered;
+  const { direct_session_id, issue_key, artifact_id } = owner.data.event.payload;
+  if (direct_session_id != null || issue_key != null || artifact_id != null) return rendered;
+  return {
+    ...rendered,
+    delivery: {
+      ...delivery,
+      direct: true,
+      replyPath: `/api/v1/comments/${encodeURIComponent(delivery.id)}/direct-replies`,
+    },
+  };
+}
+
+/** Whether `delivery` brings a post a session's list of what people wrote to it marks targeted and
+ *  holds back until the session takes it: a message, as a process of a build before this release
+ *  sends one, or a comment it answers at the direct-reply route (`withAnswerRoute`), a post of its
+ *  direct conversation or a carried post to a role it holds. A host records its take, and tags the
+ *  card or the row it becomes with its id, as for a message. */
+export function isTargetedPost(
+  delivery: DispatchDelivery | undefined
+): delivery is DispatchDelivery {
+  return delivery?.resource === "message" || delivery?.direct === true;
 }
 
 /** Refusal for a queued BTW that cannot start in the original session. */

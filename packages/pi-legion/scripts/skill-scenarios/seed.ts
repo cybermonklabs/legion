@@ -48,7 +48,7 @@
 //                                          one run's own issue in WORLD_PROJECT, filed by alice
 //                                          with the source's title.txt and an empty spec. Then the
 //                                          source's input in time order: each entry of messages.md
-//                                          as a message by alice, and each answered question of
+//                                          as a comment by alice, and each answered question of
 //                                          asks.json as an ask that the agent bearer opens (as the
 //                                          session SEED_ASKER, never the run's) and alice answers
 //                                          with its selection and text. Writes {issue,
@@ -113,6 +113,7 @@ import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createHandoff,
   createIssue,
   createIssueArtifact,
@@ -273,7 +274,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   const steps: Step[] = entries.map((entry) => ({
     at: entry.at,
     write: async () => {
-      await createMessage(issue.key, { body: entry.body }, person);
+      await createComment(issue.key, { body: entry.body }, person);
     },
   }));
   const seeded: string[] = [];

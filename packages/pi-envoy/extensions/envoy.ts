@@ -198,6 +198,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
 } from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
@@ -217,11 +218,13 @@ import {
   handledAttemptKey,
   handledAttempts,
   handledMessages,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
   type TypedInputOutcome,
   typedInputReply,
+  withAnswerRoute,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
   dropInjectedUserTurn,
@@ -637,13 +640,6 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
-
-/**
- * How long a person's direct message waits on Dispatch's acceptance before it arrives as a card
- * instead: the frames on the agent subject are delivered one at a time, so a hung Dispatch must
- * not hold every message behind this one for the client's own minute.
- */
-const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
 
 /**
  * Transcript entry marking a session Legion drives. The process-wide bridge knows the same
@@ -2845,10 +2841,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             : thread.replies?.find((message) => message.id === delivery.id);
         return { stored, replacedSession: thread.replaced_session };
       }
+      // A post of a direct conversation is read as the session it is to: Dispatch reads one by
+      // its id for no other caller but a person.
       const thread = await client.getComment(
         delivery.id,
         {},
-        { session, target: delivery.replyFields.target, attempt: delivery.attempt }
+        { session, target: delivery.replyFields.target, attempt: delivery.attempt },
+        delivery.direct === true ? session : undefined
       );
       const stored =
         thread.comment.id === delivery.id
@@ -2954,11 +2953,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // A Legion controller is told every frame Envoy delivers to it, so the renderer skips none for
   // it (`skipNothing`): a quiet Dispatch event, its own, a follower change naming another session
-  // and a frame that is no envelope are each a card. Every other session renders as before.
+  // and a frame that is no envelope are each a card. Every other session renders as before. A
+  // comment's delivery carries the route its answer goes to (`withAnswerRoute`).
   const renderFrame = (raw: string, session: string, subject: string, wholeBody?: WholeBody) =>
-    renderInbound(raw, session, subject, wholeBody, {
-      skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
-    });
+    withAnswerRoute(
+      renderInbound(raw, session, subject, wholeBody, {
+        skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
+      })
+    );
 
   // Validate, deduplicate and authorize in consumer order, under the fixed relayed recipient.
   // The ordered host work stays in the promise returned to the consumer, so a throw still goes
@@ -3261,10 +3263,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // (`writtenCardIdentity`, in `../src/missed-messages`).
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
     const envelope = rendered.envelope;
-    // A targeted message's delivery is the Dispatch message the card's `details` name
-    // (`handCard`). A targeted comment is no message the session's message list holds.
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
+    // A targeted post's delivery, a message or a post of the session's direct conversation, is
+    // the Dispatch post the card's `details` name (`handCard`). An issue's or a document's comment
+    // is no post the session's list holds back.
+    const deliveredMessage = isTargetedPost(rendered.delivery) ? rendered.delivery.id : undefined;
     // A payload the card could not lay out is shown as the text its sender sent: said once, for
     // the frame this session is shown, and never for a repeat the checks above answered.
     if (rendered.payloadShownAsText !== undefined) {
@@ -3519,8 +3521,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               const reply = await answer({ prompt: delivery.body });
               await postDispatchReply(delivery, { body: reply.replyText }, session);
               // The side turn's answer enters no conversation, so once Dispatch has it the
-              // session records the take of the person's message.
-              if (delivery.resource === "message") recordTake(session, delivery.id);
+              // session records the take of the person's post.
+              if (isTargetedPost(delivery)) recordTake(session, delivery.id);
               await taken();
             } catch (error) {
               if (writeStillRunning(error)) {

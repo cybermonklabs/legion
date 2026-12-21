@@ -1936,6 +1936,61 @@ test("createProject surfaces PROJECT_EXISTS as the refusal's code", async () => 
   });
 });
 
+// The take of a post of a direct conversation: one PUT of the state `accepted`, the session as
+// its actor and the plugin's timing beside them. A process of a build before the route answers
+// it with no route, and the take goes again as the same request.
+test("takes a direct post's attempt with a PUT of the state accepted, sent again past no route", async () => {
+  const taken = {
+    comment_id: "comment-1",
+    attempt: 1,
+    body: "Ship it.",
+    delivery: "steer",
+    accepted_as: "user_turn",
+  };
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(
+      {
+        code: "NOT_FOUND",
+        error: "no route for PUT /api/v1/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v1 lists every route",
+      },
+      404
+    ),
+    jsonResponse(taken),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 7,
+  };
+
+  expect(await client.acceptCommentDelivery("comment-1", 1, { actor }, undefined, timing)).toEqual(
+    taken as never
+  );
+  const path = "/api/v1/comments/comment-1/deliveries/1/state";
+  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+    ["PUT", path],
+    ["PUT", path],
+  ]);
+  for (const request of requests) {
+    expect(requestBody(request)).toEqual({ state: "accepted", actor, ...timing });
+  }
+});
+
+test("a take whose check before its first send throws sends nothing", async () => {
+  const { fetchImpl, requests } = fakeFetch([]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  await expect(
+    client.acceptCommentDelivery("comment-1", 1, { actor }, () => {
+      throw new Error("the recipient moved");
+    })
+  ).rejects.toThrow("the recipient moved");
+  expect(requests).toEqual([]);
+});
+
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",

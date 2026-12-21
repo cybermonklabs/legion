@@ -1,6 +1,6 @@
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import { acceptUserTurn, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
@@ -47,8 +47,6 @@ export interface CodexUserTurnOptions {
   readonly warn: (text: string) => void
 }
 
-const ACCEPT_TIMEOUT_MS = 10_000
-
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
 
@@ -77,7 +75,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient,
-        dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        dispatch: () => options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS),
         frame,
         handle: state.handle,
         handled: state.handled,

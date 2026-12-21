@@ -133,6 +133,19 @@ async function startSession() {
         attempt: Number(accept[2]),
       });
     }
+    // The take of a person's direct post, which answers the body the post stored.
+    const take = /^\/api\/v1\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
+    if (take?.[1] !== undefined) {
+      const post = stored.get(take[1]);
+      if (post === undefined) return Response.json({ code: "COMMENT_NOT_FOUND" }, { status: 404 });
+      return Response.json({
+        comment_id: take[1],
+        body: post,
+        delivery: "steer",
+        accepted_as: "user_turn",
+        attempt: Number(take[2]),
+      });
+    }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
     return Response.json({
       session_id: sid,
@@ -282,6 +295,71 @@ async function startSession() {
             type: "message.created",
           },
           delivery: { attempt: 1, mode: "steer" },
+        }),
+        payload_summary: body,
+        source: "dispatch",
+        source_event_id: "1",
+        topic: subject,
+        trace_id: label,
+      };
+      seq += 1;
+      await sendRelayFrame({
+        connection,
+        newHeaders: headers,
+        sessionID: sid,
+        subject,
+        payload: codec.encode(JSON.stringify(envelope)),
+        seq,
+        stopped: closed,
+      });
+      return id;
+    },
+    /** Relays a person's post to the session's direct conversation, the frame a direct post's
+     *  sender builds, and returns the post's id. */
+    async post(body: string) {
+      const id = randomUUID();
+      const label = `post-${id.slice(0, 8)}`;
+      stored.set(id, body);
+      const actor = { id: "alice", kind: "user" };
+      const target = `session:${sid}`;
+      const createdAt = new Date().toISOString();
+      const envelope = {
+        dedupe_key: label,
+        event_id: `dispatch-${label}`,
+        issued_at: Date.now(),
+        payload: JSON.stringify({
+          event: {
+            id: 0,
+            seq: 0,
+            type: "comment.created",
+            issue_key: null,
+            artifact_id: null,
+            project: "",
+            actor,
+            notify: false,
+            created_at: createdAt,
+            payload: {
+              id,
+              issue_key: null,
+              artifact_id: null,
+              artifact_name: "",
+              direct_session_id: sid,
+              broadcast_id: null,
+              author: actor,
+              body,
+              reply_to: null,
+              answers: null,
+              ask_id: null,
+              created_at: createdAt,
+              edited_at: null,
+              deleted_at: null,
+              deleted_by: null,
+              mentions: [{ target, delivery: "steer", session_id: sid }],
+              deliveries: [],
+              reply_block: null,
+            },
+          },
+          delivery: { attempt: 1, mode: "steer", comment_id: id, target },
         }),
         payload_summary: body,
         source: "dispatch",
@@ -532,5 +610,48 @@ test.skipIf(skip)(
     expect(
       session.requests.filter((request) => request.path === `/api/v1/messages/${withdrawnID}/reply`)
     ).toEqual([]);
+  }
+);
+
+// A person's post to the session's direct conversation is taken at the comment take route as the
+// person's own turn; a second post queued behind it is withdrawn by Stop as a Send is.
+test.skipIf(skip)(
+  "a person's direct post is taken as the turn, and a real host Stop withdraws a second queued post",
+  async () => {
+    const session = await startSession();
+    const first = `Hold this turn until stopped: ${randomUUID()}`;
+    await session.post(first);
+    const held = await session.nextModel("the request the post started");
+    expect(newestMessage(held.request.body)).toContain(first);
+    const turnId = await session.runningAfter(1);
+    const queued = `Withdraw this queued direct post: ${randomUUID()}`;
+    const withdrawnID = await session.post(queued);
+    await session.observe("the second post in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
+    );
+
+    expect(await session.interrupt(turnId)).toEqual({ ...stopped, withdrawn: [withdrawnID] });
+    const stoppedState = await session.waitForIdle();
+    expect(stoppedState.queuedMessages.steering).toEqual([]);
+    const afterStop: unknown[] = (await readFile(stoppedState.sessionFile, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(transcriptRecordsIn(afterStop, STOP_WITHDRAWN_ENTRY).map(({ data }) => data)).toEqual([
+      { turnId, messageIds: [withdrawnID], at: expect.any(Number) },
+    ]);
+    const users = afterStop.flatMap((entry) => {
+      const user = UserEntry.safeParse(entry);
+      return user.success ? [user.data.message] : [];
+    });
+    expect(users.filter((message) => message.tag === withdrawnID)).toEqual([]);
+    expect(users.some((message) => JSON.stringify(message.content).includes(queued))).toBe(false);
+    expect(
+      session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^\/api\/v1\/comments\/[^/]+\/deliveries\/1\/state$/),
+      ])
+    );
   }
 );
