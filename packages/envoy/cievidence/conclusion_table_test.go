@@ -17,8 +17,10 @@ import (
 	"testing"
 )
 
-// moduleRoot is the Envoy module's directory from this package's own. Under Bazel the test's data
-// holds the module's Go files there (//packages/envoy:go_tree).
+// moduleRoot is the Envoy module's directory from this package's own. Under Bazel the target's
+// data holds there the Go files its tests read: cievidence_test holds internal/bus's and
+// internal/dispatch/api's (go_files), and cievidence_conclusion_table_test every one of the
+// module's (//packages/envoy:go_tree).
 const moduleRoot = ".."
 
 // passedOver is each site outside cievidence that names conclusion words or constants and classes
