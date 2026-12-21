@@ -3924,6 +3924,46 @@ test("a Send whose refusal reply was owed when its pane's process ended gets the
   }
 })
 
+// In a pane whose bridge takes receipts, a Stop left a reserved Send unknown: the restore's read of
+// its transcript had failed, and the line the bridge withdrew may have been another attempt's
+// (`stopLeftUnknown`), so the mark was saved. After a restart, recovery answers the Send with the
+// cannot-tell reply, whose reason names the unread transcript as every cannot-tell reply's does
+// (377), so Dispatch keeps the attempt open and the person reads it as not yet known; nothing is
+// handed over. Control: 52dcefea's reason, which named the transcript only for the bridge's own
+// answer and a dropped row (`receipt-unknown-mark-unreasoned`).
+test("beside a bridge that takes receipts, a Send a Stop left unknown gets the cannot-tell reply naming the unread transcript after a restart, so it reads as not yet known, and is not handed over", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      handled: [KEY],
+      commands: [],
+      rows: [],
+      receipt_states: [[KEY, "reserved"]],
+      unknown_writes: [KEY],
+    }),
+  )
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, new Set<string>())
+  try {
+    await session.router().recover()
+    await session.deliver(1)
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      [
+        "reply",
+        expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread" }),
+      ],
+    ])
+    expect((await session.attemptAtDispatch())?.state).not.toBe("failed")
+    expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 // The plugin accepts a Send beside a bridge that takes receipts asking Dispatch to keep its handoff
 // record (handoff required), and the bridge's handoff line of that Send records the handoff in
 // Dispatch before the line is acknowledged, so the bridge hands the Send over only after it. A

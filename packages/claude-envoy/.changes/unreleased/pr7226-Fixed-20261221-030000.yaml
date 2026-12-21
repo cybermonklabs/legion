@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Beside a Legion bridge that takes receipts, the reply that Claude Code cannot tell whether a person's Send reached the session now names the unread transcript also where a Stop left the Send unknown, as where the session's read of Claude Code's transcript failed and the line the bridge withdrew may have been another Send's. Dispatch then keeps the Send open, and the person reads it as not yet known rather than failed, as every such reply reads.
+time: 2026-12-21T03:00:00Z
+custom:
+  Issue: pr7226
