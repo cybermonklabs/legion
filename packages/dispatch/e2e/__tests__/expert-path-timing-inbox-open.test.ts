@@ -627,6 +627,92 @@ test("a lower bound of 200 ms or less, or one whose hold only delayed the mark, 
   }
 });
 
+/** The mark the app sends for an open it estimated in the last second before the press bound: its
+ *  watch waits past the bound for the native paint, so the open is decided after it. */
+function estimatedPastBound(id: string, record?: unknown) {
+  return open(id, {
+    duration_ms: 14_832,
+    press_to_mark_ms: 15_832,
+    render_source: "frame_bound",
+    render_bound_ms: 16,
+    ...(record === undefined ? {} : { missed_paint: record }),
+  });
+}
+const pastBoundRecord: InboxOpenMissedPaint = {
+  changes: [],
+  checked_ms: 15_832,
+  checks: { past_bound: 1 },
+  commit_ms: 14_800,
+  entries: [{ check: "past_bound", id: "root", render_ms: 15_100 }],
+  incomplete: "target_unpainted",
+  layout_changes: 0,
+  lower_bound: { hold: "target_unpainted", kept_view: false, ms: 14_816 },
+  targets: 1,
+  unpainted: ["root"],
+};
+
+test("an estimate the app decides after the press bound is a missing observation with its lower bound, never unusable timing, with or without its page's record", () => {
+  const held: InboxOpenMissedPaint = {
+    ...pastBoundRecord,
+    lower_bound: { hold: "pending_markdown", kept_view: true, ms: 14_816 },
+  };
+  const summary = makeReport(
+    input([
+      ...fast(),
+      estimatedPastBound("past-bound", pastBoundRecord),
+      estimatedPastBound("held-past-bound", held),
+      estimatedPastBound("unrecorded-past-bound"),
+    ])
+  );
+  const result = required(summary.inboxOpen);
+  for (const cohort of ["configured", "all"] as const)
+    expect(result.cohorts[cohort]).toMatchObject({
+      judged: 20,
+      missing: 3,
+      unusable: 0,
+      byLowerBound: 1,
+      unknownTime: 3,
+    });
+  const kept = new Map(result.events.map((event) => [event.id, event.missedPaint]));
+  expect(kept.get("past-bound")).toEqual(pastBoundRecord);
+  expect(kept.get("held-past-bound")).toEqual(held);
+  const markdown = renderReport(summary, [], []);
+  const lines = markdown.split("\n");
+  expect(lines.find((each) => each.startsWith("Inbox missing observation past-bound:"))).toContain(
+    "Lower bound: 14816 ms, at the release of target_unpainted, which only delayed the mark."
+  );
+  expect(
+    lines.find((each) => each.startsWith("Inbox missing observation held-past-bound:"))
+  ).toContain("Its lower bound counts it above the 200 ms target in the p90 verdict only");
+  checkRecord(markdown);
+});
+
+test("a native end the app decides after the press bound keeps its time in the whole step and the record, and an end at the bound has none", () => {
+  const summary = makeReport(
+    input([
+      ...fast(),
+      open("native-past-bound", { duration_ms: 14_900, press_to_mark_ms: 15_400 }),
+      open("native-at-bound", { duration_ms: 15_000, press_to_mark_ms: 15_400 }),
+    ])
+  );
+  const result = required(summary.inboxOpen);
+  expect(result.events.find((event) => event.id === "native-past-bound")).toMatchObject({
+    observation: "native",
+    ms: 14_900,
+  });
+  expect(result.cohorts.configured).toMatchObject({
+    judged: 21,
+    native: 21,
+    unusable: 1,
+    measuredP90: 100,
+  });
+  expect(figures(summary.rows, "inbox-open", "configured")).toMatchObject({
+    count: 21,
+    max: 14_900,
+  });
+  checkRecord(renderReport(summary, [], []));
+});
+
 test.each([
   ["scrolled by the reader", "reader_scroll", { at_ms: 60 }, "readerScroll"],
   ["resized by the reader", "reader_resize", { at_ms: 70 }, "readerResize"],
@@ -1280,6 +1366,33 @@ test("scoped comment and issue-message GETs join their exact press without chang
   const markdown = renderReport(summary, [], []);
   expect(markdown).toContain("Timing report format: 6.");
   checkRecord(markdown);
+});
+
+test("an owner-list comment read its mark names leaves the speed condition pending with no log line joined, and a scoped read does not", () => {
+  for (const [route, ownerListReads, speed] of [
+    [ROUTES.issueComments, 1, "pending"],
+    [ROUTES.artifactComments, 1, "pending"],
+    [ROUTES.comment, 0, "pass"],
+  ] as const) {
+    const summary = makeReport(
+      input([...fast(), open("listed", { request_route: route, request_ms: 25 })])
+    );
+    for (const cohort of ["configured", "all"] as const)
+      expect(required(summary.inboxOpen).cohorts[cohort]).toMatchObject({
+        verdict: "pass",
+        withoutServer: 21,
+        ownerListReads,
+        speed,
+      });
+    const markdown = renderReport(summary, [], []);
+    expect(markdown).toContain(`Inbox open speed condition: ${speed}.`);
+    checkRecord(markdown);
+    if (ownerListReads === 0) continue;
+    const unnamed = withEvidence(markdown, (events) => {
+      for (const event of events) delete event.serverPart;
+    });
+    expect(() => checkRecord(unnamed)).toThrow("Inbox open verdict disagrees");
+  }
 });
 
 test("joint uncertainty agrees with exhaustive eligibility and time assignments at the target boundary", () => {

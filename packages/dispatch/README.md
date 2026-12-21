@@ -1138,6 +1138,7 @@ Native element paints and actual bound runs supply judged times.
 A native end whose page credited an element its layout moved into view (`moved_into_view`) is a native time like any other; each cohort's `credited ends` line gives how many of its native ends took such a credit, so a credited end is never hidden among direct ones, and a mark whose credit record is out of its shape has unusable timing, never a direct end.
 Bounds rank above native durations, never as a measured 15,000 ms paint.
 Frame-bound opens have unknown result times.
+A mark sent after the 15 s bound by a watch that waited for the native paint keeps an end that came before the bound: its `duration_ms` below 15,000 ms counts as it would in a mark sent before the bound.
 Only `element_timing: "unsupported"` establishes an unsupported-browser estimate.
 For frame-bound opens, supported, absent, invalid and unknown support records classify a missing observation instead.
 The report counts these classes separately using the mark's page-measured support and RUM's available browser/version fields.
@@ -1174,7 +1175,7 @@ The report never averages row percentiles.
 Exact proof that content was visible before the bound adds `visibleBeforeBound: true` and `visibleAtMs`, the evidenced elapsed time below 15,000 ms.
 That observation failure has unknown time instead of a bound ranking.
 A timeout, unsupported browser or unevidenced assertion never supplies that exception.
-An unexplained current bound or a joined owner-list comment read leaves the speed condition pending.
+An unexplained current bound, or an owner-list comment read that a mark's `request_route` names, joined to its log line or not, leaves the speed condition pending.
 
 Each `previous` entry retains `repair`, UTC `from` and `to`, `verdict` (`miss`, `unknown` or `pending`), and its HTTPS `record` link.
 Each `external` entry names one `cohort` (`configured` or `all`), `kind: "external-latency"`, `cause`, `owner`, an HTTPS latency `evidence` link, `whyUnchangeable`, and HTTPS `unchangeableEvidence`.
