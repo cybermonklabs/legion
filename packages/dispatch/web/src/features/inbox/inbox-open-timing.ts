@@ -21,6 +21,11 @@ export interface InboxOpenTiming {
    *  session messages), whether or not it held data at the press, and that read's route
    *  (`useInboxOpenRead`). No other read the result waits on, such as a document read, is held. */
   read?: { readonly hash: string; readonly route: InboxPressRoute };
+  /** The readiness read a decision question's result waits on, its facts coming in its row
+   *  (`startDecisionDocumentReads`), and its route: named at the bound while it is out, as `read`
+   *  is. Unlike `read`, it is no read the open ends with when the page gives it up: the decision
+   *  then draws its fall-back, which the open waits for. */
+  readiness?: { readonly hash: string; readonly route: InboxPressRoute };
   /** The number of result hooks (`useInboxOpenResult`) that currently have the result's data.
    *  At zero, the result still waits on its thread's own read for data. */
   ready: number;
@@ -112,16 +117,17 @@ export function useInboxOpenTiming(
       press,
       ready: 0,
     };
-    // While the open's result has no data, its thread's own read is out while that read's query
-    // fetches: an attempt of it is out, or the page waits to ask again after a failed one, whether
-    // the open times that read or found it out already. A fetch of that query once the result has
-    // its data is not that read, and no other read the result waits on, such as a document read,
-    // is named.
+    // While the open's result has no data, its thread's own read, or a decision question's
+    // readiness read, is out while that read's query fetches: an attempt of it is out, or the page
+    // waits to ask again after a failed one, whether the open times that read or found it out
+    // already. A fetch of that query once the result has its data is not that read, and no other
+    // read the result waits on, such as a document read, is named.
     const readOut = () => {
-      const { read } = timing;
-      if (read === undefined || timing.ready > 0) return;
-      const query = client.getQueryCache().get(read.hash);
-      return query?.state.fetchStatus === "fetching" ? read.route : undefined;
+      if (timing.ready > 0) return;
+      for (const read of [timing.read, timing.readiness]) {
+        const query = read === undefined ? undefined : client.getQueryCache().get(read.hash);
+        if (read !== undefined && query?.state.fetchStatus === "fetching") return read.route;
+      }
     };
     select(slot, {
       endBound: armInboxOpenBound(press, timing.isCurrent, readOut),

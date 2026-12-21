@@ -40,6 +40,7 @@ import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { decisionReadinessQuery } from "./decision-readiness";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,
@@ -880,6 +881,59 @@ test("a pressed decision question's mark names its block's readiness read, timed
         request_route: "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
       })
     );
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+// A readiness read already out at the press is not the press's to time, but the decision's result
+// still waits on it: an open still waiting at its bound names that read pending.
+test("a pressed decision question whose readiness read was already out names it pending at its bound", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const asked = issueAsk({
+    block_artifact: { id: "artifact-7", primary: true, slug: "spec" },
+    block_id: "ship_it",
+    id: "pressed-decision-ask",
+    issue: { assignee: "alice", key: "CORE-7", title: "Ship it" },
+    issue_key: "CORE-7",
+  });
+  serve(replyRow("unrelated"), [asked]);
+  (api.getIssue as Mock<typeof api.getIssue>).mockResolvedValue({
+    closed_at: null,
+  } as unknown as IssueDetails);
+  const held = [
+    spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {})),
+    spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
+    spyOn(api, "getArtifactText").mockImplementation(() => new Promise(() => {})),
+  ];
+  restores.push(...held.map((mock) => () => mock.mockRestore()));
+  const visit = timedVisit();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  void client.prefetchQuery(decisionReadinessQuery("artifact-7", "ship_it"));
+  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(asked.id));
+    jest.useFakeTimers();
+    try {
+      press(shortRow(asked.id));
+      await tick(PRESS_LIMIT_MS);
+      expect(selectedIds()).toEqual([asked.id]);
+      expect(visit.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          expect.objectContaining({
+            over_bound_ms: PRESS_LIMIT_MS,
+            request_pending: true,
+            request_route: "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
+          }),
+        ],
+      ]);
+    } finally {
+      realClock();
+    }
   } finally {
     unmount();
     client.clear();
