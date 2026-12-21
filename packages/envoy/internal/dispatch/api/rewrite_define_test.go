@@ -385,22 +385,20 @@ func (rig *rewriteRig) waitRewrite(id, state string) string {
 	return waitAskRewrite(rig.t, rig.database, id, state)
 }
 
-// waitAskRewrite waits up to 30 s for ask id's rewrite in database to end in state, and answers
-// the run's reason.
+// waitAskRewrite waits for ask id's rewrite in database to end in state, and answers the run's
+// reason.
 func waitAskRewrite(t *testing.T, database *store.Store, id, state string) string {
 	t.Helper()
-	var current, reason string
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	var reason string
+	testwait.Until(t, "ask "+id+"'s rewrite to end "+state, func() (string, bool) {
+		var current string
 		if err := database.Pool.QueryRow(context.Background(), `
-			select state, coalesce(reason, '') from ask_rewrites where ask_id = $1::uuid`, id).Scan(&current, &reason); err == nil && current == state {
-			return reason
+			select state, coalesce(reason, '') from ask_rewrites where ask_id = $1::uuid`, id).Scan(&current, &reason); err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("ask %s's rewrite is %q (%q), want %s", id, current, reason, state)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+		return fmt.Sprintf("%s (%q)", current, reason), current == state
+	})
+	return reason
 }
 
 func (rig *rewriteRig) question(id string) string {
@@ -439,15 +437,15 @@ func (rig *rewriteRig) rewriteRequests() []modeltest.Request {
 // and answers its message id.
 func (rig *rewriteRig) sideQuestionOf(id string) string {
 	rig.t.Helper()
-	var question string
-	pollUntil(rig.t, 20*time.Second, "the side question of ask "+id+", sent to the writer session", func() bool {
-		return rig.database.Pool.QueryRow(context.Background(), `
+	return testwait.Until(rig.t, "the side question of ask "+id+", sent to the writer session", func() (string, bool) {
+		var question string
+		err := rig.database.Pool.QueryRow(context.Background(), `
 			select m.id::text from messages m join message_deliveries d on d.message_id = m.id
 			where m.author->>'kind' = 'system' and m.target = 'session:'||$1 and d.session_id = $1 and d.state = 'sent'
 				and position('/ask/'||$2 in m.body) > 0`,
-			askWriter, id).Scan(&question) == nil
+			askWriter, id).Scan(&question)
+		return question, err == nil
 	})
-	return question
 }
 
 // answerSideQuestion is the writer session's reply to the side question message id.
@@ -924,9 +922,10 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	if again := rig.rewrite(id); !again.Started {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", again)
 	}
-	pollUntil(t, 20*time.Second, "the new run's rewrite, keeping the side question already out", func() bool {
+	testwait.Until(t, "the new run's rewrite, keeping the side question "+question+" already out", func() (string, bool) {
 		row := rig.runRow(id)
-		return row.run != firstRun && row.state == model.RewriteRewritten && row.questionMessage != nil && *row.questionMessage == question
+		return fmt.Sprintf("run %s, %s, side question %q", row.run, row.state, deref(row.questionMessage)),
+			row.run != firstRun && row.state == model.RewriteRewritten && deref(row.questionMessage) == question
 	})
 	secondRun := rig.runRow(id).run
 
