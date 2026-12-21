@@ -552,6 +552,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
     This build reads `size` from version 16 and creates it from version 19, so every write uses the plain integer.
     This build serves only once every Legion daemon that reads plans from this Dispatch runs a release that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125) or a later one: this build gives a stored `size="90m"` as the JSON number 90 on every read that lists a block's attributes, and an older daemon decodes the value as a string, so that number fails its plan read.
     An omitted `size` stays absent; an empty list records no extra skills or documents.
+
+  - Where a task works.
     Version 20 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.
     The manifest gives it no default: an omitted `workspace` stays absent, and means `issue`.
     Versions 20 and 21 keep a `workspace` a document holds on every edit, and refuse a write that introduces it into a document that holds none; creation is staged for version 22.
