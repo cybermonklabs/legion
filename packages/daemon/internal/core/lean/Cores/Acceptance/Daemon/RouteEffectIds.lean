@@ -63,16 +63,16 @@ theorem zeroIds_created : WorkflowCreated zeroIds := by
     obtain ⟨g, hg, rfl⟩ := mem_zero hf
     simp only [clearId_part, clearId_kind] at hp ⊢
     exact c1 g hg hp
-  · intro hinv id x hx hn
-    obtain ⟨hm, ha⟩ := c3 hinv id x hx hn
+  · intro hinv id x hnormal hx hn
+    obtain ⟨hm, ha⟩ := c3 hinv id x hnormal hx hn
     refine ⟨hm, fun p hp => ?_⟩
     obtain ⟨g, hg, h1, h2, h3, h4, h5⟩ := ha p hp
     exact ⟨clearId g, mem_zero' hg, by simpa using h1, by simpa using h2, by simpa using h3,
       by simpa using h4, by simpa using h5⟩
-  · intro f hf hp hk
+  · intro f hf hp hk hn
     obtain ⟨g, hg, rfl⟩ := mem_zero hf
-    simp only [clearId_part, clearId_kind, clearId_ref, clearId_point, clearId_at] at hp hk ⊢
-    exact c5 g hg hp hk
+    simp only [clearId_part, clearId_kind, clearId_ref, clearId_point, clearId_at] at hp hk hn ⊢
+    exact c5 g hg hp hk hn
 
 theorem zeroIds_kept : WorkflowKept zeroIds := by
   intro l s e hinv id x hx
@@ -82,8 +82,8 @@ theorem zeroIds_kept : WorkflowKept zeroIds := by
 theorem zeroIds_owner_told : WorkflowOwnerTold zeroIds := by
   intro l s e hinv
   obtain ⟨o1, o2⟩ := workflow_owner_told_at_check l s e hinv
-  refine ⟨fun x hp hk hpw hx hat hdue htold => ?_, fun f hf hfp hfk => ?_⟩
-  · rw [← o1 x hp hk hpw hx hat hdue htold]
+  refine ⟨fun x hp hk hpw hx hn hat hdue htold => ?_, fun f hf hfp hfk => ?_⟩
+  · rw [← o1 x hp hk hpw hx hn hat hdue htold]
     constructor
     · rintro ⟨f, hf, h1, h2, h3, h4⟩
       obtain ⟨g, hg, rfl⟩ := mem_zero hf
@@ -98,8 +98,8 @@ theorem zeroIds_owner_told : WorkflowOwnerTold zeroIds := by
 theorem zeroIds_alerted : WorkflowAlerted zeroIds := by
   intro l s e
   obtain ⟨c1, c2, c3⟩ := workflow_alerted l s e
-  refine ⟨fun x hp hk hpc hx hat htold => ?_, fun f hf hfp hfk => ?_, fun f hf hfp => ?_⟩
-  · obtain ⟨g, hg, h1, h2, h3, h4⟩ := c1 x hp hk hpc hx hat htold
+  refine ⟨fun x hp hk hpc hx hn hat htold => ?_, fun f hf hfp hfk => ?_, fun f hf hfp => ?_⟩
+  · obtain ⟨g, hg, h1, h2, h3, h4⟩ := c1 x hp hk hpc hx hn hat htold
     exact ⟨clearId g, mem_zero' hg, by simpa using h1, by simpa using h2, by simpa using h3,
       by simpa using h4⟩
   · obtain ⟨g, hg, rfl⟩ := mem_zero hf
@@ -113,9 +113,9 @@ theorem zeroIds_outage_holds : WorkflowOutageHolds zeroIds := by
   intro l s e hinv hoinv
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := workflow_outage_item_holds l s e hinv hoinv
   rw [zeroIds_fst]
-  refine ⟨h1, fun x hp hk hpo hx hat => ?_, fun f hf hfp hfk => ?_, h4, fun f hf hfp hfk => ?_,
+  refine ⟨h1, fun x hp hk hpo hx hn hat => ?_, fun f hf hfp hfk => ?_, h4, fun f hf hfp hfk => ?_,
     fun h0 hin hout => ?_, h7⟩
-  · obtain ⟨hin, hjoin⟩ := h2 x hp hk hpo hx hat
+  · obtain ⟨hin, hjoin⟩ := h2 x hp hk hpo hx hn hat
     refine ⟨hin, fun h0 => ?_⟩
     obtain ⟨g, hg, g1, g2, g3, g4⟩ := hjoin h0
     exact ⟨clearId g, mem_zero' hg, by simpa using g1, by simpa using g2, by simpa using g3,

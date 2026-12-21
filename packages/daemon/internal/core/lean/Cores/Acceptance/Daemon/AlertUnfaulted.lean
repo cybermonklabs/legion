@@ -30,8 +30,8 @@ theorem drop_created : WorkflowCreated dropAlert := by
   obtain ⟨c1, c2, c3, c4, c5⟩ := workflow_obligation_created l s e
   rw [drop_fst]
   refine ⟨fun f hf => c1 f (mem_drop hf), c2, ?_, c4, fun f hf => c5 f (mem_drop hf)⟩
-  intro hinv id x hx hn
-  obtain ⟨hm, ha⟩ := c3 hinv id x hx hn
+  intro hinv id x hnormal hx hn
+  obtain ⟨hm, ha⟩ := c3 hinv id x hnormal hx hn
   refine ⟨hm, fun p hp => ?_⟩
   obtain ⟨g, hg, h1, h2, h3, h4, h5⟩ := ha p hp
   exact ⟨g, mem_drop' hg (by rw [h2]; decide), h1, h2, h3, h4, h5⟩
@@ -44,8 +44,8 @@ theorem drop_kept : WorkflowKept dropAlert := by
 theorem drop_owner_told : WorkflowOwnerTold dropAlert := by
   intro l s e hinv
   obtain ⟨o1, o2⟩ := workflow_owner_told_at_check l s e hinv
-  refine ⟨fun x hp hk hpw hx hat hdue htold => ?_, fun f hf => o2 f (mem_drop hf)⟩
-  rw [← o1 x hp hk hpw hx hat hdue htold]
+  refine ⟨fun x hp hk hpw hx hn hat hdue htold => ?_, fun f hf => o2 f (mem_drop hf)⟩
+  rw [← o1 x hp hk hpw hx hn hat hdue htold]
   constructor
   · rintro ⟨f, hf, rest⟩
     exact ⟨f, mem_drop hf, rest⟩
@@ -56,9 +56,9 @@ theorem drop_outage_holds : WorkflowOutageHolds dropAlert := by
   intro l s e hinv hoinv
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := workflow_outage_item_holds l s e hinv hoinv
   rw [drop_fst]
-  refine ⟨h1, fun x hp hk hpo hx hat => ?_, fun f hf => h3 f (mem_drop hf), h4,
+  refine ⟨h1, fun x hp hk hpo hx hn hat => ?_, fun f hf => h3 f (mem_drop hf), h4,
     fun f hf => h5 f (mem_drop hf), fun h0 hin hout => ?_, h7⟩
-  · obtain ⟨hin, hjoin⟩ := h2 x hp hk hpo hx hat
+  · obtain ⟨hin, hjoin⟩ := h2 x hp hk hpo hx hn hat
     refine ⟨hin, fun h0 => ?_⟩
     obtain ⟨g, hg, g1, g2, g3, g4⟩ := hjoin h0
     exact ⟨g, mem_drop' hg (by rw [g2]; decide), g1, g2, g3, g4⟩

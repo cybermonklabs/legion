@@ -30,7 +30,10 @@ theorem shift_route_breaks_workflow_obligation_created : ¬ WorkflowCreated shif
   | cons x rest =>
     have hfind : find? x.id (shiftRoute defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
-    obtain ⟨⟨-, -, -, -, hd, -⟩, -⟩ := hmade inv_empty x.id x hfind
+    have hnormal : ¬ WorkOnlyKind ((shiftRoute defaultLimits opening passed).1.table.entries.headD default).id.kind :=
+      by decide
+    rw [hent] at hnormal
+    obtain ⟨⟨-, -, -, -, hd, -⟩, -⟩ := hmade inv_empty x.id x hnormal hfind
       (by simp [opening, Table.empty, find?])
     have hb : ((shiftRoute defaultLimits opening passed).1.table.entries.headD default).deadline =
           3020200 ∧
