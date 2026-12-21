@@ -189,6 +189,71 @@ func outboxRecordOf(where string) string {
 		where e.published_at is null and ` + where
 }
 
+func TestChildEventsAndCopyExpiriesTakeTheChildProject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	rows := []struct{ child, project string }{
+		{"PRIV-1", "PRIV"},
+		{"PRIV-99", "PRIV"},
+		{"PUB-2", "PUB"},
+		{"NOPE-99", "PUB"},
+	}
+	kinds := []string{"child.added", "child.status", "child.removed"}
+	for i, kind := range kinds {
+		for j, row := range rows {
+			seq := 100 + i*len(rows) + j
+			var eventID int64
+			if err := database.Pool.QueryRow(ctx, `
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				values ('PUB-1', $1, $2, '{"kind":"user","id":"alice"}',
+					jsonb_build_object('child_key', $3::text, 'seed', 'child-subject'), false)
+				returning id`, seq, kind, row.child).Scan(&eventID); err != nil {
+				t.Fatalf("write %s naming %s: %v", kind, row.child, err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into outbox_role_copy_expiries
+					(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
+				values ($1, 'reviewer', 1, $2, $3, now(), now())`, eventID, seq, kind+":"+row.child); err != nil {
+				t.Fatalf("write the copy expiry for %s naming %s: %v", kind, row.child, err)
+			}
+		}
+	}
+
+	check := func(phase string) {
+		t.Helper()
+		for _, kind := range kinds {
+			for _, row := range rows {
+				var eventProject, expiryProject string
+				if err := database.Pool.QueryRow(ctx, `
+					select coalesce(e.subject_project, ''), coalesce(x.project_key, '')
+					from events e join outbox_role_copy_expiries x on x.event_id = e.id
+					where e.payload->>'seed' = 'child-subject' and x.dedupe_key = $1`, kind+":"+row.child).
+					Scan(&eventProject, &expiryProject); err != nil {
+					t.Fatalf("%s: read %s naming %s and its expiry: %v", phase, kind, row.child, err)
+				}
+				if eventProject != row.project || expiryProject != row.project {
+					t.Errorf("%s: %s naming %s: event project %q, copy expiry project %q, want both %q",
+						phase, kind, row.child, eventProject, expiryProject, row.project)
+				}
+			}
+		}
+	}
+	check("after insert")
+	checkCensusOf(t, ctx, database, "after child event insert", "events", "outbox_role_copy_expiries")
+
+	keyExec(t, ctx, database.Pool, "simulate child events and copies written before these keys",
+		`update events set subject_project = null where payload->>'seed' = 'child-subject'`,
+		`update outbox_role_copy_expiries x set project_key = null
+		 from events e where e.id = x.event_id and e.payload->>'seed' = 'child-subject'`)
+	if err := FillKeys(ctx, database, keyTestLog); err != nil {
+		t.Fatalf("fill existing child events and copy expiries: %v", err)
+	}
+	check("after fill")
+	checkCensusOf(t, ctx, database, "after child event fill", "events", "outbox_role_copy_expiries")
+}
+
 // TestTheKeyCensusCountsAnEventKeyedAgainstItsParent: the key census (KeyCensus, which
 // `envoy-dispatch key-census` prints) counts each row of events, and of a table keyed from an event,
 // whose key is not its parent's or that holds neither key nor owner, written over the seeded world
