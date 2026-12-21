@@ -122,20 +122,18 @@ func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch 
 	}
 }
 
-// Upsert is UpsertWithin with no deadline of its own, for a caller that answers no request.
+// Upsert is UpsertWithin with no deadline of its own.
 func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
 	return r.UpsertWithin(context.Background(), item, topics)
 }
 
-// UpsertWithin stores item.SessionID's interest row as a registration of item naming topics stores
-// it, for a caller that filters no session consumer on the plan: a plan of the row (PlanInterest)
-// written under the revision it was read at (UpsertPlanned), each bucket call waiting no longer
-// than ctx. Topics merge into the row the bucket holds, a session with no row gets one, and a row
-// this build cannot decode is replaced, logged at WARN naming the session, as a registration's
-// write does; it returns the row as it now stands. A plan the bucket refused
-// (ErrInterestPlanConflict) is made again from the stream's leader (PlanInterestAfterConflict), up
-// to interestWriteAttempts times, past which the caller sees ErrInterestPlanConflict and nothing
-// is stored.
+// UpsertWithin merges topics into item.SessionID's interest row through a plan (PlanInterest) and
+// its write (UpsertPlanned), each bucket call waiting no longer than ctx, and returns the row as it
+// now stands. No production code calls it: tests store rows through it, from other packages too,
+// which is why it keeps this signature. It creates a row where none is stored, which no production
+// writer but a registration does (a role claim merges only into a stored row, mergeStoredRow). It
+// plans again on its own after a conflict, up to interestWriteAttempts times, because no consumer
+// filter is set from its plan.
 func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []string) (Interest, error) {
 	plan, err := r.PlanInterest(ctx, item.SessionID, topics)
 	for attempt := 1; ; attempt++ {
@@ -284,10 +282,11 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 
 // ErrInterestPlanConflict is a write whose interest row was rewritten under the plan it was made
 // for: another writer stored the row between the plan and the write, so the compare-and-swap
-// found a revision that is not the plan's. Its caller plans again (PlanInterestAfterConflict),
-// filters the session's consumer on the new plan and writes again, a bounded number of times
-// (registrationPlanAttempts in cmd/listener, whose loop this error belongs to); past that the
-// listener answers the bus-unavailable 503 and the plugin's next heartbeat registers again.
+// found a revision that is not the plan's. The registration route plans again
+// (PlanInterestAfterConflict), filters the session's consumer on the new plan and writes again,
+// registrationPlanAttempts times at most (cmd/listener); past that the listener answers the
+// bus-unavailable 503 and the plugin's next heartbeat registers again. UpsertWithin plans again
+// without a filter, interestWriteAttempts times at most, and then returns this error.
 // Nothing is stored for a refused write, so the row keeps whatever the write that won it holds.
 var ErrInterestPlanConflict = errors.New("the interest record changed under the plan of this registration")
 

@@ -37,8 +37,9 @@ func awaitInterestApplied(t *testing.T, r *Registry, key string, revision uint64
 	})
 }
 
-// plannedWrite names the registration's planned write (UpsertWithin), the one write that creates
-// or replaces a session's own row (UpsertPlanned), in a test's messages.
+// plannedWrite names the registration's planned write (UpsertPlanned), the one write that creates
+// or replaces a session's own row, which these tests reach through UpsertWithin, in a test's
+// messages.
 const plannedWrite = "the registration's planned write"
 
 // requireOwnRow fails the test unless row is sessionID's own, on edge-a, holding the PRIV topic
