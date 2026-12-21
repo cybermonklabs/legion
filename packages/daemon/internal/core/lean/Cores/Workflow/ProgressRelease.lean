@@ -116,6 +116,13 @@ theorem owed_releases (s : State) (o : Owed) (t : Task) («at» : Core.Time) (ht
 theorem step_report (s : State) («at» : Core.Time) (r : Report) : step s (NewReport «at» r) = report s «at» r := by
   simp [step, NewReport, EventReport]
 
+/-- The tester's record keeps the completion time and the role of the row it records. -/
+theorem testerRecord_row (t : Task) (r : Report) (p : Phase) (row : Row) (kept : List Attestation) :
+    (testerRecord t r p row kept).1.completed = row.completed ∧ (testerRecord t r p row kept).1.role = row.role := by
+  unfold testerRecord
+  dsimp only
+  split <;> exact ⟨rfl, rfl⟩
+
 /-- The row rule 17 writes for a report is completed at the report's time (`ratedRow`; #10082 writes the time as it
 is, where main writes `max(at, 1)`), so not at 0 where that time is not 0, at the report's role. -/
 theorem completedRow_completed (s : State) («at» : Core.Time) (r : Report) :
@@ -126,12 +133,15 @@ theorem completedRow_completed (s : State) («at» : Core.Time) (r : Report) :
     split
     · exact (rowAt_key _ _ _ _).2.2
     · exact (rowAt_key _ _ _ _).2.2
+  have hb : (recordOf s «at» r).1.completed = «at» ∧ (recordOf s «at» r).1.role = r.role := by
+    obtain ⟨h1, h2⟩ := testerRecord_row (Case.task s r) r (Case.reported s r) (baseRow s «at» r) (attestedOf s r)
+    exact ⟨h1, h2.trans hrole⟩
   have hc : (completedRow s «at» r).completed = «at» := by
     unfold completedRow ratedRow
-    split <;> split <;> rfl
+    split <;> split <;> exact hb.1
   refine ⟨hc, fun h0 => by rw [hc]; exact h0, ?_⟩
   unfold completedRow ratedRow
-  split <;> split <;> exact hrole
+  split <;> split <;> exact hb.2
 
 /-- **M3**: the worker's report of the open run, where rule 17 takes it (`Taken`), is the core's answer from rule 17 on
 (`report_afterTaken`: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes the run's

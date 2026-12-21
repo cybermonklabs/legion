@@ -1459,6 +1459,7 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.RoundRules",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProofsAttest": [
         "Cores.Workflow.ProofsBase",
