@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // progressRowGone wraps err in sentinel where it is one of the absences of a fill's progress
@@ -18,8 +18,7 @@ import (
 // progressRowGone). pgx.ErrNoRows is what a `select` of the one row answers when the table is there
 // and the row is not. The fills answer through it, each with its own sentinel.
 func progressRowGone(sentinel, err error) error {
-	var pgErr *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42883")) {
+	if errors.Is(err, pgx.ErrNoRows) || ReadSQLState(err).Is(pgerrcode.UndefinedTable, pgerrcode.UndefinedFunction) {
 		return fmt.Errorf("%w: %w", sentinel, err)
 	}
 	return err
