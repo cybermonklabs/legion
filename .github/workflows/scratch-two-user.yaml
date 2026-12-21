@@ -1,0 +1,22 @@
+name: scratch-two-user
+on:
+  push:
+    branches: ['legion/INFRA-9393.t-re-runner-core.wip-sudo']
+permissions:
+  contents: read
+jobs:
+  two-user:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/envoy/go.mod
+          cache: false
+      - name: The two-user test
+        working-directory: packages/envoy
+        run: go test -count=1 -v -run '^(TestTheStagingUserReachesOnlyWhatIsItsOwn|TestOwnTreeHandsOverOnlyWhatACheckoutWrote)$' ./internal/dispatch/mergebot/runnerserver/
