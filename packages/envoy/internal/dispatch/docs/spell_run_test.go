@@ -219,6 +219,40 @@ func TestAnInsertAfterAParagraphTheWorkBoundStopsIsStored(t *testing.T) {
 	}
 }
 
+// An edit inserting a block after the 300-node paragraph whose tries are forced to find their tree
+// unspelled spells it once under its lock, slowed past H, so the hold path stores it, and is
+// stored: the judgement of the text it stores reads that held rendering as the hold path stores
+// it, not in the release before's bytes, which a search past H would write every candidate in.
+func TestAnInsertSpelledUnderItsLockPastTheHoldBoundIsStored(t *testing.T) {
+	// Not parallel: it slows every spelling the package makes within a place
+	// (pmdoc.SlowSpellingsForTest).
+	service, artifactID, _ := roundTripService(t)
+	registry := metrics.New()
+	service.RegisterSpellingEvents(registry)
+	service.SetSpellPlacesForTest(2, 50*time.Millisecond)
+	seedRoom(t, service, artifactID, "Start.\n", pmdoctest.CraftedDocument())
+	forgotten := service.ForgetSpellingsForTest(maxSpellingTries)
+	restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(200 * time.Millisecond))
+	t.Cleanup(restore)
+
+	tries := editRequest(t, service, artifactID, insertOneBlock, nil)
+	restore()
+
+	if forgotten() != maxSpellingTries || tries != maxSpellingTries {
+		t.Fatalf("the request made %d tries, %d of them forced, want %d, each forced", tries, forgotten(), maxSpellingTries)
+	}
+	if counts := spellingEventCounts(t, registry); counts[spellingEventUnderLock] != 1 || counts[spellingEventHoldBound] != 1 {
+		t.Fatalf("the series counts %v, want one spelling under the lock, stopped at the hold bound", counts)
+	}
+	back, err := pmdoc.ParseRendering(latestVersionMarkdown(t, service, artifactID))
+	if err != nil {
+		t.Fatalf("the version does not read: %v", err)
+	}
+	if last := back.Children[len(back.Children)-1]; last.Type != "paragraph" || pmdoc.TextContent(last) != "Inserted." {
+		t.Fatalf("the version's last block reads %s %q, want the inserted paragraph", last.Type, pmdoc.TextContent(last))
+	}
+}
+
 // A settlement whose read another write's commit outdates three times, each while it spells,
 // starts again twice, counting each retry, and after its third spelling defers its version: it
 // loses no edit, and its next run versions the document with every write's text.

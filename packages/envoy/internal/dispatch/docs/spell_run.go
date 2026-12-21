@@ -3,11 +3,14 @@ package docs
 import (
 	"context"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -67,6 +70,10 @@ type spellRun struct {
 	needs          []*pmdoc.NeedsSpelling
 	document, path string
 	freshStamps    int
+	// foreseen is, by document, the form a request's write takes from the live state whose state
+	// vector it holds, where the build before its lock found that the write's update in this
+	// build's own form would pass the decode cap there (Service.foreseeDecodeCap).
+	foreseen map[string]foreseenForm
 
 	// locked says a lock is held for the run: a request's try, from its start to its end, and a
 	// settlement's transaction from its owner lock on. spellingUnderLock says the spelling
@@ -74,8 +81,9 @@ type spellRun struct {
 	// check allows (spellPlace.Searching). Both are read by searches on other goroutines.
 	locked            atomic.Bool
 	spellingUnderLock atomic.Bool
-	// lockTaken is when the try running now first took an owner lock, zero before it does.
-	lockTaken time.Time
+	// lockTaken is when the try running now first took an owner lock, zero before it does, and
+	// lockEnded when its transaction ended, which let go of it (transactionEnded).
+	lockTaken, lockEnded time.Time
 }
 
 // runSpelling is one tree a run spelled (spellRun.spelled): its document and path, and the tree,
@@ -312,6 +320,37 @@ func (r *spellRun) spellLocked(ctx context.Context, artifactID, path string, for
 	return spelled.spelling, r.keep(spelled), nil
 }
 
+// foreseenForm is the form a write takes from the live state of vector (spellRun.foreseen).
+type foreseenForm struct {
+	vector crdt.StateVector
+	form   pmdoc.Form
+}
+
+// foresee records that a write of artifactID starts in form from the live state of vector.
+func (r *spellRun) foresee(artifactID string, vector crdt.StateVector, form pmdoc.Form) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.foreseen == nil {
+		r.foreseen = map[string]foreseenForm{}
+	}
+	r.foreseen[artifactID] = foreseenForm{vector: vector, form: form}
+}
+
+// foreseenForm is the form a write of artifactID takes from the live state of vector, where the
+// build before its lock foresaw it from that very state, and whether it did.
+func (r *spellRun) foreseenForm(artifactID string, vector crdt.StateVector) (pmdoc.Form, bool) {
+	if r == nil {
+		return pmdoc.Form{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	foreseen, ok := r.foreseen[artifactID]
+	if !ok || !maps.Equal(foreseen.vector, vector) {
+		return pmdoc.Form{}, false
+	}
+	return foreseen.form, true
+}
+
 // keep records spelled on r and answers its index.
 func (r *spellRun) keep(spelled runSpelling) int {
 	r.spelled = append(r.spelled, spelled)
@@ -431,26 +470,45 @@ func (r *spellRun) counted() {
 // startTry marks a request's try begun: from here to its end a lock may be held for it.
 func (r *spellRun) startTry() {
 	r.mu.Lock()
-	r.wanted, r.needs, r.used, r.lockTaken, r.freshStamps = nil, nil, nil, time.Time{}, 0
+	r.wanted, r.needs, r.used, r.lockTaken, r.lockEnded, r.freshStamps = nil, nil, nil, time.Time{}, time.Time{}, 0
 	r.mu.Unlock()
 	r.locked.Store(true)
 }
 
 // endTry marks the try ended, its transaction committed or rolled back, and records its owner
-// lock's hold (noteOwnerLockHold).
+// lock's hold (noteOwnerLockHold), to where its transaction ended (transactionEnded) where the
+// try ended one.
 func (r *spellRun) endTry() {
 	r.locked.Store(false)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.lockTaken.IsZero() {
-		r.service.noteOwnerLockHold(r.lockTaken, time.Now())
+		end := r.lockEnded
+		if end.IsZero() {
+			end = time.Now()
+		}
+		r.service.noteOwnerLockHold(r.lockTaken, end)
+	}
+}
+
+// transactionEnded records that the transaction of the try running now ended, committed or
+// rolled back, which lets go of every owner lock it took: what the try does after it, such as
+// publishing what it committed, holds none.
+func (r *spellRun) transactionEnded() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.lockTaken.IsZero() && r.lockEnded.IsZero() {
+		r.lockEnded = time.Now()
 	}
 }
 
 // resetTry readies r for a settlement's next try, which holds no lock until its owner lock.
 func (r *spellRun) resetTry() {
 	r.mu.Lock()
-	r.wanted, r.needs, r.used, r.lockTaken, r.freshStamps = nil, nil, nil, time.Time{}, 0
+	r.wanted, r.needs, r.used, r.lockTaken, r.lockEnded, r.freshStamps = nil, nil, nil, time.Time{}, time.Time{}, 0
 	r.mu.Unlock()
 }
 

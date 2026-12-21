@@ -49,7 +49,8 @@ func (s *Service) SpellUploadBeforeLock(ctx context.Context, artifactID, markdow
 // SpellEditBeforeLock spells, into ctx's run, the tree an edit batch of ops writes into
 // artifactID: the batch the edit routes run under the lock (ApplyOps), from the document's tree as
 // it stands, with the latest version's seeds (spellWrite), and makes the searches of that write's
-// judgement of the text it stores (refuseWrittenTree).
+// judgement of the text it stores (refuseWrittenTree). Where that spelling's update would pass the
+// decode cap, it spells the tree as written too (foreseeDecodeCap).
 func (s *Service) SpellEditBeforeLock(ctx context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition) {
 	if len(ops) == 0 {
 		return
@@ -85,6 +86,67 @@ func (s *Service) SpellEditBeforeLock(ctx context.Context, artifactID string, op
 		return
 	}
 	w.judgementSearches(tree, next, spelling)
+	s.foreseeDecodeCap(ctx, artifactID, tree, batch.tree, spelling, seeds)
+}
+
+// foreseeDecodeCap finds, before an edit's lock, what its record step finds under the lock
+// (recordLiveOperation): whether the update of spelling, the edit's spelling in this build's own
+// form of the tree it writes over before, would pass the decode cap over the live state the edit
+// forks. Where it would, the edit's run starts the write from that state in the tree as written
+// (spellRun.foreseenForm), which the record step would retry it in (formRetry), and written, the
+// batch's tree, is spelled in that form here with its judgement's searches, seeded from seeds: the
+// write under the lock then makes one run of the write and one decode of its state, as the
+// release before makes for the same write.
+func (s *Service) foreseeDecodeCap(ctx context.Context, artifactID string, before, written *pmdoc.Node, spelling pmdoc.DocumentSpelling, seeds *storedSeeds) {
+	run := spellRunFrom(ctx)
+	if run == nil || !spelling.Rendered || len(spelling.Losses) == 0 {
+		return
+	}
+	state, err := s.stateBeforeLock(ctx, artifactID)
+	if err != nil {
+		return
+	}
+	if current, err := treeOf(state); err != nil || !current.Equal(before) {
+		return
+	}
+	valid, err := pmdoc.ValidateDocument(spelling.Tree, "Update")
+	if err != nil {
+		return
+	}
+	vector := state.StateVector()
+	fragment := state.GetXmlFragment(fragmentName)
+	var updateErr error
+	state.Transact(func(transaction *crdt.Transaction) {
+		updateErr = pmdoc.Form{}.UpdateDocument(transaction, fragment, valid, before)
+	})
+	if updateErr != nil || refuseUndecodable(state) == nil {
+		return
+	}
+	form := pmdoc.Form{}.Unspelled()
+	run.foresee(artifactID, vector, form)
+	next := form.Tree(written)
+	if seeds.seed(next) != nil {
+		return
+	}
+	if unspelled, err := s.spellInRun(ctx, artifactID, pathEdit, form, next); err == nil {
+		s.searchesOf(ctx).judgementSearches(before, next, unspelled)
+	}
+}
+
+// stateBeforeLock is a private copy of artifactID's live state as a write's fork reads it, read
+// with no lock held: the resident room's state, cloned in one read of it (forkPoint), else the
+// stored history, loaded on the pool that owns loads (coldFork).
+func (s *Service) stateBeforeLock(ctx context.Context, artifactID string) (*crdt.Doc, error) {
+	if live := s.srv.GetDoc(artifactID); live != nil {
+		var state *crdt.Doc
+		live.View(func(view *crdt.ApplyView) { state = view.Clone(forkOptions(crdt.NewClientID())...) })
+		return state, nil
+	}
+	loaded, err := s.persistence.Load(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	return buildFork(crdt.NewClientID(), loaded.Update)
 }
 
 // SpellCaptureBeforeLock spells, into ctx's run, the tree a version of artifactID's room takes

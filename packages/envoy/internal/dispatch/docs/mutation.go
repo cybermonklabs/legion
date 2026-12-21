@@ -462,6 +462,14 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	op.capRebuild = opts.capRebuild
 	// kept for one release: decisions-step
 	op.decisionsStep = opts.decisionsStep
+	// A write whose build before its lock found that its update in this build's own form would
+	// pass the decode cap over this very state starts in the form the record step would retry it
+	// in (foreseeDecodeCap), so it runs once and decodes its state once.
+	if form == (pmdoc.Form{}) {
+		if foreseen, ok := spellRunFrom(ctx).foreseenForm(artifactID, op.fork.StateVector()); ok {
+			form = foreseen
+		}
+	}
 	op.form, op.retries = form, !form.Base()
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or

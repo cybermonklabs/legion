@@ -1364,6 +1364,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		// wait on a database that may not answer, and Postgres rolls back the transaction of a
 		// connection that is gone.
 		_ = l.tx.Rollback(ctx)
+		l.run.transactionEnded()
 		l.Discard()
 		return err
 	}
@@ -1405,6 +1406,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
 		// history the commit left from here.
 		l.endRebuilds()
+		l.run.transactionEnded()
 	})
 	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {

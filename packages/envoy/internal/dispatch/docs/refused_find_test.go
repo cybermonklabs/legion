@@ -1231,6 +1231,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			checked++
 
 			beforeBatch := newBatchTree(beforeTree)
+			beforeBatch.w = testSearches()
 			origRange, origSpelled, origByMarker, err := resolveEditQuote(beforeBatch, "find", tc.find, tc.occurrence)
 			if err != nil {
 				t.Fatalf("resolve refused find %q in %q: %v", tc.find, tc.markdown, err)
