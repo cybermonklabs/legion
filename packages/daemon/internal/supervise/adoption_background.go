@@ -55,8 +55,10 @@ type adoptionBackgroundHold struct {
 // keeps it. A new delivery starts a new wait, and a notice never releases the hold.
 type adoptionTurnHold struct {
 	delivery string
+	run      uint64
 	since    time.Time
 	warned   bool
+	waiting  bool
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -76,6 +78,32 @@ type AdoptionCopy struct {
 	// Deps.ReleaseAdoption), so a let-go during the adoption, which clears the record, cannot
 	// make the release name another clone than the take did.
 	Repository string
+}
+
+// waitingAdoption is published only while the delivery and the launch that waited still hold.
+func (m *Machine) waitingAdoption() (AdoptionCopy, time.Time) {
+	c, hold := &m.claim, m.adoptionTurnHold
+	copy := AdoptionCopy{Issue: c.Issue, Claim: c.Token}
+	p := c.Pending
+	if !hold.waiting || p == nil || p.ID != hold.delivery || p.Generation != hold.run ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.held != nil || m.processGone ||
+		c.Locator == nil || c.DeathCharged || !c.ProcessEndedAt().IsZero() ||
+		(c.State != StateIdle && c.State != StateReady) {
+		return copy, time.Time{}
+	}
+	copy.Branch = p.BranchOf(c.Issue)
+	return copy, hold.since
+}
+
+// NoticeCopy reads the working copy a role notice may reach without taking the claim's lock.
+func (m *Machine) NoticeCopy() AdoptionCopy {
+	v := m.view.Load()
+	// A notice does not make a tracked prompt. An architect's resulting turn does not
+	// hold adoption, and the architect needs the stall notice while the hold stands.
+	if v.Role == claim.RoleArchitect {
+		return AdoptionCopy{}
+	}
+	return AdoptionCopy{Issue: v.Issue, Claim: v.Token, Branch: v.AgentCopy}
 }
 
 // phaseCopy is the working copy a prompt of d puts the agent to work in, by its branch
@@ -216,9 +244,10 @@ func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, ado
 		"delivery", delivery.ID, "issue", adoption.Issue, "branch", adoption.Branch, "inTurn", other)
 	now := m.deps.Clock.Now()
 	hold := &m.adoptionTurnHold
-	if hold.delivery != delivery.ID || hold.since.IsZero() {
-		*hold = adoptionTurnHold{delivery: delivery.ID, since: now}
+	if hold.delivery != delivery.ID || hold.run != delivery.Generation || hold.since.IsZero() {
+		*hold = adoptionTurnHold{delivery: delivery.ID, run: delivery.Generation, since: now}
 	}
+	hold.waiting = true
 	limit, age := m.deps.AdoptionBackgroundLimit, now.Sub(hold.since)
 	if hold.warned || limit <= 0 || age < limit {
 		return true, nil

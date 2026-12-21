@@ -120,6 +120,227 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	stretch("after the new process's first report of running work", true, at(45))
 }
 
+func TestAnEndedProcessClearsActivityAndCannotReportAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		end  func(*supervise.Claim)
+	}{
+		{"suspended without changing generation", func(c *supervise.Claim) {
+			c.State, c.Locator = supervise.StateSuspended, nil
+		}},
+		{"replacement parked without a process", func(c *supervise.Claim) {
+			c.State, c.Locator = supervise.StateLaunching, nil
+		}},
+		{"found gone before replacement", func(c *supervise.Claim) {
+			c.ProcessEnded = supervise.EndedProcess{At: at(20), Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			c := tmuxClaim("legion-LEGION-213-implementer")
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			next := at(30)
+			report := claim.SessionActivity{At: at(10), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}},
+				Phase: claim.PhaseActivity{NextReminderAt: &next}}
+			if known, err := st.PutClaimActivity(ctx, c.Token, c.Generation, report); err != nil || !known {
+				t.Fatalf("live launch's report = %v, %v, want it recorded", known, err)
+			}
+			if got, ok, err := st.ClaimActivity(ctx, c.Token, c.Generation); err != nil || !ok || !got.Background {
+				t.Fatalf("live launch's report = %+v, %v, %v, want running work", got, ok, err)
+			}
+			tc.end(&c)
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			assertCleared := func() {
+				t.Helper()
+				if when, bg, kinds, reminder := storedActivity(t, st, c.Token); !when.IsZero() || bg || kinds != "" || !reminder.IsZero() {
+					t.Errorf("after the process ended the row holds %s, background %v, kinds %q, reminder %s; want no report",
+						when, bg, kinds, reminder)
+				}
+				if got, ok, err := st.ClaimActivity(ctx, c.Token, c.Generation); err != nil || ok {
+					t.Errorf("after the process ended ClaimActivity = %+v, %v, %v; want no report", got, ok, err)
+				}
+			}
+			assertCleared()
+			report.At = at(21)
+			if known, err := st.PutClaimActivity(ctx, c.Token, c.Generation, report); err != nil || known {
+				t.Errorf("late report from the ended process = %v, %v, want unknown launch", known, err)
+			}
+			assertCleared()
+			if c.ProcessEndedAt().IsZero() {
+				return
+			}
+			original, known, err := st.EndingClaimActivity(ctx, c.Token, c.Generation)
+			if err != nil || !known || !original.Background || !original.At.Equal(at(10)) || !original.BackgroundSince.Equal(at(10)) || !slices.Equal(original.Kinds, []string{"async-job"}) {
+				t.Fatalf("the teardown read lost the ending process's report: %+v, %v, %v", original, known, err)
+			}
+			// A later probe found this very process running. The agent need not send the same report again.
+			c.ProcessEnded = supervise.EndedProcess{}
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			got, known, err := st.ClaimActivity(ctx, c.Token, c.Generation)
+			if err != nil || !known || !got.At.Equal(original.At) || got.Background != original.Background ||
+				!got.BackgroundSince.Equal(original.BackgroundSince) || !slices.Equal(got.Kinds, original.Kinds) {
+				t.Fatalf("after overturning the end the live report = %+v, %v, %v; want %+v", got, known, err, original)
+			}
+			if _, _, _, reminder := storedActivity(t, st, c.Token); !reminder.Equal(next) {
+				t.Fatalf("restored phase reminder = %s, want %s", reminder, next)
+			}
+		})
+	}
+}
+
+func TestAnUpgradeSetsAsideOnlyActivityOfProcessesAlreadyEnded(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	const snapshotVersion = 20261221060845
+	const cutoffVersion = 20261221070147
+	migrateThrough(t, st, snapshotVersion-1)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, locator,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak, activity_at, activity_background,
+		 activity_background_since, activity_kinds, activity_next_reminder_at, process_ended_at,
+		 process_ended_generation, process_ended_incarnation)
+		values
+		('legion-legion-legion-209-implementer', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 1, '', '', 'idle',
+		 '{"runtime":"tmux","claim":"legion-legion-legion-209-implementer","incarnation":"process-1","tmux":{"window":"@1","pane":"%1"}}',
+		 0, 0, 0, 0, $2, true, $1, 'async-job', $4, $3, 1, 'process-1'),
+		('legion-legion-legion-209-tester', 'legion', 'LEGION-209', 'LEGION-209', 'tester', 1, '', '', 'idle',
+		 '{"runtime":"tmux","claim":"legion-legion-legion-209-tester","incarnation":"process-2","tmux":{"window":"@1","pane":"%2"}}',
+		 0, 0, 0, 0, $2, true, $1, 'async-job', $4, null, 0, ''),
+		('legion-legion-legion-209-reviewer', 'legion', 'LEGION-209', 'LEGION-209', 'reviewer', 1, '', '', 'suspended',
+		 null, 0, 0, 0, 0, $2, true, $1, 'async-job', $4, null, 0, '')`, at(10), at(15), at(20), at(30)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		token := claim.Token("legion-legion-legion-209-" + string(role))
+		if when, busy, kinds, reminder := storedActivity(t, st, token); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
+			t.Errorf("upgrade left live activity for the ended %s: %s, %v, %q, %s", role, when, busy, kinds, reminder)
+		}
+	}
+	ended, known, err := st.EndingClaimActivity(ctx, "legion-legion-legion-209-implementer", 1)
+	if err != nil || !known || !ended.Background || !ended.At.Equal(at(15)) || !ended.BackgroundSince.Equal(at(10)) ||
+		!slices.Equal(ended.Kinds, []string{"async-job"}) {
+		t.Fatalf("upgrade lost the reversible end's report: %+v, %v, %v", ended, known, err)
+	}
+	if _, known, err := st.EndingClaimActivity(ctx, "legion-legion-legion-209-reviewer", 1); known || err != nil {
+		t.Fatalf("upgrade kept activity for the former reviewer process: %v, %v", known, err)
+	}
+	if when, busy, kinds, reminder := storedActivity(t, st, "legion-legion-legion-209-tester"); !when.Equal(at(15)) || !busy || kinds != "async-job" || !reminder.Equal(at(30)) {
+		t.Fatalf("upgrade changed the live tester's report: %s, %v, %q, %s", when, busy, kinds, reminder)
+	}
+	execAll(t, st, wayBackOf(t, cutoffVersion, "the upgrade that clears ended reports"))
+	execAll(t, st, wayBackOf(t, snapshotVersion, "the upgrade that adds the ending report snapshot"))
+	if when, busy, kinds, reminder := storedActivity(t, st, "legion-legion-legion-209-implementer"); !when.Equal(at(15)) || !busy || kinds != "async-job" || !reminder.Equal(at(30)) {
+		t.Fatalf("way back lost the recorded process's report: %s, %v, %q, %s", when, busy, kinds, reminder)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("reapply the snapshot and clear migrations: applied %d, %v", applied, err)
+	}
+	if when, busy, kinds, reminder := storedActivity(t, st, "legion-legion-legion-209-implementer"); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
+		t.Fatalf("reapplying the upgrade left activity for the ended process: %s, %v, %q, %s", when, busy, kinds, reminder)
+	}
+	// During a staggered upgrade an earlier daemon can relaunch a process after these
+	// migrations, clearing the fields it knows and leaving the saved report untouched.
+	const implementer = claim.Token("legion-legion-legion-209-implementer")
+	if _, err := st.Pool().Exec(ctx, `update claims set generation = 2,
+		locator = jsonb_set(locator, '{incarnation}', '"process-2"'),
+		process_ended_at = null, process_ended_generation = 0, process_ended_incarnation = '' where token = $1`, string(implementer)); err != nil {
+		t.Fatal(err)
+	}
+	if got, known, err := st.EndingClaimActivity(ctx, implementer, 2); err != nil || known {
+		t.Errorf("the replacement's teardown read inherited the old process's report: %+v, %v, %v", got, known, err)
+	}
+	current, known, err := st.ReadClaim(ctx, implementer)
+	if err != nil || !known || current.Generation != 2 || current.Locator == nil || current.Locator.Incarnation != "process-2" {
+		t.Fatalf("read the replacement process: %+v, %v, %v", current, known, err)
+	}
+	if err := st.PutClaim(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if got, known, err := st.ClaimActivity(ctx, implementer, 2); err != nil || known {
+		t.Errorf("the replacement's first claim write restored activity from the old process: %+v, %v, %v", got, known, err)
+	}
+}
+
+func TestAReplacementWithOnlyOneMatchingProcessKeyCannotRecoverActivity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		advance     uint64
+		incarnation string
+	}{
+		{name: "only the incarnation matches", advance: 1, incarnation: "first-process"},
+		{name: "only the generation matches", incarnation: "replacement-process"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			attemptWrite := tmuxClaim("legion-legion-legion-209-implementer")
+			attemptRollback := tmuxClaim("legion-legion-legion-209-tester")
+			attemptRollback.Role, attemptRollback.Session = claim.RoleTester, "ses_tester"
+			for _, c := range []supervise.Claim{attemptWrite, attemptRollback} {
+				c.Locator.Incarnation = "first-process"
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				next := at(30)
+				report := claim.SessionActivity{At: at(10), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}},
+					Phase: claim.PhaseActivity{NextReminderAt: &next}}
+				if known, err := st.PutClaimActivity(ctx, c.Token, c.Generation, report); err != nil || !known {
+					t.Fatalf("record the original process's report: %v, %v", known, err)
+				}
+				c.ProcessEnded = supervise.EndedProcess{At: at(20), Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				if got, known, err := st.EndingClaimActivity(ctx, c.Token, c.Generation); err != nil || !known || !got.Background {
+					t.Fatalf("the original process's teardown lost its report: %+v, %v, %v", got, known, err)
+				}
+				if _, err := st.Pool().Exec(ctx, `update claims set generation = $2,
+					locator = jsonb_set(locator, '{incarnation}', to_jsonb($3::text)),
+					process_ended_at = null, process_ended_generation = 0, process_ended_incarnation = ''
+					where token = $1`, string(c.Token), int64(c.Generation+tc.advance), tc.incarnation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gen := attemptWrite.Generation + tc.advance
+			if got, known, err := st.EndingClaimActivity(ctx, attemptWrite.Token, gen); err != nil || known {
+				t.Errorf("the replacement's teardown inherited activity: %+v, %v, %v", got, known, err)
+			}
+			current, known, err := st.ReadClaim(ctx, attemptWrite.Token)
+			if err != nil || !known || current.Generation != gen || current.Locator == nil || current.Locator.Incarnation != tc.incarnation {
+				t.Fatalf("read the replacement: %+v, %v, %v", current, known, err)
+			}
+			if err := st.PutClaim(ctx, current); err != nil {
+				t.Fatal(err)
+			}
+			if got, known, err := st.ClaimActivity(ctx, attemptWrite.Token, gen); err != nil || known {
+				t.Errorf("the replacement's first write restored activity: %+v, %v, %v", got, known, err)
+			}
+			if when, busy, kinds, reminder := storedActivity(t, st, attemptWrite.Token); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
+				t.Errorf("the replacement's first write left live fields: %s, %v, %q, %s", when, busy, kinds, reminder)
+			}
+			execAll(t, st, wayBackOf(t, 20261221070147, "the upgrade that clears ended reports"))
+			if when, busy, kinds, reminder := storedActivity(t, st, attemptRollback.Token); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
+				t.Errorf("the way back restored activity for a replacement: %s, %v, %q, %s", when, busy, kinds, reminder)
+			}
+		})
+	}
+}
+
 // The migration that adds activity_background_since gives each row whose stored report says work
 // runs that report's own moment, the earliest moment of its stretch the store still holds, and
 // leaves a row whose report says nothing runs, and one that has reported nothing, with none. Its

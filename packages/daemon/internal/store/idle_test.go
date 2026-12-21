@@ -37,7 +37,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	token := claim.Token("legion-legion-legion-208-implementer")
 	c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateIdle, PluginContract: 47}
+		State: supervise.StateIdle, PluginContract: 47, Locator: tmuxClaim(token).Locator}
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
 	c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateWorking}
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateWorking, Locator: tmuxClaim(token).Locator}
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}

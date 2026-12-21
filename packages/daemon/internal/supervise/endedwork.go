@@ -670,25 +670,26 @@ func (m *Machine) endState() ClaimState {
 	return StateWorking
 }
 
-// launchActivity is the activity report the store holds for the launch the claim records now
-// (Deps.ClaimActivity), and whether it holds one. Only a report of this launch counts: the store
-// writes a report onto the launch it was authenticated for alone, and clears the report on the
-// write that moves the generation, so a report of an earlier launch is never this one's. Whether
-// the report it reads speaks of the turn the process last ran is recordEnd's to decide: one read
-// before that turn began is no report of that turn (claim.ReadSessionWork), though the background
-// work it says ran is kept.
+// launchActivity reads the report of the process the claim records now. If the process has
+// ended, it reads the report set aside for teardown instead of looking for a live report.
+// recordEnd decides whether the report describes the last turn. A report from before that
+// turn is not a report of its work, but still supplies the background work it names.
 //
 // The read is bounded as the writes of a decision are (bounded), so a store that has stopped
 // answering costs the record and never holds the let-go: a read that fails, and a daemon that
 // wires no read, are a launch with no report, which the record says rather than reading it as
 // nothing running.
 func (m *Machine) launchActivity(ctx context.Context) (ActivityReport, bool) {
-	if m.deps.ClaimActivity == nil {
+	read := m.deps.ClaimActivity
+	if m.deps.EndingClaimActivity != nil && (m.claim.DeathCharged || !m.claim.ProcessEndedAt().IsZero()) {
+		read = m.deps.EndingClaimActivity
+	}
+	if read == nil {
 		return ActivityReport{}, false
 	}
 	reading, cancel := m.bounded(ctx)
 	defer cancel()
-	report, held, err := m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
+	report, held, err := read(reading, m.claim.Token, m.claim.Generation)
 	if err != nil {
 		m.log.Warn("supervise: the activity report of the process being let go could not be read; its end records no report",
 			"generation", m.claim.Generation, "error", err)

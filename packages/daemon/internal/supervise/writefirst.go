@@ -220,6 +220,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if err != nil {
 		return err
 	}
+	m.processEndWake = true
 	if s.loc != nil {
 		m.leaseProcessStopped(s.loc.Incarnation, "the runtime's stop of the process the claim's record ended returned")
 	}

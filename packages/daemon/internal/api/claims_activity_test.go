@@ -93,6 +93,48 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	}
 }
 
+func TestActivityOfARegisteredNamedClaimEndsWithItsProcess(t *testing.T) {
+	h := newHarness(t)
+	named, err := claim.AgentToken(testProject, "LEGION-208", "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, boot := h.launchAs("LEGION-208", "LEGION-208", claim.RoleImplementer, named)
+	const session = "ses_implementer_2"
+	registered := h.registered(boot, session)
+	if registered.ClaimToken != named {
+		t.Fatalf("registered claim = %s, want %s", registered.ClaimToken, named)
+	}
+	generation := h.stored(token).Generation
+	if rec := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: registered.ClaimToken, SessionID: session, Secret: registered.Secret, Generation: generation,
+	}, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("ready = %d: %s", rec.Code, rec.Body)
+	}
+	report := claim.ActivityRequest{ClaimToken: registered.ClaimToken, SessionID: session, Secret: registered.Secret,
+		Activity: claim.SessionActivity{At: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
+			BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}}
+	if rec := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("activity = %d: %s", rec.Code, rec.Body)
+	}
+	if got := readActivity(t, h, named); !got.background {
+		t.Fatalf("named claim's live report = %+v, want running work", got)
+	}
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("named claim has no machine")
+	}
+	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator, Reason: "end the process"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := h.stored(token); c.State != supervise.StateSuspended || c.Generation != generation {
+		t.Fatalf("claim after suspend = %s at launch %d, want suspended at launch %d", c.State, c.Generation, generation)
+	}
+	if got := readActivity(t, h, named); got != (storedActivity{}) {
+		t.Fatalf("named claim still has activity after the process ended: %+v", got)
+	}
+}
+
 // A turn can end after its retro's completion has closed the issue's claim.
 func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	h := newHarness(t)

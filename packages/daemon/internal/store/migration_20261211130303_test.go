@@ -361,6 +361,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, deliveryShimRecordVersion)
 	applyVersion(t, st, claimStartObligationVersion)
 	applyVersion(t, st, backgroundSinceVersion)
+	applyVersion(t, st, 20261221060845) // ending_activity, which the current claim write names
 	applyVersion(t, st, deliveryMarkedInVersion)
 	applyVersion(t, st, claimCopyLeaseVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")

@@ -315,9 +315,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
 	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
 	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
-	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
-	// whatever the project's size.
-	claims, err := st.EveryClaimOfProject(boot, p.project)
+	// restart. RestoreClaimsOfProject repairs activity before reading those claims in one statement
+	// through claims_project, whatever the project's size.
+	claims, err := st.RestoreClaimsOfProject(boot, p.project)
 	if err != nil {
 		return nil, err
 	}
@@ -406,6 +406,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:               p.workingCopy,
 		TreeClosable:              p.treeClosable,
 		ClaimActivity:             st.ClaimActivity,
+		EndingClaimActivity:       st.EndingClaimActivity,
 		TaskConfirmed:             p.taskConfirmed,
 		LaunchStarted:             p.launchStarted,
 		SessionLost:               p.sessionLost,

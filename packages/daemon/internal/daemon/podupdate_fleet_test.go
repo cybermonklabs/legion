@@ -390,7 +390,7 @@ func (r *fleetRig) restart() *fleetRig {
 		r.wire(sup)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.EveryClaimOfProject(r.ctx)
+	stored, err := st.RestoreClaimsOfProject(r.ctx, podUpdateProject)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

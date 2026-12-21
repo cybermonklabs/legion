@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -91,8 +92,8 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //     (wakeComing), the row waits for the woken session, as the architect's ruling has it: the row
 //     waits while the role is being woken, and the hour does not end it then.
 //
-// So a session that held the role all along is not handed a message past its hour, and a failed
-// or retired role is never published to.
+// A failed or retired role is never published to. An attempt held back by adoption may publish
+// after the hour: it was the daemon, not the absence of a holder, that delayed the message.
 func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	start := row.CreatedAt
 	if wake.machine != nil {
@@ -108,7 +109,9 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 			start = wake.view.LastReady
 		}
 	}
-	if r.now().Sub(start) >= keptRoleMessageHoldBound {
+	// The hour bounds the search for a holder, not a publication the daemon held back.
+	// Give that row a publish attempt before counting time against it again.
+	if r.now().Sub(start) >= keptRoleMessageHoldBound && !strings.HasPrefix(row.LastError, roleAdoptionWaitPrefix) {
 		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
 			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
 	}
@@ -214,6 +217,10 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
 	}
 	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	var adoptionWait roleAdoptionWait
+	if errors.As(err, &adoptionWait) {
+		return nil, adoptionWait
+	}
 	switch {
 	case err == nil:
 		if keeps {

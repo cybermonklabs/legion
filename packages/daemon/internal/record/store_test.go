@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -3474,7 +3475,9 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	records := NewStore()
 	tester := claim.Token("legion-legion-legion-208-tester")
 	held := supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
-		Generation: 1, State: supervise.StateRetired, LastStartRow: 17, Session: "ses_tester", SessionFile: "/tmp/tester.jsonl",
+		Generation: 1, State: supervise.StateIdle, LastStartRow: 17, Session: "ses_tester", SessionFile: "/tmp/tester.jsonl",
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: tester, Incarnation: "100:1",
+			Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}},
 		UpdateRound: supervise.PodRound("a-pod-uid")}
 	task := supervise.Delivery{ID: "outbox:17", Task: "Test it.", Generation: 1, Phase: phase.Testing,
 		QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}
@@ -3500,6 +3503,11 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	}); err != nil || !known {
 		t.Fatalf("record the activity of the tester's claim = %t, %v", known, err)
 	}
+	retired := claim.Token("legion-legion-legion-208-reviewer")
+	if err := st.PutClaim(ctx, supervise.Claim{Token: retired, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleReviewer, Generation: 1, State: supervise.StateRetired}); err != nil {
+		t.Fatalf("record the retired reviewer claim: %v", err)
+	}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-208', '{"op": "bogus", "tree": "LEGION-208", "role": "tester", "generation": 1}', 0, now(), '')`)
@@ -3507,13 +3515,13 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	})
 	merger := claim.Token("legion-legion-legion-208-merger")
 	inTx(t, st, func(tx pgx.Tx) {
-		claims, err := records.RoleClaims(ctx, tx, []claim.Token{tester, merger})
+		claims, err := records.RoleClaims(ctx, tx, []claim.Token{tester, retired, merger})
 		if err != nil {
 			t.Fatalf("read the claims of the tester and of a role with none = %v, want the tester's own undecodable row never read", err)
 		}
 		read := claims[tester]
-		if read == nil || read.State != supervise.StateRetired || read.Tree != "LEGION-208" || read.LastStartRow != 17 {
-			t.Fatalf("the tester's claim = %+v, want the retired claim the fixture wrote, with the newest start run against it", read)
+		if read == nil || read.State != supervise.StateIdle || read.Tree != "LEGION-208" || read.LastStartRow != 17 {
+			t.Fatalf("the tester's claim = %+v, want the live claim and the newest start run against it", read)
 		}
 		if read.Pending == nil || read.Pending.Generation != 1 || read.Pending.Phase != phase.Testing || read.Pending.ConfirmedAt.IsZero() {
 			t.Fatalf("the task on the tester's claim = %+v, want the confirmed delivery the fixture wrote", read.Pending)
@@ -3528,6 +3536,9 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 		if !read.ActivityAt.Equal(reported) || !read.ActivityBackground || !read.ActivityNextReminderAt.Equal(reminder) {
 			t.Fatalf("the activity of the tester's claim = %s, background %v, reminder %s, want the report of background work at %s with its reminder due at %s",
 				read.ActivityAt, read.ActivityBackground, read.ActivityNextReminderAt, reported, reminder)
+		}
+		if read := claims[retired]; read == nil || read.State != supervise.StateRetired || !read.ActivityAt.IsZero() || read.ActivityBackground {
+			t.Fatalf("the reviewer claim = %+v, want the retired claim with no activity", read)
 		}
 		if _, found := claims[merger]; found {
 			t.Fatalf("the answer holds %s, a role the store has no claim of", merger)

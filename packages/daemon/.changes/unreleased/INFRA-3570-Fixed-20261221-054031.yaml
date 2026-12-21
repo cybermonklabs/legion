@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+    A phase task waiting too long to adopt its working copy takes priority over new daemon prompts and role notices for that copy. A running turn or job still holds the copy. The daemon clears a claim's activity report when its process ends, even if no new process starts.
+time: 2026-12-21T05:40:31Z
+custom:
+    Issue: INFRA-3570

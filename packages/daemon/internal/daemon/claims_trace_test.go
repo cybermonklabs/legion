@@ -203,6 +203,7 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 //     (*Store).claimWhere are store's generic claim readers, used by ClaimTx, EveryClaimOfProjectTx,
 //     LiveClaimsTx, TreeLiveClaims, IssueClaimsTx, IssuesClaimsTx, RecordClaimsTx, ClaimOfProjectTx,
 //     GrantClaim, ClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
+//   - (*Store).readClaimActivity sends both the live and teardown activity reads;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
 //   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
 //     QueuedRootsUnder, UnfilledIssues and UnnamedIssues;
@@ -223,6 +224,7 @@ var claimsPlumbingFrames = []string{
 	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
 	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",
+	"/store.(*Store).readClaimActivity",
 	"/record.holderClaims", "/record.queryIssues",
 	"/store.(*PodRecords).listenerClaim",
 	"/store.claimInRelease",
@@ -295,6 +297,7 @@ func TestClaimsReadCallers(t *testing.T) {
 		{key: "internal/store PodRecords.ClaimByToken 1", kind: "token"},
 		{key: "internal/store PodRecords.ClaimInReleaseBySession 1", kind: "session"},
 		{key: "internal/record Postgres.HolderClaims 1", kind: "issues"},
+		{key: "internal/store Store.EndingClaimActivity 1", kind: "token"},
 	}
 	const trace = "github.com/sjawhar/legion/daemon/internal/daemon.(*claimsTrace).TraceQueryStart"
 	read := recognizeClaimsRead(tracedStatement{Callers: []string{
@@ -310,8 +313,7 @@ func TestClaimsReadCallers(t *testing.T) {
 	if len(projectReads([]claimsRead{read})) != 1 || read.ofKind("live") || read.ofKind("token") {
 		t.Errorf("caller categories misidentified %v", read.Callers)
 	}
-	// The three shared senders the catalog delegates to: recognition skips them to the catalog
-	// method, which a readClaims-style first-sender rule would miss.
+	// Recognition skips shared senders to find the catalog method they serve.
 	for _, tc := range []struct {
 		name   string
 		shared string
@@ -324,6 +326,8 @@ func TestClaimsReadCallers(t *testing.T) {
 			"github.com/sjawhar/legion/daemon/internal/store.(*PodRecords).ClaimByToken", "internal/store PodRecords.ClaimByToken 1"},
 		{"claimInRelease", "github.com/sjawhar/legion/daemon/internal/store.claimInRelease",
 			"github.com/sjawhar/legion/daemon/internal/store.(*PodRecords).ClaimInReleaseBySession", "internal/store PodRecords.ClaimInReleaseBySession 1"},
+		{"readClaimActivity", "github.com/sjawhar/legion/daemon/internal/store.(*Store).readClaimActivity.func1",
+			"github.com/sjawhar/legion/daemon/internal/store.(*Store).EndingClaimActivity", "internal/store Store.EndingClaimActivity 1"},
 	} {
 		recognized := recognizeClaimsRead(tracedStatement{Callers: []string{
 			trace, "github.com/sjawhar/legion/daemon/internal/platform/pg.(*storeTx).Query", tc.shared, tc.caller,

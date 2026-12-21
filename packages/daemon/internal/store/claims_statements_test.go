@@ -366,6 +366,16 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Run("the writes", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed), writeRows())...)
 	})
+	t.Run("the project write", func(t *testing.T) {
+		f := newWriteFixture(t, pgplan.ProjectFixture)
+		keys = append(keys, runPlanRows(t, f, []planRow{
+			one("internal/store restoreSavedClaimActivity 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					return restoreSavedClaimActivity(ctx, tx, "legion")
+				})
+			}),
+		})...)
+	})
 	if t.Failed() {
 		return
 	}
@@ -434,6 +444,10 @@ func fixtureRows(t *testing.T) []planRow {
 		})),
 		one("internal/store Store.ClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.ClaimActivity(ctx, planToken, 0)
+			return err
+		}),
+		one("internal/store Store.EndingClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.EndingClaimActivity(ctx, planToken, 0)
 			return err
 		}),
 		one("internal/store Store.ClaimByBootTokenHash 1", scans(pgplan.Scan{Index: "claims_boot_token_hash", Key: []string{"boot_token_hash"}, Rows: 1}),

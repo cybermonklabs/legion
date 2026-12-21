@@ -1786,15 +1786,18 @@ An acknowledgement, a send whose frame was written and went unanswered, a refuse
 An architect's turn holds no copy, so the architect can stay active while a phase worker runs: its lease covers its sends and the prompts sent under them, and ends when its prompt's turn starts.
 The lease is stored in `claims.copy_lease`, written before a send starts, so it survives a daemon restart and the rebuild after a refused claim write.
 Tasks of one plan can run at the same time in different copies, even though their adoptions take turns.
-A send that does not adopt or start a copy does not wait for another claim's lease: a prompt with no phase can still reach an agent while another claim's lease covers its copy.
+A send that does not adopt or start a copy need not wait for another claim's lease, unless a waiting adoption has priority.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
 A daemon restart starts that wait clock again because no stored record dates the first turn hold.
 The daemon queues no further turn-hold notice for that delivery while the task remains held.
 
-The notice does not release the hold.
-When the lease that held the task ends, the daemon wakes the issue's other claims, and adopts and sends the task at its next decision, unless another hold remains.
+The limit does not end a running turn or an in-flight send.
+After the limit, the daemon gives the waiting adoption priority over new prompts and role notices it would send to other claims that may enter that working copy.
+This does not defer work the host starts itself, such as a job result or an Envoy message already forwarded to the host.
+When the lease that held the task ends, the daemon wakes the issue's other claims and adopts before sending the task, unless another hold remains.
+Once the adoption attempt returns, or the waiting delivery or process goes away, those claims can receive their deferred work.
 
 The daemon holds adoption while a live claim of the issue whose jobs may run in that copy, and that still works the issue's current run, reports background work running.
 The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.
@@ -1808,7 +1811,9 @@ The waiting claim's own background work never holds its own task, in any copy: t
 When that task moves the agent to another copy, the copy it leaves stays among those its background work holds.
 The copies the daemon counts for a claim's background work are those of its agent's place above, and, for a process that a daemon restart found running with no read mark of its own, the copies the record names for it, as for its lease.
 The daemon keeps them in memory, for the claim's process: a rebuild after a refused claim write keeps them while the row records the same process, a relaunch clears them, and a daemon restart starts them again from the acknowledged task the claim still holds.
-A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
+A running report counts only for the process that sent it.
+The daemon clears the live report when it records the process's end, even without a replacement. A late report cannot write it back.
+The report counts again when the runtime finds that same process alive.
 After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
@@ -1816,7 +1821,7 @@ For example, Claude Code may send no report after `StopFailure` or a `Stop` repo
 
 When the holding claim's session has reported background work running for `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
 The daemon counts from the first report of the stretch: every report since has said work runs, so a session that reports at the end of every turn does not start the count again.
-A report that nothing runs ends the stretch, and so does a new launch of the claim.
+A report that nothing runs or the end of the reporting process ends the stretch.
 The daemon stores the start of the stretch with the report, so a daemon restart keeps the count.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
@@ -1850,6 +1855,9 @@ A search that finds no line for a time before the first line does not show that 
   `inTurn` names the claim whose turn or send holds it, and `branch` the branch of the working copy the task waits to adopt.
   `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
+
+- `supervise: another daemon start or adoption has priority; the prompt waits` means the daemon left the delivery pending rather than start conflicting work in that copy.
+  `waitingFor` names the other claim.
 
 - `supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it` is a task that waits for another claim's adoption of a working copy of the same clone.
   `adopting` names that claim, and `branch` the branch of the working copy the task waits to adopt.

@@ -113,6 +113,7 @@ type supervisor struct {
 	// Deps.TakeAdoption), with the claims whose sends it refused meanwhile, which its release
 	// wakes. Absent where none does.
 	adopting map[string]adoptionSlot
+	turns    turnAdmissions
 }
 
 // adoptionSlot is the claim holding a clone's one running adoption (takeAdoption) and the claims
@@ -379,8 +380,7 @@ func (s *supervisor) adoptionClone(adoption supervise.AdoptionCopy) string {
 // (Deps.ClaimActivity), where the activity route writes it. A report of running work holds from
 // when it was read until a later report of the same launch says nothing runs, whatever turns came
 // between: a pane sends nothing while its jobs are unchanged. A claim whose process cannot run
-// (RunsNothing, ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the
-// store keeps its report until its relaunch is written.
+// (RunsNothing, ProcessGone, DeathCharged, or a recorded process end) is passed over.
 //
 // Another claim holds only where a job of its agent may run in the adopted working copy
 // (supervise.ClaimView.JobsIn): a copy its agent may be in now, any other copy whose phase task it
@@ -413,7 +413,7 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 	now := s.deps.Clock.Now()
 	for _, machine := range s.supervised() {
 		c, in := machine.AdoptionClaim(adoption)
-		if in == supervise.NotInCopy || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+		if in == supervise.NotInCopy || c.RunsNothing() || c.ProcessGone || c.DeathCharged || !c.ProcessEndedAt().IsZero() {
 			continue
 		}
 		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
@@ -485,11 +485,8 @@ func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 // changes the issue's background-work holds as well (supervise.Deps.IssueBackgroundWork), which no
 // machine's view shows.
 func (s *supervisor) wakeIssue(token claim.Token) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.stopped {
-		return
-	}
+	// A publication can call this while holding its machine's lock. Membership is never
+	// removed, and stopped inboxes discard posts, so there is no need to take s.mu here.
 	ended, ok := s.supervisedMember(token)
 	if !ok || ended.issue == "" {
 		return
@@ -629,13 +626,21 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			c.State = supervise.StateLaunchUncertain
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
-		normalized = normalized || repaired || dropped
+		// An earlier daemon can record an end after the shared database migrated.
+		// Rewrite the ended claim so its report no longer counts as live activity.
+		endedActivity := !c.ActivityAt.IsZero() &&
+			(c.Locator == nil || c.RunsNothing() || c.DeathCharged || !c.ProcessEndedAt().IsZero())
+		normalized = normalized || repaired || dropped || endedActivity
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
 			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
 			if err != nil {
 				return nil, err
+			}
+			if endedActivity {
+				c.ActivityAt, c.ActivityBackgroundSince, c.ActivityNextReminderAt = time.Time{}, time.Time{}, time.Time{}
+				c.ActivityBackground, c.ActivityKinds = false, nil
 			}
 			claims[i] = c
 		}
@@ -656,16 +661,15 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 	return unfinished, nil
 }
 
-// machineDeps is what every machine the supervisor builds depends on: the daemon's deps, the wake
-// of the issue's other claims (wakeIssue) at the end of a lease of the machine's claim
-// (supervise.Deps.HoldReleased), and, where the daemon answers which claims hold a copy
-// (IssueInTurn), the reservation of a copy from a phase task's last hold check to the publish of
-// the lease that covers it (supervise.Deps.ReserveCopy, ReleaseCopy).
+// machineDeps wires the final copy check apart from admission to new daemon turns.
 func (s *supervisor) machineDeps() supervise.Deps {
 	deps := s.deps
 	deps.HoldReleased = s.wakeIssue
 	if deps.IssueInTurn != nil {
 		deps.ReserveCopy, deps.ReleaseCopy = s.reserveCopy, s.releaseCopy
+		if deps.AdoptionBackgroundLimit > 0 {
+			deps.AdmitTurn, deps.AdoptionWaitChanged = s.admitTurn, s.adoptionWaitChanged
+		}
 	}
 	return deps
 }

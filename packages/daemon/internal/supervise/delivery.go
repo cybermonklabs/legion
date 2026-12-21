@@ -1275,6 +1275,12 @@ func (c Claim) openRoundHoldsTask() bool {
 // controller (pauseHolds). The task stays pending, decided nothing about and dropped for nothing,
 // and the resume's event sends it once the pause is over (ResumePause).
 func (m *Machine) sendPending(ctx context.Context) error {
+	checkingAdoption := false
+	defer func() {
+		if !checkingAdoption {
+			m.adoptionTurnHold.waiting = false
+		}
+	}()
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -1543,6 +1549,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// task waiting. The lease grows only after startSend takes the clone's slot: a denied try
 	// must not add this copy to an earlier lease that still covers other work.
 	if m.adopts(*p, commits) || p.StartAt.owed() {
+		checkingAdoption = true
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
 			return err
@@ -1566,6 +1573,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.deps.WaitHolds != nil {
 		holds, err := m.deps.WaitHolds(ctx, m.claim, *p)
 		if err != nil || holds {
+			checkingAdoption = false
 			return err
 		}
 	}
@@ -2567,6 +2575,7 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // sendPending read before it.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
+		m.adoptionTurnHold.waiting = false
 		return err
 	}
 	d := *m.claim.Pending
@@ -2588,7 +2597,30 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		if repo := m.claim.WorkingRepository; repo != nil {
 			adoption.Repository = repo.StringOrEmpty()
 		}
+	}
+	var releaseTurn func()
+	if m.deps.AdmitTurn != nil {
+		copy := adoption
+		if !took {
+			branch := m.agentCopy
+			if at != "" && at != branch {
+				branch = ""
+			}
+			copy = AdoptionCopy{Issue: m.claim.Issue, Branch: branch, Claim: token}
+		}
+		var blocker claim.Token
+		releaseTurn, blocker = m.deps.AdmitTurn(copy, took)
+		if blocker != "" {
+			m.log.Info("supervise: another daemon start or adoption has priority; the prompt waits",
+				"delivery", d.ID, "branch", copy.Branch, "waitingFor", blocker)
+			return nil
+		}
+	}
+	if took {
 		if holder, taken := m.takeAdoption(adoption); !taken {
+			if releaseTurn != nil {
+				releaseTurn()
+			}
 			m.log.Info("supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it",
 				"delivery", d.ID, "issue", adoption.Issue, "branch", adoption.Branch, "adopting", holder)
 			return nil
@@ -2627,8 +2659,12 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		if took {
 			m.releaseAdoption(adoption)
 		}
+		if releaseTurn != nil {
+			releaseTurn()
+		}
 		return err
 	}
+	m.adoptionTurnHold.waiting = false
 	if at != "" && at != m.agentCopy {
 		m.agentCopy = ""
 	}
@@ -2669,6 +2705,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		if took {
 			m.releaseAdoption(adoption)
+			if releaseTurn != nil {
+				releaseTurn()
+			}
 		}
 		if err == nil && m.answeredBeforePrompt(send) {
 			err = errSendAnswered
@@ -2684,6 +2723,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+		}
+		if !took && releaseTurn != nil {
+			releaseTurn()
 		}
 		m.mu.Lock()
 		// An outcome that never reached its fence (fenceOutcome) still ends the send's goroutine.
