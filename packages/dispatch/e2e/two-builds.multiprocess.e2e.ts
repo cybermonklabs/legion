@@ -43,6 +43,7 @@ import {
   processPinHeader,
   webDistOf,
 } from "./harness-processes";
+import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
@@ -176,6 +177,7 @@ const session: FakeSession = {
 /** The text each seeded thing shows, which its route's landmark finds. */
 const shown = {
   agentReply: "The release notes are read.",
+  agentThreadReply: "Each build serves its own chunks.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -218,6 +220,7 @@ const messageAuthor = {
 
 interface Seeded {
   readonly agentArtifact: string;
+  readonly agentThread: string;
   readonly broadcast: string;
   readonly document: string;
   readonly issue: string;
@@ -229,9 +232,9 @@ interface Seeded {
 /** What every route needs to show its own content rather than an empty or missing state: a
  *  project with an architecture source, an issue with a spec, a child, a comment, a message
  *  holding a Mermaid diagram and a block of code in each language Dispatch highlights, a document
- *  artifact, a project document, a live session with a broadcast, a replayed conversation and a
- *  picture, a priority with a description and an issue in flight that advances it, and the
- *  delivery timeline's runs. */
+ *  artifact, a project document, a live session with a broadcast, a replayed conversation, a
+ *  picture and a message alice sent it with its reply (an Agent row of her Inbox), a priority
+ *  with a description and an issue in flight that advances it, and the delivery timeline's runs. */
 async function seedEveryRoute(): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
@@ -325,9 +328,15 @@ async function seedEveryRoute(): Promise<Seeded> {
     "replay"
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
+  const agentThread = await seedAgentThread({
+    body: "Which build serves the canary?",
+    replies: [shown.agentThreadReply],
+    session,
+  });
   await seedDeliveryFixture();
   return {
     agentArtifact,
+    agentThread,
     broadcast: broadcast.id,
     document: document.artifact.slug,
     issue: issue.key,
@@ -369,22 +378,22 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 /** The timeline fixture's day (`seedDeliveryFixture`). */
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-/** The highlighter's Web Worker, as a build's dist names it. */
-const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
-
-/** Whether a page of `dist` colours a fenced block of a known language: whether that build holds
- *  the highlighter's worker. A build without the highlighter draws every block plain, and the
- *  walk opens pages of both builds: `walk` those of the process it pins pages to, B in one
- *  direction, which in CI is the previous release, and `roll` a tab of the outgoing build, which
- *  can be B or the retention build R. So what shows a block drawn is chosen by the build that
- *  served the page. */
-function highlightsCode(dist: Dist): boolean {
-  return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
+/** Whether `dist` holds a file `pattern` names: a chunk an earlier build may not have emitted. */
+function holdsChunk(dist: Dist, pattern: RegExp): boolean {
+  return [...dist.files.keys()].some((file) => pattern.test(file));
 }
+
+/** The highlighter's Web Worker, as a build's dist names it: a page of a build that holds it
+ *  colours a fenced block of a known language. A build without the highlighter draws every block
+ *  plain, and the walk opens pages of both builds: `walk` those of the process it pins pages to,
+ *  B in one direction, which in CI is the previous release, and `roll` a tab of the outgoing
+ *  build, which can be B or the retention build R. So what shows a block drawn is chosen by the
+ *  build that served the page. */
+const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 /** The issue map's own chunk, as a build's dist names it: `IssueMap`, which the Children tab loads
  *  lazily (features/issue/ChildrenTab.tsx). A build from before the map draws the tab's list
- *  alone, and like the highlighter (`highlightsCode`) the walk meets pages of both builds, so
+ *  alone, and like the highlighter (`highlighterWorker`) the walk meets pages of both builds, so
  *  whether the tab shows the map is chosen by the build that served the page. */
 const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
 
@@ -394,14 +403,40 @@ const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
  *  is chosen by the build that served the page. */
 const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
+/** The agent thread's turns, as a build's dist names them: `agent-thread-turns`, which the Inbox's
+ *  agent thread loads lazily (features/inbox/ThreadBody.tsx). A build from before that chunk draws
+ *  the turns from its entry chunk, or lists no agent thread at all, so like the issue map
+ *  (`issueMapChunk`) whether a drawn turn shows the chunk ran is chosen by the build that served
+ *  the page. */
+const agentThreadTurnsChunk = /^\/assets\/agent-thread-turns-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
-  const highlights = highlightsCode(dist);
-  const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
-  const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
+  const highlights = holdsChunk(dist, highlighterWorker);
+  const maps = holdsChunk(dist, issueMapChunk);
+  const keepsEdits = holdsChunk(dist, keptEditsChunk);
+  const splitsTurns = holdsChunk(dist, agentThreadTurnsChunk);
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      // The agent thread's row, opened by its address. Its body shows a loading line until the
+      // turns chunk is in, so the reply drawn as a turn is that chunk's work. A build without the
+      // chunk (`agentThreadTurnsChunk`) has no such work to show, so on its page the Inbox's
+      // heading is the landmark.
+      loads: ["agent-thread-turns"],
+      route: "/",
+      shows: (page) =>
+        splitsTurns
+          ? [
+              page
+                .getByTestId("inbox-thread-agent")
+                .locator("[data-inbox-thread-turn]")
+                .filter({ hasText: shown.agentThreadReply }),
+            ]
+          : [heading(page, "Inbox")],
+      url: `/?item=${encodeURIComponent(agentRowId(seed.agentThread))}`,
+    },
     {
       // The Answered by you page's address. This build sends its reader on to Done (`/?show=done`),
       // whose control stands pressed only there; the previous release still draws the Answered by
@@ -544,8 +579,8 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       // code is the highlighter's: a block is coloured only once the highlighter's worker, its
       // engine, its themes and that block's grammar have run, and every language's grammar comes
       // from the build that did not serve this page. A build without the highlighter draws the
-      // block plain (`highlightsCode`), so on its page the block itself is the landmark. Its list
-      // is no worker's: a stored message arrives with the tree the server read it into and is
+      // block plain (`highlighterWorker`), so on its page the block itself is the landmark. Its
+      // list is no worker's: a stored message arrives with the tree the server read it into and is
       // parsed nowhere (`longList`), so what the list proves here is that the whole of a long
       // stored body is drawn from the chunks of the build that did not serve this page, which is
       // the walk's whole point.
@@ -602,7 +637,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       route: "/issues/:key/*",
       shows: (page) => [
         page.getByRole("heading", { name: "rollout.txt" }),
-        ...([...dist.files.keys()].some((file) => /\/FileText-[^/]+\.js$/.test(file))
+        ...(holdsChunk(dist, /\/FileText-[^/]+\.js$/)
           ? [page.getByText("Text served by the other build.", { exact: true })]
           : []),
       ],
@@ -740,7 +775,7 @@ const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
  *  release's, which loads it only once that release holds the SDK's chunk. */
 function startsRum(target: DispatchProcess): boolean {
   if (binaryB !== undefined) return false;
-  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+  return target === "a" || holdsChunk(given.dists.b, rumSDKChunk);
 }
 
 async function expectInboxRum(

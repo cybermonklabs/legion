@@ -37,6 +37,10 @@ export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
 /** The chunks a page loads only once it needs them, each named by what shows it has run. */
 export const lazyPieces = {
+  "agent-thread-turns":
+    "the turns of an Inbox agent thread, each with the note the delivery rules give its latest " +
+    "attempt (features/inbox/agent-thread-turns.tsx), which the thread's body loads the first " +
+    "time a page opens one and draws no turn without (features/inbox/ThreadBody.tsx)",
   "code-highlighting":
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
