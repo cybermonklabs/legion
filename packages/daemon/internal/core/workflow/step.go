@@ -95,6 +95,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	stands := standing(t)
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
+	step, _ := stepAt(t, place)
+	reviews := r.Role == Reviewer || step.Type == TypeReview || entry.ReviewType
 	worker := entry.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
 		worker = claimOf(s, t, place)
@@ -142,6 +144,20 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
+	if reviews {
+		if !ran || !entry.Given || r.Claim == "" || r.Claim != entry.Claim {
+			return st.refuse(403, "VERDICT_CALLER_FORBIDDEN", "only the claim of the running review step can report its verdict")
+		}
+		if entry.Entry == 0 || r.Entry != entry.Entry {
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run")
+		}
+		if r.Commit == "" {
+			return st.refuse(400, "VERDICT_COMMIT_REQUIRED", "a review verdict must name the commit it reviewed")
+		}
+		if r.Verdict != VerdictPass && r.Verdict != VerdictFail {
+			return st.refuse(400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
+		}
+	}
 	if r.ReturnTo > 0 {
 		site := stepOfRole(t, r.Role)
 		if current {
@@ -155,6 +171,21 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	decides := reviews && current && !lateReview
+	if decides {
+		pr := s.PullRequest
+		if entry.PullRequest != 0 && entry.PullRequest != pr.Number {
+			return st.refuse(409, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
+		}
+		if pr.State == PullRequestOpen && pr.Head != "" && (r.Commit != pr.Head || codeOnItsWay(pr)) {
+			return st.refuse(409, "REVIEW_HEAD_MOVED", fmt.Sprintf("the review reported %s, but that is no longer the pull request's standing head; nothing was recorded", r.Commit))
+		}
+		state := DecisionApproved
+		if r.Verdict == VerdictFail {
+			state = DecisionChangesRequested
+		}
+		row.Decision = withToldOf(ReviewDecision{State: state, Head: r.Commit, Body: r.Body, Entry: entry.Entry}, row.Decision)
+	}
 	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
 	if code != "" {
 		return st.refuse(409, code, words)
@@ -180,6 +211,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
+	if decides {
+		row = reviewedHead(s, row, entry, r)
+		if pr := st.s.PullRequest; pr.State != "" && pr.Head == r.Commit {
+			if r.Verdict == VerdictPass {
+				st.s.PullRequest.Approval = Approval{Yes: true, Head: r.Commit}
+			} else {
+				st.s.PullRequest.Approval = Approval{}
+				st.s.PullRequest.ResetWhy = "the reviewer requested changes"
+			}
+		}
+	}
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
@@ -251,9 +293,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
-		if phase == StepPhase {
-			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
-		}
 		switch r.Verdict {
 		case VerdictPass:
 			if rerun {
@@ -278,7 +317,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	case Reviewing:
 		answeredRound = st.clearRound(ti)
-		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)
+		st.settleRound(ti, row, byCompletion, at, carried, ended, worked, r.ReturnTo)
 		st.endRound(ti)
 	}
 	if stands == Retro && r.Rating != 0 {
@@ -457,12 +496,6 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 	}
 	if !fromAgent {
 		if row, stands := enteredRow(st.s, t, step); stands {
-			st.s.Rows = putRow(st.s.Rows, row)
-		}
-	} else if step.Role == Reviewer {
-		// A person's decision made during the wait stands; an app review does not.
-		if row, stands := rowOf(st.s.Rows, t.ID, t.At, step.Role); stands && !row.Decision.Person && row.Decision.State != "" {
-			row.Decision = ReviewDecision{}
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 	}

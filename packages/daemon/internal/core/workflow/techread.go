@@ -2,13 +2,8 @@ package workflow
 
 import "cmp"
 
-// technicalReadOwed is the engine's technicalReviewReadOwed: a reviewer's completion with no
-// decision at the confirmed conflicting head of its task's open pull request may be a technical
-// review whose required checks cannot run on that head, which only GitHub's merge state for the head
-// tells apart from an undecided round, so the round's stuck notice waits for that read. A merge
-// forward owed for the head already answers the conflict, and an issue out of the workflow asks for
-// no read. The engine's test that the daemon reads merge states at all is left out: every daemon
-// reads them, and only a test engine does not.
+// Read the head's merge state after an approval on a confirmed conflict: the resulting
+// evidence decides whether the base must be merged before GitHub can run the checks.
 func technicalReadOwed(s State, t Task, row Row) bool {
 	return !s.OutOfWorkflow && standing(t) == Reviewing && reviewedConflictingHead(row, s.PullRequest) &&
 		!owedMergeForward(s, s.PullRequest, Reviewing)
@@ -29,7 +24,9 @@ func deferredStuck(pr PullRequest, row Row) DeferredStuck {
 // each agent's newest review under the run's claim and entry, and only a commit spelled as a head,
 // since the task names it as one.
 func reviewedHead(s State, row Row, entry Run, r Report) Row {
-	if entry.Role != r.Role || !entry.ReviewType || !entry.Given || r.Entry != entry.Entry {
+	if r.Role == Reviewer {
+		row.ReviewedHead = r.Commit
+		row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
 		return row
 	}
 	if keepsOneCommit(s, r.Role) {

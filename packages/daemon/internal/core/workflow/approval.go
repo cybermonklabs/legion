@@ -218,9 +218,8 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	st.tellMerger(ti)
 }
 
-// ownEvent carries either a review from a live round or a pull request head move.
+// ownEvent carries the head change the engine classified as new work or a merge of main.
 type ownEvent struct {
-	review   *Review
 	old, new PullRequest
 	work     bool
 }
@@ -232,15 +231,6 @@ const ReviewDismissed = "dismissed"
 // Changing the base alone resets nothing. Returning to the exact approved head does not
 // require a forward merge from the current head.
 func resetBy(e ownEvent) (why string, testing bool, ok bool) {
-	if e.review != nil {
-		switch e.review.State {
-		case ReviewDismissed:
-			return "a review was dismissed", false, true
-		case DecisionChangesRequested:
-			return "a request for changes", false, true
-		}
-		return "", false, false
-	}
 	if e.work && e.new.Head != e.old.Head &&
 		!(e.old.Approval.Yes && e.old.Approval.Head != "" && e.new.Head == e.old.Approval.Head) {
 		return "the head changed without a forward merge of main", true, true
@@ -334,173 +324,8 @@ func linkedIndex(linked []PullRequest, repo string, number int64) (int, bool) {
 	return i, true
 }
 
-// reviewFresh says whether rv is newer, by GitHub's order, than the newest deciding review pr
-// consumed.
-func reviewFresh(pr PullRequest, rv Review) bool {
-	return rv.ID == 0 || rv.Submitted > pr.SeenAt || rv.Submitted == pr.SeenAt && rv.ID > pr.SeenID
-}
-
-// seenBy is pr having consumed rv.
-func seenBy(pr PullRequest, rv Review) PullRequest {
-	if rv.ID == 0 || !reviewFresh(pr, rv) {
-		return pr
-	}
-	pr.SeenAt, pr.SeenID = rv.Submitted, rv.ID
-	return pr
-}
-
-// A deciding review can approve only the head it read. A rejection removes the
-// approval without starting reruns: the round itself can return the work.
-func (st *stepping) startApproval(d ReviewDecision, rv Review) {
-	pr := st.s.PullRequest
-	if d.State == DecisionApproved {
-		if d.Head != "" && d.Head == pr.Head {
-			st.s.PullRequest.Approval = Approval{Yes: true, Head: d.Head}
-		}
-		return
-	}
-	if why, _, ok := resetBy(ownEvent{review: &rv}); pr.Approval.Yes && ok {
-		st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
-	}
-}
-
-// Share a review only among round members at the same head. A linked draft keeps
-// its own decision but cannot share it. Notice marks stay with the run.
-func (st *stepping) decideEach(t Task, rv Review, d ReviewDecision, own bool, li int, linked bool, entry Run) {
-	inRound := own || linked && mergesInRound(st.s.Linked[li], false)
-	shares := func(other PullRequest, member bool) bool {
-		return inRound && member && d.Head != "" && other.State == PullRequestOpen && other.Head == d.Head
-	}
-	if own || shares(st.s.PullRequest, true) {
-		row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-		row.Decision = withToldOf(d, row.Decision)
-		if own && rv.ByApp && rv.Entry != 0 && rv.Entry == entry.Entry && entry.Given {
-			row.ReviewedHead = rv.Head
-			row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: rv.Claim, Head: rv.Head, Entry: rv.Entry})
-		}
-		st.s.Rows = putRow(st.s.Rows, row)
-	}
-	var decided []PullRequest
-	for i, other := range st.s.Linked {
-		if linked && i == li || shares(other, mergesInRound(other, false)) {
-			if decided == nil {
-				decided = slices.Clone(st.s.Linked)
-			}
-			decided[i].Decision = withToldOf(d, other.Decision)
-		}
-	}
-	if decided != nil {
-		st.s.Linked = decided
-	}
-}
-
-// reviewOn applies a review in a standing or held round. The review must name a pull request
-// of the round; its reviewer and head determine whether it can decide.
-func (st *stepping) reviewOn(ti int, rv Review) {
-	t := st.s.Tasks[ti]
-	own := st.s.PullRequest.State != "" && rv.Repo == st.s.PullRequest.Repo && rv.Number == st.s.PullRequest.Number
-	li, linked := linkedIndex(st.s.Linked, rv.Repo, rv.Number)
-	if !own && !linked {
-		return
-	}
-	place := rolePlace(t, Reviewer)
-	entry, ran := entryRun(st.s.Runs, t.ID, place, Reviewer)
-	// A dismissal takes back only decisions made by the dismissed review. Dismissing any
-	// review on the task's own pull request resets the approval while its round stands.
-	if rv.State == ReviewDismissed {
-		if rv.ID == 0 {
-			return
-		}
-		if row := rowAt(st.s.Rows, t.ID, place, Reviewer); row.Decision.Review == rv.ID {
-			row.Decision = takenBack(row.Decision)
-			st.s.Rows = putRow(st.s.Rows, row)
-		}
-		var taken []PullRequest
-		for i, other := range st.s.Linked {
-			if other.Decision.Review == rv.ID {
-				if taken == nil {
-					taken = slices.Clone(st.s.Linked)
-				}
-				taken[i].Decision = takenBack(other.Decision)
-			}
-		}
-		if taken != nil {
-			st.s.Linked = taken
-		}
-		if own {
-			st.resetOn(ti, ownEvent{review: &rv})
-		}
-		return
-	}
-	if rv.State != DecisionApproved && rv.State != DecisionChangesRequested {
-		return
-	}
-	pr := st.s.PullRequest
-	if !own {
-		pr = st.s.Linked[li]
-	}
-	// Consume App reviews during the wait so they cannot decide once a new run starts.
-	consume := func() {
-		if own {
-			st.s.PullRequest = seenBy(st.s.PullRequest, rv)
-			return
-		}
-		st.s.Linked = slices.Clone(st.s.Linked)
-		st.s.Linked[li] = seenBy(pr, rv)
-	}
-	if rv.ByApp && t.Wait == WaitAgent {
-		consume()
-		return
-	}
-	if rv.ByApp && rv.Entry != 0 && ran && rv.Entry != entry.Entry {
-		return
-	}
-	if !rv.ByApp && rv.Submitted != 0 && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {
-		return
-	}
-	if !reviewFresh(pr, rv) {
-		return
-	}
-	// Only the standing reviewer's App submission or a person with write access can decide.
-	// An App submission for an old head is marked so an older review cannot decide after it.
-	if rv.ByApp {
-		// In comment mode the reviewer's completion, not its App submission, decides.
-		if pr.CommentReviews {
-			return
-		}
-		if reviewer := reviewerClaim(st.s, t); reviewer == "" || rv.Claim != reviewer {
-			return
-		}
-		if rv.Head != pr.Head {
-			consume()
-			why := fmt.Sprintf("it was submitted at %s, not the head %s", rv.Head, pr.Head)
-			if own {
-				if row := rowAt(st.s.Rows, t.ID, place, Reviewer); row.Decision.State == "" {
-					row.Decision.Refused = why
-					st.s.Rows = putRow(st.s.Rows, row)
-				}
-			} else if cur := st.s.Linked[li]; cur.Decision.State == "" {
-				// Keep the freshness mark just written by consume.
-				cur.Decision.Refused = why
-				st.s.Linked = slices.Clone(st.s.Linked)
-				st.s.Linked[li] = cur
-			}
-			return
-		}
-	} else if !rv.CanWrite {
-		return
-	}
-	consume()
-	d := ReviewDecision{State: rv.State, Head: rv.Head, Body: rv.Body, Person: !rv.ByApp, Review: rv.ID, Entry: entry.Entry,
-		Base: rv.Base}
-	st.decideEach(t, rv, d, own, li, linked, entry)
-	if own || mergesInRound(pr, own) && d.Head != "" && st.s.PullRequest.State == PullRequestOpen && st.s.PullRequest.Head == d.Head {
-		st.startApproval(d, rv)
-	}
-}
-
-// A GitHub snapshot cannot overwrite the core's approval or review freshness marks.
-// Linked decisions are scoped to the head they read, not to the own pull request's approval.
+// A GitHub snapshot cannot overwrite the approval recorded by a completion.
+// Linked decisions stay scoped to the heads they read.
 func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	pr := p.PullRequest
 	if st.s.OwnsPullRequest(pr) {
@@ -528,10 +353,8 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	st.s.Linked[li] = pr
 }
 
-// carryLegacyApproval is used only for a forward head move while the task is at its merge.
-// A pre-upgrade decision can prove approval at the starting head, but a decision for any
-// other head proves nothing about this move. Without proof, owe the reviewer rather than
-// leave the merger waiting for a review that has no running round.
+// After a forward merge, an older record may have no approval binding. Recover it only
+// from a real completion at the prior head; otherwise a new review is needed to merge.
 func (st *stepping) carryLegacyApproval(ti int, from string) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
 	place := rolePlace(t, Reviewer)
@@ -539,8 +362,9 @@ func (st *stepping) carryLegacyApproval(ti int, from string) {
 		pr.ResetWhy != "" || len(t.Reruns) != 0 {
 		return
 	}
-	d := rowAt(st.s.Rows, t.ID, place, Reviewer).Decision
-	if from != "" && d.State == DecisionApproved && d.Head == from {
+	row := rowAt(st.s.Rows, t.ID, place, Reviewer)
+	d := row.Decision
+	if completionDecided(row, d) && d.State == DecisionApproved && d.Head == from {
 		st.s.PullRequest.Approval = Approval{Yes: true, Head: d.Head}
 		return
 	}
@@ -596,15 +420,17 @@ func (st *stepping) roundAfter(ti int, by string) {
 		view.At = place
 		ended, worked := endingOf(st.s, view, Reviewing, row, entry)
 		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
-			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, 0)
 	}
 	st.endRound(ti)
 }
 
-// roundEvent applies a pull request observation. Reviews cannot change the record or emit
-// effects unless a round stands or is held from its place. Other head facts still reach the
-// implementing gate and can make passes stale at the merge even when no round stands.
+// roundEvent updates the pull request facts the review round reads. GitHub reviews cannot change
+// the verdict, including while the round waits on an independent merge-state read.
 func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	if p.Cause == CauseReview {
+		return s, nil
+	}
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found {
 		return s, nil
@@ -618,32 +444,19 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 		}
 		return s, nil
 	}
-	if (p.Cause == CauseReview || RoundOnly(p.Cause)) && !roundStands(t) && !roundHeld(t) {
+	if RoundOnly(p.Cause) && !roundStands(t) && !roundHeld(t) {
 		return s, nil
 	}
-	if standing(t) == Implementing && p.Cause != CauseReview {
+	if standing(t) == Implementing {
 		return pullRequestEvent(s, at, p)
 	}
-	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	// An App review from the standing reviewer after completion answers the notice.
-	answered := p.Cause == CauseReview && p.Review.ByApp && !s.PullRequest.CommentReviews && p.Review.Claim == reviewerClaim(s, t) &&
-		p.Review.Claim != "" && row.Completed != 0 && p.Review.Submitted > row.Completed+answerSkew
 	st := &stepping{s: s, at: at}
-	by := p.Cause
-	if p.Cause == CauseReview {
-		st.reviewOn(ti, p.Review)
-		by = byOtherReview
-		if answered {
-			by = byAnswer
-		}
-	} else {
-		st.changeOn(ti, p)
-	}
+	st.changeOn(ti, p)
 	// Updating the record must not move a passed task whose work is already on main.
 	if onMain(t) && stepsPassed(t) {
 		return st.s, st.effects
 	}
-	st.roundAfter(ti, by)
+	st.roundAfter(ti, p.Cause)
 	return st.s, st.effects
 }
 
