@@ -159,9 +159,10 @@ func TestAKindsPrefixOpensAPlaceholderOnlyWhole(t *testing.T) {
 
 func TestTheMaskHidesTheProxyPasswordWithoutAConfiguredPrefix(t *testing.T) {
 	credential := "airlock-" + strings.Repeat("A", 32)
-	_, _, got := valueThrough(t, "proxy: "+credential)
-	if got != "proxy: "+Mark {
-		t.Fatal("the log kept the proxy password")
+	for _, lead := range []string{"proxy: ", "embedded"} {
+		if _, _, got := valueThrough(t, lead+credential); got != lead+Mark {
+			t.Fatal("the log kept the proxy password")
+		}
 	}
 	ordinary := "proxy: " + credential[:len(credential)-1]
 	if _, _, got := valueThrough(t, ordinary); got != ordinary {

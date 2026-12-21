@@ -32,7 +32,7 @@ type placeholderPrefix struct {
 // placeholderPrefixes recognizes credentials that must not leave the proxy, including
 // placeholders with a prefix of their own and the Basic password.
 func placeholderPrefixes(rules proxyrules.Rules) []placeholderPrefix {
-	prefixes := []placeholderPrefix{{text: placeholder.Prefix}, {text: placeholder.ProxyPasswordPrefix, leftBounded: true}}
+	prefixes := []placeholderPrefix{{text: placeholder.Prefix}, {text: placeholder.ProxyPasswordPrefix}}
 	for _, kind := range rules.Kinds {
 		if kind.PlaceholderPrefix == "" || kind.PlaceholderPrefix == placeholder.Prefix {
 			continue

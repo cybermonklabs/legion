@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -124,7 +125,17 @@ func (b *heldBroker) grant(t *testing.T) (grantID, password, held string) {
 
 func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	b := newHeldBroker(t)
-	_, password, held := b.grant(t)
+	grantID, _, held := b.grant(t)
+	password := "airlock-" + strings.Repeat("A", 32)
+	// A newer issuer will write the compact password in this grant's own
+	// lookup table. Plant that record without changing this broker's issuer.
+	tag, err := b.st.Pool.Exec(t.Context(), `insert into airlock_placeholders
+		(placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
+		select $1, $2, id, $3, '~proxy-password', expires_at from grants where id = $4`,
+		placeholder.Hash(password), password, heldName, grantID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("plant a compact credential for the live grant: %v, %v", tag, err)
+	}
 	const target = boundHost + ":443"
 	const header = "Proxy-Authorization: Basic "
 
@@ -171,16 +182,34 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	credential := cipheraddr.AirlockProxyUser + ":" + password
 	encoded := mime(credential)
 	if len(credential) > 57 || strings.Contains(encoded, "\n") {
-		t.Fatalf("minted %d-byte credential; want at most 57 bytes and one Base64 line", len(credential))
+		t.Fatalf("compact %d-byte credential; want at most 57 bytes and one Base64 line", len(credential))
 	}
 	answer, conn, _ := b.connectRaw(target, header+encoded+"\r\n")
 	conn.Close()
 	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("minted credential answered %d; want 200", answer.StatusCode)
+		t.Fatalf("compact credential answered %d; want 200", answer.StatusCode)
 	}
-	b.call(b.client(password), held).served(t, "separate proxy password and application placeholder")
-	if s := b.call(b.client(password), password); s.status != http.StatusForbidden || len(s.seen) != 0 {
-		t.Fatalf("a proxy password in the upstream Authorization was not stopped: status=%d upstream calls=%d", s.status, len(s.seen))
+	client := b.client(password)
+	b.call(client, held).served(t, "separate proxy password and application placeholder")
+	const route = "https://" + boundHost + "/v1/things"
+	for _, row := range []struct {
+		name, url string
+		headers   []string
+	}{
+		{name: "query", url: route + "?probe=before" + password},
+		{name: "decoded Basic header", url: route, headers: []string{
+			"X-Proxy-Canary", "Basic " + base64.StdEncoding.EncodeToString([]byte("user:before"+password)),
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(b.requests())
+			fields := append([]string{"Authorization", "Bearer " + held}, row.headers...)
+			resp, _ := b.get(client, row.url, fields...)
+			if resp.StatusCode != http.StatusForbidden || resp.Header.Get(codeHeader) != codePlaceholderLeft || len(b.requests()) != before {
+				t.Fatalf("the proxy let a credential reach the service or gave the wrong refusal: status=%d code=%s upstream=%d",
+					resp.StatusCode, resp.Header.Get(codeHeader), len(b.requests())-before)
+			}
+		})
 	}
 
 	last := byte('A')

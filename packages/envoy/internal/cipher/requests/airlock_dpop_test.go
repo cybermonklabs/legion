@@ -159,10 +159,8 @@ func TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, _ := grants.grant(t, testEntryDigest, time.Now().Add(-time.Second))
-	tag, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2 and slot = $3`,
-		placeholder.Hash(held), grantID, SlotValue)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("plant the minted hash in one stored placeholder row: %v, %v", tag, err)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2`, placeholder.Hash(held), grantID); err != nil {
+		t.Fatal(err)
 	}
 	if conn, err := m.AirlockConnection(t.Context(), held); !errors.Is(err, ErrGrantNotLive) || conn.GrantID != "" {
 		t.Fatalf("AirlockConnection(an ended grant's minted placeholder) = %+v, %v; want ErrGrantNotLive and no grant, never the secret grant %s", conn, err, grantID)
@@ -184,10 +182,8 @@ func TestAPlaceholderOfNoMintedKindOpensNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2 and slot = $3`,
-		placeholder.Hash(held), grantID, SlotValue)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("plant the unknown kind's hash in one stored placeholder row: %v, %v", tag, err)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2`, placeholder.Hash(held), grantID); err != nil {
+		t.Fatal(err)
 	}
 	if conn, err := m.AirlockConnection(t.Context(), held); !errors.Is(err, ErrGrantNotLive) || conn.GrantID != "" {
 		t.Fatalf("AirlockConnection(a placeholder of a kind no one serves) = %+v, %v; want ErrGrantNotLive and no grant", conn, err)

@@ -410,7 +410,7 @@ func openingsIn(text []byte, set *prefixSet) []opening {
 			}
 			start := from + at[0]
 			if end, whole := mintedRun(text, from+at[1]); whole {
-				openings = append(openings, opening{start: start, end: end, kind: true})
+				openings = append(openings, opening{start: start, end: end, kind: kind.text != placeholder.ProxyPasswordPrefix})
 			}
 			_, size := utf8.DecodeRune(text[start:])
 			from = start + size

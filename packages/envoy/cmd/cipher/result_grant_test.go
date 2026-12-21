@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -328,7 +329,8 @@ func TestResultGrantMasksCredentialsBeforeTheChildRuns(t *testing.T) {
 			if exit != 0 {
 				t.Fatalf("result-grant exited %d: %s", exit, stderr)
 			}
-			childOutput, ok := strings.CutPrefix(stdout, c.masks)
+			basic := base64.StdEncoding.EncodeToString([]byte("agent-secrets:" + c.proxyPassword))
+			childOutput, ok := strings.CutPrefix(stdout, c.masks+"::add-mask::"+basic+"\n")
 			if !ok || strings.Contains(childOutput, "::add-mask::") {
 				t.Fatal("result-grant did not emit exactly the expected masks before the child output")
 			}

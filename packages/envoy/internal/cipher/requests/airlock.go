@@ -88,9 +88,8 @@ const (
 	SlotAzureAccessPrefix  = "azure-access:"
 )
 
-// The password shares the placeholders' indexed grant lookup and lifetime, but
-// is never a value to swap. It sorts after the value slots even on a broker
-// replica that has not started filtering it out yet.
+// The password shares the placeholders' indexed grant lookup and lifetime but
+// does not stand for a value to swap.
 const proxyPasswordSlot = "~proxy-password"
 
 // GitHubSlot is the slot of a github-app secret's installation on owner: SlotGitHubPrefix and
@@ -145,11 +144,7 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 			if _, minted := held[name][slot]; minted {
 				continue
 			}
-			prefix := cmp.Or(prefixes[name], placeholder.Prefix)
-			if slot == proxyPasswordSlot {
-				prefix = placeholder.ProxyPasswordPrefix
-			}
-			text, err := placeholder.Mint(prefix)
+			text, err := placeholder.Mint(cmp.Or(prefixes[name], placeholder.Prefix))
 			if err != nil {
 				return nil, err
 			}
@@ -271,7 +266,7 @@ type airlockSplit struct {
 	azure secrets.AzureLoginValue
 }
 
-// slots are the name's value slots, sorted independently of map iteration.
+// slots are the name's slots, sorted so the release can choose its proxy password.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
 
 // airlockSplitOf reads value, the real value a release of an airlock name read or minted, and
@@ -495,9 +490,6 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 			prefixes[name] = kind.PlaceholderPrefix
 		}
 	}
-	names := slices.Sorted(maps.Keys(want))
-	passwordName := names[0]
-	want[passwordName] = append(want[passwordName], proxyPasswordSlot)
 	minted, err := m.mintPlaceholders(ctx, grantID, expires, want, prefixes)
 	if err != nil {
 		return nil, err
@@ -522,16 +514,28 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		}
 		released.Names[name] = entry
 	}
-	released.ProxyPassword = minted[passwordName][proxyPasswordSlot]
+	released.ProxyPassword = proxyPassword(released.Names)
 	// Which names went out as a placeholder rather than as their value, recorded where the
 	// request's own decision for each name is. Nothing reads it; it is the audit trail's answer
 	// to "what did this grant actually hand over".
 	if _, err := m.Store.Pool.Exec(ctx, `update request_secrets set delivery='proxy'
 		where request_id = (select request_id from grants where id=$1) and name = any($2)`,
-		grantID, names); err != nil {
+		grantID, slices.Sorted(maps.Keys(splits))); err != nil {
 		return nil, err
 	}
 	return released, nil
+}
+
+// Every placeholder of the grant can authenticate it; choosing the first
+// keeps repeated releases independent of map iteration.
+func proxyPassword(names map[string]AirlockName) string {
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		slots := names[name].Slots
+		for _, slot := range slices.Sorted(maps.Keys(slots)) {
+			return slots[slot]
+		}
+	}
+	return ""
 }
 
 // AirlockConnection is what one proxy connection's password proves: the live grant behind it and
@@ -702,8 +706,11 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
 // connection that ends nothing reads no head: a cache hit's admission costs what it did.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
+	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
+		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)
+	}
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		return m.mintedConnection(ctx, kind, presented)
+		return m.mintedConnection(ctx, kind, presented, "")
 	}
 	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
 		return m.airlockConnection(ctx, m.Policy.Get(), presented)
@@ -989,7 +996,7 @@ func rolePodRosterUnavailable() error {
 //     under another digest, or for a kind this broker does not serve.
 func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (string, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		conn, err := m.mintedConnection(ctx, kind, presented)
+		conn, err := m.mintedConnection(ctx, kind, presented, "")
 		if errors.Is(err, ErrGrantNotLive) {
 			return "", nil
 		}

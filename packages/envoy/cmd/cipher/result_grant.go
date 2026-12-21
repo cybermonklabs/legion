@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -136,6 +138,8 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		if grant.Release.ProxyPassword != grant.Placeholder {
 			fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Release.ProxyPassword)
 		}
+		proxyBasic := base64.StdEncoding.EncodeToString([]byte(cipheraddr.AirlockProxyUser + ":" + grant.Release.ProxyPassword))
+		fmt.Fprintf(stdout, "::add-mask::%s\n", proxyBasic)
 	}
 	// The command gets the placeholder and no identity of the run's own: buildChildEnv drops
 	// every AGENT_SECRETS_* variable but sessionIdentityVars, AGENT_SECRETS_MACHINE_IDENTITY
