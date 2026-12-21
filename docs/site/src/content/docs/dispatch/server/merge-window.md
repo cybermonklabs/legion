@@ -236,6 +236,9 @@ Dispatch applies that limit per App and reserves up to 50 seconds of response ti
 A query waits for room in the shared budget, which counts each query from the time it was sent and reserves 10 seconds for each query still in flight (`ratelimit.GraphQLQueryMost`).
 The pass and refresh log the elapsed wait for budget as `wait` and the time spent sending the request and reading the answer as `github_time`.
 Neither measure includes the time spent reading or writing the budget ledger.
+For each query the local budget refuses, the client logs `dispatch githubapp: GraphQL budget wait` once when the query gets room or stops waiting.
+The query's `wait` field sums its elapsed budget sleeps across retries, and `canceled` says whether the request ended while it was waiting.
+Select records with `caller` equal to `merge_window` to read individual waits rather than the pass or refresh totals.
 Once first in line, a reader refused behind a query in flight retries no later than 10 seconds after the oldest query in flight was sent, or one second from now, whichever is later.
 A waiting reader keeps its place across processes until its query is admitted, it cancels, or it misses its next scheduled retry by one second.
 A secondary limit any query meets holds every process's queries, with any installation's token, for GitHub's retry-after or else its minute (`githubapp.GraphQLScope`), beside the doubling strike on the installation whose token met it.

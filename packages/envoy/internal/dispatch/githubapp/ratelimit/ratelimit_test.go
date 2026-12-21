@@ -257,6 +257,7 @@ func TestTwoReadersTogetherKeepToTheGraphQLBudget(t *testing.T) {
 			t.Fatalf("the queries sent in the window up to %s took %s together, past the budget of %s", at.Sub(start), spent, GraphQLBudget)
 		}
 	}
+	t.Logf("the two readers sent %d queries of %s in five minutes", len(sent), took)
 	if len(sent) < 70 {
 		t.Fatalf("the two readers sent %d queries of %s in five minutes; want at least 70, the budget's room with each query in flight held at GraphQLQueryMost", len(sent), took)
 	}

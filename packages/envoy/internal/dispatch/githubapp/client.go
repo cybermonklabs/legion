@@ -1218,47 +1218,15 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	installation := c.scopeOf(as)
 	graphQL := graphQLScope(installation)
 	scopes := []string{GraphQLScope, graphQL}
+	budget, _ := c.limits.(GraphQLTime)
 	if as.user != 0 {
 		scopes = []string{graphQL}
+		budget = nil
 	}
-	budget, paced := c.limits.(GraphQLTime)
-	paced = paced && as.user == 0
-	var taken, ticket int64
-	for {
-		if held := c.heldGraphQL(ctx, scopes); held != nil {
-			noteFailure(ctx, held)
-			return nil, 0, nil, times, held
-		}
-		if !paced {
-			break
-		}
-		id, wait, err := c.takeGraphQLTime(ctx, budget, ticket)
-		if err != nil {
-			slog.Warn("dispatch githubapp: the shared GitHub GraphQL time was not read; the query is sent", "scope", GraphQLScope, "error", err)
-			if ticket != 0 {
-				cancelGraphQLWait(ctx, budget, ticket)
-				ticket = 0
-			}
-			break
-		}
-		if wait <= 0 {
-			taken, ticket = id, 0
-			break
-		}
-		if ticket == 0 {
-			defer func() {
-				if ticket != 0 {
-					cancelGraphQLWait(ctx, budget, ticket)
-				}
-			}()
-		}
-		ticket = id
-		began := c.limitClock.Now()
-		err = c.limitClock.Sleep(ctx, wait)
-		times.Wait += c.limitClock.Now().Sub(began)
-		if err != nil {
-			return nil, 0, nil, times, fmt.Errorf("wait %s for room in the shared GitHub GraphQL time: %w", wait, err)
-		}
+	taken, waited, err := c.awaitGraphQLTime(ctx, scopes, budget)
+	times.Wait = waited
+	if err != nil {
+		return nil, 0, nil, times, err
 	}
 	target := c.base + "/graphql"
 	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
@@ -1285,6 +1253,47 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	// can make longer than GitHub's own.
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 	return body, status, header, times, limited
+}
+
+// awaitGraphQLTime checks the limits before each take. It keeps a refused reader's place
+// across retries and reports the elapsed sleeps once, before the query is sent or abandoned.
+func (c *Client) awaitGraphQLTime(ctx context.Context, scopes []string, budget GraphQLTime) (int64, time.Duration, error) {
+	var ticket int64
+	var elapsed time.Duration
+	for {
+		if held := c.heldGraphQL(ctx, scopes); held != nil {
+			noteFailure(ctx, held)
+			return 0, elapsed, held
+		}
+		if budget == nil {
+			return 0, elapsed, nil
+		}
+		id, wait, err := c.takeGraphQLTime(ctx, budget, ticket)
+		if err != nil {
+			slog.Warn("dispatch githubapp: the shared GitHub GraphQL time was not read; the query is sent", "scope", GraphQLScope, "error", err)
+			return 0, elapsed, nil
+		}
+		if wait <= 0 {
+			ticket = 0
+			return id, elapsed, nil
+		}
+		if ticket == 0 {
+			defer func() {
+				slog.InfoContext(ctx, "dispatch githubapp: GraphQL budget wait",
+					"caller", githubrate.CallerOf(ctx), "wait", elapsed, "canceled", ticket != 0 && ctx.Err() != nil)
+				if ticket != 0 {
+					cancelGraphQLWait(ctx, budget, ticket)
+				}
+			}()
+		}
+		ticket = id
+		began := c.limitClock.Now()
+		err = c.limitClock.Sleep(ctx, wait)
+		elapsed += c.limitClock.Now().Sub(began)
+		if err != nil {
+			return 0, elapsed, fmt.Errorf("wait %s for room in the shared GitHub GraphQL time: %w", wait, err)
+		}
+	}
 }
 
 // heldGraphQL is the limit in force on the first of scopes that holds one (limitWait), as the
