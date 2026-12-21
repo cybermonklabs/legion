@@ -125,6 +125,8 @@ the copy that way: the same people read these INFRA issues in production.
 
 - `OMP_SESSION_ID` (else `DISPATCH_SESSION_ID`, else `PI_SESSION_ID`), the session the Jobs
   report to.
+- `PREVIEW_ARCHIVE_BUCKET`, the build bucket name, for `build` and `serve`.
+  The serving Job only restores receipts for that bucket.
 - `PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH` and `PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL` for `serve`: the
   client ids of the serving Job's two Tailscale identities, one for each build worker's issuer.
   The `root` job of agent-infra's seed run prints them as the outputs
@@ -135,6 +137,7 @@ the copy that way: the same people read these INFRA issues in production.
 ## Run it
 
 ```bash
+export PREVIEW_ARCHIVE_BUCKET='<build bucket name>'
 ./serve.sh build <commit> build.json                        # about 10 minutes
 export PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH=<tailnetClientId-dispatch-preview-serve-dispatch-gke>
 export PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL=<tailnetClientId-dispatch-preview-serve-central-gke>

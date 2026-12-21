@@ -17,6 +17,7 @@ const centralIssuer =
   "https://container.googleapis.com/v1/projects/theorem-agent-infra/locations/us-central1/clusters/theorem-us-central1";
 const dispatchClient = "kDispatchServeClient1";
 const centralClient = "kCentralServeClient2";
+const archiveBucket = "example-preview-builds";
 /** A key of Tailscale's API-key shape, put together here so the file holds none. */
 const apiKey = ["tskey", "api", "kAbCdEfGh1CNTRL", "0123456789abcdef"].join("-");
 
@@ -71,7 +72,12 @@ case "$*" in
   "--context worker -n builds get job dispatch-preview-serve-abcde") ;;
   *"get pods -l"*) printf dispatch-preview-serve-abcde-xyz12 ;;
   *"get pod "*) printf Running ;;
-  *"logs -f"*) echo "PREVIEW-OPEN https://dispatch-preview-infra-6968.example.ts.net/" ;;
+  *"logs -f"*) if [ "\${STUB_BUILD:-0}" = 1 ]; then
+      echo "PREVIEW-BUILT {}"
+    else
+      echo "PREVIEW-OPEN https://dispatch-preview-infra-6968.example.ts.net/"
+    fi ;;
+  *" delete job "*) ;;
   *) echo "kubectl stand-in: unexpected: $*" >&2; exit 3 ;;
 esac`
   );
@@ -90,7 +96,7 @@ exit "\${STUB_TAILSCALE_EXIT:-0}"`
     JSON.stringify({
       commit: "c6d2259e456ca7adeece10885fcb0fae900dba49",
       generation: "1797761780279464",
-      object: "gs://theorem-build-io/out/infra/dispatch-preview/c6d2259e/runtime.tar.zst",
+      object: `gs://${archiveBucket}/out/infra/dispatch-preview/c6d2259e/runtime.tar.zst`,
       sha256: "ab5db8a994a8404e4b1eb7fce6368bf99d979232237d6d160fd42ce70fd2155e",
     })
   );
@@ -103,6 +109,7 @@ afterEach(async () => {
 const serveEnv = () => ({
   KUBECONFIG: join(dir, "kubeconfig"),
   OMP_SESSION_ID: "01a280fc-a1a4-733f-b0ea-4c6dc87b626d",
+  PREVIEW_ARCHIVE_BUCKET: archiveBucket,
   PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL: centralClient,
   PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH: dispatchClient,
   TAILSCALE_API_KEY: apiKey,
@@ -164,6 +171,7 @@ test("serve creates a Job of builds/dispatch-preview-serve with its tailnet toke
   expect(mount).toMatchObject({ readOnly: true });
   const env = Object.fromEntries(container.env.map((each) => [each.name, each.value]));
   expect(env).toMatchObject({
+    ARCHIVE_BUCKET: archiveBucket,
     PREVIEW_TAILNET_TOKEN: `${mount?.mountPath}/token`,
     PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL: centralClient,
     PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH: dispatchClient,
@@ -171,8 +179,39 @@ test("serve creates a Job of builds/dispatch-preview-serve with its tailnet toke
   expect(Object.keys(env).filter((name) => /AUTHKEY|API_KEY/.test(name))).toEqual([]);
 });
 
-test("serve refuses to start without the client id of each worker's issuer, before it creates anything", async () => {
+test("build passes the configured archive bucket to its Job", async () => {
+  const result = await run(
+    [
+      "bash",
+      `${preview}/serve.sh`,
+      "build",
+      "c6d2259e456ca7adeece10885fcb0fae900dba49",
+      join(dir, "build.json"),
+    ],
+    { ...serveEnv(), STUB_BUILD: "1" }
+  );
+  expect(result.code).toBe(0);
+  const created = await readFile(join(dir, "created.yaml"), "utf8");
+  const job = Bun.YAML.parse(created) as Job;
+  expect(job.spec.template.spec.containers[0].env).toContainEqual({
+    name: "ARCHIVE_BUCKET",
+    value: archiveBucket,
+  });
+});
+
+test("serve refuses a receipt from a different archive bucket before creating a Job", async () => {
+  const result = await run(["bash", `${preview}/serve.sh`, "serve", join(dir, "receipt.json")], {
+    ...serveEnv(),
+    PREVIEW_ARCHIVE_BUCKET: "example-other-builds",
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toContain("PREVIEW_ARCHIVE_BUCKET");
+  expect(await readOr(join(dir, "kubectl.log"), "")).not.toContain("create");
+});
+
+test("serve refuses to start without the bucket or either client id before creating a Job", async () => {
   for (const missing of [
+    "PREVIEW_ARCHIVE_BUCKET",
     "PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH",
     "PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL",
   ]) {

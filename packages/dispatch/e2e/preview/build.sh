@@ -5,10 +5,9 @@
 # zstd tar in the build bucket. serve-job.yaml restores it in the same image and builds nothing.
 # The last line is `PREVIEW-BUILT <receipt JSON>`, which serve.sh reads.
 set -euo pipefail
-: "${COMMIT:?}" "${ARCHIVE_PREFIX:?}"
+: "${COMMIT:?}" "${ARCHIVE_PREFIX:?}" "${ARCHIVE_BUCKET:?}"
 R=/work/legion
 T=$R/.preview
-BUCKET=theorem-build-io
 TAILSCALE_VERSION=1.106.6
 TAILSCALE_SHA256=c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7
 step() { echo "PREVIEW-STEP $1 $(date -u +%FT%TZ)"; }
@@ -66,10 +65,10 @@ token=$(curl -fsS -H 'Metadata-Flavor: Google' \
   http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
 # ifGenerationMatch=0: the object is created once and never overwritten.
 generation=$(curl -fsS --retry 3 -X POST -T "$archive" -H @/dev/fd/3 -H 'Content-Type: application/zstd' \
-  "https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media&ifGenerationMatch=0&name=${object//\//%2F}" \
+  "https://storage.googleapis.com/upload/storage/v1/b/$ARCHIVE_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=${object//\//%2F}" \
   3<<< "Authorization: Bearer $token" | jq -r .generation)
 unset token
-jq -nc --arg commit "$COMMIT" --arg object "gs://$BUCKET/$object" --arg generation "$generation" \
+jq -nc --arg commit "$COMMIT" --arg object "gs://$ARCHIVE_BUCKET/$object" --arg generation "$generation" \
   --arg sha256 "$sha256" --argjson bytes "$bytes" --arg at "$(date -u +%FT%TZ)" \
   '{commit: $commit, object: $object, generation: $generation, sha256: $sha256, bytes: $bytes, built_at: $at}' |
   sed 's/^/PREVIEW-BUILT /'

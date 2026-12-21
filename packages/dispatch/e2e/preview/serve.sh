@@ -97,6 +97,12 @@ follow() {
   rm -f "$log" "$log.err"
 }
 
+if [[ ${1:-} == build || ${1:-} == serve ]]; then
+  archive_bucket=${PREVIEW_ARCHIVE_BUCKET:-}
+  [[ $archive_bucket =~ ^[a-z0-9][a-z0-9._-]*$ ]] ||
+    die 'set PREVIEW_ARCHIVE_BUCKET to the build bucket name'
+fi
+
 case "${1:-}" in
   build)
     commit=${2:?usage: serve.sh build <commit> <receipt file>}
@@ -105,6 +111,7 @@ case "${1:-}" in
     [ -n "$session" ] || die "set OMP_SESSION_ID to the session that owns the Job"
     manifest=$(mktemp --suffix=.yaml)
     render build-job.yaml COMMIT="$commit" SESSION="$session" TITLE="${title//\'/\'\'}" \
+      ARCHIVE_BUCKET="$archive_bucket" \
       ARCHIVE_PREFIX="out/infra/dispatch-preview/$commit/$(date -u +%Y%m%dT%H%M%SZ)" > "$manifest"
     job=$(create "$manifest")
     echo "PREVIEW-CREATED job=$job" >&2
@@ -119,9 +126,13 @@ case "${1:-}" in
       [[ ${!var:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "set $var to the root apply's client id of its identity (README.md, \"What you need\")"
     done
     [ -n "$session" ] || die "set OMP_SESSION_ID to the session that owns the Job"
+    archive_object=$(jq -er '.object' "$receipt")
+    [[ $archive_object == "gs://$archive_bucket/"?* ]] ||
+      die 'the receipt object is not in PREVIEW_ARCHIVE_BUCKET'
     manifest=$(mktemp --suffix=.yaml)
     render serve-job.yaml SESSION="$session" TITLE="${title//\'/\'\'}" HOSTNAME="$hostname" \
-      COMMIT="$(jq -r .commit "$receipt")" ARCHIVE_OBJECT="$(jq -r .object "$receipt")" \
+      COMMIT="$(jq -r .commit "$receipt")" ARCHIVE_BUCKET="$archive_bucket" \
+      ARCHIVE_OBJECT="${archive_object//\'/\'\'}" \
       ARCHIVE_GENERATION="$(jq -r .generation "$receipt")" ARCHIVE_SHA256="$(jq -r .sha256 "$receipt")" \
       CLIENT_ID_DISPATCH="$PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH" \
       CLIENT_ID_CENTRAL="$PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL" > "$manifest"
