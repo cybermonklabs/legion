@@ -682,11 +682,9 @@ function noPluginServer(started: readonly ServerStart[]): string | undefined {
 
 /** When live process `pid` started: field 22 of `/proc/<pid>/stat`, the only file it reads.
  *  Undefined once no process has that pid (ENOENT, ESRCH) or the process has exited (state Z or
- *  X); any other failed read throws, a refused read of a live process among them. A wait for an
- *  exit reads this alone: once an exiting process has dropped its memory, its environ is root's
- *  with mode 0400, so a read that also opens environ, as teardownProcess() does, can fail there. */
+ *  X); any other failed read throws, a refused read of a live process among them. */
 function liveProcessStart(pid: number): string | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid cleanup PID ${pid}`)
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid PID ${pid}`)
   let stat: string
   try {
     stat = readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -698,7 +696,7 @@ function liveProcessStart(pid: number): string | undefined {
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
   if (fields[0] === "Z" || fields[0] === "X") return undefined
   const started = fields[19]
-  if (!started) throw new Error(`missing start time for cleanup PID ${pid}`)
+  if (!started) throw new Error(`missing start time for PID ${pid}`)
   return started
 }
 
@@ -711,6 +709,12 @@ interface TeardownProcess {
 }
 
 // Cleanup cannot use until(): a failed model request must not prevent stopping owned processes.
+/** Live process `pid` with its start time, argv and CODEX_HOME, or undefined once it is not live.
+ *  Once an exiting process has dropped its memory, its environ is root's with mode 0400, so a
+ *  cmdline or environ read can fail after the stat read found it live. A failed read is read again
+ *  by stat alone: a process that has since exited, is gone or has another start time is not live;
+ *  for a process still live with that start, the failure throws. A wait for an exit reads
+ *  liveProcessStart() alone for the same reason. */
 function teardownProcess(pid: number): TeardownProcess | undefined {
   const started = liveProcessStart(pid)
   if (started === undefined) return undefined
@@ -727,8 +731,7 @@ function teardownProcess(pid: number): TeardownProcess | undefined {
         ?.slice("CODEX_HOME=".length),
     }
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "ENOENT" || code === "ESRCH") return undefined
+    if (liveProcessStart(pid) !== started) return undefined
     throw error
   }
 }
