@@ -1171,6 +1171,14 @@ MODULES = {
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Rows.Inputs",
     ],
+    "Cores.Workflow.MemberClausesKeep": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.HandGroupFacts",
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.ProofsAttest",
+        "Cores.Workflow.Rows.Frame",
+    ],
     "Cores.Workflow.LegacyWaits": [
         "Cores.Workflow.AwaitAgentRepeat",
     ],
