@@ -175,6 +175,27 @@ func TestMergeBotReadySkipsTheDesignGateForPullRequestsNotNamedByADaemon(t *test
 	}
 }
 
+func TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun(t *testing.T) {
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
+	linkGateToPullRequest(t, r, gateCase{"closed", true, true, new(false)}, 2, 0)
+	pulls := r.readiness.Snapshot.PullRequests
+	index := slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == 2 })
+	pulls[index].HeadRef = "legion/GATE-1.fix"
+
+	recheckGroup(t, r)
+	group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil || !found {
+		t.Fatalf("last group = %v %v", found, err)
+	}
+	if !slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool {
+		return l.Number == 2 && l.Reason == mergebot.LeftOutDesignGateNotOpen
+	}) {
+		t.Fatalf("group = %+v; want #2 left out for its closed design gate before any daemon run", group)
+	}
+}
+
 func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
 	r.step(t)
