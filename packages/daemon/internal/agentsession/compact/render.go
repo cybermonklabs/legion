@@ -12,12 +12,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/x/ansi"
+	"github.com/sjawhar/envoy/agentloop"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -38,7 +39,7 @@ var (
 // ShapeFor chooses the grid for the model's API kind.
 func ShapeFor(api string) Shape {
 	switch api {
-	case "anthropic-messages", "azure-anthropic":
+	case string(agentloop.AnthropicMessages), string(agentloop.AzureAnthropic):
 		return Anthropic
 	default:
 		return Wide
@@ -125,10 +126,74 @@ func Render(text string, s Shape) (frames [][]byte, uncovered float64, first run
 	return frames, scan.ratio, scan.first, nil
 }
 
+// stripEscapes drops only the ESC of a cut sequence. Waiting for its
+// terminator could otherwise erase the transcript text after a truncated result.
+func stripEscapes(text string) string {
+	var out strings.Builder
+	for {
+		i := strings.IndexByte(text, '\x1b')
+		if i < 0 {
+			out.WriteString(text)
+			return out.String()
+		}
+		out.WriteString(text[:i])
+		text = text[i+1:]
+		text = text[escapeLen(text):]
+	}
+}
+
+// escapeLen counts bytes after ESC only when they form a complete sequence.
+func escapeLen(text string) int {
+	if text == "" {
+		return 0
+	}
+	switch c := text[0]; {
+	case c == '[': // CSI: parameters, intermediates, final byte
+		i := 1
+		for i < len(text) && text[i] >= 0x30 && text[i] <= 0x3f {
+			i++
+		}
+		for i < len(text) && text[i] >= 0x20 && text[i] <= 0x2f {
+			i++
+		}
+		if i < len(text) && text[i] >= 0x40 && text[i] <= 0x7e {
+			return i + 1
+		}
+	case c == ']' || c == 'P' || c == 'X' || c == '^' || c == '_': // terminal control strings
+		for i := 1; i < len(text); i++ {
+			switch text[i] {
+			case '\a':
+				if c == ']' { // OSC also accepts BEL.
+					return i + 1
+				}
+			case '\x1b':
+				if i+1 < len(text) && text[i+1] == '\\' {
+					return i + 2
+				}
+				return 0
+			case '\r', '\n':
+				return 0
+			}
+		}
+	case c >= 0x20 && c <= 0x2f: // intermediates, then a final byte (e.g. ESC ( B)
+		i := 1
+		for i < len(text) && text[i] >= 0x20 && text[i] <= 0x2f {
+			i++
+		}
+		if i < len(text) && text[i] >= 0x30 && text[i] <= 0x7e {
+			return i + 1
+		}
+	case c >= 0x30 && c <= 0x7e:
+		return 1
+	}
+	return 0
+}
+
 func normalizeRenderText(text string) string {
 	if strings.IndexByte(text, '\x1b') >= 0 {
-		text = ansi.Strip(text)
+		text = stripEscapes(text)
 	}
+	text = norm.NFC.String(text)
 	var out strings.Builder
 	copied, start := 0, -1
 	replacement := ""

@@ -6,12 +6,13 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/compact",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "@com_github_charmbracelet_x_ansi//:ansi",
+        "//packages/envoy/agentloop",
         "@org_golang_x_image//font",
         "@org_golang_x_image//font/gofont/gomono",
         "@org_golang_x_image//font/opentype",
         "@org_golang_x_image//font/sfnt",
         "@org_golang_x_image//math/fixed",
+        "@org_golang_x_text//unicode/norm",
     ],
 )
 

@@ -68,6 +68,17 @@ func TestRenderNormalizesLayout(t *testing.T) {
 	if bytes.Equal(want.Pix, renderOne(t, "a b c d", Anthropic).Pix) {
 		t.Fatal("the newline marker has no ink")
 	}
+	for _, tc := range []struct{ input, want string }{
+		{"a\x1b]8;;u\ab\x1b]8;;\a", "ab"},
+		{"a\x1bP+q544e\x1b\\\x1b_Gi=31\x1b\\\x1b(B\x1b7b\x1b8", "ab"},
+		{"a\x1b]8;;u b", "a]8;;u b"},
+		{"a\x1b]8;;u b\nuser: tail\x1b[0m", "a]8;;u b¶ user: tail"},
+		{"a\x1bP+q544e b\x1b_Gi=31 c\x1bX d\x1b^ e", "aP+q544e b_Gi=31 cX d^ e"},
+	} {
+		if !bytes.Equal(renderOne(t, tc.input, Anthropic).Pix, renderOne(t, tc.want, Anthropic).Pix) {
+			t.Errorf("escape handling for %q changed the pixels from %q", tc.input, tc.want)
+		}
+	}
 }
 
 func TestRenderFallback(t *testing.T) {
@@ -82,6 +93,7 @@ func TestRenderFallback(t *testing.T) {
 		{"at threshold", strings.Repeat("a", 19) + "✓", strings.Repeat("a", 19) + "?", .05, '✓', 19},
 		{"many", "é123 45678\n🙂", "é123 45678¶ ?", .10, '🙂', 14},
 		{"layout only", "\n\t", "¶ ", 0, 0, -1},
+		{"decomposed", "Zu\u0308rich", "Zürich", 0, 0, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
