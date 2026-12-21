@@ -1,7 +1,5 @@
 package main
 
-import "strings"
-
 // copyRuleKind classifies how loadgen copy handles each base table of the Dispatch schema.
 type copyRuleKind string
 
@@ -2246,48 +2244,29 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "process rows: each live server process's rank lock order",
 	},
-	// The ask's kept inbound count (migration 20261221015400). Each of its four tables has a guard
-	// that refuses a delete, an update or a TRUNCATE but the worker's, and the copy empties an omit
-	// or cache table by TRUNCATE (truncateNonKeptTables), so it keeps each; its time shift turns a
-	// table's triggers off for its own update (shiftTableTimes).
+	// The ask's kept inbound count (migration 20261221015400). The tables' guards refuse a TRUNCATE
+	// but the worker's, and the copy empties an omit table by a TRUNCATE as that worker
+	// (truncateNonKeptTables): the copy's server then counts every ask again, from rows the copy
+	// has scrubbed.
 	"backlink_count_epochs": {
 		Table: copyRuleGlobal,
 		Why: "the kept backlink counts' one epoch row, which only its migration inserts and only the worker raises; the " +
 			"storage identity (store.StorageIdentity) reads it, and its guard refuses any other write",
 	},
 	"backlink_counts": {
-		Table: copyRuleGlobal,
-		Why: "each ask's kept inbound count, stored under the clone's storage identity; a restored copy has another, so no " +
-			"read takes one of these counts as exact, and the worker counts every ask again under the copy's",
+		Table: copyRuleOmit,
+		Why: "each ask's kept inbound count, under a storage identity the copy's is not, so no read would take one as exact; " +
+			"each names the authors of the nodes reserved for them that count, a private project's among them",
 	},
 	"backlink_marks": {
-		Table: copyRuleGlobal,
-		Why: "the asks a write marked for the kept counts' worker to count again, each by its id, which no rename of the " +
-			"copy rewrites; the copy's own writes run with the marking triggers on, so they mark each replica's asks",
+		Table: copyRuleOmit,
+		Why: "the asks a write marked for the kept counts' worker to count again, which it counts on the copy anyway, as it " +
+			"counts every ask under the copy's storage identity",
 	},
-	// The marking triggers queue a change whose asks the worker finds after its commit, so the
-	// copy's writes, made with the triggers on, queue each replica's, and the copy writes none
-	// itself. A change names a document's block by its issue's key, which the private keys' rename
-	// rewrites; the guard refuses that update, and for the rename pauseKeptByTriggers turns off
-	// every trigger of a table that triggers keep, its guard among them.
 	"backlink_pending": {
-		Table:        copyRuleReplicate,
-		IDCols:       []string{"key"},
-		MetaTextCols: []string{"kind"},
-		KeptBy:       backlinkMarkingTriggers(),
+		Table: copyRuleOmit,
+		Why: "the changes whose asks the kept counts' worker finds after their commit, named by the ids of their rows: the " +
+			"scrub's own writes queue the old ids of the private rows they rewrite, and the worker counts every ask on the " +
+			"copy anyway, under the copy's storage identity",
 	},
-}
-
-// backlinkMarkingTriggers names, as a KeptBy list, the kept backlink counts' row triggers of
-// insert, update and delete on each relation the count reads (migrations 20261221015401 to
-// 20261221015412), each of which can queue a pending change.
-func backlinkMarkingTriggers() string {
-	var names []string
-	for _, relation := range []string{"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs",
-		"comment_blocks", "document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs"} {
-		for _, op := range []string{"insert", "update", "delete"} {
-			names = append(names, "backlink_mark_"+relation+"_"+op)
-		}
-	}
-	return strings.Join(names, ", ")
 }

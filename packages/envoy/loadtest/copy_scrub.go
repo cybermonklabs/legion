@@ -857,6 +857,18 @@ func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 		return nil
 	}
 	slices.Sort(tables)
-	_, err := pool.Exec(ctx, "truncate table "+strings.Join(tables, ", "))
-	return err
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The kept backlink counts' guards refuse a TRUNCATE of their tables but the worker's
+	// (migration 20261221015400).
+	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "truncate table "+strings.Join(tables, ", ")); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

@@ -290,11 +290,11 @@ var backgroundLoops = []backgroundLoopDef{
 			"again; step 3's writes that link to an ask or a part of one, or change a block, a node or a document the count reads, " +
 			"mark asks or queue changes through the marking triggers (migrations 20261221015401 to 20261221015412). It is not " +
 			"re-marked: a raise would need asks whose stored count is current, which only the storage identity the server's own " +
-			"SQL reads tells (refs' keptCountStorage), and every count the copy holds from the clone is another storage's",
+			"SQL reads tells (refs' keptCountStorage), and the copy holds no count until the fill makes one",
 		uncounted: "the asks its fill owes a first count under this build's definition and the copy's storage identity " +
-			"(internal/dispatch/refs/kept_counts_worker.go's fillNext): every ask from the copy's first boot, since a restore gives " +
-			"each table another oid, and every ask again after each everything pending change, on which the worker raises the " +
-			"epoch; step 1 drains none of them, and step 3 feeds them only through such a change",
+			"(internal/dispatch/refs/kept_counts_worker.go's fillNext): every ask from the copy's first boot, since the copy " +
+			"empties the counts (copyRules' backlink_counts), and every ask again after each everything pending change, on " +
+			"which the worker raises the epoch; step 1 drains none of them, and step 3 feeds them only through such a change",
 	},
 	{
 		name: "maintenance sweep", unit: "rows", tables: []string{"dpop_proofs", "meaning_vectors_owner_repairs"},

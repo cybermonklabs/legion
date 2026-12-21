@@ -321,6 +321,43 @@ func copyPlantedKeyRE(keys []string) string {
 	return `(^|[^A-Za-z0-9])(` + strings.Join(keys, "|") + `)($|[^A-Za-z0-9])`
 }
 
+// copyPlantTie is a column a trigger holds to a form over other columns of its row: reads names
+// those columns, and form is the column's value given each one's.
+type copyPlantTie struct {
+	reads []string
+	form  func(value func(col string) string) string
+}
+
+// copyPlantTies are the tied columns of each table (copyPlantTie). A tied column takes no marker
+// of its own, since the trigger refuses any value but its form; the update that plants a column
+// its form reads writes the form again (tiedSets), so the tied column carries what that planted.
+var copyPlantTies = map[string]map[string]copyPlantTie{
+	// backlink_mark_ask_blocks (migration 20261221015400) refuses a row whose node_id is not
+	// ask/<ask_id>#<block_id>.
+	"ask_blocks": {"node_id": {reads: []string{"ask_id", "block_id"}, form: func(value func(string) string) string {
+		return "'ask/' || " + value("ask_id") + "::text || '#' || " + value("block_id")
+	}}},
+}
+
+// tiedSets is what an update of table that sets col to value sets beside it: each column tied to
+// col (copyPlantTies) written again from value, each as ", column = form".
+func tiedSets(table, col, value string) string {
+	var sets string
+	for _, name := range slices.Sorted(maps.Keys(copyPlantTies[table])) {
+		tie := copyPlantTies[table][name]
+		if !slices.Contains(tie.reads, col) {
+			continue
+		}
+		sets += ", " + quoteIdent(name) + " = " + tie.form(func(read string) string {
+			if read == col {
+				return value
+			}
+			return "t." + quoteIdent(read)
+		})
+	}
+	return sets
+}
+
 // columnText is column c of row t as text: a bytea's read as escaped text, as its UTF-8 bytes show.
 func columnText(c ownedColumn) string {
 	if strings.EqualFold(c.UDTName, "bytea") {
@@ -335,7 +372,8 @@ func columnText(c ownedColumn) string {
 // holds a repository (RepoCols) the private repository repo; a key column (KeyCols, ProjectKeyCol,
 // IssueKeyCol) a private project's key in its form, which its private rows hold already where they
 // name one (keys[0], or issueKey, one of its issues); every other column marker, in a form its
-// checks allow. A column whose row cannot take one carries a reason: its type holds no text, it is
+// checks allow; a column a trigger ties to others (copyPlantTies) what their planting writes into
+// it. A column whose row cannot take one carries a reason: its type holds no text, it is
 // generated from its row, a check refuses each value that holds the marker, or a foreign key holds
 // it to a column the test plants or that carries a reason itself. It fails by name on each column
 // with neither, and answers every column with what it planted or why it planted nothing.
@@ -368,6 +406,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			}
 		}
 		keyCols := append(slices.Clone(rule.KeyCols), rule.ProjectKeyCol, rule.IssueKeyCol, s.owner[table])
+		var tied []plantedColumn
 		for _, c := range s.cols[table] {
 			p := plantedColumn{table: table, column: c.Name}
 			col := quoteIdent(c.Name)
@@ -376,6 +415,9 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				p.reason = fmt.Sprintf("its type (%s) holds no text", c.UDTName)
 			case c.Generated:
 				p.reason = "it is generated from the columns of its row"
+			case copyPlantTies[table][c.Name].form != nil:
+				p.held = markerHeld(c)
+				tied = append(tied, p)
 			case fkOf[c.Name] != "":
 				p.reason = "a foreign key holds it to " + fkOf[c.Name]
 				fkReasons[table+"."+c.Name] = fkOf[c.Name]
@@ -384,7 +426,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				// check across columns that refuses the repository in a second column of one row
 				// (repo_projects' renamed_to <> repo) gets the name the repository was renamed from,
 				// which the private project's row names too.
-				sql := fmt.Sprintf("update %s t set %s = %s where %s and (t.%s is null or strpos(lower(t.%s::text), $2) = 0)", quoteIdent(table), col, typedValue(c, "$2"), where, col, col)
+				sql := fmt.Sprintf("update %s t set %s = %s%s where %s and (t.%s is null or strpos(lower(t.%s::text), $2) = 0)", quoteIdent(table), col, typedValue(c, "$2"), tiedSets(table, c.Name, typedValue(c, "$2")), where, col, col)
 				_, err := database.Pool.Exec(ctx, sql, private, repo)
 				if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23514" {
 					_, err = database.Pool.Exec(ctx, sql, private, repo+"-renamed")
@@ -406,7 +448,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				// Rows that hold a value go first, and only where no private row then holds the
 				// key do the empty ones take it, so a check tying the column to another one holds.
 				for _, filter := range []string{"%[1]s is not null", "not exists (select 1 from %[2]s t where %[3]s and (%[4]s))"} {
-					sql := fmt.Sprintf("update %s t set %s = %s where %s and (%s is null or not (%s)) and ", quoteIdent(table), col, typedValue(c, "$2"), where, columnText(c), p.held) +
+					sql := fmt.Sprintf("update %s t set %s = %s%s where %s and (%s is null or not (%s)) and ", quoteIdent(table), col, typedValue(c, "$2"), tiedSets(table, c.Name, typedValue(c, "$2")), where, columnText(c), p.held) +
 						fmt.Sprintf(filter, columnText(c), quoteIdent(table), where, p.held)
 					if _, err := database.Pool.Exec(ctx, sql, private, key); err != nil {
 						t.Errorf("plant a private project's key in %s.%s: %v\n%s", table, c.Name, err, sql)
@@ -455,6 +497,13 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				}
 			}
 			out = append(out, p)
+		}
+		for _, p := range tied {
+			var holding int
+			err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s t where %s and %s", quoteIdent(table), where, p.held), private).Scan(&holding)
+			if err != nil || holding == 0 {
+				t.Errorf("%s.%s: a trigger ties it to %s, and their planting left the marker in no private row of it (%v)", table, p.column, strings.Join(copyPlantTies[table][p.column].reads, ", "), err)
+			}
 		}
 	}
 	byName := map[string]plantedColumn{}
@@ -550,7 +599,7 @@ func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, tab
 	var last error
 	for _, filter := range []string{" and t." + col + " is not null", ""} {
 		for _, a := range attempts {
-			sql := fmt.Sprintf("update %s t set %s = %s where %s%s", quoteIdent(table), col, a.set, where, filter)
+			sql := fmt.Sprintf("update %s t set %s = %s%s where %s%s", quoteIdent(table), col, a.set, tiedSets(table, c.Name, a.set), where, filter)
 			tag, err := database.Pool.Exec(ctx, sql, a.args...)
 			if err != nil {
 				last = fmt.Errorf("%w\n%s", err, sql)

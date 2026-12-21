@@ -136,10 +136,9 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 // copyKeptWhole are the tables the copy leaves to triggers (KeptBy) whose rows each writer's
 // trigger computes whole from what it reads, so a row is right where the writer the copy writes
 // last follows every table any writer reads, and every other writer; copyKeptCounters are those
-// whose rows are counters each write moves, and copyKeptQueues those whose rows queue the written
-// rows' own keys for a worker to read after the commit, which a trigger's read of another table
-// adds none of: both take any order. Every other table a trigger keeps takes its rows from what
-// its writer reads at the write, so each table it reads is written before it.
+// whose rows are counters each write moves, which take any order. Every other table a trigger
+// keeps takes its rows from what its writer reads at the write, so each table it reads is written
+// before it.
 var (
 	copyKeptWhole = map[string]string{
 		"search_coverage_issues": "search_coverage_issue_refresh recomputes an issue's row from its documents, versions, sources and embeddings, whichever table's trigger calls it",
@@ -150,9 +149,6 @@ var (
 		"question_document_revisions": "a revision is a counter each write of a document's keys moves, compared only with itself (api/question_map_etag.go)",
 		"question_owner_revisions":    "a revision is a counter each write of an owner's keys moves, compared only with itself (api/question_map_etag.go)",
 		"question_version_revisions":  "a stamp each write of a version moves, compared only with itself (refs/question_blocks_cache.go)",
-	}
-	copyKeptQueues = map[string]string{
-		"backlink_pending": "each marking trigger queues the keys of its statement's own rows; backlink_mark_links reads ask_blocks only for the marks it writes, and queues a link to a part whose id names no ask whatever ask_blocks holds (migration 20261221015400)",
 	}
 )
 
@@ -165,8 +161,8 @@ var (
 //   - a trigger that keeps a table the copy leaves to triggers (KeptBy), and reads a table the copy
 //     writes, has that table written before its own, so the row it writes for a replica reads the
 //     replica's rows; where each writer computes the kept rows whole (copyKeptWhole), the writer
-//     written last follows every table the writers read, and a counter (copyKeptCounters) or a
-//     queue of the written rows' keys (copyKeptQueues) takes any order.
+//     written last follows every table the writers read, and a counter (copyKeptCounters) takes
+//     any order.
 func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -228,9 +224,6 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 		if _, ok := copyKeptCounters[target]; ok {
 			continue
 		}
-		if _, ok := copyKeptQueues[target]; ok {
-			continue
-		}
 		if _, ok := copyKeptWhole[target]; ok {
 			writers, inputs := map[string]bool{}, map[string]bool{}
 			for _, use := range keeps[target] {
@@ -255,7 +248,7 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 		for _, use := range keeps[target] {
 			for _, table := range reads[[2]string{use.Owner, use.Trigger}] {
 				if !after[use.Owner][table] {
-					t.Errorf("%s: the trigger %s of %s that keeps it reads %s, so the copy writes %s after %s (copyWrittenAfter), or names %s in copyKeptWhole, copyKeptCounters or copyKeptQueues with its reason", target, use.Trigger, use.Owner, table, use.Owner, table, target)
+					t.Errorf("%s: the trigger %s of %s that keeps it reads %s, so the copy writes %s after %s (copyWrittenAfter), or names %s in copyKeptWhole or copyKeptCounters with its reason", target, use.Trigger, use.Owner, table, use.Owner, table, target)
 				}
 			}
 		}
