@@ -112,25 +112,33 @@ const PR_FIELDS = `fragment F on PullRequest { number state headRefName headRefO
 // biome-ignore lint/suspicious/noExplicitAny: GitHub's GraphQL answer, read field by field below.
 type Node = any;
 
-/** One GraphQL call through the `gh` shim, which routes it to the GitHub App for `repo`'s owner. */
+/** One GraphQL call through the `gh` shim, which routes it to the GitHub App for `repo`'s owner. An
+ *  answer with no JSON body (GitHub's timeout of a heavy query reaches `gh` as "unexpected end of JSON
+ *  input") is asked again, at most twice; an answer whose body names errors is not. */
 async function gql(repo: string, query: string, vars: Record<string, string>, budget: Budget, estimate: number, kind: string) {
-  const ticket = await budget.take(estimate, kind);
-  const args = ["gh", "api", "graphql", "-f", `query=${query}`];
-  for (const [name, value] of Object.entries(vars)) args.push("-f", `${name}=${value}`);
-  const proc = Bun.spawn(args, { env: { ...process.env, GH_REPO: repo }, stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  let body: Node;
-  try {
-    body = JSON.parse(out);
-  } catch {
-    body = undefined;
+  for (let attempt = 1; ; attempt++) {
+    const ticket = await budget.take(estimate, kind);
+    const args = ["gh", "api", "graphql", "-f", `query=${query}`];
+    for (const [name, value] of Object.entries(vars)) args.push("-f", `${name}=${value}`);
+    const proc = Bun.spawn(args, { env: { ...process.env, GH_REPO: repo }, stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    let body: Node;
+    try {
+      body = JSON.parse(out);
+    } catch {
+      body = undefined;
+    }
+    const cost: number = body?.data?.rateLimit?.cost ?? estimate;
+    budget.spend(ticket, cost, kind);
+    if (code === 0 && body?.errors === undefined && body?.data !== undefined) return { data: body.data, cost };
+    const detail = (body?.errors ? JSON.stringify(body.errors) : err).slice(0, 300);
+    if (body === undefined && attempt < 3) {
+      console.error(`read: gh api graphql (${repo}) attempt ${attempt} gave no answer, asking again: ${detail}`);
+      await Bun.sleep(5_000 * attempt);
+      continue;
+    }
+    throw new Error(`gh api graphql (${repo}) exit ${code}: ${detail}`);
   }
-  const cost: number = body?.data?.rateLimit?.cost ?? estimate;
-  budget.spend(ticket, cost, kind);
-  if (code !== 0 || body?.errors !== undefined || body?.data === undefined) {
-    throw new Error(`gh api graphql (${repo}) exit ${code}: ${(body?.errors ? JSON.stringify(body.errors) : err).slice(0, 300)}`);
-  }
-  return { data: body.data, cost };
 }
 
 export function toPr(repo: string, n: Node): PrRaw {
