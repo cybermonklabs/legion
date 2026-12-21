@@ -992,36 +992,44 @@ test("a restored Send whose own row lands after its cannot-tell reply, and whose
 })
 
 // The restore's read of the bridge transcript fails, so the restored Send A of attempt 7 waits
-// unknown, and a Stop withdraws A meanwhile. The next pass's read finds A's tagged row, so that
-// pass confirms A's write to Dispatch, and the read records no take of A: the state names no
-// withdrawn attempt as written evidence (`UserTurnState.newWrittenEvidence`), so the answers
-// reader does not list a Send its Stop withdrew.
-test("a restored Send a Stop withdrew before a later transcript read found its tagged row records no take from that read", async () => {
-  const pane = await restartedPane({
-    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
-  })
-  try {
-    const routing = pane.routing()
-    if (routing === undefined) throw new Error("the restored router is absent")
-    await routing.router.recover()
-    const failedReads = pane.reads.length
-    expect(failedReads).toBeGreaterThanOrEqual(1)
-    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
-    await routing.state.withdraw(SEND_KEY, "stopped")
-    expect(routing.state.withdrawal(SEND_KEY)).toBeDefined()
-    expect(pane.requests).not.toContain(`written ${SEND}`)
-    await writeFile(pane.transcript, sendRow(SEND, 7))
-    await routing.router.recover()
-    expect(pane.reads.length).toBe(failedReads + 1)
-    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toEqual([
-      `written ${SEND}`,
-    ])
-    expect(pane.takes).toEqual([])
-  } finally {
-    await settled()
-    await pane.session.shutdown()
-  }
-})
+// unknown, and a Stop withdraws A meanwhile. A's own row then lands live, or the next pass's read
+// finds it: either way that row is A's write, so the pass posts A's write receipt once and A's
+// take is recorded once, however the row was seen (`UserTurnState.nativeRow`, `readNativeWrites`).
+// Control: a live row of a withdrawn reservation counts nothing (`live-row-skips-withdrawn`).
+test.each([
+  ["by the next pass's read", "read"],
+  ["live", "live"],
+] as const)(
+  "a restored Send a Stop withdrew whose own row is seen %s gets one write receipt and its take",
+  async (_how, how) => {
+    const pane = await restartedPane({
+      restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await routing.router.recover()
+      const failedReads = pane.reads.length
+      expect(failedReads).toBeGreaterThanOrEqual(1)
+      expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+      await routing.state.withdraw(SEND_KEY, "stopped")
+      expect(routing.state.withdrawal(SEND_KEY)).toBeDefined()
+      expect(pane.requests).not.toContain(`written ${SEND}`)
+      if (how === "live") routing.router.observe(ownRow())
+      else await writeFile(pane.transcript, sendRow(SEND, 7))
+      await routing.router.recover()
+      await routing.router.idle()
+      expect(pane.reads.length).toBe(how === "read" ? failedReads + 1 : failedReads)
+      expect(pane.requests.filter((request) => request === `written ${SEND}`)).toEqual([
+        `written ${SEND}`,
+      ])
+      expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
+    } finally {
+      await settled()
+      await pane.session.shutdown()
+    }
+  },
+)
 
 const COMMAND = "native-command"
 const COMMAND_KEY = `${COMMAND}#1`
@@ -1189,7 +1197,7 @@ for (const moved of [false, true]) {
       await recovering
       expect(pane.reads).toHaveLength(2)
       expect(routing.state.receiptConfirmed(KEY)).toBe(!moved)
-      expect(routing.state.nativeWritten(KEY)).toBe(false)
+      expect(routing.state.nativeWritten(KEY)).toBe(!moved)
       expect(pane.requests).toEqual(moved ? [] : [`recover ${MESSAGE}`, `written ${MESSAGE}`])
       expect(pane.takes).toEqual(moved ? [] : [{ sessionId: SESSION, messageId: MESSAGE }])
     } finally {

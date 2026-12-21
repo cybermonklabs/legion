@@ -129,6 +129,9 @@ export interface Live {
   readonly syncing: boolean
   /** The restore's read of Claude Code's transcript has not succeeded for this restored attempt. */
   readonly restoreReadPending: boolean
+  /** This process saves the attempt's record `handed`, moved from reserved, and has not handed
+   *  the Send over yet: no host has it, from this process or an earlier one. */
+  readonly handing?: boolean
 }
 
 export const NOT_LIVE: Live = { holds: false, syncing: false, restoreReadPending: false }
@@ -322,16 +325,22 @@ function inForce(attempt: AttemptRecord | undefined, live: Live): boolean {
   return attempt.state === "reserved" || attempt.state === "handed"
 }
 
-/** Whether a Stop may withdraw the attempt: nothing shows Claude Code may have it. Its record,
- *  where it has one, is reserved or handed with no held row's link, no row or mark stands, and
- *  this process holds nothing of it; or a Stop withdrew it and its reply is still owed, since the
- *  Stop that recorded the withdrawal reads this again for each frame it captured, and must keep
- *  naming them until its reply is posted. */
+/** Whether a Stop may withdraw the attempt by its record: nothing shows Claude Code may have it.
+ *  Its record, where it has one, is reserved, or handed while this process saves it so before
+ *  handing the Send over (`handing`), no row or mark stands, and this process holds nothing of
+ *  it; or a Stop withdrew it and its reply is still owed, since the Stop that recorded the
+ *  withdrawal reads this again for each frame it captured, and must keep naming them until its
+ *  reply is posted. Any other handed record is not: its host, a pane's bridge or a terminal's
+ *  mod, may still hold the Send, handed by this process or an earlier one, and its cancel can end
+ *  with Claude Code starting it, so only the host's own answer that it removed the Send untaken
+ *  withdraws it (the bridge's withdrawn lines, the mod's withdrawn rows). */
 function stopMayWithdraw(attempt: AttemptRecord | undefined, live: Live): boolean {
   if (live.holds || live.restoreReadPending) return false
   if (attempt === undefined || attempt.state === "reserved") return true
-  if (attempt.state === "withdrawn") return attempt.posted !== true && idle(live)
-  return attempt.state === "handed" && (attempt.links?.length ?? 0) === 0
+  if (attempt.state === "handed") {
+    return live.handing === true && (attempt.links?.length ?? 0) === 0
+  }
+  return attempt.state === "withdrawn" && attempt.posted !== true && idle(live)
 }
 
 /** The cannot-tell answer for `cause`. */

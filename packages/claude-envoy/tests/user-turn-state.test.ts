@@ -852,6 +852,92 @@ test("a failed restore read leaves only restored plain reservations unknown unti
   }
 })
 
+// A restored reservation's own row is its write, so a read of the transcript and a live append
+// count it alike, whether a Stop withdrew it or not: the state reads the Send written, the test
+// its write receipt posts on, and its drain names the take once. Shown in both kinds of session,
+// on a reservation whose restore read failed, so that both a later read and a live append can find
+// its row after the Stop. Controls: the drain's withdrawal filter restored beside a bridge that
+// takes receipts (`receipt-drain-drops-withdrawn-take`), and a live row of a withdrawn reservation
+// that counts nothing (`live-row-skips-withdrawn`).
+test.each([
+  ["a receipt state", "by a later read", "receipt", "read"],
+  ["a receipt state", "live", "receipt", "live"],
+  ["a record state", "by a later read", "record", "read"],
+  ["a record state", "live", "record", "live"],
+] as const)(
+  "%s's drain names the take of a restored reservation a Stop withdrew whose own row is seen %s",
+  async (_kind, _how, kind, how) => {
+    const key = "written-message#1"
+    let failing = true
+    const make = kind === "receipt" ? receiptState : userTurnState
+    const state = make(
+      userTurnStateFile(commandState(), `${kind}-withdrawn-take-${how}`),
+      {
+        handled: [key],
+        commands: [],
+        rows: [],
+        receipt_states: [[key, "reserved"]],
+      },
+      undefined,
+      {
+        read: async () => {
+          if (failing) throw new Error("the transcript could not be read")
+          return new Set([FIRST_ATTEMPT_ROW["written-message"]])
+        },
+      },
+    )
+    await expect(state.readNativeWrites()).rejects.toThrow("the transcript could not be read")
+    await state.withdraw(key, "stopped")
+    failing = false
+    if (how === "live") state.nativeRow(FIRST_ATTEMPT_ROW["written-message"])
+    else await state.readNativeWrites()
+    expect(state.withdrawal(key)).toBe("stopped")
+    expect(state.nativeWritten(key)).toBe(true)
+    expect(state.newWrittenEvidence()).toEqual([key])
+    expect(state.newWrittenEvidence()).toEqual([])
+  },
+)
+
+// A row under a message's tag alone is no Send's own row: beside a bridge that takes receipts it
+// marks a restored reservation of the message unknown, which a later Stop leaves alone. A
+// reservation a Stop withdrew is never marked unknown (`mayMarkUnknown`), so a tag row leaves it
+// known, read or live: no frame of it waits on Dispatch's thread, and no Stop reads it as left
+// unknown by a tag. Control: a read that marks a withdrawn reservation unknown by a tag row
+// (`read-tag-row-marks-withdrawn`).
+test.each([
+  ["by a later read", "read"],
+  ["live", "live"],
+] as const)(
+  "a receipt state leaves a restored reservation a Stop withdrew known when a row under its message's tag alone is seen %s",
+  async (_how, how) => {
+    const key = "held#1"
+    let failing = true
+    const state = receiptState(
+      userTurnStateFile(commandState(), `receipt-withdrawn-tag-${how}`),
+      {
+        handled: [key],
+        commands: [],
+        rows: [],
+        receipt_states: [[key, "reserved"]],
+      },
+      undefined,
+      {
+        read: async () => {
+          if (failing) throw new Error("the transcript could not be read")
+          return new Set([inboxUserUUID("held")])
+        },
+      },
+    )
+    await expect(state.readNativeWrites()).rejects.toThrow("the transcript could not be read")
+    await state.withdraw(key, "stopped")
+    failing = false
+    if (how === "live") state.nativeRow(inboxUserUUID("held"))
+    else await state.readNativeWrites()
+    expect(state.withdrawal(key)).toBe("stopped")
+    expect(state.legacyUnknown(key)).toBe(false)
+  },
+)
+
 // A user row Claude Code appends under a restored reservation's own row id counts that
 // reservation written at once, also one whose write the failed restore read left unknown, and
 // leaves a withdrawn attempt and an unrelated row alone.

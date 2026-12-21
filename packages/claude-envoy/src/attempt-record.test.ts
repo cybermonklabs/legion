@@ -108,8 +108,13 @@ const CELLS: readonly (readonly [string, DecideInput, Decision])[] = [
     cell("taken", "nothing"),
   ],
   [
-    "a Send handed over, after a restart that found no row of it",
+    "a Send handed over, after a restart that found no row of it, which only its host's own answer withdraws",
     input({ state: "handed" }),
+    cell("hand-over", "nothing", { canWithdraw: false, answerGivenUp: true }),
+  ],
+  [
+    "a Send whose record this process saves handed, before it hands the Send over",
+    input({ state: "handed" }, { live: { ...NOT_LIVE, handing: true } }),
     cell("hand-over", "nothing", { canWithdraw: true, answerGivenUp: true }),
   ],
   [

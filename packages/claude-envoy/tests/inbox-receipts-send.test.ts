@@ -1794,6 +1794,52 @@ test("a message a Stop could not take gets the bridge's withdrawal reply once, f
   }
 })
 
+// A process before this one handed the Send's line to a bridge that takes receipts, which holds it
+// undecided, and died; that bridge journals its lines across the restart, so it may hold the line
+// of any reservation the restore reads, and only its own answer that it removed the line untaken
+// withdraws one. A Stop whose bridge withdrew no line names nothing of the Send, nor does a second
+// Stop, and the Send stays owed. Claude Code then starts it, the bridge's settled line comes, and
+// the Send gets one write receipt and one take, and no Stop's reply. Control: a receipt session's
+// Stop that withdraws a restored reservation by its own record (`receipt-stop-withdraws-restored`).
+test("a Stop of a restarted pane whose bridge withdrew no line names nothing of the restored Send that bridge holds, nor does a second Stop, and the bridge's settled line posts one write receipt", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const first = await pane(directory)
+  try {
+    first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the saved hold", async () => (await first.savedHolds()) !== undefined)
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const opened = inbox.receipts.length
+  const second = await pane(directory, new Set(), { stops: true })
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    for (const turn of ["bridge-turn", "bridge-turn-2"]) {
+      expect(await second.turnStop().stopTurn(turn)).toEqual({
+        outcome: "stopped",
+        withdrawn: [],
+        withdrawn_attempts: [],
+      })
+      expect(second.state().withdrawal(KEY)).toBeUndefined()
+    }
+    await inbox.settle()
+    await until("the write receipt", () =>
+      second.dispatchCalls.some(([call]) => call === "written"),
+    )
+    await actOnAttempt(KEY, () => undefined)
+    await second.router().recover()
+    expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      ["written", MESSAGE, 1],
+    ])
+    expect(second.takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(second.replies).toEqual([])
+  } finally {
+    await second.close()
+  }
+})
+
 // The plugin acknowledges a settled line only once its turn state holds the take the line gives:
 // the late watch's (`late_writes`) or the held Send's (`take_pending`). A plugin that dies while it
 // saves that take, or after the save and before the ack, has acknowledged nothing, so the

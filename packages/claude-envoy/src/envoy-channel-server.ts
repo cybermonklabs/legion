@@ -1950,7 +1950,11 @@ export function createChannelDelivery(input: {
        *  queue answers (`settleHostWithdrawal`). */
       const stoppedSession = input.identity.id
       // A restarted process can hold a reserved Send before any frame of it arrives. Capture it
-      // alongside the waiting frames so its withdrawal is durable before the Stop names it.
+      // alongside the waiting frames so its withdrawal is durable before the Stop names it, where
+      // the Stop may withdraw it by this session's record (`canWithdraw`): one a host may still
+      // hold, handed to the bridge or the mod by this process or an earlier one, or beside a
+      // bridge that takes receipts any the restore read, is withdrawn only on that host's own
+      // answer that it removed it untaken, below, and otherwise named nothing and left owed.
       const restored =
         routing === undefined
           ? []

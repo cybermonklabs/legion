@@ -28,6 +28,7 @@ import { createInboxNotifier } from "../src/legion-inbox"
 import { type ModStopEvent, type ModStopSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
+import type { TakenMessage } from "../src/taken-messages"
 import {
   bridgeWithdrewReply,
   createUserTurnRouter,
@@ -45,6 +46,7 @@ import {
 import {
   type ClosableDelivery,
   closableDelivery,
+  liveRow,
   openDelivery,
   settled,
   waitFor,
@@ -105,6 +107,8 @@ async function bridge(
     readonly replying?: () => Promise<void>
     /** The bridge reads waiting lines (`INBOX_WAITING_VARIABLE` names its socket). */
     readonly waiting?: boolean
+    /** Records each take the router records; none where not given. */
+    readonly taken?: UserTurnRouterOptions["taken"]
   } = {},
 ) {
   const socketPath = join(scratch(), "inbox.sock")
@@ -187,7 +191,7 @@ async function bridge(
           },
         }
   const router = createUserTurnRouter({
-    taken: async () => undefined,
+    taken: options.taken ?? (async () => undefined),
     state,
     sessionId: () => SESSION,
     session: modSession({
@@ -610,6 +614,50 @@ test("a second Stop of a Send a first Stop withdrew while its answer is owed rec
     expect(rig.replies.filter(({ error }) => error === STOP_WITHDREW_SEND)).toEqual([
       expect.objectContaining({ id, error: STOP_WITHDREW_SEND }),
     ])
+  } finally {
+    rig.close()
+  }
+})
+
+// A process before this one handed Send K to a guarded bridge and saved it `handed`, and the
+// bridge still holds K's line; the restore's read of Claude Code's transcript holds no row of K.
+// A Stop's bridge answers that it withdrew no line, as where its cancel ended with Claude Code
+// starting K. Only the bridge's own answer withdraws a Send handed to it, so the Stop names
+// nothing of K, and answers the person at once with K still owed; so does a second Stop. K's own
+// row then lands, and the next pass posts K's write receipt once and records its take once, with
+// no Stop's reply. Control: a Stop that withdraws a handed record by its own record
+// (`stop-withdraws-handed-by-record`).
+test("a Stop whose bridge answer leaves out a restored handed Send names nothing of it, nor does a second Stop, and its own row landing after gets one write receipt and one take", async () => {
+  const id = messageId(410)
+  const key = `${id}#1`
+  const takes: TakenMessage[] = []
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    restored: {
+      handled: [key],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "reserved"]],
+      attempts: [{ key, state: "handed" }],
+    },
+    nativeRows: new Set(),
+    taken: async (take) => {
+      takes.push(take)
+    },
+  })
+  try {
+    for (const [index, turn] of [TURN, `${TURN}-2`].entries()) {
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(turn)
+      ;(await rig.next(index)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+      expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+      expect(rig.state.withdrawal(key)).toBeUndefined()
+    }
+    rig.router.observe(liveRow(inboxAttemptUUID({ messageId: id, attempt: 1 })))
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(rig.written).toEqual([key])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: id }])
+    expect(rig.replies).toEqual([])
   } finally {
     rig.close()
   }
