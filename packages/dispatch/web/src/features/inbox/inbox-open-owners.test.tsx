@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { onRealTurns } from "../../__tests__/fake-clock";
 import { mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { statesOf } from "../../__tests__/registry-states";
@@ -56,6 +57,8 @@ import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { plannerAgentRow } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { AskCard } from "./AskCard";
+import { answeredAsk, thread } from "./ask-card-fixture";
 import { BlockContent } from "./early-decision";
 import { ThreadBody } from "./ThreadBody";
 
@@ -707,9 +710,15 @@ test("a picture in an option's label that fails to load ends the open at the pai
  * view and the text of its preview (`preview`) parsing in the faked worker, times an open of it
  * from before it is drawn (`timedInboxOpens`), and holds that the open waits through the parse,
  * though the rest of the result painted, and ends no earlier than the paint of the preview's
- * element built again around its formatted words.
+ * element built again around its formatted words. `reveal` is the reader's act on the drawn
+ * result that draws the preview, where one does.
  */
-async function endsAtItsPreviewsPaint(owner: ReactNode, client: QueryClient, preview: string) {
+async function endsAtItsPreviewsPaint(
+  owner: ReactNode,
+  client: QueryClient,
+  preview: string,
+  reveal?: (main: HTMLElement) => void
+) {
   const worker = installFakeParseWorker();
   const main = document.createElement("main");
   main.id = "main-content";
@@ -737,9 +746,14 @@ async function endsAtItsPreviewsPaint(owner: ReactNode, client: QueryClient, pre
       { container: main }
     );
     await act(async () => {});
-    const parsing = main.querySelector(preview);
+    if (reveal !== undefined) act(() => reveal(main));
+    const parsing = await waitFor(() => {
+      const found = main.querySelector(preview);
+      if (found === null) throw new Error("The preview is not drawn yet.");
+      return found;
+    });
     expect(
-      parsing?.hasAttribute("data-markdown-pending"),
+      parsing.hasAttribute("data-markdown-pending"),
       "cannot decide: the preview is not parsing"
     ).toBe(true);
     act(() => opens.paint(performance.now()));
@@ -799,6 +813,47 @@ test("a reply quote, as a composer draws one, ends the open at the paint of its 
     </>,
     heldClient(),
     "[data-markdown-preview]"
+  );
+});
+
+test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a citing comment's excerpt, built again once the excerpt parses", async () => {
+  const ask = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
+  spies.push(
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getReferences").mockResolvedValue({
+      edges: [
+        {
+          created_at: "2026-10-20T10:00:00Z",
+          direction: "in",
+          // Past the clamp's length, so the row draws it as a preview, and long enough to parse
+          // in the worker.
+          excerpt: { text: `The rollout plan cites this ask${" again".repeat(400)}` },
+          kind: "mentions",
+          node: {
+            ...graphNodeFields(),
+            id: "comment-9",
+            issue_key: "OPS-1",
+            kind: "comment",
+            project: "OPS",
+            ref: "dispatch://OPS-1/comment/comment-9",
+          },
+          source_seq: 9,
+        },
+      ],
+      node: graphNode({ id: "ask-1", kind: "ask" }),
+    })
+  );
+  await endsAtItsPreviewsPaint(
+    <AskCard ask={ask} initialThread={thread(ask)} />,
+    heldClient(),
+    'section[aria-label="Referenced by"] [data-markdown-preview]',
+    (main) => {
+      const toggle = [...main.querySelectorAll("button")].find(
+        ({ textContent }) => textContent === "Referenced by (1)"
+      );
+      if (toggle === undefined) throw new Error("The card draws no Referenced by.");
+      toggle.click();
+    }
   );
 });
 
