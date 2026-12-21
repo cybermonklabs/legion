@@ -1185,11 +1185,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// markMerged writes GitHub's merge fact onto pr, the one place a record becomes merged: merged,
-// with the merge commit and merged_at. A merged pull request merges nothing more, so a conflict of
-// its head with its base is nothing to act on or confirm: the confirmed one
-// (record.PullRequest.ConflictingHead) and a first read waiting for its second (ConflictRead) are
-// dropped, and a merged record carries neither.
+// markMerged is the only write that makes a record merged. It discards the record's conflict
+// evidence because a completed merge has nothing left to block or confirm.
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
 	pr.ConflictingHead, pr.ConflictRead = "", nil

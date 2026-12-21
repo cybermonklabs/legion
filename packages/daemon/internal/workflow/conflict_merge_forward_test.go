@@ -2486,32 +2486,31 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 func TestAMergedPullRequestKeepsNoConflict(t *testing.T) {
 	t.Parallel()
 	const mergeSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	firstReadOnly := func(t *testing.T, pool *pgxpool.Pool) {
-		t.Helper()
-		applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(nil))
-	}
-	confirmed := func(t *testing.T, pool *pgxpool.Pool) {
-		t.Helper()
-		confirmsConflict(t, pool, nil)
-	}
 	for _, tc := range []struct {
-		name  string
-		reads func(t *testing.T, pool *pgxpool.Pool)
-		head  string
+		name      string
+		confirmed bool
+		head      string
 	}{
-		{"confirmed at the merged head", confirmed, conflictHead},
-		{"first read of the merged head", firstReadOnly, conflictHead},
-		{"confirmed at the head the merge replaced", confirmed, forwardHead},
+		{"confirmed at the merged head", true, conflictHead},
+		{"first read of the merged head", false, conflictHead},
+		{"confirmed at the head the merge replaced", true, forwardHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("ci"))
-			tc.reads(t, pool)
-			if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead && (pr.ConflictRead == nil || pr.ConflictRead.Head != conflictHead) {
-				t.Fatalf("UNKNOWN: before the merge the record holds conflicting head %q and first read %+v, want a conflict of %s: the case's premise",
-					pr.ConflictingHead, pr.ConflictRead, conflictHead)
+			if tc.confirmed {
+				confirmsConflict(t, pool, nil)
+			} else {
+				applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(nil))
 			}
 			holdFrom(t, pool, "LEGION-208", phase.Merging)
+			held := recordedPR(t, pool, "LEGION-208")
+			first := held.ConflictRead != nil && held.ConflictRead.Head == conflictHead
+			if tc.confirmed && (held.ConflictingHead != conflictHead || held.ConflictRead != nil) ||
+				!tc.confirmed && (held.ConflictingHead != "" || !first) {
+				t.Fatalf("UNKNOWN: held from merging, the record holds conflicting head %q and first read %+v, want the conflict of %s confirmed %t: the case's premise",
+					held.ConflictingHead, held.ConflictRead, conflictHead, tc.confirmed)
+			}
 			engine := readsAfter(2 * time.Minute)
 			// The merge into verifying opens no production check: the record of the merge is what
 			// this test reads.
