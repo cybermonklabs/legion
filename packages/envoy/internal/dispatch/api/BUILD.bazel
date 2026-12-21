@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
+# gazelle:build_tags basebuild
+
 go_library(
     name = "api",
     # Every Go file of the directory but its tests: a file added, renamed or removed later is in the
