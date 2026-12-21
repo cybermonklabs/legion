@@ -36,12 +36,13 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  the packages under its directory.
   no-per-run-values              no test target without external takes a per-run value (a GITHUB_
                                  or RUNNER_ variable but GITHUB_ACTIONS, or LEGION_BASE_SHA,
-                                 REGISTRY_HEAD_SHA, REGISTRY_BASE_SHA or REGISTRY_MODE) through its
-                                 env_inherit, an env key or a $(NAME) or ${NAME} in an env value;
-                                 a test tagged ci-inner or ci-service-inner is judged by the tags
-                                 of the public tests that run it. Nor does a --test_env line of
-                                 .bazelrc, or of a file it imports, pass one, and each of their
-                                 lines splits into words.
+                                 REGISTRY_HEAD_SHA, REGISTRY_BASE_SHA, REGISTRY_MODE,
+                                 CI_COMPARISON_KIND, TWO_BUILDS_PREVIOUS or DISPATCH_BUILD_CACHE)
+                                 through its env_inherit, an env key or a $(NAME) or ${NAME} in an
+                                 env value; a test tagged ci-inner or ci-service-inner is judged by
+                                 the tags of the public tests that run it. Nor does a --test_env
+                                 line of .bazelrc, or of a file it imports, pass one, and each of
+                                 their lines splits into words.
 Every graph question is read from one query of every rule of the main repository
 (bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
 external repositories it would fetch and load first.
@@ -100,11 +101,17 @@ CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
 HARNESS_RUNNERS = ("bazel/sh/harness.sh", "bazel/sh/checkout.sh")
 INTERPRETERS = ("bash", "sh", "python3")
 HOLDING = ("data", "test", "service")
-# Each GITHUB_ and RUNNER_ variable but GITHUB_ACTIONS, which is always true, and those ci-leg.sh
-# sets from the head, the base and the event: a test that takes one is keyed to one CI run.
+# The variables one CI run gives: each GITHUB_ and RUNNER_ variable but GITHUB_ACTIONS, which is
+# always true; those ci-leg.sh sets from the head, the base and the event, CI_COMPARISON_KIND among
+# them, which it sets to none for a run with no base; TWO_BUILDS_PREVIOUS, which ci.yaml takes from
+# a dispatch's two-builds-previous input; and DISPATCH_BUILD_CACHE, whose reason is RUNNER_FILES.
 PER_RUN_PREFIXES = ("GITHUB_", "RUNNER_")
-PER_RUN_NAMES = ("LEGION_BASE_SHA", "REGISTRY_HEAD_SHA", "REGISTRY_BASE_SHA", "REGISTRY_MODE")
+PER_RUN_NAMES = ("LEGION_BASE_SHA", "REGISTRY_HEAD_SHA", "REGISTRY_BASE_SHA", "REGISTRY_MODE", "CI_COMPARISON_KIND",
+                 "TWO_BUILDS_PREVIOUS", "DISPATCH_BUILD_CACHE")
 PER_RUN = "a per-run value, which gives a cached test a new key on every run"
+# ci.yaml points DISPATCH_BUILD_CACHE at directories under RUNNER_TEMP that its cache restores fill
+# with earlier Dispatch builds, which no target declares.
+RUNNER_FILES = "a per-run value, which points a cached test at runner files its key does not hold"
 # An env value reads a variable as a make variable Bazel expands, $(NAME), or as the shell that
 # runs it reads one, ${NAME}.
 REFERENCE = re.compile(r"\$\((\w+)\)|\$\{(\w+)\}")
@@ -353,9 +360,6 @@ class Instead:
 
 
 LEFT_TO = {targets.SHARED_IMAGE_TAG: "the image leg's prepare", targets.AUDIT_TAG: str(GRAPH_CHECKS)}
-# A test tagged ci-excluded needs a server no CI configuration starts, so by design no CI unit runs
-# it: a person runs it by hand (.github/ci-notes/ci-job-targets.md). It and the inners only it
-# holds are accounted for, not unplaced.
 
 
 def held_tags(rules, name):
@@ -374,6 +378,9 @@ def holders(rules):
     return dict(found)
 
 
+# A test tagged ci-excluded needs a server no CI configuration starts, so by design no CI unit runs
+# it: a person runs it by hand (.github/ci-notes/ci-job-targets.md). It and the inners only it
+# holds are accounted for, not unplaced.
 def every_test_target_placed():
     rules = graph()
     if rules is None:
@@ -458,7 +465,10 @@ def tree_aggregates_complete():
 
 
 def per_run(name):
-    return name in PER_RUN_NAMES or (name.startswith(PER_RUN_PREFIXES) and name != "GITHUB_ACTIONS")
+    """Why no test without external may take the variable, or None where one may."""
+    if name not in PER_RUN_NAMES and (not name.startswith(PER_RUN_PREFIXES) or name == "GITHUB_ACTIONS"):
+        return None
+    return RUNNER_FILES if name == "DISPATCH_BUILD_CACHE" else PER_RUN
 
 
 def rc_lines(path, seen):
@@ -501,8 +511,9 @@ def no_per_run_values():
             else:
                 continue
             variable = value.split("=", 1)[0]
-            if per_run(variable):
-                problems.append(f"{path}:{number}: --test_env={value} passes {variable}, {PER_RUN}")
+            reason = per_run(variable)
+            if reason:
+                problems.append(f"{path}:{number}: --test_env={value} passes {variable}, {reason}")
     rules = graph()
     if rules is None:
         return
@@ -517,7 +528,8 @@ def no_per_run_values():
             taken.append((f"its env sets {key}", key))
             taken += [(f"its env's {key} reads {variable}", variable)
                       for reference in REFERENCE.finditer(value) for variable in reference.groups() if variable]
-        taken = [how for how, variable in taken if per_run(variable)]
+        taken = [(how, per_run(variable)) for how, variable in taken]
+        taken = [(how, reason) for how, reason in taken if reason]
         if not taken:
             continue
         judges = rules.closure([name], runs) - held if name in held else set()
@@ -525,8 +537,8 @@ def no_per_run_values():
             if targets.EXTERNAL_TAG in rules.values(judge, "tags"):
                 continue
             whose = "it is" if judge == name else f"its public test {judge} is"
-            for how in taken:
-                problems.append(f"{name}: {how}, {PER_RUN}, and {whose} not tagged external")
+            for how, reason in taken:
+                problems.append(f"{name}: {how}, {reason}, and {whose} not tagged external")
 
 
 def main(argv):
