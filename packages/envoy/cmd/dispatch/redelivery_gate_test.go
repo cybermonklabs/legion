@@ -17,8 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -389,5 +391,70 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 	}
 	if gate, _, _ := redeliver.ReadGate(h.state, h.hook); !gate.Until.IsZero() {
 		t.Fatalf("after the hand-back the gate reads %+v, want closed", gate)
+	}
+}
+
+// A Dispatch of this release stopped while it waits for admission to the registry of live server
+// processes returns from serve with no shutdown (startup_http.go's admission wait), so no close of
+// the lease pool holds its exit: waitCancel's wait for the gate (startGitHubLoops) is the only
+// thing that keeps the process alive until its hand-back is done. Here a live peer with another
+// signing key and no NATS, so no gate of its own, keeps the process waiting; the waiting process
+// takes the earlier sweep's lease and opens the gate over a listener hold of ten minutes. At its
+// SIGTERM it logs the hand-back, the GitHub rate limits the earlier sweep reads hold the listener's
+// hold, the gate is closed, the lease is free, and the fence ends with the hold: a tick a period
+// before its end is served and one a period after it is not.
+func TestAProcessStoppedWhileWaitingForAdmissionHandsTheSweepBack(t *testing.T) {
+	t.Parallel()
+	// Two Dispatch processes at once: the live peer, and the one waiting for admission beside it.
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	dsn := database.Pool.Config().ConnString()
+	peer := startDispatchProcessWith(t, dsn, dispatchOptions{SigningKey: "the-live-peers-key"})
+	peer.waitHealthy(t)
+	_, natsURL := multiprocessNATS(t)
+	conn := testnats.Connect(t, natsURL)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+	if err != nil {
+		t.Fatalf("open the redelivery bucket as the listener's sweep does: %v", err)
+	}
+	until := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
+	if _, _, err := redeliver.CarryHold(state, "", redeliver.Hold{Until: until, Strikes: 1, StruckAt: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		t.Fatalf("write the listener's hold: %v", err)
+	}
+	waiting := startDispatchProcessWith(t, dsn, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share"})
+	waiting.WaitForOutput(t, registryRefusalLine, "dispatch: webhook redelivery gate open")
+	if gate, _, err := redeliver.ReadGate(state, ""); err != nil || !gate.Until.After(time.Now()) {
+		t.Fatalf("with the waiting process holding the lease the gate reads %+v, %v; want it open", gate, err)
+	}
+	waiting.Terminate(t)
+	waiting.WaitExit(t, "SIGTERM")
+	output := waiting.Output.String()
+	if !strings.Contains(output, "dispatch: webhook redelivery gate: handed the earlier sweep back its lease") {
+		t.Fatalf("the process stopped while waiting for admission logged no hand-back:\n%s", output)
+	}
+	limit, found, err := ratelimit.New(database.Pool).Get(t.Context(), ratelimit.RedeliveryScope(""))
+	if err != nil || !found || !limit.Until.Equal(until) {
+		t.Fatalf("after the stop the earlier sweep's backoff reads %+v (found %v, %v), want the listener's hold until %s:\n%s",
+			limit, found, err, until.Format(time.RFC3339), output)
+	}
+	if gate, _, err := redeliver.ReadGate(state, ""); err != nil || !gate.Until.IsZero() {
+		t.Fatalf("after the stop the gate reads %+v, %v; want it closed", gate, err)
+	}
+	if held, err := duty.LeaseHeld(t.Context(), database.Pool, earlierSweepLease); err != nil || held {
+		t.Fatalf("after the stop the earlier sweep's lease is held %v, %v; want it free", held, err)
+	}
+	for _, tick := range []struct {
+		due    time.Time
+		served bool
+	}{{until.Add(-earlierSweepPeriod), true}, {until.Add(earlierSweepPeriod), false}} {
+		if served, err := duty.PeriodServed(t.Context(), database.Pool, earlierSweepLease, tick.due, earlierSweepPeriod); err != nil || served != tick.served {
+			t.Fatalf("after the stop a tick due %s is served %v, %v; want %v: the fence ends with the listener's hold %s",
+				tick.due.Format(time.RFC3339), served, err, tick.served, until.Format(time.RFC3339))
+		}
 	}
 }
