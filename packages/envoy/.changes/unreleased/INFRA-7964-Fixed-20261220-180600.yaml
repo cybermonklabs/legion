@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A build failure the kernel caused names no member of a merge-bot group. A CI
+  test leg now reads the kernel's out-of-memory kill counts, /proc/vmstat's
+  oom_kill and the job cgroup's memory.events oom_kill, before and after its
+  Bazel run, after a planted kill shows each count can see one: a count that
+  kill does not raise reads as unread. Its failed-target file records each
+  count's rise as oom_kills, null where unread. Beside a target that failed to
+  build, a rise, or neither count read, marks the file infrastructure, so its
+  cause is unknown: the out-of-memory killer can end the compiler or linker
+  that rules_go's builder runs, and the builder then exits 1 as for a compile
+  error. Failed tests alone stay with the members they reach. A target whose
+  spawn exit is 128 or more names no member either.
+time: 2026-12-20T18:06:00Z
+custom:
+  Issue: INFRA-7964
