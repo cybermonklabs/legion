@@ -476,12 +476,16 @@ def markStuckMergeState (st : Stepping) (row : Row) (r : Round) : Stepping × Bo
 /-- Recording a merge-state finding writes only the selected review decision. -/
 theorem markStuckMergeState_frame (st : Stepping) (row : Row) (r : Round) :
     { (markStuckMergeState st row r).1 with s.rows := st.s.rows, s.linked := st.s.linked } = st := by
-  cases st
-  simp only [markStuckMergeState]
-  try dsimp only
-  split
-  · rfl
-  · split <;> rfl
+  let finding : StuckTold := if r.hold == "" then ⟨r.state, ""⟩ else ⟨"", r.hold⟩
+  by_cases other : r.other > 0
+  · by_cases seen : (toldFindings (st.s.linked.getD (r.other - 1) default).decision r.head).contains finding = true
+    all_goals
+      dsimp only [finding] at seen
+      simp only [markStuckMergeState, other, seen, ↓reduceIte] <;> rfl
+  · by_cases seen : (toldFindings row.decision r.head).contains finding = true
+    all_goals
+      dsimp only [finding] at seen
+      simp only [markStuckMergeState, other, seen, ↓reduceIte] <;> rfl
 
 def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
   let (marked, fresh) := markStuckMergeState st row r
