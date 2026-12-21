@@ -646,7 +646,7 @@ check "it names each of the five lock inputs, and no harness" \
   "$(is "$(grep -c '^::error::' "$work/wrapped_bun.out")" 5)"
 
 echo "a timed Bun service owner with no install"
-# //bazel/bun:service_test's shape: the inner runs the runner and carries bun-runner.
+# The inner runs the runner and carries bun-runner.
 timed_owner() {
   pair
   graph_rule //pkg:svc_bun_test timed_service_test '["//pkg:svc_bun_test_service","//bazel/bun:runner.sh"]' '[]' \
