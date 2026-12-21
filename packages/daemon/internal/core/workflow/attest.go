@@ -559,6 +559,29 @@ func failedInputs(s State, t Task, place, entry int64) []string {
 	return failed
 }
 
+// returnedFailure says whether an input the step at place of t failed on this attempt (failedInputs
+// of entry) went back for that failure: it no longer stands passed at the head its read named. Each
+// of the three readings is written by a return alone — the input is at work rather than passed, so
+// something started it again (returnInput); its Pass counts the times it went back, which only a
+// return of the input and a fail of its own step raise (returnInput, the table's move back); and its
+// passed head is another than the read's source head, which only a later pass of its steps writes,
+// and its steps run again only after it went back. A request for changes on GitHub beside fail
+// evidence of a round that returned nothing therefore joins no attester again: the evidence is
+// GitHub's own, and the report that decided the step stands (LEGION 2026-12-21).
+func returnedFailure(s State, t Task, place, entry int64) bool {
+	for _, id := range failedInputs(s, t, place, entry) {
+		input, ok := taskOf(s.Tasks, id)
+		if !ok {
+			continue
+		}
+		a, _ := evidenceOf(s.Evidence, id, t.ID, place)
+		if !stepsPassed(input) || input.Pass > 0 || input.PassedHead != a.SourceHead {
+			return true
+		}
+	}
+	return false
+}
+
 // putAttestation keeps a, unless the evidence of its step is of a later join attempt or entry,
 // which a read of an earlier one does not replace.
 func putAttestation(evidence []Attestation, a Attestation) []Attestation {
@@ -1216,14 +1239,15 @@ func (st *stepping) settleAttestations() {
 		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
 		// after a pass, so it is neither a rejection nor a review the wait is held for. A reviewer's
 		// verdict counts only where the report decides (verdictOf), and a request for changes on GitHub
-		// only where GitHub decides the step (githubDecides), or where it already failed an input of
-		// this attempt before that input reached main, whose return still needs the merged head read
-		// (TestLateMergedFailureStillRejoins): a request beside a report that decided the step does not
-		// join the task again (LEGION 2026-12-20 18:41Z).
+		// only where GitHub decides the step (githubDecides), or where it failed an input of this
+		// attempt that went back for it (returnedFailure), whose return still needs the merged head
+		// read (TestLateMergedFailureStillRejoins). A request beside a report that decided the step
+		// does not join the task again (LEGION 2026-12-20 18:41Z), and neither does fail evidence of a
+		// round that returned nothing, which leaves an explicit pass standing (LEGION 2026-12-21).
 		stepEntry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		merged := mergedFailure(st.s, t, row)
 		requested := row.Decision.State == DecisionChangesRequested &&
-			(githubDecides(st.s, t, inputs) || len(failedInputs(st.s, t, t.At, stepEntry.Entry)) > 0)
+			(githubDecides(st.s, t, inputs) || returnedFailure(st.s, t, t.At, stepEntry.Entry))
 		rejected := (verdictOf(st.s, t, inputs, row.Role, row.Verdict) == VerdictFail || requested) && !merged
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
