@@ -290,8 +290,8 @@ test:
 time_limit: 48h0m0s
 claim: An acknowledged input is in the session log exactly once, and no delivery is in it twice.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault ack-before-commit, in which the gateway acknowledges an input before it commits the input.
 ---
@@ -307,8 +307,8 @@ test:
 time_limit: 48h0m0s
 claim: The tool of each call starts at most once, and never after the log holds the outcome of the call.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault start-despite-refused-write, in which the executor releases the tool although its fenced start write was refused.
   - The planted fault start-without-log-refusals, in which the fenced start write no longer refuses a call whose start or result the log holds.
@@ -325,8 +325,8 @@ test:
 time_limit: 48h0m0s
 claim: The session log holds at most one tool result for each call.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault mark-may-have-run-after-result, in which a driver marks may-have-run each call that its reconcile answered missing, also a call whose result is in the log.
 ---
@@ -342,8 +342,8 @@ test:
 time_limit: 48h0m0s
 claim: Each driver write commits while the lease row holds the epoch of the writer, unexpired.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault reply-unfenced, in which a driver saves a model reply without the lease fence.
 ---
@@ -359,8 +359,8 @@ test:
 time_limit: 48h0m0s
 claim: No checkpoint covers the model reply that made a call without also covering the result of the call.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault checkpoint-splits-pair, in which a compaction covers the whole log.
 ---
@@ -376,8 +376,8 @@ test:
 time_limit: 48h0m0s
 claim: A call is marked may-have-run only while the executor holds no record of its process.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault mark-may-have-run-with-record, in which a new driver marks each started call may-have-run without a question to the executor.
   - The planted fault reconcile-starting-as-missing, in which a reconcile reports a call missing while its record says starting and its tool wrapper lives.
@@ -394,8 +394,8 @@ test:
 time_limit: 48h0m0s
 claim: An executor result says not started only for a call whose tool was never released.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault kill-running-as-not-started, in which a kill records a call whose tool was released as not started.
 ---
@@ -411,8 +411,8 @@ test:
 time_limit: 48h0m0s
 claim: No process starts after a newer lease epoch reconciled its call or wrote in the session.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault start-without-fenced-write, in which the executor writes the start of a call without the lease fence.
   - The planted fault reconcile-during-run, in which the executor answers the reconcile of a newer epoch between the fenced write of a run and the release of its tool.
@@ -429,10 +429,27 @@ test:
 time_limit: 48h0m0s
 claim: No process starts whose start record committed after the cancel of its turn.
 procedure_text:
-  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
-  - The property must pass, and each planted fault must break it.
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault start-after-cancel, in which the fenced start write no longer refuses a call of a cancelled turn.
+---
+type: check
+id: agentsession-deep-agrees
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession Agrees
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The summary state equals the summary computed from the log, and each guard read, property and witness agrees with its log definition.
+procedure_text:
+  - The deep run samples the model's module that keeps the session log.
+  - The runs must preserve that agreement, and the planted fault must produce a run that refutes it.
+failing_example:
+  - The planted fault summary-drifts leaves the summary's unseen flag unchanged when the reply should clear it.
 ---
 type: check
 id: agentsession-deep-duplicate-acknowledged
