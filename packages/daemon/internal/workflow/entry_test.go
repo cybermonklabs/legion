@@ -268,8 +268,24 @@ func TestAPromotedWorkerRecordsTheSelectedVersion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRootAt(t, pool, entryIssue, phase.Admitted, 2)
-	seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "implementer", "tester")
+	key, generation := root.Key, root.Generation
 	engine := stepEngine(nil)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "version 1", apply(planID(key, generation, 1), ownersPlan(t, key, generation, 1,
+		givenTask(t, "Build the widget.", "implementer", "tester"))))
+	mustTake(t, "version 2", apply(planID(key, generation, 2), ownersPlan(t, key, generation, 2,
+		givenTask(t, "Build and document the widget.", "implementer", "tester"))))
+	if selected := planStandingOf(t, pool, engine, key, generation); len(selected.versions) != 2 ||
+		selected.versions[0] != "1 owner" || selected.versions[1] != "2 owner" {
+		t.Fatalf("promotion fixture versions = %v; want two owner versions in the same generation", selected.versions)
+	}
+	// Leave the worker's place running without a counted start, as a tree promotion can find it.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"),
+			stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, pool, key)
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {

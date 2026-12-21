@@ -884,11 +884,16 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		{"c3 a running root after its first phase, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)
+			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "tester")
 			r.runTo(t, "LEGION-208", phase.Implementing)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-208", "done")
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
+			assertRetroStartPlan(t, r.pool, "LEGION-208", mark, record.StepPlan{
+				PlanID:       PlanID("LEGION-208", 1),
+				PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 2},
+			})
 		}},
 	}
 	for _, park := range parks {
