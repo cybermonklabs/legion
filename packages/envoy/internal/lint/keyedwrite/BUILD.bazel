@@ -23,6 +23,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/architecture:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:go_files",  # keep
+        "//packages/envoy/internal/dispatch/refs:go_files",  # keep
         "//packages/envoy/internal/dispatch/store:go_files",  # keep
         "//packages/envoy/internal/dispatch/texttrees:go_files",  # keep
     ],
