@@ -43,6 +43,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -56,7 +57,6 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -520,8 +520,15 @@ func (s *Server) stop(t testing.TB) {
 		if s.name != "" {
 			name = s.name + " at " + s.url
 		}
-		t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began; every goroutine:\n%s",
-			name, s.store, shutdownWait, strings.Join(goroutinetest.Traces(), "\n\n"))
+		for size := 1 << 20; ; size *= 2 {
+			stacks := make([]byte, size)
+			n := runtime.Stack(stacks, true)
+			if n < len(stacks) {
+				t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began; every goroutine:\n%s",
+					name, s.store, shutdownWait, stacks[:n])
+				return
+			}
+		}
 	}
 }
 
