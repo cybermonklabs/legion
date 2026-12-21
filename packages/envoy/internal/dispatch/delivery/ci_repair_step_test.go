@@ -460,6 +460,35 @@ func TestAPassSendsNoMoreGitHubRequestsThanItsBudget(t *testing.T) {
 	}
 }
 
+// A listing whose page 1 answers 200 with no runs still records a read: it publishes the suite's
+// read, 200 with no body, as its last message, whose result is nothing_new, so need 3 waits and can
+// give up rather than being read on every pass. Mutant: an empty listing publishes nothing (no
+// message; fails).
+func TestAnEmptyListingRecordsTheSuitesRead(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	sha := repairSHA(160)
+	rig.openHead(160, sha)
+	rig.start()
+	now := time.Now().UTC()
+	proof := rig.deliver(contracts.GithubCheckSuite, "suite-1600-completed",
+		suiteSeed{id: 1600, sha: sha, status: "completed", conclusion: "success", latest: 2, updated: now}.delivery("completed"))
+	rig.set(listingPage(1600, 1), http.StatusOK, `{"total_count":0,"check_runs":[]}`)
+	rig.pass(proof.Add(3 * time.Minute))
+	messages := rig.repairMessages()
+	if len(messages) != 1 {
+		t.Fatalf("the empty listing published %d messages, want the suite's read", len(messages))
+	}
+	read := messages[0]
+	if string(read["kind"]) != `"check_suite"` || string(read["status"]) != "200" || len(read["body"]) != 0 ||
+		string(read["listing_result"]) != `"nothing_new"` {
+		t.Errorf("the empty listing published %v, want the suite's read: 200, no body, listing_result nothing_new", read)
+	}
+	if got := rig.answerCount("3", "nothing_new"); got != "1" {
+		t.Errorf("need 3 counted nothing_new %q, want 1", got)
+	}
+}
+
 // With the intake behind, a need whose proof is still in the stream is not read: the cutoff is the
 // oldest message the intake has not committed, or the newest it fetched, so the step reads nothing a
 // message that may answer it waits behind. With the intake stuck (messages pending and no commit
