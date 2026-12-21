@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // A stop written after the outbox's start row was recorded on the claim (StartedBy) ends that
@@ -143,5 +144,108 @@ func TestAPersonsRetryOfAClaimAnOperatorStoppedLaunchesIt(t *testing.T) {
 	}
 	if got := h.claim(); got.State != StateLaunching || got.Locator == nil {
 		t.Fatalf("after the retry the claim is %s with process %+v, want it launching with the process it started", got.State, got.Locator)
+	}
+}
+
+// A person's retry of a claim an operator stopped while its start's launch waited at its issue
+// pod's gate launches it (dispatch://INFRA-956 R3), though the claim still holds that start
+// (Claim.Start) and the stop's fence stands at its start row: the fence holds only a try a
+// workflow start raised, by that try's own start row, and a person's retry is no such try.
+//
+// The negative control is the fence weighed for every try, under which the retry starts nothing.
+func TestAPersonsRetryOfAStoppedClaimThatHoldsAStartLaunchesIt(t *testing.T) {
+	t.Parallel()
+	holds := true
+	h := podHarness(t, "")
+	stepStandsAnswering(&holds, nil)(&h.deps)
+	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.wantStarts(first.token, 1)
+	if err := second.m.StartedBy(h.ctx, 7, nil); err != nil {
+		t.Fatalf("record start row 7: %v", err)
+	}
+	h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase}, 0)
+	if err := h.postPromptly(second, RequestStop{Claim: second.token, By: AskedByOperator, Asked: true}); err != nil {
+		t.Fatalf("the operator's stop of the second, whose start waits at the pod's gate: %v", err)
+	}
+	h.loadEnds(first)
+	h.settle(second.m)
+	if got := h.claimOf(second.m); got.State != StateQueued || got.Start == (StartWork{}) || got.StoppedStartRow != 7 {
+		t.Fatalf("setup: after the stop the second is %s holding the start %+v with the stop's fence at %d, want it queued, holding its start, fenced at 7",
+			got.State, got.Start, got.StoppedStartRow)
+	}
+
+	if err := h.postPromptly(second, RequestAskedRetry{Claim: second.token, By: AskedByOperator}); err != nil {
+		t.Fatalf("the operator's retry of the stopped second: %v", err)
+	}
+	h.settle(second.m)
+	h.wantStarts(second.token, 1)
+}
+
+// leavesWhileTheSpecIsBuilt builds every launch as testSpecs does, and has the claim's issue move
+// to backlog while it builds the first one, as a person's move that commits while a launch's spec
+// is built.
+type leavesWhileTheSpecIsBuilt struct {
+	*testSpecs
+	store *memStore
+	leave bool
+}
+
+func (s *leavesWhileTheSpecIsBuilt) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.testSpecs.SpawnSpec(ctx, c)
+	if s.leave {
+		s.leave = false
+		s.store.setIssueStatus(c.Issue, "backlog")
+	}
+	return spec, err
+}
+
+// An issue moved out of the workflow while its claim's launch builds its spec launches nothing:
+// the launch gate reads the issue's status right before the runtime is asked to start the
+// process, after the spec is built (start, admitTry). A move that lands after that read is met by
+// the move's own end, which stops the process the launch started (the second row).
+//
+// The negative control is the gate read before the spec is built, under which the first row
+// starts a process.
+func TestABacklogMoveDuringOrAfterALaunchsSpecBuild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		duringTheSpec bool
+		starts        int
+	}{
+		{"the issue moves while the spec is built", true, 0},
+		{"the issue moves after the gate's read", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			holds := true
+			h := newBareHarness(t)
+			stepStandsAnswering(&holds, nil)(&h.deps)
+			h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
+			h.deps.Specs = &leavesWhileTheSpecIsBuilt{testSpecs: h.specs, store: h.store, leave: tc.duringTheSpec}
+			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+
+			_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
+			h.wantStarts(testToken, tc.starts)
+			if tc.duringTheSpec {
+				if got := h.claim(); got.State != StateQueued || got.Locator != nil {
+					t.Fatalf("after the launch over the issue moved while its spec was built the claim is %s with process %+v, want it queued with none",
+						got.State, got.Locator)
+				}
+				return
+			}
+			// The move commits after the gate's read, and its end reaches the claim.
+			h.store.setIssueStatus(queuedClaim().Issue, "backlog")
+			stops := len(h.calls("Stop"))
+			h.must(RequestEnd{Claim: testToken, Reason: "LEGION-1 moved to backlog"})
+			if got := h.claim(); got.State != StateQueued || got.Locator != nil || len(h.calls("Stop")) != stops+1 {
+				t.Fatalf("after the move's end the claim is %s with process %+v and %d stops more, want it queued with its process stopped",
+					got.State, got.Locator, len(h.calls("Stop"))-stops)
+			}
+		})
 	}
 }
