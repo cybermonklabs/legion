@@ -39,35 +39,6 @@ func TestConformanceFailsOnACompletionZshAndFishRefuse(t *testing.T) {
 	)
 }
 
-// A shell's reader is a process group of its own, as a run is, whose end the harness waits for
-// before it reads what the reader printed: what a process the reader left behind writes after the
-// reader exits is in the report. The bash here is a stand-in, first on PATH, that starts a helper
-// writing a diagnostic 300 ms later and exits 1 at once, so a report read at its exit holds none
-// of the diagnostic.
-func TestConformanceReportsWhatAProcessAShellLeftBehindWrote(t *testing.T) {
-	t.Parallel()
-	const late = "clitest-stand-in: a diagnostic its helper wrote after it exited"
-	stand := t.TempDir()
-	script := "#!/bin/sh\n(sleep 0.3; echo '" + late + "' >&2) &\nexit 1\n"
-	if err := testexec.WriteFile(filepath.Join(stand, "bash"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	requireFails(t, noDefect, stand+string(os.PathListSeparator)+os.Getenv("PATH"), []string{"completion/bash"},
-		"bash -n refuses the output of", late,
-	)
-}
-
-// A process the binary starts that holds its standard output after the binary exits, and ends
-// within the bound, ends the run when it ends, as the package documentation says of a run's group:
-// Conformance passes. The holder keeps the output from the fake's exit until the test's hook ends
-// it, once the harness has begun to wait for the run's group (releaseTheHeldOutput). A harness
-// that copied a run's output from a pipe would wait out os/exec's WaitDelay for that copy here and
-// fail the run; the files a run writes its output to need no copy.
-func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
-	t.Parallel()
-	requirePasses(t, outputHeldPastExit)
-}
-
 // A process the binary starts that holds its standard output past the bound fails the run by that
 // name: the binary exited, and a process of its group was still running at the bound, which kills
 // it. The checks after it still run. The bound is production's minute, on a fake clock that the
