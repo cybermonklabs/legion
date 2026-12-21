@@ -18,7 +18,7 @@
             },
             {
               "context": "Legion verification",
-              "integration_id": 5341240
+              "integration_id": 5341305
             },
             {
               "context": "merge-bot",
@@ -63,7 +63,7 @@
           },
           {
             "context": "Legion verification",
-            "integration_id": 5341240
+            "integration_id": 5341305
           },
           {
             "context": "merge-bot",

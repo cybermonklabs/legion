@@ -157,6 +157,14 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"today", "today", nil, 3, "lacks required check merge-bot"},
 		{"cutover-base", "cutover-base", nil, 0, ""},
 		{"cutover", "cutover", nil, 0, ""},
+		{"stage-d-b", "stage-d-b", nil, 0, ""},
+		{"no-review-or-verification", "no-review-or-verification", nil, 1, "requires 0 approving reviews while the Dispatch check is not required"},
+		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
+		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
+			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
+			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
+		}, 1, "requires 0 approving reviews while the Dispatch check is not required"},
+		{"dispatch-verification-any-app", "stage-d-b", checkFrom("Dispatch verification", nil), 1, "Dispatch verification from any App, not only App 5341305"},
 		{"ruleset-other-id", "cutover", func(r *requiredSetRecord) { r.Ruleset.ID, (*r.MainRules)[0].RulesetID = 25817641, 25817641 }, 1, "holds ruleset 25817641, not 12331919"},
 		{"ruleset-disabled", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "disabled", &[]branchRule{} }, 1, "enforcement is disabled"},
 		{"ruleset-evaluate", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "evaluate", &[]branchRule{} }, 1, "enforcement is evaluate"},
@@ -219,9 +227,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-merge-methods-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.AllowedMergeMethods = nil
 		}, 3, "ruleset 12331919's pull_request rule records no allowed_merge_methods"},
-		{"ruleset-no-approving-review", "cutover-base", func(r *requiredSetRecord) {
-			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
-		}, 1, "ruleset 12331919's pull_request rule requires 0 approving reviews while Legion verification is not required"},
 		{"ruleset-approving-review-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = nil
 		}, 3, "ruleset 12331919's pull_request rule records no required_approving_review_count"},
