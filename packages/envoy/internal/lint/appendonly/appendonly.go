@@ -8,11 +8,11 @@
 // The rule reports each delete from, truncate or drop table that names graph_nodes or
 // graph_tuples (storeRowRemoval), at the line of its verb. A statement whose table name is built
 // at run time counts too, where the analyzer can see the table the name holds: the strings a file
-// builds with +, with constants, with a function's local variables and with fmt's formatting
-// functions are each read as every statement they may make (evaluation). A package-level
-// variable may be assigned in any file of its package, so it is read as a name that stands for
-// any table. Tests delete the fixture rows they wrote, so no _test.go file is read. A drop
-// trigger on graph_nodes drops a trigger and no row, so it is no such statement. The store's
+// builds with +, with constants, with a function's local variables and with fmt's Sprintf, Errorf,
+// Printf, Fprintf and Appendf are each read as every statement they may make (evaluation). A
+// package-level variable may be assigned in any file of its package, so it is read as a name that
+// stands for any table. Tests delete the fixture rows they wrote, so no _test.go file is read. A
+// drop trigger on graph_nodes drops a trigger and no row, so it is no such statement. The store's
 // migrations are SQL files, which no Go analyzer reads: graphstore's
 // TestNoMigrationDeletesANodeOrATuple reads them.
 package appendonly
@@ -567,6 +567,9 @@ func (e evaluation) formatted(call *ast.CallExpr, at int) []built {
 	for _, format := range e.value(call.Args[at]) {
 		made := []built{nil}
 		var reading sqltext.Printf
+		if !call.Ellipsis.IsValid() {
+			reading = sqltext.NewPrintf(len(arguments))
+		}
 		for _, piece := range format {
 			from := 0
 			for i := 0; i < len(piece.text); i++ {

@@ -1,3 +1,5 @@
+/** @stack real the edit lands and is re-read; each draws the diagram inside the live document
+ *  editor */
 // A fenced `mermaid` block in a body Dispatch renders in full - an issue comment here, and every
 // other body surface through the same renderer - draws as the diagram the document editor draws
 // (an image named "Rendered Mermaid diagram"), with its source closed behind a `Mermaid source`
@@ -284,8 +286,7 @@ async function expectNothingHostile(
   expect(requested).toEqual([]);
 }
 
-// @pr: The diagram family's one row on the lane: a mermaid block in a comment draws, with its source behind Mermaid source.
-test("a comment holding a mermaid block draws a diagram, its source behind Mermaid source @pr", async ({
+test("a comment holding a mermaid block draws a diagram, its source behind Mermaid source", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

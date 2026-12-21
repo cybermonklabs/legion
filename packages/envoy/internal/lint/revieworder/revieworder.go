@@ -9,6 +9,14 @@
 // made, for one), and a reader of the newest review then reads the wrong verdict. Migration 0120
 // added event_seq and ReviewOrder for that.
 //
+// One read is held to another order: the method readMyReviews in MyReviewsFile, the history of a
+// person's reviews across owners (/me/reviews); another reader of that file, and a readMyReviews
+// of another file, are held to ReviewOrder. An owner's event sequence orders that owner's verdicts
+// and no history across owners, so each statement of readMyReviews that reads artifact_reviews
+// orders its rows in one clause, by recorded time, global event id, then the review's id
+// (myReviewsOrder), and in no other order. A readMyReviews that reads artifact_reviews nowhere is
+// reported at its declaration, so the exception goes with its read.
+//
 // The rule reads each statement as package sqltext folds it, in every non-test file of the
 // module. A statement that orders no rows is outside it, as are the migrations, which no Go
 // analyzer reads, and test files, which hold the previous release's statements on purpose. One
@@ -18,6 +26,9 @@
 package revieworder
 
 import (
+	"go/ast"
+	"go/token"
+	"path"
 	"regexp"
 	"strings"
 
@@ -28,17 +39,28 @@ import (
 )
 
 // Analyzer reports each statement that reads artifact_reviews and orders its rows otherwise than
-// docs.ReviewOrder.
+// docs.ReviewOrder, or, in readMyReviews, otherwise than myReviewsOrder.
 var Analyzer = &analysis.Analyzer{
 	Name:     "revieworder",
-	Doc:      "reports a statement that reads artifact_reviews and orders its rows otherwise than docs.ReviewOrder (internal/dispatch/docs/approval_review.go)",
+	Doc:      "reports a statement of a non-test file that reads artifact_reviews and orders its rows otherwise than docs.ReviewOrder (internal/dispatch/docs/approval_review.go), a statement of readMyReviews (revieworder.MyReviewsFile) that orders them otherwise than by recorded time, global event id, then the review's id, and a readMyReviews that reads artifact_reviews nowhere",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
 
-// reviewTable names artifact_reviews as a statement may name it: bare, schema-qualified, quoted,
-// or both.
-const reviewTable = `(?:"?public"?\.)?(?:"artifact_reviews"|artifact_reviews\b)`
+// MyReviewsFile is the file, within packages/envoy, of the one read of artifact_reviews held to
+// another order than docs.ReviewOrder: myReviewsFunction, the history of a person's reviews
+// across owners.
+const MyReviewsFile = "internal/dispatch/api/reviews_mine.go"
+
+const (
+	// myReviewsFunction is the read's name, as its declaration names it.
+	myReviewsFunction = "readMyReviews"
+	// myReviewsOrder is the one order-by clause of each of its statements that reads
+	// artifact_reviews, as a statement's text holds it.
+	myReviewsOrder = "order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc"
+)
+
+var reviewTable = sqltext.TablePattern("artifact_reviews")
 
 // The patterns the rule reads a statement with, their words apart by \s+ so this source folds to
 // no read of the table of its own.
@@ -69,14 +91,30 @@ const reviewOrderText = "event_seq desc nulls last"
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
+	var myReviews *ast.FuncDecl
+	historyReads := 0
 	for _, file := range folded.Files {
 		if file.Test {
 			continue
+		}
+		site, ok := report.SiteOf(pass, file.Syntax.Package)
+		inMyReviewsFile := ok && site.Path == MyReviewsFile
+		if inMyReviewsFile && myReviews == nil {
+			myReviews = functionNamed(file.Syntax, myReviewsFunction)
 		}
 		// One statement written twice in a file (a constant's name and its value) with one wrong
 		// clause is one offence, reported where it is first found.
 		seen := map[string]bool{}
 		for _, statement := range file.Statements() {
+			if inMyReviewsFile && isMyReviews(statement.Function) && readsReviewTable.MatchString(statement.Text) {
+				historyReads++
+				if clauses := orderByClauses(statement.Text); len(clauses) != 1 || clauses[0] != myReviewsOrder {
+					report.Reportf(pass, statement.Expr.Pos(), "%s (%s), the one read of artifact_reviews across owners, orders it by %q, in %q. "+
+						"Order its rows in one clause by recorded time, global event id, then the review's id (%q): an owner's event sequence orders that owner's verdicts, not a history across owners",
+						myReviewsFunction, MyReviewsFile, strings.Join(clauses, "; "), statement.Text, myReviewsOrder)
+				}
+				continue
+			}
 			clause := reviewOrderOffence(statement.Text)
 			if clause == "" || seen[clause+"\n"+statement.Text] {
 				continue
@@ -88,7 +126,31 @@ func run(pass *analysis.Pass) (any, error) {
 				clause, statement.Text)
 		}
 	}
+	if within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/"); ok && within == path.Dir(MyReviewsFile) && historyReads == 0 {
+		at := token.NoPos
+		if myReviews != nil {
+			at = myReviews.Name.Pos()
+		}
+		report.Absence(pass, at, "%s (%s), the one read of artifact_reviews allowed an order across owners, reads artifact_reviews nowhere: drop the exception, or name the read where it is now",
+			myReviewsFunction, MyReviewsFile)
+	}
 	return nil, nil
+}
+
+// isMyReviews reports whether function, as a statement's Function names it ("F", or "Recv.F"), is
+// myReviewsFunction.
+func isMyReviews(function string) bool {
+	return function[strings.LastIndex(function, ".")+1:] == myReviewsFunction
+}
+
+// functionNamed is the first function or method of file named name, or nil.
+func functionNamed(file *ast.File, name string) *ast.FuncDecl {
+	for _, declared := range file.Decls {
+		if function, ok := declared.(*ast.FuncDecl); ok && function.Name.Name == name {
+			return function
+		}
+	}
+	return nil
 }
 
 // reviewOrderOffence is the order-by clause of statement that orders the rows of a read of

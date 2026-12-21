@@ -101,8 +101,8 @@ var (
 
 // brokerAccountRefusal is a refusal the broker answers Dispatch's own call with before the route
 // runs (brokerAccountRefusals): the status the broker answers it at, and the refusal /api/v2
-// answers it as, under the broker's code at a status of its own (apicode.AccountLacksPower and
-// apicode.RateLimited say why).
+// answers it as, under the broker's code at the status apicode gives that code
+// (apicode.AccountLacksPower, apicode.RateLimited and apicode.IssuerUnavailable say why).
 type brokerAccountRefusal struct {
 	BrokerStatus int
 	Refusal      apicode.Refusal
@@ -111,8 +111,11 @@ type brokerAccountRefusal struct {
 // brokerAccountRefusals are the refusals the broker answers Dispatch's own call with before the
 // route runs, on every broker route a credential handler calls,
 // so every call declares them: RATE_LIMITED, which spends the bucket
-// of the address Dispatch calls from before any token is verified, and the refusals of Dispatch's
-// own ServiceAccount token.
+// of the address Dispatch calls from before any token is verified, the refusals of Dispatch's
+// own ServiceAccount token, and ISSUER_UNAVAILABLE, no refusal of that token but the broker's 503
+// when it could not check it because the key set of its issuer could not be read, which /api/v2
+// answers 503 with the broker's Retry-After (relayBrokerRefusalV2) so that its caller waits as
+// long as the broker asked (dispatch://INFRA-6421/spec R2).
 var brokerAccountRefusals = []brokerAccountRefusal{
 	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerAccountLacksPower, Code: apicode.AccountLacksPower}},
 	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerAccountNotListed, Code: apicode.AccountNotListed}},
@@ -120,6 +123,7 @@ var brokerAccountRefusals = []brokerAccountRefusal{
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenInvalid, Code: apicode.AccountTokenInvalid}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenTooLongLived, Code: apicode.AccountTokenTooLongLived}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokensOff, Code: apicode.AccountTokensOff}},
+	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerIssuerUnavailable, Code: apicode.IssuerUnavailable}},
 	{http.StatusTooManyRequests, apicode.Refusal{Condition: apicode.BrokerRateLimited, Code: apicode.RateLimited}},
 }
 
@@ -552,7 +556,9 @@ const brokerRelayText = "404 FEATURE_OFF without a configured secrets broker, 50
 	"its answer_id, and its approve_url where the refusal carries one: at the broker's status, but its " +
 	"refusals of Dispatch's own ServiceAccount token " +
 	"at 502 and its RATE_LIMITED at 503 " +
-	"with the broker's Retry-After, since the broker refused Dispatch rather than the caller; a refusal under a " +
+	"with the broker's Retry-After, since the broker refused Dispatch rather than the caller; its 503 " +
+	"ISSUER_UNAVAILABLE, while it cannot read the key set of the issuer of Dispatch's own ServiceAccount token, " +
+	"carries the broker's Retry-After too; a refusal under a " +
 	"code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status " +
 	"and code and none of its words"
 
@@ -619,8 +625,9 @@ type brokerRefusalV2 struct {
 // refusal call does not declare is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, its message naming the
 // broker's status and code (brokerUndeclaredMessage) and none of its message.
 // A refusal answered at 503 carries the broker's Retry-After where the broker sent one, as its
-// RATE_LIMITED does. A call the broker never answered is answered as /api/v1 answers it
-// (writeBrokerUnanswered); /api/v1 relays a refusal under the same messages (relayBrokerResponse).
+// RATE_LIMITED and its ISSUER_UNAVAILABLE do. A call the broker never answered is answered as
+// /api/v1 answers it (writeBrokerUnanswered); /api/v1 relays a refusal under the same messages
+// (relayBrokerResponse).
 func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, call brokerCall) {
 	var brokerErr *cipher.Error
 	if !errors.As(err, &brokerErr) {
@@ -660,11 +667,7 @@ func writeBrokerPage[Answer, Item any](s *server, w http.ResponseWriter, r *http
 // listCredentialGrantsV2 answers GET /api/v2/credential-grants: one page of the grants GET
 // /api/v1/credential-grants?approver=me relays, the caller the approver.
 func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -679,12 +682,7 @@ func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) 
 // 503 MEMBER_KIND_UNCHECKABLE (#4848), 403 NOT_APPROVER and 409 GRANT_MOVING are answered under
 // the broker's own codes, as every refusal of brokerRevokeGrantCall is.
 func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -700,11 +698,7 @@ func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 // where /api/v1 answers null:
 // an empty page would read as nothing waiting, and a client stops asking only on the refusal.
 func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -730,12 +724,7 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 // code read it. A decision that names no code reads no record: the broker refuses it, and its
 // refusal is answered as every refusal of brokerDecisionCall is (relayBrokerRefusalV2).
 func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -896,12 +885,7 @@ func recordSetter(stored wire.RecordResponse, login string) putSetter {
 // /api/v1/credential-requests/machine-lookup relays (Client.MachineLookup), its body the code the
 // decoder read, written again.
 func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	_, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -921,11 +905,7 @@ func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 // listMachineLoginsV2 answers GET /api/v2/machine-logins: one page of the machine logins GET
 // /api/v1/machine-logins relays (Client.MachineLogins).
 func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -938,12 +918,7 @@ func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
 // revokeMachineLoginV2 answers DELETE /api/v2/machine-logins/{id}: the revoke POST
 // /api/v1/machine-logins/{id}/revoke relays (Client.RevokeMachineLogin), the caller the approver.
 func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -957,11 +932,7 @@ func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 // listSignInsV2 answers GET /api/v2/me/signins: one page of the sign-ins GET /api/v1/signins relays
 // (Client.SignIns), the caller the person.
 func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -972,12 +943,7 @@ func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
 // revokeSignInV2 answers DELETE /api/v2/me/signins/{id}: the revoke POST /api/v1/signins/{id}/revoke
 // relays (Client.RevokeSignIn), the caller the person, answered with how many tokens it ended.
 func (s *server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}

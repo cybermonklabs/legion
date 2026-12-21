@@ -16,10 +16,12 @@
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    (the dot form) in the step-level `env:` of a step whose `run:` calls the one push command
-#    (PUSH_COMMAND), `release-push.sh push-tag`, as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and nothing else; the workflow's `env:` reaches every
-#    job, so the key there is never allowed.
+#    (the dot form) in the step-level `env:` of a step whose `run:` calls a push command
+#    (PUSH_COMMANDS: `release-push.sh push-tag`, which pushes a release's tag, or `push-pin`, which
+#    force-moves the branch release-pin), as a command and through the checkout's own copy
+#    (behind `$GITHUB_WORKSPACE/`, as below), and runs nothing but those, `release-push.sh tag`
+#    (KEY_COMMANDS) and an `echo` of `::warning::` lines; the workflow's `env:` reaches every job,
+#    so the key there is never allowed.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -66,8 +68,6 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 7. .github/scripts/check-workflow-secrets.py refuses forwarding stored secrets to a reusable
-#    workflow or using `secrets: inherit`.
 # 8. A step that starts publishing a build job's output waits for that output's private-name check.
 #    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
 #    In any other job, a step whose `if:` tests `needs.<build>.result ==
@@ -89,8 +89,14 @@
 #    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
 #    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
 #    group's or a push's run is no candidate). The terms are compared as
-#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around a
-#    conjunct dropped; their order and any other conjunct decide nothing.
+#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
+#    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
+#    An if: holding a `${{` is refused unless it is one `${{ }}` from its first character to its
+#    last as YAML reads it: GitHub reads any other such text, a block scalar's trailing newline
+#    after the `}}` or a quoted `${{` in a condition written whole among them, as a string that
+#    is true whatever it holds, or not at all. A `${{` or `}}` left in the expression outside a
+#    single-quoted literal is refused too. The split into top-level terms is
+#    workflow_conditions.py's, beside this script.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -137,18 +143,22 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the three release workflows and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3
-# and 6 read jobs with steps, not reusable workflow calls such as release.yaml's worker_image.
-# Rule 4 reads the job it names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every
-# job of a workflow_run workflow.
+# Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
+# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
+# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
+# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
+# workflow.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_release_credentials, and its tests as
+# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
+# (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os
 import re
@@ -158,6 +168,7 @@ from pathlib import Path
 import yaml
 
 from shell_commands import commands_of
+from workflow_conditions import ConditionError, top_level_conjuncts
 
 
 class LineLoader(yaml.SafeLoader):
@@ -184,6 +195,7 @@ RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
+BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -205,11 +217,19 @@ NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-# The one release-push.sh command a step holding the deploy key may run: a release pushes its
-# tag, and nothing else pushes.
-PUSH_COMMAND = "release-push.sh push-tag"
+# The pushes a step holding the deploy key makes, one of which it must run: a release pushes its
+# tag, and release-envoy-listener.yaml's moves the branch release-pin to that release.
+PUSH_COMMANDS = ("push-tag", "push-pin")
+# Every release-push.sh command such a step may run: the pushes and `tag`, which makes the tag
+# push-tag pushes and pushes nothing. Beside them it may run only an `echo` of `::warning::` lines,
+# which reports a push it lets fail; anything else could push with the key.
+KEY_COMMANDS = ("tag", *PUSH_COMMANDS)
+KEY_STEP = (
+    "release-push.sh push-tag or push-pin, and nothing but release-push.sh tag, push-tag and "
+    "push-pin and an echo of ::warning:: lines"
+)
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -496,18 +516,37 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
+def release_push_of(words: list[str], commands: tuple[str, ...]) -> bool:
+    """Whether the command is the checkout's release-push.sh (from_checkout) with one of
+    `commands`."""
+    return (
+        from_checkout(words[0]) and is_release_push(words[0])
+        and len(words) > 1 and words[1] in commands
+    )
+
+
+def key_step_command(words: list[str]) -> bool:
+    """Whether a step holding the deploy key may run the command: one of KEY_COMMANDS, or an `echo`
+    whose every argument is a `::warning::` line."""
+    if words[0] == "echo":
+        return len(words) > 1 and all(word.startswith("::warning::") for word in words[1:])
+    return release_push_of(words, KEY_COMMANDS)
+
+
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs PUSH_COMMAND,
-    the checkout's release-push.sh (from_checkout) with `push-tag`, and nothing else: the dot form,
-    exactly, as the one value of that key."""
+    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs one of
+    PUSH_COMMANDS and no command key_step_command refuses: the dot form, exactly, as the one value
+    of that key."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
     run = steps[path[1]].get("run")
-    return isinstance(run, str) and any(
-        from_checkout(words[0]) and is_release_push(words[0]) and words[1:2] == ["push-tag"]
-        for words in commands_of(run)
+    if not isinstance(run, str):
+        return False
+    commands = commands_of(run)
+    return all(key_step_command(words) for words in commands) and any(
+        release_push_of(words, PUSH_COMMANDS) for words in commands
     )
 
 
@@ -640,14 +679,14 @@ def check_job(
                 f"job '{name}' holds a credential, so it must set 'cache-mode: none' to restore "
                 f"no cache ({found})",
             )
-        # 1d. The deploy key reaches only the steps that run the push command.
+        # 1d. The deploy key reaches only the steps that run a push command and nothing else.
         for key_path, line, text in key_sites:
             if not deploy_key_allowed(steps, key_path, text):
                 problem(
                     path, line,
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
-                    f"in the env of a step whose run calls {PUSH_COMMAND}",
+                    f"in the env of a step whose run calls {KEY_STEP}",
                 )
 
     # A names job holds the deployment's term list: only the allow-listed actions run beside it, so
@@ -867,53 +906,6 @@ WORKFLOW_RUN_TERMS = (
         "the merge ref), and no other event's run is a candidate",
     ),
 )
-EXPRESSION = re.compile(r"\$\{\{(.*)\}\}", re.DOTALL)
-
-
-def enclosed(text: str) -> bool:
-    """Whether text is one parenthesised group: the `(` it starts with closes at its last
-    character, a `(` or `)` inside a string literal counting for nothing."""
-    if not (text.startswith("(") and text.endswith(")")):
-        return False
-    depth, quoted = 0, False
-    for index, char in enumerate(text):
-        if char == "'":
-            quoted = not quoted
-        elif not quoted and char == "(":
-            depth += 1
-        elif not quoted and char == ")":
-            depth -= 1
-            if depth == 0:
-                return index == len(text) - 1
-    return False
-
-
-def operands(text: str, operator: str) -> list[str]:
-    """text split on operator where no parenthesis and no string literal is open, each operand
-    stripped of the parentheses around it whole."""
-    parts, depth, quoted, start, index = [], 0, False, 0, 0
-    while index < len(text):
-        char = text[index]
-        if char == "'":
-            quoted = not quoted
-        elif not quoted and char == "(":
-            depth += 1
-        elif not quoted and char == ")":
-            depth -= 1
-        elif not quoted and depth == 0 and text.startswith(operator, index):
-            parts.append(text[start:index])
-            index += len(operator)
-            start = index
-            continue
-        index += 1
-    parts.append(text[start:])
-    found = []
-    for part in parts:
-        part = part.strip()
-        while enclosed(part):
-            part = part[1:-1].strip()
-        found.append(part)
-    return found
 
 
 def triggers_of(doc: Mapping) -> list[str]:
@@ -941,12 +933,13 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
                     f"workflow_run workflow checks out nothing: the run it pushes from is data, "
                     f"and no code of it runs where the job's credentials are",
                 )
-        cond = job.get("if")
         line = job.lines.get("if", job_line)
-        text = " ".join(cond.split()) if isinstance(cond, str) else ""
-        if expression := EXPRESSION.fullmatch(text):
-            text = expression.group(1).strip()
-        if len(operands(text, "||")) > 1:
+        try:
+            conjuncts = top_level_conjuncts(job.get("if"))
+        except ConditionError as error:
+            problem(path, line, f"job '{name}' runs on workflow_run, but its if: has {error}")
+            continue
+        if conjuncts is None:
             problem(
                 path, line,
                 f"job '{name}' runs on workflow_run, but its if: joins terms with || at its top "
@@ -954,7 +947,6 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
             )
             continue
         must = f"job '{name}' runs on workflow_run, so its if: must hold"
-        conjuncts = operands(text, "&&")
         for term, why in WORKFLOW_RUN_TERMS:
             if term not in conjuncts:
                 problem(path, line, f"{must} '{term}' as a conjunct of its top level: {why}")

@@ -12,6 +12,7 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
 	{"mergeInQuery", "MergeIn", "mergeInQuery", mergeInQuery},
 	{read: "LandingOf", function: "LandingOf", statement: "landingQuery"},
+	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestQuery"},
 	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
 	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`

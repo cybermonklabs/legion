@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -117,11 +118,12 @@ func sameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 // it when, and only when, the request holds `Dispatch-Trees: 1`, and the tree is the one
 // pmdoc.ReadForDisplay makes of exactly that text, and the document the route table emits
 // declares that tree where the answer carries it. The routes covered here are the issue's
-// comment list and one comment's thread, the issue's ask list and one ask, the issue's message
-// list, the issue's event log, a document's text, the caller's own answers, the caller's own
-// replies (each row's subject line), a project's architecture, one node's references and the
-// excerpt of each of its backlinks; the search snippet, whose tree is cut and marked rather than
-// read whole, has its own test below.
+// comment list and one comment's thread, the issue's ask list and one ask, the answer of an ask
+// the issue's Decisions read lists, the issue's message list, the issue's event log, the whole
+// event log (GET /api/v1/events/log) and its /api/v2 page (GET /api/v2/events), a document's
+// text, the caller's own answers, the caller's own replies (each row's subject line),
+// a project's architecture, one node's references and the excerpt of each of its backlinks; the
+// search snippet, whose tree is cut and marked rather than read whole, has its own test below.
 func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -180,8 +182,9 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	// and a block reference this issue has neither of - and they are the two rows that were
 	// found naming the model. A backlink's excerpt is read live: the reply above
 	// is a replies_to edge of the comment it answers, whose excerpt is the head of the reply's
-	// body. A decision's text is a row of the schema reading too: its live reading is the
-	// decisions view's own test, which has a decisions.md to read (decisions_test.go).
+	// body. A decision's text is a row of the schema reading too: its live reading is the old
+	// decisions member's own test, which reads a decision node
+	// (TestTheOldDecisionsMembersAnswerFromTheStore, decisions_test.go).
 	node, _ := readOpenAPITree(t)
 	document, _ := node.(map[string]any)
 	for _, test := range []struct{ name, pattern, target, textPath, treePath string }{
@@ -218,6 +221,8 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			"/api/v1/references?to=dispatch://" + issue.Key + "/comment/" + commentID + "&kind=replies_to",
 			"edges.0.excerpt.text", "edges.0.excerpt.text_tree"},
 		{"a decision's text", "/api/v1/issues/{key}/decisions", "", "", "decisions.0.text_tree"},
+		{"an answered ask's entry in the Decisions read", "/api/v1/issues/{key}/decisions",
+			"/api/v1/issues/" + issue.Key + "/decisions", "entries.0.answer", "entries.0.answer_tree"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.target != "" {
@@ -227,48 +232,80 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		})
 	}
 
-	// The event log's trees ride in the envelope's own map, keyed by the payload field's path.
-	t.Run("the issue's event log", func(t *testing.T) {
-		target := "/api/v1/issues/" + issue.Key + "/events"
-		bare := treesRequest(t, handler, target, false)
-		if strings.Contains(bare.Body.String(), `"trees"`) {
-			t.Errorf("GET %s without the header carries trees: %s", target, bare.Body.String())
-		}
-		var events []struct {
-			Type  string                     `json:"type"`
-			Trees map[string]json.RawMessage `json:"trees"`
-		}
-		if err := json.Unmarshal(treesRequest(t, handler, target, true).Body.Bytes(), &events); err != nil {
-			t.Fatalf("decode the event log: %v", err)
-		}
-		want := map[string]json.RawMessage{
-			"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
-			"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
-		}
-		seen := map[string]bool{}
-		for _, event := range events {
-			if tree, carried := want[event.Type]; carried {
-				seen[event.Type] = true
-				if !bytes.Equal(event.Trees["payload.body"], tree) {
-					t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+	// The event logs' trees ride in the envelope's own map, keyed by the payload field's path: the
+	// issue's log, the whole log by id (GET /api/v1/events/log) and its /api/v2 page, whose events
+	// stand under items.
+	for _, log := range []struct {
+		name, target string
+		paged        bool
+	}{
+		{"the issue's event log", "/api/v1/issues/" + issue.Key + "/events", false},
+		{"the whole event log", "/api/v1/events/log", false},
+		{"the whole event log's /api/v2 page", "/api/v2/events?limit=100", true},
+	} {
+		t.Run(log.name, func(t *testing.T) {
+			// Without the header no event carries a trees map at all, so no text has a tree there:
+			// an ask.answered event's answer text no more than a comment's body.
+			bare := treesRequest(t, handler, log.target, false)
+			if strings.Contains(bare.Body.String(), `"trees"`) {
+				t.Errorf("GET %s without the header carries trees: %s", log.target, bare.Body.String())
+			}
+			type event struct {
+				Type  string                     `json:"type"`
+				Trees map[string]json.RawMessage `json:"trees"`
+			}
+			var events []event
+			answer := treesRequest(t, handler, log.target, true)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", log.target, answer.Code, answer.Body.String())
+			}
+			if log.paged {
+				var page struct {
+					Items []event `json:"items"`
+				}
+				if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil {
+					t.Fatalf("decode %s: %v", log.target, err)
+				}
+				events = page.Items
+			} else if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
+				t.Fatalf("decode %s: %v", log.target, err)
+			}
+			want := map[string]json.RawMessage{
+				"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
+				"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
+			}
+			seen := map[string]bool{}
+			for _, event := range events {
+				if tree, carried := want[event.Type]; carried {
+					seen[event.Type] = true
+					if !bytes.Equal(event.Trees["payload.body"], tree) {
+						t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+					}
+				}
+				if event.Type == "ask.opened" || event.Type == "ask.answered" {
+					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
+						t.Errorf("%s trees[payload.question] = %s", event.Type, event.Trees["payload.question"])
+					}
+					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
+						t.Errorf("%s trees[payload.options.0.label] = %s", event.Type, event.Trees["payload.options.0.label"])
+					}
+					seen[event.Type] = true
+				}
+				// The answer an ask.answered event carries draws in the Activity tab beside the
+				// question it answers, from its own tree.
+				if event.Type == "ask.answered" {
+					if want := pmdoc.DisplayJSON(answerText, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.answer.text"], want) {
+						t.Errorf("ask.answered trees[payload.answer.text] = %s, want %s", event.Trees["payload.answer.text"], want)
+					}
 				}
 			}
-			if event.Type == "ask.opened" {
-				if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
-					t.Errorf("ask.opened trees[payload.question] = %s", event.Trees["payload.question"])
+			for _, kind := range []string{"comment.created", "message.created", "ask.opened", "ask.answered"} {
+				if !seen[kind] {
+					t.Errorf("%s carried no %s", log.target, kind)
 				}
-				if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
-					t.Errorf("ask.opened trees[payload.options.0.label] = %s", event.Trees["payload.options.0.label"])
-				}
-				seen["ask.opened"] = true
 			}
-		}
-		for _, kind := range []string{"comment.created", "message.created", "ask.opened"} {
-			if !seen[kind] {
-				t.Errorf("the event log carried no %s", kind)
-			}
-		}
-	})
+		})
+	}
 }
 
 // A comment that replies to an ask carries that ask's question in its event (ask_question), which
@@ -521,11 +558,11 @@ func openAPISchemaChild(document, schema map[string]any, step string) map[string
 	return nil
 }
 
-// displayTreeSchema is what model.DisplayTree tells the emitter its bytes are, which is the
+// displayTreeSchema is what displaymodel.DisplayTree tells the emitter its bytes are, which is the
 // schema every tree field of the document carries.
 func displayTreeSchema(t *testing.T) map[string]any {
 	t.Helper()
-	raw, err := model.DisplayTree{}.JSONSchemaBytes()
+	raw, err := displaymodel.DisplayTree{}.JSONSchemaBytes()
 	if err != nil {
 		t.Fatalf("the display tree's own schema: %v", err)
 	}
@@ -649,7 +686,7 @@ func TestASearchHitCarriesTheTreeOfItsSnippet(t *testing.T) {
 	createInteractionIssue(t, handler, "SNIP", "Astrolabe", "The **astrolabe** measures altitude.")
 	const target = "/api/v1/search?q=astrolabe"
 
-	var bare model.SearchResponse
+	var bare displaymodel.SearchResponse
 	if err := json.Unmarshal(treesRequest(t, handler, target, false).Body.Bytes(), &bare); err != nil {
 		t.Fatalf("decode the search answer: %v", err)
 	}
@@ -662,7 +699,7 @@ func TestASearchHitCarriesTheTreeOfItsSnippet(t *testing.T) {
 		}
 	}
 
-	var marked model.SearchResponse
+	var marked displaymodel.SearchResponse
 	if err := json.Unmarshal(treesRequest(t, handler, target, true).Body.Bytes(), &marked); err != nil {
 		t.Fatalf("decode the search answer: %v", err)
 	}
@@ -680,12 +717,14 @@ func TestASearchHitCarriesTheTreeOfItsSnippet(t *testing.T) {
 	}
 }
 
-// snippetNode is a display tree as a test reads it: enough of a ProseMirror node to walk its text.
+// snippetNode is a display tree as a test reads it: enough of a ProseMirror node to walk its text,
+// and the attrs an HTML node keeps its markup in.
 type snippetNode struct {
-	Type    string        `json:"type"`
-	Text    string        `json:"text"`
-	Marks   []snippetMark `json:"marks"`
-	Content []snippetNode `json:"content"`
+	Type    string         `json:"type"`
+	Text    string         `json:"text"`
+	Attrs   map[string]any `json:"attrs"`
+	Marks   []snippetMark  `json:"marks"`
+	Content []snippetNode  `json:"content"`
 }
 
 type snippetMark struct {

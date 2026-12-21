@@ -3,7 +3,8 @@
 // graphstore's writers (graphstoretest.WriteFunctions), called or passed on as a value, is a site
 // graphstoretest.StoreWriteCallSites lists (internal/dispatch/graphstore/graphstoretest/sites.go),
 // each listed site still names one, each names beside it a test of a package that declares it, and
-// no file outside internal/dispatch/graphstore writes those tables with a statement of its own.
+// no non-test file outside the packages graphstore and graphseedtest writes those tables with a
+// statement of its own.
 //
 // A writer of the store takes the lock order written on api/inbox_read.go's
 // markInboxReadThreads, and a test of its own package proves it: the test the register names beside
@@ -12,6 +13,9 @@
 // names no writer any more keeps the register from naming the writers there are; a site whose
 // driver names no test is one whose lock steps no test drives. graphstore is the one place
 // that writes those tables, so a statement elsewhere that writes them moves behind its writers.
+// graphseedtest, which no deployment builds, seeds for other packages' tests the rows those
+// writers refuse, so its statements write them too; a package below graphstore's directory other
+// than graphseedtest is held to the rule like any other.
 //
 // The rule reads the source as it is written. A writer is named through the name a file imports
 // graphstore under (a selector whose left side is that name), or bare in a file of graphstore's own
@@ -23,22 +27,24 @@
 // schema's name as well as bare.
 //
 // A driver is "<package dir>#<TestName>": the package's directory, named as a site's file is, and
-// a test that a _test.go file of it, built with no build tag, declares (a function, not a method,
-// whose one parameter is a *testing.T and which answers nothing). It is judged in the pass that
-// holds the package's internal test files, which reads those files and each test file the run's
-// tags leave out, whichever a build with no tag selects; an external test package's file is read
-// only where the package has no internal test file. A malformed driver is reported at its entry in
-// graphstoretest's pass, a stale entry by the pass of the site's package at the function's
-// declaration, and a driver whose test is missing at the package clause of the first test file of
-// its package. An entry whose file or package directory is gone is reported by this package's
-// TestEveryEntryNamesAFileOfTheModule.
+// a test that a _test.go file of it, built with no build tag, declares as a function, not a
+// method. It is judged in the pass that holds the package's internal test files, which reads those
+// files and each test file the run's tags leave out, whichever a build with no tag selects; an
+// external test package's file is read only where the package has no internal test file. A
+// malformed driver is reported at its entry in graphstoretest's pass; a stale entry by the pass of
+// the site's package, at the function's declaration, at its file's package clause where the
+// function is gone, and at the package clause of the package's first file where the file is gone;
+// and a driver whose test is missing at the package clause of the first test file of its package.
+// This package's TestEveryEntryNamesAFileOfTheModule reports an entry whose file or package
+// directory is gone too, so an entry of a package that is gone is reported.
 //
 // The rule reads a driver's test in the test files the build leaves out (pass.IgnoredFiles) too,
 // and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
+// file. A local run therefore uses an empty GOCACHE, as the Bazel test
+// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
 //
-//	cache=$(mktemp -d) && GOCACHE=$cache go vet -vettool=<dir>/code-rules ./...; rm -rf -- "$cache"
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 package storewriters
 
 import (
@@ -65,12 +71,13 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each site that names a writer of the graph store and the register does not
-// list, each listed site that names none, each driver that names no test its package declares, and
-// each statement outside graphstore that writes the store's tables.
+// Analyzer reports each site of a non-test file that names a writer of the graph store and the
+// register does not list, each listed site that names none, each driver that names no test its
+// package declares, and each statement of a non-test file outside graphstore and graphseedtest that
+// writes the store's tables.
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
-	Doc:      "reports a function that names a writer of graphstore and graphstoretest.StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, and a statement outside internal/dispatch/graphstore that writes graph_nodes or graph_tuples",
+	Doc:      "reports a function of a non-test file that names a writer of graphstore and graphstoretest.StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, and a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples",
 	Run:      run,
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 }
@@ -82,6 +89,9 @@ const (
 	// graphstoreDirectory its directory within the module, where its writers are named bare.
 	graphstoreImportPath = module + "internal/dispatch/graphstore"
 	graphstoreDirectory  = "internal/dispatch/graphstore"
+	// graphseedtestDirectory is the one package besides the store's own whose statements write
+	// its tables: it seeds for other packages' tests the rows the store's writers refuse.
+	graphseedtestDirectory = graphstoreDirectory + "/graphseedtest"
 	// dispatchPrefix is the prefix a site's file and a driver's directory drop.
 	dispatchPrefix = "internal/dispatch/"
 	// registerPackage holds the register, and census is its variable.
@@ -139,7 +149,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			found[write.site] = append(found[write.site], write.named)
 		}
-		if strings.HasPrefix(site.Path, graphstoreDirectory+"/") {
+		if directory := path.Dir(site.Path); directory == graphstoreDirectory || directory == graphseedtestDirectory {
 			continue
 		}
 		// The file's statements come in the order of its declarations, each inside the one that
@@ -155,6 +165,11 @@ func run(pass *analysis.Pass) (any, error) {
 			var writes []string
 			at := token.NoPos
 			for _, statement := range statements[first:next] {
+				// A declared name is no statement of its own: its value is, read where it is
+				// written.
+				if name, ok := statement.Expr.(*ast.Ident); ok && pass.TypesInfo.Defs[name] != nil {
+					continue
+				}
 				for _, match := range rawStoreWrite.FindAllString(statement.Text, -1) {
 					if at == token.NoPos {
 						at = statement.Expr.Pos()

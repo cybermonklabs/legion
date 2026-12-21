@@ -352,7 +352,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				row.Versions, row.Pattern = onlyV2, "/probe-"+name
 				route := mountRow(row)[0]
 				mux := http.NewServeMux()
-				mux.HandleFunc(route.Method+" "+route.Pattern, withMountedRoute(route, writesCode(layer.wrote)))
+				mux.HandleFunc(route.Method+" "+route.Pattern, withMountedRoute(route, loneCRWarner{}, writesCode(layer.wrote)))
 				response := httptest.NewRecorder()
 				mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/probe-"+name, nil))
 				got := takeRoutePolicyViolations(route.Method + " " + route.Pattern)

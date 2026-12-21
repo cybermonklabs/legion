@@ -43,6 +43,13 @@ type PointerHistory struct{} // want `^historytypes: PointerHistory implements H
 // Changed is the paths whose content differs.
 func (*PointerHistory) Changed(from, to string) ([]string, bool, error) { return nil, true, nil }
 
+// SliceHistory implements History, and the list names only a slice of it, which reflect gives no
+// name.
+type SliceHistory struct{} // want `^historytypes: SliceHistory implements History, and libraryInputTypes does not name it`
+
+// Changed is the paths whose content differs.
+func (SliceHistory) Changed(from, to string) ([]string, bool, error) { return nil, true, nil }
+
 // DerivedHistory implements History through the history it embeds.
 type DerivedHistory struct { // want `^historytypes: DerivedHistory implements History, and libraryInputTypes does not name it`
 	FixtureHistory

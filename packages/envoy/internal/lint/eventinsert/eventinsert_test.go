@@ -1,19 +1,20 @@
 package eventinsert_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // An insert of a row of events outside the two writers is reported: in a constant (the plant), in
-// any case and whitespace, built from a constant, from another package's variable, and around a
-// call whose literals fill the gap. Each writer's one insert, a test file's, another table's and a
-// read are not.
+// any case and whitespace, built from a constant, from another package's variable, ending at the
+// table's name, and around a call whose literals fill the gap. Each writer's one insert, a test
+// file's, another table's, one into a table that events. qualifies (the ClickHouse event store's)
+// and a read are not.
 func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), eventinsert.Analyzer,
@@ -23,13 +24,16 @@ func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/model")
 }
 
-// A writer holding another number of inserts than its entry says, and a writer whose file is
-// gone, are each reported at the package clause of its package.
+// A writer holding another number of inserts than its entry says, a writer whose file is gone,
+// and a writer whose one insert is built around a value the fold cannot resolve, so the fold sees
+// none, are each reported at the package clause of its package.
 func TestAWriterOfAnotherCountIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "counts"), eventinsert.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/events",
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest")
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unseen"), eventinsert.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/events")
 }
 
 // Each file eventinsert.Writers names is a file of the module, packages/envoy, so an entry whose
@@ -37,8 +41,6 @@ func TestAWriterOfAnotherCountIsReported(t *testing.T) {
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for path := range eventinsert.Writers {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(path))); err != nil {
-			t.Errorf("eventinsert.Writers names %s, which is no file of the module: %v", path, err)
-		}
+		linttest.RequireFiles(t, "eventinsert.Writers", path)
 	}
 }

@@ -18,30 +18,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // newWorkflowHarness serves the daemon's routes with the workflow of cfg deciding every fact they
-// apply, over a real Postgres and the GitHub stand-in a completing implementer reads, and with the
-// workflow's own table of which role works each phase (workflow.RoleFor), as the daemon wires it.
-// It answers the engine the test applies its own facts with — a settlement, a status a person set,
-// a failed claim — and the recorder of every fact the routes applied.
+// apply, a completion through the workflow core's runner over the same engine
+// (Options.Completions), over a real Postgres and the GitHub stand-in a completing implementer
+// reads; the routes read which role works each place of a task's line from record.PlaceRole, as
+// the daemon's do. The workflow judges sign_off and close_root before they write in Dispatch
+// (Options.Acceptance), as the daemon wires it. It answers the engine the test applies its own
+// facts with — a settlement, a status a person set, a failed claim — and the recorder of every fact
+// the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newHandoffGitHub(t)
 	facts := &factRecorder{}
-	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	records := record.NewStore()
+	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
-		Tokens: handoffTokens{}, GitHubAPI: github.url,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs,
+		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, engine, facts
 }
@@ -82,7 +90,7 @@ func (c liveClaim) worksLook(t *testing.T, look int, openedAt time.Time) {
 	t.Helper()
 	var lookID string
 	if err := store.Transact(context.Background(), c.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		check, err := record.NewStore().ProductionCheck(ctx, tx, c.issue)
+		check, err := record.NewStore().ProductionCheckAt(ctx, tx, c.issue, openedAt)
 		if check != nil && check.Looks == look && check.OpenedAt.Equal(openedAt) {
 			lookID = check.CurrentLookID()
 		}
@@ -119,8 +127,8 @@ func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveC
 	t.Helper()
 	now := time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
 	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps:          config.DesignGateRootIssues.Steps(),
-		ReviewRoundCap: 3, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour,
+		Steps:               config.DesignGateRootIssues.Steps(),
+		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }})
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
@@ -205,7 +213,7 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 
 	// The testing turn ends with the verdict a check report also names.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+		Report: tester.report("test", 1)}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	namesTheRuleAndNoLookID(t, h, "LEGION-209", message)
 	theCheckIsUntouched(t, h, facts)
 }
@@ -242,13 +250,13 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 	if p := c.Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look {
 		t.Fatalf("the tester's delivery is %+v, want look 1's task read and unconfirmed", p)
 	}
-	if c.ServingRun() != 1 || c.ServingEntry() != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
+	if c.ServingRun() != 1 || c.ServingEntry(claim.RoleTester) != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
 		t.Fatalf("the tester serves run %d, entry %d, look %+v; want run 1, entry 1 and no look: one serving, not three",
-			c.ServingRun(), c.ServingEntry(), c.ServingCheck())
+			c.ServingRun(), c.ServingEntry(claim.RoleTester), c.ServingCheck())
 	}
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+		Report: tester.report("test", 1)}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	namesTheRuleAndNoLookID(t, h, "LEGION-209", message)
 	theCheckIsUntouched(t, h, facts)
 }
@@ -308,7 +316,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 				if err != nil {
 					t.Fatal(err)
 				}
-				seedRetroAfterClose(t, h, "LEGION-208", agent)
+				seedRetroAfterClose(t, h, "LEGION-208", agent, 0)
 			}
 			session := newLiveClaim(t, h, "LEGION-208", tc.role)
 			req := tc.req
@@ -362,7 +370,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		}
 
 		message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-			HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+			Report: implementer.report("implement", 1)}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 		for _, want := range []string{"LEGION-208 is done", "recorded nothing", "retro", "implementer"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("the refusal of the implementing turn's completion is %q, want it to say %q", message, want)
@@ -402,7 +410,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	t.Helper()
 	const root = "LEGION-208"
 	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour})
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour})
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
@@ -412,7 +420,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)
 	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {
@@ -491,9 +499,9 @@ func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 
-	handoff := tester.writeHandoff("test", 1)
+	handoff := tester.report("test", 1)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: handoff, HandoffVersion: 1, WakeAt: &checkWakeAt}), http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
+		Report: handoff, WakeAt: &checkWakeAt}), http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
 	if !strings.Contains(message, "wakeAt") || !strings.Contains(message, "pending report") || !strings.Contains(message, "nothing was recorded") {
 		t.Fatalf("the refusal is %q, want it to name the field, say a wake belongs to a check's pending report, and say nothing was recorded", message)
 	}
@@ -501,7 +509,7 @@ func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 		t.Fatalf("facts = %#v, want none: the refusal is written before the fact is applied", got)
 	}
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: handoff, HandoffVersion: 1}))
+		Report: handoff}))
 	if got := facts.recorded(); len(got) != 1 {
 		t.Fatalf("facts after the completion without a time = %#v, want the one completion", got)
 	}
@@ -523,10 +531,11 @@ func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing
 	}
 }
 
-// A look of a production check a later merge of the same issue replaced is no look of the check
-// the issue holds now, whose looks count from one again: its report is refused CHECK_NOT_OPEN,
-// with nothing recorded, rather than taken for the new check's look of the same number. The
-// answer names the open check's current look and the rule, and holds neither look id.
+// A report that names an opening at which the issue has no check is no look of the check the issue
+// holds now, whose looks count from one: its report is refused CHECK_NOT_OPEN, with nothing
+// recorded, rather than taken for the open check's look of the same number. The answer names the
+// open check's current look and the rule in the one sentence the engine's refusal gives too
+// (intake.AnotherCheckOpen), and holds neither look id.
 func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -538,7 +547,7 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	const replacedLookID = "REPLACEDCHECKLOOKTWOABCDEF"
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &opened, LookID: replacedLookID}),
 		http.StatusConflict, "CHECK_NOT_OPEN")
-	for _, want := range []string{opened.UTC().Format(time.RFC3339Nano), "look 2", intake.LookIDRule} {
+	for _, want := range []string{opened.UTC().Format(time.RFC3339Nano), intake.AnotherCheckOpen(2)} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal is %q, want it to say %q", message, want)
 		}
@@ -550,5 +559,45 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
+	}
+}
+
+func TestAReportOfTheFirstOfTwoOpenChecksClosesTheFirst(t *testing.T) {
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer, ProductionCheckBound: 336 * time.Hour,
+		Clock: func() time.Time { return checkOpenedAt.Add(2 * time.Hour) }})
+	const issue = "LEGION-208"
+	seedIssueAt(t, h, issue, phase.Done)
+	first, second := checkOpenedAt, checkOpenedAt.Add(time.Hour)
+	lookIDs := [...]string{"FIRSTCHECKLOOKIDABCDEFGHIJ", "SECONDCHECKLOOKIDABCDEFGHI"}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for i, opened := range []time.Time{first, second} {
+			if err := record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{
+				Issue: issue, Project: testProject, Tree: issue, Repo: "acme/widgets", Number: 42 + i, Role: claim.RoleImplementer,
+				OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 1, LookOpen: true, LookWakeAt: &opened, Generation: 1,
+				LookID: lookIDs[i], LookIDLook: 1, LookIDOpenedAt: opened,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	implementer := newLiveClaim(t, h, issue, claim.RoleImplementer)
+	implementer.worksLook(t, 1, first)
+	completion(t, completeCheck(h, HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "driven in production", Verdict: "pass", LookID: lookIDs[0]}, first))
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		checks, err := record.NewStore().ProductionChecksOf(t.Context(), tx, issue, 1)
+		if err != nil {
+			return err
+		}
+		if len(checks) != 2 || !checks[0].OpenedAt.Equal(first) || checks[0].Open() || checks[0].Outcome != record.CheckRecorded ||
+			!checks[1].OpenedAt.Equal(second) || !checks[1].Open() || !checks[1].LookOpen {
+			t.Fatalf("checks after the first pass = %+v, want the first recorded and the second still open at look 1", checks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

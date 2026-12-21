@@ -1,4 +1,8 @@
-import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
+import {
+  SEARCH_BROADENED_NOTICE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
+} from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -6,7 +10,10 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
+  type RefObject,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -15,10 +22,8 @@ import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
-import { filterChips } from "../../components/filter-chips";
+import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
@@ -54,6 +59,7 @@ import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
+import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
@@ -150,8 +156,8 @@ function PaletteOption({
     <ReferenceHostIs host="control">
       <div
         aria-selected={active}
-        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${borderDefault} ${
-          active ? selectedCardBorder : ""
+        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
+          active ? selectedCardBorder : borderDefault
         }`}
         id={id}
         onClick={onSelect}
@@ -193,7 +199,10 @@ function ResultOption({
   // 24-word window and cuts a longer one to that window around the match, and the server
   // balances that cut before it reads it, so nothing here parses or marks anything. The
   // sentinels the server leaves in `snippet` itself come out for the literal text a preview
-  // falls back to where no tree reached it.
+  // falls back to where no tree reached it. The tree is a cut of the hit's text, which may have
+  // dropped the task around a `<!-- -->` or the words after it, so it is drawn with a cut's scope:
+  // the comments the server judged on the whole text to be the task form's
+  // (`snippet_tree_task_comments`), and none where it names none (`EMPTY_CUT`).
   const source = snippetSegments(result.snippet)
     .map((segment) => segment.text)
     .join("");
@@ -238,6 +247,10 @@ function ResultOption({
         <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
       </div>
       {deleted === null ? (
+        // The server spells a snippet to be read whole: one from its source's start keeps the
+        // U+FEFF the source opens with, its byte order mark, and one cut from later that opens
+        // with the character has a line feed in front of it (`pieceSpelled` in `pmdoc`), so the
+        // snippet is read as a whole text, as the server reads its tree (`DisplaySnippetJSON`).
         <MarkdownPreview
           className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
@@ -245,7 +258,9 @@ function ResultOption({
           markdown={source}
           source={record}
           surface="search-result"
+          taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
           tree={result.snippet_tree}
+          wholeText
         />
       ) : (
         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
@@ -363,11 +378,74 @@ const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
  *  as the Delivery page's facets are. */
 type FilterListName = "project" | "status";
 
+/** The Author box keeps its draft renders inside the filter panel. */
+function AuthorFilter({
+  clearRef,
+  keptText,
+  takeAuthor,
+}: {
+  clearRef: Ref<() => void>;
+  keptText: RefObject<string>;
+  takeAuthor: () => void;
+}): ReactNode {
+  const [author, setAuthor] = useState(() => keptText.current);
+  const authorBox = useRef<HTMLInputElement>(null);
+  useImperativeHandle(clearRef, () => () => setAuthor(""), []);
+
+  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
+  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
+  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
+  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
+  // and the panel stays open with the text in its box.
+  useEffect(() => {
+    const listening = new AbortController();
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          event.key === "Escape" &&
+          !inputMethodKey(event) &&
+          event.target === authorBox.current
+        ) {
+          keptText.current = "";
+          setAuthor("");
+        }
+      },
+      { capture: true, signal: listening.signal }
+    );
+    return () => listening.abort();
+  }, [keptText]);
+
+  return (
+    <SearchBox
+      className="w-full"
+      label="Author"
+      onBlur={takeAuthor}
+      onChange={(text) => {
+        keptText.current = text;
+        setAuthor(text);
+      }}
+      onKeyDown={(event) => {
+        // An Enter that ends or moves an input method's composition is the composition's
+        // (`inputMethodKey`).
+        if (event.key === "Enter" && !inputMethodKey(event)) {
+          event.preventDefault();
+          takeAuthor();
+        }
+      }}
+      placeholder="Author"
+      ref={authorBox}
+      value={author}
+    />
+  );
+}
+
 /**
- * The four narrowings the bar offers, in the panel its one trigger opens: a project, an issue
- * status, an author and the day since which the item was last written. Each is a control in the
- * panel while it is unset and a chip in the row once the person has chosen, and pressing that
- * chip drops that narrowing alone and brings its control back.
+ * The four narrowings the bar offers, as the props of the control bar's one trigger (`ControlRow`,
+ * **Filter**) and the content of the panel it opens: a project, an issue status, an author and
+ * the day since which the item was last written. Each is a control in the panel while it is unset
+ * and a chip in the bar once the person has chosen, which the panel lists at its top too, and
+ * pressing that chip drops that narrowing alone and brings its control back.
  *
  * The project and the status are each picked from the shared list's single-pick mode
  * (`MultiSelect`), a text box over the options that narrows them. Its `option` rows join neither
@@ -385,7 +463,7 @@ type FilterListName = "project" | "status";
  * have failed when the panel opens: it says which, as the Agents composer's Issue list does,
  * rather than call an unread list empty.
  */
-function SearchNarrowing({
+function useSearchNarrowing({
   filters,
   onFilters,
   projects,
@@ -393,145 +471,97 @@ function SearchNarrowing({
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
   projects: UseQueryResult<Project[]>;
-}): ReactNode {
+}): FilterTriggerProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
-  const [author, setAuthor] = useState("");
   // The box's text as `takeAuthor` reads it, written with `author`: an Escape empties it before
   // the panel's own handler moves the focus off the box and shuts the panel, each of which takes
   // the author, all inside the one key and so before React has drawn the emptied box.
   const typedAuthor = useRef("");
-  const authorBox = useRef<HTMLInputElement>(null);
+  const clearAuthor = useRef<(() => void) | null>(null);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
-  const typeAuthor = (text: string) => {
-    typedAuthor.current = text;
-    setAuthor(text);
-  };
   const takeAuthor = () => {
     const typed = typedAuthor.current.trim();
     if (typed !== "") {
-      typeAuthor("");
+      typedAuthor.current = "";
+      clearAuthor.current?.();
       set({ author: typed });
     }
   };
-  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
-  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
-  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
-  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
-  // and the panel stays open with the text in its box.
-  useEffect(() => {
-    const listening = new AbortController();
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (
-          event.key === "Escape" &&
-          !inputMethodKey(event) &&
-          event.target === authorBox.current
-        ) {
-          typedAuthor.current = "";
-          setAuthor("");
-        }
-      },
-      { capture: true, signal: listening.signal }
-    );
-    return () => listening.abort();
-  }, []);
-
-  return (
-    <PanelTrigger
-      label="Filter"
-      onOpenChange={(next) => {
-        // Shutting the panel is leaving the author box as much as moving off it is: a press
-        // outside takes the box away with the panel, before it could lose focus on its own. An
-        // Escape has emptied the box by then, so its shut takes nothing.
-        if (!next) takeAuthor();
-        setOpen(next);
-      }}
-      open={open}
-      stacked
-    >
-      {() => (
-        <>
-          {filters.project === undefined ? (
-            <MultiSelect
-              {...filterList("project")}
-              emptyMessage={
-                projects.isPending
-                  ? "Loading projects…"
-                  : projects.isError || projectList.length > 0
-                    ? "No project matches that."
-                    : "No projects yet"
-              }
-              error={projects.isError ? "Could not load projects." : null}
-              label="Project"
-              mode="single"
-              onPick={(project) => set({ project })}
-              options={projectList.map((project) => project.key)}
-              searchLabel="Search projects"
-            />
-          ) : null}
-          {filters.status === undefined ? (
-            <MultiSelect
-              {...filterList("status")}
-              emptyMessage="No status matches that."
-              label="Status"
-              mode="single"
-              onPick={(status) => set({ status })}
-              optionLabel={statusText}
-              options={issueStatuses}
-              searchLabel="Search statuses"
-            />
-          ) : null}
-          {filters.author === undefined ? (
-            <SearchBox
-              className="w-full"
-              label="Author"
-              onBlur={takeAuthor}
-              onChange={typeAuthor}
-              onKeyDown={(event) => {
-                // An Enter that ends or moves an input method's composition is the composition's
-                // (`inputMethodKey`).
-                if (event.key === "Enter" && !inputMethodKey(event)) {
-                  event.preventDefault();
-                  takeAuthor();
-                }
-              }}
-              placeholder="Author"
-              ref={authorBox}
-              value={author}
-            />
-          ) : null}
-          {/* The date box carries its words on screen: a browser draws an empty one as its own
+  return {
+    onOpenChange: (next) => {
+      // Shutting the panel is leaving the author box as much as moving off it is: a press
+      // outside takes the box away with the panel, before it could lose focus on its own. An
+      // Escape has emptied the box by then, so its shut takes nothing.
+      if (!next) takeAuthor();
+      setOpen(next);
+    },
+    open,
+    stacked: true,
+    children: () => (
+      <>
+        {filters.project === undefined ? (
+          <MultiSelect
+            {...filterList("project")}
+            emptyMessage={
+              projects.isPending
+                ? "Loading projects…"
+                : projects.isError || projectList.length > 0
+                  ? "No project matches that."
+                  : "No projects yet"
+            }
+            error={projects.isError ? "Could not load projects." : null}
+            label="Project"
+            mode="single"
+            onPick={(project) => set({ project })}
+            options={projectList.map((project) => project.key)}
+            searchLabel="Search projects"
+          />
+        ) : null}
+        {filters.status === undefined ? (
+          <MultiSelect
+            {...filterList("status")}
+            emptyMessage="No status matches that."
+            label="Status"
+            mode="single"
+            onPick={(status) => set({ status })}
+            optionLabel={statusText}
+            options={issueStatuses}
+            searchLabel="Search statuses"
+          />
+        ) : null}
+        {filters.author === undefined ? (
+          <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
+        ) : null}
+        {/* The date box carries its words on screen: a browser draws an empty one as its own
               date format and nothing else, so without them a reader cannot tell what the box
               narrows. */}
-          {filters.updatedSince === undefined ? (
-            <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
-              Updated since
-              <input
-                className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-                onChange={(event) => {
-                  // A date the reader types is taken once its year is whole: an engine reports a
-                  // valid date from the year's first digit (Chromium reads `2` as the year 0002),
-                  // and taking that would narrow to a year the reader is still typing and draw
-                  // the box away from under their next keys. The box holds no `value` of its
-                  // own: React puts a controlled empty value back after every change it hands
-                  // here, so Chromium's date would be emptied at each digit before its year is
-                  // whole.
-                  const { value } = event.target;
-                  if (Number(value.slice(0, 4)) >= 1000) {
-                    set({ updatedSince: value });
-                  }
-                }}
-                type="date"
-              />
-            </label>
-          ) : null}
-        </>
-      )}
-    </PanelTrigger>
-  );
+        {filters.updatedSince === undefined ? (
+          <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
+            Updated since
+            <input
+              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+              onChange={(event) => {
+                // A date the reader types is taken once its year is whole: an engine reports a
+                // valid date from the year's first digit (Chromium reads `2` as the year 0002),
+                // and taking that would narrow to a year the reader is still typing and draw
+                // the box away from under their next keys. The box holds no `value` of its
+                // own: React puts a controlled empty value back after every change it hands
+                // here, so Chromium's date would be emptied at each digit before its year is
+                // whole.
+                const { value } = event.target;
+                if (Number(value.slice(0, 4)) >= 1000) {
+                  set({ updatedSince: value });
+                }
+              }}
+              type="date"
+            />
+          </label>
+        ) : null}
+      </>
+    ),
+  };
 }
 
 export function SearchPalette({
@@ -602,9 +632,9 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   // The rows this open offers, decided on its first render, while focus is still on whatever
-  // opened the bar, since `useDialog` moves it into the input after that commit. Read any
-  // later and a `when()` that asks what is focused would answer "the bar", withdrawing every
-  // row bound to the card, row or control the reader was actually on.
+  // opened the bar, since `useDialog` moves it into the input in the commit that render makes.
+  // Read any later and a `when()` that asks what is focused would answer "the bar", withdrawing
+  // every row bound to the card, row or control the reader was actually on.
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   // Every global key is masked while any dialog is open; the palette keeps `$mod+k` as its own
@@ -647,11 +677,16 @@ function PaletteDialog({
   // The project chip's own list, which every open of the bar offers, and the rows a query that
   // names a project leads to.
   const projects = useQuery(projectsQuery());
+  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.results ?? emptyResults;
   // What search made of the words, read from its own answer rather than parsed a second time
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
-  // neither, so the bar marks no operator and says nothing about meaning search.
-  const operators = searchOperators(search.data?.query?.operators);
+  // neither, so the bar marks no operator and says nothing about meaning search. An answer the
+  // search broadened (no item met the phrase, the -word or the OR as written, so it dropped those
+  // conditions) marks no form in use, since none held its hits back, and says so under the hits
+  // instead.
+  const broadened = search.data?.query?.broadened === true;
+  const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
   // An action whose label the query starts (every action, while the query is empty) is the one
@@ -944,46 +979,41 @@ function PaletteDialog({
           role="dialog"
         >
           {scope.header}
-          {/* The bar's one row of controls, which is the dialog's own strip rather than a row
-              added to it: the box the words are typed in, the panel the four narrowings are
-              added from, and a chip for each narrowing that is on. */}
-          <ControlRow
-            chips={filterChips(
-              narrowings.map(({ label, name }) => ({
+          {/* The search bar's control bar, in the dialog's own strip rather than a row added to
+              it: the box the words are typed in, the panel the four narrowings are added from,
+              and a chip for each narrowing that is on. The strip keeps the dialog's padding and
+              its rule, so the bar itself is one line as tall as its controls. */}
+          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+            <ControlRow
+              chips={narrowings.map(({ label, name }) => ({
                 key: name,
                 label,
                 remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-              }))
-            )}
-            className={`shrink-0 border-b p-3 ${borderDefault}`}
-            search={
-              <SearchBox
-                className="w-full"
-                combobox={{
+              }))}
+              search={{
+                combobox: {
                   activeId: activeRow?.id,
                   controls: "search-results",
                   expanded: rows.length > 0,
-                }}
-                label="Search"
+                },
+                label: "Search",
                 // The bar names the limit rather than cutting the words a reader typed, so its
                 // box takes a query over it (the message below the list says so).
-                maxLength={null}
-                onChange={(value) => {
+                maxLength: null,
+                onChange: (value) => {
                   setQuery(value);
-                  // A new query is a new list, so the highlight is undecided again and the
-                  // first hits to answer it take the head.
+                  // A new query is a new list, so the highlight is undecided again and the first
+                  // hits to answer it take the head.
                   setActive({ hits: "", id: null });
-                }}
-                onKeyDown={handleKeyDown}
-                placeholder="Search Dispatch"
-                ref={inputRef}
-                value={query}
-              />
-            }
-            trigger={
-              <SearchNarrowing filters={filters} onFilters={setFilters} projects={projects} />
-            }
-          />
+                },
+                onKeyDown: handleKeyDown,
+                placeholder: "Search Dispatch",
+                ref: inputRef,
+                value: query,
+              }}
+              trigger={{ ...narrowing, count: narrowings.length }}
+            />
+          </div>
           {/* What the words themselves can do, between the controls and the hits: the three
               operator forms. The line saying that meaning search did not run is NOT here: it
               arrives with an answer, so a narrowing that degraded the search would push every
@@ -993,7 +1023,11 @@ function PaletteDialog({
             <SearchOperators inUse={operators} />
           </div>
           {rows.length === 0 ? null : (
+            // Its options are out of the tab order (the arrows in the search box move through
+            // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is
+            // named for when the focus lands on it.
             <div
+              aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
               id="search-results"
               ref={listRef}
@@ -1118,11 +1152,11 @@ function PaletteDialog({
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               No results for &quot;{searchText}&quot;
             </p>
-          ) : search.data?.total !== undefined && search.data.total > results.length ? (
-            // The bar lists one page of hits, so a query matching more says so rather than
-            // looking complete.
+          ) : search.data?.total !== undefined &&
+            (search.data.total > results.length || search.data.total_capped === true) ? (
             <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total} matches
+              Showing the best {results.length} of {search.data.total}
+              {search.data.total_capped === true ? "+" : ""} matches
             </p>
           ) : projects.isError && needle !== "" ? (
             // Projects are rows of this list too, so a query that found none has to say
@@ -1138,17 +1172,33 @@ function PaletteDialog({
             </div>
           ) : null}
           {/* What the answer itself says, under the hits rather than over them: a search that
-              ran on words alone arrives with the answer, and a notice between the controls and
-              the first hit would move every hit each time an answer changed. */}
+              ran on words alone, or one that read around a search index still being built after
+              a deploy, arrives with the answer, and a notice between the controls and the first
+              hit would move every hit each time an answer changed. */}
           {degraded ? (
             <p
               className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
               data-testid="search-degraded"
               role="status"
             >
-              Searching words only: meaning search{" "}
-              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
-              hit that uses other words may be missing.
+              {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+                "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+              ) : (
+                <>
+                  Searching words only: meaning search{" "}
+                  {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"},
+                  so a hit that uses other words may be missing.
+                </>
+              )}
+            </p>
+          ) : null}
+          {broadened ? (
+            <p
+              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              data-testid="search-broadened"
+              role="status"
+            >
+              {SEARCH_BROADENED_NOTICE}
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit

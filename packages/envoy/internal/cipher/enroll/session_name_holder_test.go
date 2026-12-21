@@ -209,7 +209,7 @@ func (m pairedMove) next(t *testing.T) Enrollment {
 func (m pairedMove) otherDaemon(t *testing.T) Credential {
 	t.Helper()
 	const account = "system:serviceaccount:other-project:legion-daemon"
-	m.svc.ServiceLogins[account] = "legion-daemon"
+	m.svc.ServiceLogins[account] = ServiceLogin{Service: "legion-daemon"}
 	return podRig{svc: m.svc}.login(t, account, "")
 }
 
@@ -517,7 +517,7 @@ func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: "ada@example.com", Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "109ada@example.com"}, EndUnrecorded: true,
 	}, google.PersonSubject("ada@example.com", "fleet@example.iam.gserviceaccount.com", thumbprint)); !errors.Is(err, store.ErrSignInRevoked) {

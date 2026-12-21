@@ -90,6 +90,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 			approvalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
 		}
 	}
+	approvalGateAtTheCut(ctx, read.ApprovalGate, "")
 	_, err = s.askFieldsAtTheCut(ctx, asks, elementsOf("/open_asks"), trees)
 	return err
 }
@@ -123,13 +124,16 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 	return nil
 }
 
-// tasksAtTheCutStatement reads, of the issues whose keys $1 holds, each issue whose primary
-// document's newest version at the cut is not the version its stored task count names
-// (tasks_version, which the issues shadow gives as the row holds it now), with that version's
-// markdown: the newest version that holds markdown, or the empty text. It is the
-// reconciliation's own reading of a drifted count (docs.RecordTaskProgressMarkdown,
-// docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions, so it
-// reads the versions at the cut.
+// tasksAtTheCutStatement reads, of the issues whose keys $1 holds, each issue whose stored task
+// count does not count its primary document's newest version at the cut, with that version's
+// markdown: the newest version that holds markdown, or the empty text. It is the reconciliation's
+// own reading of a drifted count (docs.RecordTaskProgressMarkdown, docs.TaskProgressDrift), read
+// through the shadows of artifacts and artifact_versions, so the version test reads the versions
+// at the cut against the version the count names (tasks_version, which the issues shadow gives as
+// the row holds it now). The predicate's stamp test reads issue_task_progress_rules as it is now
+// (asof.MachineryTables): it can only add an issue to the drift, so a count read by an earlier
+// rule is counted again at any cut, and a stamp of a later version than the cut's never makes the
+// read trust that version's count, which the version test has already counted again.
 const tasksAtTheCutStatement = `
 		select i.key,
 		       coalesce((
@@ -164,7 +168,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 		counted, err := pmdoc.CountTasksMarkdown(markdown)
 		if err != nil {
 			slog.Warn("dispatch: the issue read at a cut cannot read the spec's version at the cut; counting no task",
-				"issue", key, "error", err)
+				"issue", key, "error", docs.LoggedError(err))
 			counted = pmdoc.TaskProgress{}
 		}
 		tasks[key] = nil
@@ -185,7 +189,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //     answer carries display trees (trees), for an ask whose wording at the cut no record gives:
 //     a restore changed it with no event, at a time no record gives (reason E,
 //     asof.AsksWordingUnknownStatement);
-//   - waiting_on_person where the records at the cut give no person: no one handed the ask on,
+//   - waiting_on_person where the records at the cut give no person: the ask named no recipient,
 //     its issue held nobody, and its project's default assignee is unknown at the cut, which the
 //     projects shadow gives as null (reason D); the read then gives no person;
 //   - approval.documents of an approval request whose state at the cut names no document, written
@@ -193,7 +197,10 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //   - the block id of the ask's anchor, where the shadow gives an anchor that names no block and
 //     the backfill of anchor blocks may have written its block id before the cut with no event
 //     (reason E, asof.AskAnchorBlocksNotGivenStatement). The statement is sent only where an ask
-//     holds such an anchor.
+//     holds such an anchor;
+//   - rewrite, of every ask: a Rewrite that runs or failed is read from ask_rewrites, which keeps
+//     each ask's newest run alone, and whether that run still goes on is a read of the present
+//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, loadAskEditsAndRewrite).
 //
 // It answers the ids of the asks whose anchor's block id it left out: the read of one ask leaves
 // out the place of that ask's block too (getAsk, anchorAtTheCut). A request at no cut leaves out
@@ -223,7 +230,7 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 	}
 	for index, ask := range asks {
 		place := at(index)
-		leaveOut(ctx, place+"/"+model.ReferencedByCountKey)
+		leaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
 		leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
 		if wordingUnknown[ask.ID] {
 			leaveOutAskWording(ctx, place, trees)

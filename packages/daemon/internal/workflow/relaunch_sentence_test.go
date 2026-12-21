@@ -45,7 +45,7 @@ func TestARelaunchSentenceOpensTheRootArchitectsCatchUp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("claim token: %v", err)
 		}
-		if _, err := intake.ApplyFact(context.Background(), pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
 			intake.ClaimReady{Issue: "LEGION-1", Role: claim.RoleArchitect, Launch: uint64(launch), Relaunch: relaunch}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the ready of launch %d: %v", launch, err)
 		}
@@ -123,7 +123,7 @@ func TestARelaunchDeliveryHoldsNoRootsWaitOnAPersonOverTheStore(t *testing.T) {
 			var run record.RoleRun
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				var err error
-				run, err = record.NewStore().RoleRun(t.Context(), tx, token, "LEGION-208", claim.RoleArchitect, 1)
+				run, err = record.NewStore().RoleRun(t.Context(), tx, token, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 1}, claim.RoleArchitect)
 				return err
 			})
 			if run.Claim == nil || run.Claim.Pending == nil {

@@ -1,16 +1,18 @@
-/** The search palette as the page draws one fixed answer: the control that opens it and the
+/** @stack stub
+ *  The search palette as the page draws one fixed answer: the control that opens it and the
  *  focus it hands back, the touch targets and the width a phone gives its rows, the lines it
  *  writes when it has nothing to list, and the group each owner row names.
  *
  *  Each reads what the browser does, so each runs against a recording rather than against a
- *  harness (packages/dispatch/README.md, "The stubbed layer"). The rows whose claim is what the
- *  index found - the grouped hits, their marks, an ask hit's answer, and the two routes a hit
- *  opens - stayed in `search.e2e.ts`, with the keyboard-hints row, which is read in the desktop
- *  and the phone configurations at once.
+ *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows whose claim is
+ *  what the index found - the grouped hits, their marks, an ask hit's answer, and the two routes
+ *  a hit opens - stayed in `search.e2e.ts`, with the keyboard-hints row, which is read in the
+ *  desktop and the phone configurations at once.
  */
 import { expect } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
+import { modKey } from "./keyboard-palette";
 import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
 import { stubbed } from "./stub/stub-test";
 
@@ -50,7 +52,7 @@ const groupTest = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("the rail Search control opens the palette and Escape returns focus to it @pr", async ({
+test("the rail Search control opens the palette and Escape returns focus to it", async ({
   page,
   scene,
 }, testInfo) => {
@@ -73,7 +75,7 @@ test("the rail Search control opens the palette and Escape returns focus to it @
 });
 
 phoneTest(
-  "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only @pr",
+  "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   async ({ page, scene }) => {
     await openSearchFromRail(page, true);
     await page.getByRole("combobox", { name: "Search" }).fill(searchTerm);
@@ -122,7 +124,7 @@ phoneTest(
   }
 );
 
-test("no results and short queries are stated, not silent @pr", async ({ page, scene }) => {
+test("no results and short queries are stated, not silent", async ({ page, scene }) => {
   await openSearchFromRail(page, false);
   const search = page.getByRole("combobox", { name: "Search" });
 
@@ -134,11 +136,11 @@ test("no results and short queries are stated, not silent @pr", async ({ page, s
 
 // The hits of one owner are a group named by the row above them, so a reader who cannot see
 // that row still hears which issue a hit belongs to.
-groupTest("each palette group is named by its owner row @pr", async ({ page, scene }) => {
+groupTest("each palette group is named by its owner row", async ({ page, scene }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await page.getByRole("combobox", { name: "Search" }).fill("conversation");
   const group = page.getByRole("group", { name: new RegExp(`^${scene.issue}: `) });
   await expect(group).toBeVisible();

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -16,15 +17,17 @@ import (
 // again on its wake alone. It is delivery.SettingsCache's interval, the pattern this loop follows.
 const RetryInterval = 30 * time.Second
 
-// Installer reinstalls the block schema from the store: at Run's first pass, and again each
-// time its wake is signalled. In the server the wake is the shared listener's (pglisten.Hub) on
-// Channel, which the hub also signals after every LISTEN it makes, so a change made while the
-// listener had no connection is read once it has one again and this loop needs no timer of its
-// own for an outage.
+// Installer maintains the process's block schema from the store's type nodes. It reads at
+// startup and on Channel (dispatch_block_schema): migration 20261109051232's triggers notify
+// when supertag or attribute nodes change. A type migration can therefore add a type without
+// a restart. Read uses one read-only repeatable-read transaction, so it never sees only
+// part of a type migration. If Read fails or pmdoc.Install refuses the value, the
+// installer retains the current schema and retries after RetryInterval.
 //
-// It runs on a goroutine of its own and never inside a Hub.Handle handler: a handler runs on
-// Run's goroutine and must not block, and reading the store blocks. RegisterWake is the whole of
-// what the server registers on the hub.
+// A store migrated by a newer build is not a failure. pmdoc.Install selects elements whose
+// since is at or below this build's supported version, so startup and /healthz stay available.
+//
+// RegisterWake registers a wake, not a handler: the store read must not block the hub.
 type Installer struct {
 	Store Beginner
 	// Wake is signalled when a supertag write announces itself. An installer with no wake
@@ -71,26 +74,19 @@ func InstallFromStore(ctx context.Context, db Beginner) error {
 	return pmdoc.Install(value)
 }
 
+// Run installs the store's schema at once, then each time the wake is signalled, until ctx ends.
+// A read that fails, and a value the install refuses, is read again the retry interval after that
+// read ended, on the installer's clock, unless a wake comes first. It is a woken loop with no
+// lease and no least gap between reads: a wake that comes while a read runs earns a read after it,
+// and so does one already waiting at the start, after the boot read; a read it installed asks for
+// nothing more, so the loop then holds no timer and waits for its wake alone.
 func (i *Installer) Run(ctx context.Context) {
-	for {
-		var retry <-chan time.Time
-		var timer clock.Timer
-		if !i.reload(ctx) {
-			timer = i.clock().NewTimer(i.retryInterval())
-			retry = timer.C()
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: i.Wake, Clock: i.clock(), Pass: func(ctx context.Context) time.Time {
+		if i.reload(ctx) {
+			return time.Time{}
 		}
-		select {
-		case <-ctx.Done():
-		case <-i.Wake:
-		case <-retry:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
+		return i.clock().Now().Add(i.retryInterval())
+	}})
 }
 
 // reload reads the store and installs what it read. It reports false for a read that failed and

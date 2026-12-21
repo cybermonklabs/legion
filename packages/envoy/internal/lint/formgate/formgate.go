@@ -4,8 +4,9 @@
 // An approval request opens or is handed back in requestApproval, the work both versions' route
 // hands it (requestArtifactApproval at /api/v1, requestArtifactApprovalV2 at /api/v2); an approval
 // in a person's name is judged in approvalDocuments, which gives the documents that approval
-// covers; and a reopen or the repair pass opens a withdrawn request again in prepareRestoration,
-// through docs.WriteRestoredAsks, which nothing else calls. Each writer of an approval in a
+// covers; and a reopen or the repair pass opens a withdrawn request again in openRestoredRequests,
+// which judges it first, through docs.WriteRestoredAsks, which nothing else calls but the reopen
+// itself (prepareRestoration), for the asks that are no approval request. Each writer of an approval in a
 // person's name asks approvalDocuments: a person's review in queueApprovalReviews, and the carry
 // of an approval in carryBreaksForm, the gate that writeCarriedReview asks. A new writer of an
 // open ask, a new change that can leave an ask open, a second caller of those calls, or a second
@@ -46,7 +47,7 @@ import (
 // Analyzer reports each place where the code and the form gate's censuses part.
 var Analyzer = &analysis.Analyzer{
 	Name:     "formgate",
-	Doc:      "reports a writer that opens an ask, a builder of a change that can leave an ask open, a caller of the form gate's calls and a setter of the form gate that the censuses of internal/lint/formgate do not name, and an entry the code no longer answers",
+	Doc:      "reports, in a non-test file, a writer that opens an ask, a builder of a change that can leave an ask open, a caller of the form gate's calls and a setter of the form gate that the censuses of internal/lint/formgate do not name, and an entry the code no longer answers",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -69,14 +70,14 @@ var AskOpeningWriterCensus = map[string]string{
 // leave the ask open, for the one writer (Queue in AskOpeningWriterCensus) to write, by the
 // change's constructor and the function, mapped to its file within packages/envoy: an issue's
 // reopen writes a withdrawn ask open again (asks.Reopened, in docs.WriteRestoredAsks, which only
-// prepareRestoration calls), settlement restores a retracted ask to the state it held before
+// prepareRestoration and openRestoredRequests call), settlement restores a retracted ask to the state it held before
 // (asks.Restored, in restoreRetractedAsk), and the decisions step's catch-up states on an ask's
 // node the state that a process of the release before recorded in the ask's event
 // (asks.Recorded, in applyCaughtUpEvent).
 var AskOpeningChangeCensus = map[string]string{
 	"asks.Reopened: WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
 	"asks.Restored: restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
-	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step.go",
+	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step_catch_up.go",
 }
 
 // ApprovalCallers is each call the gate's census rests on, by the functions that make it, one
@@ -86,17 +87,19 @@ var AskOpeningChangeCensus = map[string]string{
 // (docs.Ledger), which hands the review's warning to the logger of the ledger's service; both
 // count as docs.QueueReview(person). approvalDocuments is the one function that gives the
 // documents an approval in a person's name covers and judges each, so a person's review and the
-// carry's gate each call it, and nothing else judges such an approval. The restore writes the
-// asks it opens again twice, the asks that are no approval request and then the requests that its
-// judgment passes (prepareRestoration).
+// carry's gate each call it, and nothing else judges such an approval. The reopen writes the asks
+// it opens again twice, the asks that are no approval request and then the requests that its
+// judgment passes: the issue's reopen and the repair pass (prepareRestoration) write the first
+// themselves, and hand the requests to openRestoredRequests, which judges them (specFormOf) before
+// it writes the second.
 var ApprovalCallers = map[string][]string{
 	"openApprovalAsk":           {"requestApproval"},
 	"renewApprovalAsk":          {"requestApproval"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
-	"docs.WriteRestoredAsks":    {"prepareRestoration", "prepareRestoration"},
+	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
 	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
-	"specFormOf":                {"getArtifactSpecForm", "prepareRestoration", "refuseSpecForm"},
+	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
 }
@@ -115,9 +118,7 @@ const (
 	docsDir = "internal/dispatch/docs"
 )
 
-// asksTable names asks as a statement may write it: bare, schema-qualified, quoted, or both, as
-// reviewwrite names artifact_reviews.
-const asksTable = `(?:"?public"?\.)?(?:"asks"|asks\b)`
+var asksTable = sqltext.TablePattern("asks")
 
 // The statements that open an ask, their words apart by \s+ so this source folds to none of its
 // own.

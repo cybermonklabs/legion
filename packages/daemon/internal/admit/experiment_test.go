@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // planLength is an issue-unit experiment: one the daemon draws for each issue it records, against
@@ -26,12 +27,13 @@ var planLength = config.Experiment{
 // tree is read by. A root the daemon already holds a record of is never drawn again: the
 // observations that follow write what Dispatch says and no answer at all.
 func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, source := quietDrawing(t, 1)
 	admission.UseExperiments(append(declaring(config.ExperimentOn), planLength))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root = "LEGION-1"
 
 	// A root the daemon holds no record of, handed to Legion in todo: admission records it, and
@@ -74,6 +76,7 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 // holds those arms. The fault caught is a second source of admission's own: the engine's is then
 // read by no draw of a root.
 func TestAdmissionDrawsWithItsEnginesSource(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, source := quietDrawing(t, 1)
 	admission.UseExperiments(declaring(config.ExperimentRandom))
@@ -114,6 +117,7 @@ func planningExperiment(mode config.ExperimentMode) config.Experiment {
 // and holds the plan `default`. At mode off the root is drawn into no arm and holds no plan. The
 // fault caught is a draw that drops the plan of its arm.
 func TestADrawRecordsThePlanOfItsArm(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode          config.ExperimentMode
 		variant, plan string
@@ -127,7 +131,7 @@ func TestADrawRecordsThePlanOfItsArm(t *testing.T) {
 			admission.UseExperiments(append(declaring(""), planningExperiment(tc.mode)))
 			source.next = refusingSource(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root = "LEGION-1"
 			apply(t, pool, admission, "root-recorded", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1,
 				Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)

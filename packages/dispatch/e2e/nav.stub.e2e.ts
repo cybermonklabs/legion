@@ -1,14 +1,15 @@
-/** Where the application's own routing takes a reader: the issue tabs and their addresses, the
+/** @stack stub
+ *  Where the application's own routing takes a reader: the issue tabs and their addresses, the
  *  page a missing issue draws after the reads it is allowed, the dialog the rail's New issue
  *  button opens, and the Inbox badge a phone draws twice.
  *
  *  Every row reads only what the page draws over fixed answers, so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  The phone row runs under `stub-phone`, which emulates the phone; its ` @phone-only` tag is
- *  what keeps it out of `stub`, which runs at a desktop width. The sidebar row of `nav.e2e.ts`
- *  stayed there: its badges are counts the server computes over the twenty issues and three
- *  asks it seeds, and it asserts the exact set of requests the page makes of that server,
- *  which a recording that answers only what it holds cannot be read for.
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). The phone row runs under `stub-phone`, which emulates the phone; its ` @phone-only`
+ *  tag is what keeps it out of `stub`, which runs at a desktop width. The sidebar row of
+ *  `nav.e2e.ts` stayed there: its badges are counts the server computes over the twenty issues
+ *  and three asks it seeds, and it asserts the exact set of requests the page makes of that
+ *  server, which a recording that answers only what it holds cannot be read for.
  */
 import { expect, type Page } from "@playwright/test";
 
@@ -53,7 +54,7 @@ function reads(page: Page, path: string): { asked: () => number; refused: () => 
   return { asked: () => asked, refused: () => refused };
 }
 
-test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes @pr", async ({
+test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes", async ({
   page,
   scene,
 }) => {
@@ -128,7 +129,7 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
   await expect(page.getByRole("link", { name: "Back to inbox" })).toBeVisible();
 });
 
-test("the rail's New issue button opens the create dialog, preselecting the page's project @pr", async ({
+test("the rail's New issue button opens the create dialog, preselecting the page's project", async ({
   page,
   scene,
 }) => {
@@ -140,14 +141,16 @@ test("the rail's New issue button opens the create dialog, preselecting the page
   const dialog = page.getByRole("dialog", { name: "Create issue" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
-  await expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue(scene.project);
+  await expect(dialog.getByRole("button", { name: /^Project(?: |$)/ })).toHaveAccessibleName(
+    new RegExp(`^Project ${scene.project} · `)
+  );
 });
 
 // One count, one colour: the Inbox badge means the viewer must act, and a reader who learns it
 // in the drawer must recognise it in the top bar. On a phone the Inbox page's top bar is its own
 // one bar, which draws the count as a badge after the page's name.
 badgeTest(
-  "the Inbox count is the same badge in the phone top bar and the drawer @phone @phone-only @pr",
+  "the Inbox count is the same badge in the phone top bar and the drawer @phone @phone-only",
   async ({ page, scene }) => {
     await page.goto("/");
     const fill = (locator: ReturnType<Page["getByText"]>) =>

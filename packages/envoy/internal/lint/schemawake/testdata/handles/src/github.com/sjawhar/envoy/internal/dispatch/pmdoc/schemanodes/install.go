@@ -16,3 +16,13 @@ func registerAgain(hub *pglisten.Hub) <-chan struct{} {
 func listen(hub *pglisten.Hub) {
 	hub.Handle(Channel, func(string) {}) // want `^schemawake: schemanodes makes a Handle registration: a reinstall reads the store, and a Hub\.Handle handler runs on the hub's goroutine and must not block, so the package registers one Wake and no Handle$`
 }
+
+// router is a receiver of another type than the hub, with a Handle of its own.
+type router struct{}
+
+func (router) Handle(pattern string) {}
+
+// route makes a Handle call on another receiver than a hub.
+func route() {
+	router{}.Handle("/schema") // want `^schemawake: schemanodes makes a Handle registration`
+}

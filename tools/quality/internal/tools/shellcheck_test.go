@@ -157,16 +157,16 @@ func TestShellCheckEachParseReadsEachFilesStatus(t *testing.T) {
 // without docker, the program on PATH runs with the same arguments.
 func TestShellCheckRunsTheImageWhenDockerIsOnPath(t *testing.T) {
 	loop := []string{"-c", shellcheckLoop, "sh", "error", "a.sh", "b.sh"}
-	name, args := shellcheckCommand("/work/repo", true, "sh", loop)
+	args := shellcheckCommand("/work/repo", true, "sh", loop)
 	want := append([]string{
-		"run", "--rm", "--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
+		"--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
 		"--entrypoint", "sh", ShellCheckImage,
 	}, loop...)
-	if name != "docker" || !reflect.DeepEqual(args, want) {
-		t.Errorf("command = %s %q, want docker %q", name, args, want)
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("docker arguments = %q, want %q", args, want)
 	}
-	if name, args := shellcheckCommand("/work/repo", false, "shellcheck", []string{"--version"}); name != "shellcheck" || !reflect.DeepEqual(args, []string{"--version"}) {
-		t.Errorf("command = %s %q, want shellcheck [--version]", name, args)
+	if args := shellcheckCommand("/work/repo", false, "shellcheck", []string{"--version"}); !reflect.DeepEqual(args, []string{"--version"}) {
+		t.Errorf("arguments without docker = %q, want [--version]", args)
 	}
 }
 
@@ -257,7 +257,7 @@ func TestIntegrationShellCheck(t *testing.T) {
 	}
 }
 
-// TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the lint job's error
+// TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the error
 // gate runs ShellCheck at error severity, which leaves a warning out.
 func TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone(t *testing.T) {
 	shellcheckRequire(t)

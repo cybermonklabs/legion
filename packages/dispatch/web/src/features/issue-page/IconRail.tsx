@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { AuthenticatedUser } from "../../api/types";
+import { useColumnSide } from "../../hooks/useColumnEdges";
 import {
   iconRailAccentBg,
   iconRailActive,
@@ -30,19 +31,25 @@ export function IconRail({
   project,
   user,
 }: {
-  /** The one number the sidebar's Inbox carries, which is part of the entry's name. */
-  inboxCount: number;
+  /** The one number the sidebar's Inbox carries, which is part of the entry's name: none until
+   *  every read it adds up has answered (`useInboxCount`), and none at zero, as the sidebar's. */
+  inboxCount: number | undefined;
   navigationOpen: boolean;
   onOpenNavigation: () => void;
   /** The project of the issue on the page, which the rail marks as where the reader is. */
   project: string | undefined;
   user: AuthenticatedUser;
 }): ReactNode {
+  // A panel over the window's left side, which `<main>` pads for: the page's region starts at its
+  // edge, so a float kept from the region's edges stays off the rail (`useColumnSide`).
+  const rail = useRef<HTMLElement>(null);
+  useColumnSide(rail, true);
   return (
     <nav
       aria-label="App"
       className={`fixed inset-y-0 left-0 z-10 flex w-14 flex-col overflow-y-auto py-2.5 ${iconRailBg} ${iconRailText}`}
       data-testid="icon-rail"
+      ref={rail}
     >
       <Link
         aria-label="Dispatch"
@@ -53,7 +60,7 @@ export function IconRail({
       </Link>
       <RailLink
         icon={INBOX_ICON}
-        label={inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`}
+        label={inboxCount === undefined || inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`}
         to="/"
       />
       <RailLink icon={AGENTS_ICON} label="Agents" to="/agents" />

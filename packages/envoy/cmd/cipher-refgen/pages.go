@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/token"
+	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -53,6 +55,63 @@ func readAPI(root string) (*api, error) {
 		}
 	}
 	return &api{g: g, routes: routes, classes: classes, outcomes: outcomes}, nil
+}
+
+// writeRefusals prints the coded refusals from the route and authentication tables.
+// Bodies lists the top-level JSON fields of each documented refusal body.
+func writeRefusals(w io.Writer, a *api) error {
+	auth := make(map[string][]outcome, len(a.classes))
+	for _, class := range a.classes {
+		auth[class.Wrapper] = class.Refusals
+	}
+	type body struct{ code, typ string }
+	bodyTypes := map[body]struct{}{}
+	routes := make(map[string][]string, len(a.routes))
+	for i, r := range a.routes {
+		codes := map[string]struct{}{}
+		for _, outcomes := range [2][]outcome{auth[r.Wrapper], a.outcomes[i]} {
+			for _, o := range outcomes {
+				if o.Code == "" {
+					continue
+				}
+				codes[strconv.Itoa(o.Status)+" "+o.Code] = struct{}{}
+				if o.RespType != "" {
+					bodyTypes[body{o.Code, o.RespType}] = struct{}{}
+				}
+			}
+		}
+		routes[r.Method+" "+r.Pattern] = sortedKeys(codes)
+	}
+	fieldsByCode := map[string]map[string]struct{}{}
+	for body := range bodyTypes {
+		ref, err := a.g.localStruct(body.typ)
+		if err != nil {
+			return err
+		}
+		fields, err := a.g.fields(ref)
+		if err != nil {
+			return err
+		}
+		names := fieldsByCode[body.code]
+		if names == nil {
+			names = make(map[string]struct{}, len(fields))
+			fieldsByCode[body.code] = names
+		}
+		for _, field := range fields {
+			names[field.Name] = struct{}{}
+		}
+	}
+	bodies := make(map[string][]string, len(fieldsByCode))
+	for code, fields := range fieldsByCode {
+		bodies[code] = sortedKeys(fields)
+	}
+	// Indented, so each refusal is one line of testdata/refusals.json and a change diffs by line.
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
+	}{Routes: routes, Bodies: bodies})
 }
 
 // apiPage is the HTTP API reference: the credentials routes take, then every route with its
@@ -229,7 +288,7 @@ func configPage(root string) (string, error) {
 	var rows []*row
 	byDoc := map[string]*row{}
 	for _, v := range vars {
-		if v.Removed {
+		if v.Removed || v.Ignored {
 			continue
 		}
 		r, ok := byDoc[v.Group]
@@ -261,6 +320,12 @@ func configPage(root string) (string, error) {
 	b.WriteString("\n## Variables the broker refuses\n\nThe broker no longer reads these, and refuses to start while one is set, so a deployment that still sets one fails loudly instead of running on configuration that means nothing.\n\n| Variable | Why |\n| --- | --- |\n")
 	for _, v := range vars {
 		if v.Removed {
+			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
+		}
+	}
+	b.WriteString("\n## Variables the broker ignores\n\nThe broker no longer reads these, and starts while one is set, logging a WARN line that names it, because a deployment may still set one while the release that stopped reading it rolls out. A later release refuses each.\n\n| Variable | Why |\n| --- | --- |\n")
+	for _, v := range vars {
+		if v.Ignored {
 			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
 		}
 	}

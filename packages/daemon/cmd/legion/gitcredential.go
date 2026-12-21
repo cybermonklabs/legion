@@ -34,14 +34,14 @@ var gitCredentialStdin io.Reader = os.Stdin
 // shared clone sets): its first two segments are that repository, and the directory is the one
 // the bundle under LEGION_GH_OWNERS_DIR holds for it (ghroute.DirFor), or, for a fork of a
 // served repository, the one below; it is never a directory outside the bundle. A role's
-// bundle holds at most one directory per owner the role's App is installed on, and the lease in it
-// reaches every repository that installation holds, so the owner's own directory answers for
+// bundle holds a directory per installed owner, whose token reaches its entire installation. The
+// owner's own directory answers for
 // every repository of that owner but one a configured rename moved to another owner: that one is
 // answered from the directory of the owner it moved to, which the bundle's pairs file names, and
 // the path's second segment is what tells the two apart.
 //
-// A path whose owner the bundle holds no directory for, an owner the role's App is not installed
-// on, may still name a fork of a repository the bundle serves: an outside author's fork that holds
+// A path whose owner the bundle holds no directory for may still name a fork of a repository
+// the bundle serves: an outside author's fork that holds
 // the head of a pull request to it. For such a path `get` reads the repository from GitHub once,
 // with GH_CONFIG_DIR's token and within forkReadBound and ctx (forkUpstreamDir). Where the bundle
 // holds a directory for the owner of the fork's parent, `get` answers what a request for the
@@ -63,7 +63,7 @@ var gitCredentialStdin io.Reader = os.Stdin
 // token answer nothing too, exit 1, naming why on stderr, and git, which every shared clone tells
 // credential.interactive=false, then fails rather than prompts. `store` and `erase` change
 // nothing: the daemon is the one writer of the gh files.
-func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	if len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, gitCredentialUsage)
 		return 0
@@ -124,7 +124,15 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 	var unserved *leakguard.OwnerNotServedError
 	if errors.As(err, &unserved) {
 		if repo, ok := ghroute.ForkRepository(ownersDir, owner, name); ok {
-			dir, route, err = forkUpstreamDir(ctx, ownersDir, repo, err)
+			// A shared clone's !legion helper has no enclosing runGh record. Give its fork
+			// read the same hook without duplicating a wrapped helper's line.
+			call := ghForkReadRecord(ctx)
+			if call == nil {
+				call = newGhCall(environmentOf(ghRoutedEnviron(os.Environ())), stderr)
+				call.kind, call.command = ghKindCredential, "git-credential"
+				defer func() { call.end(status) }()
+			}
+			dir, route, err = forkUpstreamDir(ctx, call, ownersDir, repo, err)
 		}
 	}
 	if err != nil {

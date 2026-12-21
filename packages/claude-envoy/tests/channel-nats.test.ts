@@ -1,5 +1,3 @@
-// dialChannelNats: the channel server's NATS connection, opened with the session's credential and,
-// where that is the broker token, kept renewed for the connection's life and stopped on request.
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { connect, createServer, type Socket } from "node:net"
@@ -11,6 +9,7 @@ import {
   brokerNatsCredential,
 } from "@legion/envoy-client/nats-credential"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   type Authenticator,
@@ -23,7 +22,6 @@ import {
 import { dialChannelNats } from "../src/channel-connection"
 import { channelConnectionName } from "../src/installed-build"
 
-/** Each row's home, removed after it, failed or not. */
 const makeDirectory = temporaryDirectories("channel-nats")
 
 /** The resolver's error for `host`, as Bun throws it through nats.js: its text names the host. */
@@ -36,16 +34,21 @@ const unresolved = (host: string): Error =>
 
 const servers: { stop: (closeActive?: boolean) => void }[] = []
 afterEach(() => {
+  // A fake clock a failed row left behind would stop the timers of every row after it.
+  jest.useRealTimers()
   forgetBrokerClients()
   for (const server of servers.splice(0)) server.stop(true)
 })
 
-/** A broker whose token exchange mints a random token that lives two seconds, kept in `minted`. */
+/** A broker whose token exchange mints a random token that lives two seconds, kept in `minted`.
+ *  Each broker of this file listens at an address of its own, out of reach on Linux of a client of
+ *  another test that still dials its port at 127.0.0.1 (`loopbackHost`), so `minted` counts only
+ *  this case's trades. None reads a body: a trade is a form POST. */
 function shortTokenBroker() {
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -58,7 +61,7 @@ function shortTokenBroker() {
     },
   })
   servers.push(server)
-  return { url: `http://127.0.0.1:${server.port}`, minted }
+  return { url: server.url.origin, minted }
 }
 
 /** One turn of the real event loop, which the fake clock does not hold: every promise the code
@@ -108,19 +111,46 @@ function fakeDial() {
   return { dial, presented, reconnects: () => reconnects, reconnected: reconnected.promise }
 }
 
+/** `credential` with the time of each renewal the keeper asks of it kept in `asked`: what the
+ *  keeper decides, apart from how long the trade and the reconnect after it take. Each is kept as
+ *  the keeper calls it, before its trade, so once a timer of the keeper's has run, what it asked
+ *  is there (`askedOf` in `@legion/envoy-client`'s nats-credential-keeper.test.ts). */
+function renewalsOf(credential: BrokerNatsCredential): {
+  readonly credential: BrokerNatsCredential
+  readonly asked: number[]
+} {
+  const asked: number[] = []
+  return {
+    asked,
+    credential: {
+      ...credential,
+      renew: (signal, waitForReady) => {
+        asked.push(Date.now())
+        return credential.renew(signal, waitForReady)
+      },
+    },
+  }
+}
+
 test("dialChannelNats keeps the broker token renewed until it is stopped", async () => {
+  // The keeper's timer, the token's expiry and every deadline of the trade run on the row's clock,
+  // while each trade is a real HTTP trade at the broker, on turns of the event loop that the fake
+  // clock leaves alone. The file's afterEach puts the real clock back.
+  jest.useFakeTimers()
   const broker = shortTokenBroker()
   const home = makeDirectory()
   const tokenFile = join(home, "token")
   await writeFile(tokenFile, `${fixtureSecret("machine")}\n`)
-  const credential = brokerNatsCredential(
-    {
-      HOME: home,
-      AGENT_SECRETS_URL: broker.url,
-      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
-    },
-    "ses_channel",
+  const { credential, asked } = renewalsOf(
+    brokerNatsCredential(
+      {
+        HOME: home,
+        AGENT_SECRETS_URL: broker.url,
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+      },
+      "ses_channel",
+    ),
   )
   const fake = fakeDial()
   const warnings: string[] = []
@@ -134,11 +164,12 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
     (text) => warnings.push(text),
     fake.dial,
   )
-  // The token is taken before the dial, so the first CONNECT presents the first one minted.
   const [first] = broker.minted
   if (first === undefined) throw new Error("the broker minted no token before the dial")
   expect(fake.presented).toEqual([first])
   expect(opened.followSession).toBeDefined()
+  jest.advanceTimersByTime(1_000)
+  expect(asked).toHaveLength(1)
   // The keeper renews 1 s before the 2 s token lapses and reconnects with the next one. It is
   // stopped the moment it does, so no renewal is in flight at the stop.
   await fake.reconnected
@@ -147,10 +178,13 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
   expect(fake.presented.at(-1)).not.toBe(first)
   expect(warnings).toEqual([])
   const minted = broker.minted.length
-  // A real 2.5 s, two renewals at this token's life: the row reads that nothing renews after the
-  // stop, and a renewal is a trade over a real socket, which a fake clock moved past it would not
-  // let land before the row looks.
-  await Bun.sleep(2_500)
+  // A stopped keeper arms nothing once its renewal ends, so a minute on, past every renewal this
+  // token's life would have brought, it has asked for none: a renewal it did ask for shows here as
+  // its timer runs, before its trade lands, so the minted tokens are read after it.
+  await turn()
+  jest.advanceTimersByTime(60_000)
+  await turn()
+  expect(asked).toHaveLength(1)
   expect(fake.reconnects()).toBe(1)
   expect(broker.minted).toHaveLength(minted)
 }, 15_000)
@@ -169,7 +203,7 @@ test("a pod session registered past the trade deadline still comes up, admitted"
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       if (refusals === 0) {
         refusals += 1
@@ -199,7 +233,7 @@ test("a pod session registered past the trade deadline still comes up, admitted"
   const credential = brokerNatsCredential(
     {
       HOME: home,
-      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_URL: server.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
@@ -222,7 +256,6 @@ test("a pod session registered past the trade deadline still comes up, admitted"
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   if (typeof opened === "string") throw new Error(`the channel server's start failed: ${opened}`)
-  // Admitted with the token traded once the registration landed.
   const [first] = minted
   if (first === undefined) throw new Error("the broker minted no token before the dial")
   expect(fake.presented).toEqual([first])
@@ -236,9 +269,11 @@ test("a pod session registered past the trade deadline still comes up, admitted"
  *  the broker to pass connections to, and from then on hands each one to that broker. The broker
  *  that is down and the broker that answers are at one address without that port ever being let
  *  go: a freed port is any process's to take, and a broker started on it later could find it taken
- *  and fail to start, or the row's trade reach whatever took it. */
-async function heldBrokerAddress(): Promise<{ url: string; answer(port: number): void }> {
-  let broker: number | undefined
+ *  and fail to start, or the row's trade reach whatever took it. It listens at an address of its
+ *  own, out of reach on Linux of a client of another test that still dials its port at 127.0.0.1
+ *  (`loopbackHost`), as the broker it hands connections to does. */
+async function heldBrokerAddress(): Promise<{ url: string; answer(broker: URL): void }> {
+  let broker: URL | undefined
   const sockets = new Set<Socket>()
   const held = (socket: Socket): Socket => {
     sockets.add(socket)
@@ -251,7 +286,7 @@ async function heldBrokerAddress(): Promise<{ url: string; answer(port: number):
       client.resetAndDestroy()
       return
     }
-    const upstream = held(connect(broker, "127.0.0.1"))
+    const upstream = held(connect(Number(broker.port), broker.hostname))
     upstream.on("error", () => client.destroy())
     client.on("error", () => upstream.destroy())
     client.pipe(upstream)
@@ -259,7 +294,8 @@ async function heldBrokerAddress(): Promise<{ url: string; answer(port: number):
   })
   const listening = Promise.withResolvers<void>()
   front.once("error", listening.reject)
-  front.listen(0, "127.0.0.1", listening.resolve)
+  const host = loopbackHost()
+  front.listen(0, host, listening.resolve)
   await listening.promise
   servers.push({
     stop: () => {
@@ -270,9 +306,9 @@ async function heldBrokerAddress(): Promise<{ url: string; answer(port: number):
   const address = front.address()
   if (address === null || typeof address === "string") throw new Error("the front has no TCP port")
   return {
-    url: `http://127.0.0.1:${address.port}`,
-    answer: (port) => {
-      broker = port
+    url: `http://${host}:${address.port}`,
+    answer: (url) => {
+      broker = url
     },
   }
 }
@@ -289,7 +325,7 @@ test("a channel server's start waits through a broker that drops every connectio
   const minted: string[] = []
   const broker = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -320,7 +356,7 @@ test("a channel server's start waits through a broker that drops every connectio
   const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
     if (!String(line).includes("trading again")) return
     refused += 1
-    if (refused === 1) address.answer(broker.port as number)
+    if (refused === 1) address.answer(broker.url)
   })
   try {
     const fake = fakeDial()
@@ -355,7 +391,7 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -374,7 +410,7 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   const credential = brokerNatsCredential(
     {
       HOME: home,
-      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_URL: server.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
@@ -404,14 +440,12 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
     { delay: () => credential.ready(), random: () => 0 },
   )
   opened.stop()
-  // The start's token, and the one traded at the drop, which the third dial presented.
   expect(minted).toHaveLength(2)
   expect(fake.presented).toEqual(minted.slice(1))
   expect(warnings.filter((text) => text.includes(NATS_DIAL_TOKEN_DROPPED))).toHaveLength(1)
 }, 15_000)
 
 test("dialChannelNats runs no keeper and no follow for a connection with no broker token", async () => {
-  // The clock is the row's: moved an hour on, every timer the start left behind has fired.
   jest.useFakeTimers()
   try {
     const fake = fakeDial()
@@ -531,7 +565,6 @@ test("a token holding an unencoded / is named by none of its segments", async ()
 
 test("a stop ends the wait for the token and for the dial, and closes a connection made late", async () => {
   const STOPPING = "the channel server stopped before its NATS subscriptions reached the server"
-  // The dial: pending until after the stop, then a connection the stop must close.
   const made = Promise.withResolvers<NatsConnection>()
   let closed = 0
   const late = {
@@ -548,7 +581,6 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
     },
     "claude-envoy-channel-ses_stop",
     () => {},
-    // The stop lands once the dial has begun.
     () => {
       queueMicrotask(() => stopping.abort())
       return made.promise
@@ -563,7 +595,6 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
   await turn()
   expect(closed).toBe(1)
 
-  // The token: a trade that never answers is waited for no longer than the stop.
   const waiting = new AbortController()
   // A broker credential whose trade never answers; nothing else of it is reached before the dial.
   // The stop lands once the wait for the token has begun.
@@ -592,7 +623,6 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
   expect(await trading).toBe(STOPPING)
 })
 
-/** One dial, for a row that reads the line a dial that fails for good throws. */
 const DIAL_ONCE = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 }
 /** The channel server's own waits, scaled down, still for its life. */
 const QUICK_FOR_LIFE = { firstDelayMs: 5, maxDelayMs: 5, budgetMs: Number.POSITIVE_INFINITY }
@@ -637,6 +667,8 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
     dials += 1
     throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
   }
+  /** The wait between two dials, which ends only when the row ends it. */
+  const redial = Promise.withResolvers<void>()
   const failure = dialChannelNats(
     {
       natsUrls: ["nats://nats.test:4222"],
@@ -649,15 +681,15 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
     dial,
     stopping.signal,
     { firstDelayMs: 200, maxDelayMs: 200, budgetMs: Number.POSITIVE_INFINITY },
+    { delay: () => redial.promise },
   ).then(
     () => "dialled",
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   expect(await failure).toBe(STOPPING)
-  // The wait the stop cut short has run out by now, and it started nothing.
-  const after = Promise.withResolvers<void>()
-  setTimeout(after.resolve, 400)
-  await after.promise
+  // The wait the stop cut short ends now, and it starts nothing.
+  redial.resolve()
+  await turn()
   expect(dials).toBe(1)
 })
 

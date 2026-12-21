@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -187,7 +187,7 @@ func waitingStatement(t *testing.T, holder pgx.Tx) string {
 // A document of more blocks than a write indexes in its own request writes no block row at all,
 // as it does today, and the block-index reconciliation then writes all three for it - proven by
 // killing the tick's transaction and finding none of them. The tick takes the document's owner
-// row and then its owed row before it writes either, in that order. The item block pass writes
+// lock and then its owed row before it writes either, in that order. The item block pass writes
 // no row of the store. The rebuild writes refs and marks work owed and writes no row of
 // document_blocks, block_refs or comments.
 func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
@@ -287,8 +287,7 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 	}
 	tryTheOwedRow := func(probe pgx.Tx, document string) (bool, error) {
 		_, err := probe.Exec(ctx, `select 1 from document_block_versions where artifact_id = $1 for no key update nowait`, document)
-		var refused *pgconn.PgError
-		if errors.As(err, &refused) && refused.Code == "55P03" {
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, nil
 		}
 		return err == nil, err

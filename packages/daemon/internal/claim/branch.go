@@ -10,10 +10,11 @@ import (
 // issueBranchPrefix begins the GitHub branch of every issue Legion works.
 const issueBranchPrefix = "legion/"
 
-// JoinBranchSuffix is reserved for the join branch of a task that needs several tasks, its branch
-// and this suffix, which no release makes yet: the task_branch row merges each need into the
-// task's own branch (joinBranch in internal/daemon). notSlugs keeps it from any slug now, so that
-// no task holds that branch later, and this is the one source of its name.
+// JoinBranchSuffix ends the join branch of a task that needs several tasks, its branch and this
+// suffix: the task_branch row creates that branch at the first need's head as the row read it,
+// merges each need into it, and then merges it into the task's own branch, so the task's own work
+// stays out of the join (taskBranch and joinBranchAt in internal/daemon). notSlugs keeps it from
+// any slug, so that no task holds that branch, and this is the one source of its name.
 const JoinBranchSuffix = ".join"
 
 // IssueBranch is the GitHub branch issue is worked on, legion/<KEY>: the jj bookmark of its
@@ -27,6 +28,31 @@ func IssueBranch(issue string) string { return issueBranchPrefix + issue }
 func BranchIssue(branch string) (string, bool) {
 	issue, _, ok := BranchTask(branch)
 	return issue, ok
+}
+
+// MadeBranchIssue is the issue a branch Legion makes for an issue is of, and whether branch is
+// one: the issue's own branch and each task's branch (BranchIssue), and the join branch of any of
+// them (JoinedBranch), which the task_branch row creates on GitHub (record.PlanTask.JoinBranchOf)
+// though no pull request Legion records is on it. It is the reading of a merge's base as another
+// issue's branch by its name (workflow's Engine.OtherIssueBase); BranchIssue stays the reading of a
+// pull request's head.
+func MadeBranchIssue(branch string) (string, bool) {
+	return BranchIssue(JoinedBranch(branch))
+}
+
+// JoinedBranch is the branch a join branch was made of: for the join branch of an issue's or a
+// task's branch (JoinBranchSuffix), that branch, which the task_branch row merges the join into
+// (daemon's joinBranchAt). Any other branch is itself. Nothing Legion records merges the join into
+// its branch again unless the task's join row runs again (a retry, a repair or a later join), so a
+// change merged into a join branch does not reach that branch on its own (workflow's
+// stackedMergePath).
+func JoinedBranch(branch string) string {
+	if joined, ok := strings.CutSuffix(branch, JoinBranchSuffix); ok {
+		if _, named := BranchIssue(joined); named {
+			return joined
+		}
+	}
+	return branch
 }
 
 // taskSlug is the shape of a task's slug in its branch and its directory: a lower-case letter or
@@ -45,9 +71,9 @@ var notSlugs = []string{
 	// copy of a task of this slug, `<key>.removing`, is the path the issue's own working copy is
 	// renamed to and deleted from.
 	"removing",
-	// The join branch of the task that holds the issue's own branch would be legion/<KEY>.join
-	// (JoinBranchSuffix), a name reserved though no release makes it yet, so no task of this slug
-	// may hold it.
+	// The join branch of the task that holds the issue's own branch is legion/<KEY>.join
+	// (JoinBranchSuffix), which the task_branch row makes for that task where it needs several
+	// tasks, so no task of this slug may hold it.
 	strings.TrimPrefix(JoinBranchSuffix, "."),
 }
 

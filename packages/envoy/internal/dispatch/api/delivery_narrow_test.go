@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -101,10 +102,12 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		for i := range jobs {
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", run.id
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, jobs, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, jobs, true); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}
+	// Each pull request's deploy, as the attribution step stores it over this linear main.
+	deliverytest.ShipAsALinearHistory(t, pool)
 	return settings
 }
 

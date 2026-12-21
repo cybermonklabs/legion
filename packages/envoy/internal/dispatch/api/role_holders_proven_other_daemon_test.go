@@ -14,7 +14,7 @@ import (
 // own project's daemon's session alone.
 func TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{legionStatusScope: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	caller := newBrokerCaller(t)
 	for _, project := range []string{brokerTestProject, "OTH"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
@@ -31,5 +31,5 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject(t *te
 	set := []issueRoleHolder{{Role: "tester", Session: "ses-a"}}
 	published := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", daemonToken, map[string]any{"holders": set}))
 	requireTaken(t, "the publication of another project's daemon under its own broker token", published, http.StatusOK)
-	requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), set, true)
+	requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), set)
 }

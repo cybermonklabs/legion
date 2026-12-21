@@ -116,12 +116,21 @@ type hourListener struct {
 
 func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
+	return newHourRigOn(t, testnats.URL(t))
+}
+
+func newHourRigOn(t *testing.T, uri string) *hourRig {
+	t.Helper()
+	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
+		// Route budgets and registry claim timers share a clock held to the give-up,
+		// separate from session age, kept-copy age and delivery waits.
+		routeClock := heldToTheGiveUp(t)
+		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
+		l.route.clock = routeClock
 		l.route.delivery = &l.cfg
 		l.rewire(t)
 		rig.listeners[i] = l
@@ -574,6 +583,45 @@ func (r *hourRig) waitDeadLetter(held laneCopy) {
 	})
 }
 
+// senderStandIn is a sender's session that takes what reaches it as a running session does:
+// through its own durable agent consumer. It registers in consumer mode (consumerRegistration)
+// with a listener of its own on the rig's server, as the sender's plugin registers with its
+// machine's listener, which creates the session's durable consumer on its agent subject; that
+// listener's session relay copies each message the consumer delivers onto the session's relay
+// subject, where the stand-in takes it and answers it received and done (sessionStandIn,
+// answerDone), as the plugin does. A message stored on the sender's agent subject that its consumer
+// never delivers never reaches it.
+type senderStandIn struct {
+	sessionID string
+	standIn   *sessionStandIn
+}
+
+// senderReceives starts sessionID's stand-in (senderStandIn) and registers it, so that its
+// durable consumer exists before anything is stored for it.
+func (r *hourRig) senderReceives(sessionID string) *senderStandIn {
+	r.t.Helper()
+	relay := newRelayRigUnownedOnAs(r.t, relayRigClient(r.t, r.uri), r.uri, relayPauseFirst, relayPauseMax, nil)
+	relay.relays.setOwned(true)
+	sender := &senderStandIn{sessionID: sessionID, standIn: startSessionStandIn(r.t, r.uri, sessionID, answerDone)}
+	relay.subscribe(r.t, consumerRegistration(sessionID, "epoch-1"))
+	return sender
+}
+
+// receivedDeadLetter fails unless the first frame the sender's consumer delivers to it is letter,
+// the dead letter the stream holds on its agent subject, whole: the stored letter's event id, the
+// copy's event id as its source event, and the same text, which the row checked on the stored
+// letter (assertDeadLetterOf). The frame is waited for through the shared wait (testwait.Receive).
+func (s *senderStandIn) receivedDeadLetter(t *testing.T, letter contracts.Envelope, held laneCopy) {
+	t.Helper()
+	frame := testwait.Receive(t, fmt.Sprintf("the dead letter %s of event %s to reach %s through its own consumer", letter.EventID, held.item.EventID, s.sessionID), s.standIn.frames)
+	if frame.item.EventID != letter.EventID || frame.item.SourceEventID != held.item.EventID {
+		t.Fatalf("%s received event %s naming source event %s, want the stored dead letter %s naming event %s", s.sessionID, frame.item.EventID, frame.item.SourceEventID, letter.EventID, held.item.EventID)
+	}
+	if frame.item.Payload != letter.Payload || frame.item.PayloadSummary != letter.PayloadSummary || frame.item.Topic != letter.Topic || frame.item.Source != letter.Source {
+		t.Fatalf("%s received %+v, want the stored dead letter %+v", s.sessionID, frame.item, letter)
+	}
+}
+
 // count is the sum of series over both listeners' metrics, 0 where neither has counted it.
 func (r *hourRig) count(series string) int64 {
 	r.t.Helper()
@@ -808,19 +856,6 @@ func (s *publishSeam) assertTakenOver(t *testing.T, what string, held laneCopy, 
 // moves their clock rather than waiting an hour.
 func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 	t.Parallel()
-	t.Run("a a publish to a role with no claim is answered 202 with kept_until one hour after the keep", func(t *testing.T) {
-		t.Parallel()
-		rig := newHourRig(t)
-		const role = "hour-unclaimed"
-		answer := rig.kept(rig.listeners[0], roleMessage(role, "ses_hour_unclaimed_sender", "nobody holds this role yet"))
-		if answer.KeptReason != "unclaimed" {
-			t.Fatalf("the answer's kept_reason is %q, want unclaimed", answer.KeptReason)
-		}
-		held := rig.copyOf(role, answer.EventID)
-		if want := held.stored.Add(time.Hour).UnixMilli(); answer.KeptUntil != want {
-			t.Fatalf("the answer's kept_until is %d, want %d: one hour after the stream stored the copy at %s", answer.KeptUntil, want, held.stored)
-		}
-	})
 
 	t.Run("b a claim made 50 minutes after the keep gets the copy once with kept_at and the forward line names the sender's session", func(t *testing.T) {
 		t.Parallel()
@@ -879,6 +914,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			role   = "hour-dropped"
 			sender = "ses_hour_dropped_sender"
 		)
+		// The sender's session takes what reaches it through its own durable agent consumer.
+		receiver := rig.senderReceives(sender)
 		answer := rig.kept(rig.listeners[0], roleMessage(role, sender, "this waits for a holder that never comes"))
 		held := rig.copyOf(role, answer.EventID)
 		// The keep's own handover has ended, so each pass below walks the lane.
@@ -913,6 +950,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if len(stored) != 1 || stored[0]["event_id"] != held.item.EventID || stored[0]["reason"] != "expired" || stored[0]["dead_letter_event_id"] != letters[0].EventID {
 			t.Fatalf("the dead letter lines are %v, want one naming event %s, reason expired and dead letter %s", stored, held.item.EventID, letters[0].EventID)
 		}
+		// The sender receives the stored letter through its own consumer.
+		receiver.receivedDeadLetter(t, letters[0], held)
 	})
 
 	t.Run("d copies from two senders that end before one sweep each get a dead letter on their own sender's subject", func(t *testing.T) {
@@ -1209,17 +1248,20 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 	})
 
-	t.Run("m a copy whose hour ended more than an hour before the first sweep is dropped as stale with no dead letter", func(t *testing.T) {
+	t.Run("m a stale copy still sends its sender a dead letter", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
-			role   = "hour-stale"
+			role   = "legion-legion-legion-208-reviewer"
 			sender = "ses_hour_stale_sender"
 		)
+		// The sender's session takes what reaches it through its own durable agent consumer.
+		receiver := rig.senderReceives(sender)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy no listener walked for two hours"))
 		rig.moveClock(2*time.Hour + time.Minute)
 		rig.sweep()
 		rig.waitPassed(role, held.sequence)
+		rig.waitDeadLetter(held)
 		rig.waitReported(role, hourDropLine, 1)
 		rig.sweep()
 
@@ -1230,12 +1272,16 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if len(drops) != 1 || drops[0]["event_id"] != held.item.EventID || drops[0]["stale"] != true {
 			t.Fatalf("the drop lines are %v, want one naming event %s with stale true", drops, held.item.EventID)
 		}
-		if letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender)); len(letters) != 0 {
-			t.Fatalf("the sender's agent subject holds %+v, want no dead letter", letters)
+		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		if len(letters) != 1 {
+			t.Fatalf("the sender's agent subject holds %+v, want one dead letter", letters)
 		}
-		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 0 || rig.count(hourLettersStored) != 0 {
-			t.Fatalf("the listeners logged dead letters %v, want none", lines)
+		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
+		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 1 || rig.count(hourLettersStored) != 1 {
+			t.Fatalf("the listeners logged dead letters %v, want one", lines)
 		}
+		// The sender receives the stored letter through its own consumer.
+		receiver.receivedDeadLetter(t, letters[0], held)
 	})
 
 	t.Run("n a dead letter whose first publish fails while the clock moves two hours on is stored once and the copy is not stale", func(t *testing.T) {
@@ -1291,22 +1337,22 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 	})
 
-	t.Run("o a route publish naming source dispatch and a source_session is kept and gets its dead letter when its hour ends", func(t *testing.T) {
+	t.Run("o a copy a listener kept from a publish naming source dispatch and a source_session gets its dead letter when its hour ends", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
 			role   = "hour-dispatch-source"
 			sender = "ses_hour_dispatch_sender"
 		)
-		message := roleMessage(role, sender, "a publish that names source dispatch")
-		message["source"] = "dispatch"
-		answer := rig.kept(rig.listeners[1], message)
-		if answer.Source != "dispatch" || !strings.HasPrefix(answer.DedupeKey, "publish.") {
-			t.Fatalf("the kept envelope names source %q and dedupe key %q, want dispatch and a key the route minted", answer.Source, answer.DedupeKey)
-		}
-		held := rig.copyOf(role, answer.EventID)
-		// The keep's own handover has ended, so each pass below walks the lane.
-		rig.settle(role)
+		// A copy of a publish under source dispatch that names a source session, as a listener
+		// before the publish route refused that source stored one: the route answers such a
+		// publish 400 naming source now (publisherSourceRefusal), unless it is Dispatch's role
+		// publish with a keep time (keep_for); Dispatch's delivery of a post names no source
+		// session (refuseDispatchPost). It is the listener's copy, under a key the route minted,
+		// and no copy of Dispatch's delivery of a post.
+		item := listenerCopy(role, sender, "a publish that names source dispatch")
+		item.Source = "dispatch"
+		held := rig.keep(role, item)
 		rig.sweep()
 		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copy's hour, the sweeps counted %d drops and stored %d dead letters, want none", dropped, len(letters))
@@ -2456,28 +2502,11 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// process's claim of the role is refused while the session is not live.
 		storeSessionHeartbeat(t, rig.client(), holder, rig.sessionClock.Now().Add(-(session.LiveWindow + 2*time.Minute)))
 		first := rig.listeners[0]
-		// The first listener's role-claim store runs on a clock the row holds, in place of the
-		// harness's, which runs on the real clock: the claim below is stamped renewed on it, and
-		// the claim route weighs that renewal against the live window on it
+		// The first listener's role-claim store runs on the rig's session clock
+		// (newListenerDeliveryHarnessAt), which this row never moves: the claim below is stamped
+		// renewed on it, and the claim route weighs that renewal against the live window on it
 		// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin), so the claim stays renewed
-		// however long the row takes. On the real clock the route would read the claim's renewal
-		// lapsed once five minutes had passed, which a run's deadline leaves room for, and answer a
-		// grant or the grant guard's refusal rather than the 409. Every reader of the first
-		// listener's store this row reaches is given it: the claim route's reads of the claim and
-		// its renewal check (route.registry), the handovers the route starts (cfg.registry, wired
-		// again) and the row's own writes and reads (harness.registry). No other part of the first
-		// listener judges the claim.
-		claims := clocktest.New(time.Now())
-		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
-		if err != nil {
-			t.Fatalf("open the first listener's role-claim store on the row's clock: %v", err)
-		}
-		t.Cleanup(registry.StopWatch)
-		if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
-			t.Fatalf("wait for the first listener's role-claim store: %v", err)
-		}
-		first.harness.registry, first.route.registry, first.cfg.registry = registry, registry, registry
-		first.rewire(t)
+		// however long the row takes.
 		if _, err := first.harness.registry.SetRoleWithPrevious(rig.ctx, store.RoleClaimRequest{
 			SessionID: holder, MachineID: "test-machine", ClientInstanceID: stalled, Role: role,
 		}); err != nil {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -286,12 +287,12 @@ func TestSearchReadsABareNumberInThePageProjectWithoutNarrowingToIt(t *testing.T
 }
 
 // An ask searched for by its own words is the answer to that search, whatever else the corpus
-// says about those words and however many of them there are. Broadening every long query ORed an
-// ask's own thirty words, which every neighbouring ask holding most of them matched and outranked
-// it on, and with each leg read only contracts.SearchKindDepth deep the ask a person asked for
-// left the page altogether (the measurement behind this change: 3,424 asks, 36,059 comments and
-// 3,710 issues matched for a query whose AND matched one ask). The query as typed is the AND of
-// those words, and one ask holds them all.
+// says about those words and however many of them there are. ORing an ask's own thirty words under
+// ts_rank_cd lets every neighbouring ask that holds most of them outrank it, and with each leg read
+// only contracts.SearchKindDepth deep the ask a person asked for leaves the page altogether (3,424
+// asks, 36,059 comments and 3,710 issues matched such an OR for a query whose AND matched one ask).
+// A search of the present ranks by BM25, where any word may match: the ask that holds every word
+// of the question, the rare one among them, is first, above decoys that hold the others twice.
 func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -299,10 +300,10 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 
 	const question = "The harbour chronometer drifts whenever the pilot boat leaves its mooring before dawn, " +
 		"so the ferry timetable needs a second reading taken from the lighthouse clock."
-	// Every word of the question but the one naming the instrument, written twice: an ask the AND
-	// of the question never matches, and one the OR of those words matches with twice the
-	// occurrences of all but one of them, which is the higher ts_rank_cd of the two. Twenty-four
-	// of them is more than a page, so under the OR the ask asked for is not on the page at all.
+	// Every word of the question but the one naming the instrument, written twice: an ask that
+	// holds all but one word of the question, each twice as often as the ask asked for does.
+	// Twenty-four of them is more than a page, so a build that ranks them above it puts the ask
+	// asked for off the page.
 	decoy := strings.Repeat(strings.Replace(question, "chronometer ", "", 1)+" ", 2)
 	for range 24 {
 		createSearchAsk(t, handler, issue.Key, decoy)
@@ -310,61 +311,50 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 	ask := createSearchAsk(t, handler, issue.Key, question)
 
 	body := searchResponse(t, handler, url.Values{"q": {question}}.Encode())
-	if len(body.Results) != 1 || body.Results[0].Kind != "ask" || body.Results[0].ID != ask {
-		t.Fatalf("results = %#v, want the one ask %s whose own words the question is", body.Results, ask)
-	}
-	if body.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the query as typed: its own words match an ask", body.Query)
+	if len(body.Results) == 0 || body.Results[0].Kind != "ask" || body.Results[0].ID != ask {
+		t.Fatalf("results = %#v, want the ask %s whose own words the question is first", body.Results, ask)
 	}
 }
 
-// A query whose words match something is answered from the query as typed and nothing else,
-// however many words it holds: what a question is about is what every one of its words holds
-// together, and a row holding some of them is not an answer while a row holding all of them
-// exists. Length decides nothing now (searchBroadenWords bounds the fallback's own words, not
-// the queries that reach it).
+// A query whose words match something is answered from the query as typed, in one statement,
+// however many words it holds: an item holding none of its words is no part of the answer.
+// Length decides nothing.
 func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
 	comment := searchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
 
-	// Six words, every one of them the comment's: the AND answers the comment, and the issue,
+	// Six words, every one of them the comment's: the query answers the comment, and the issue,
 	// which holds none of them, is no part of the answer.
 	body := searchResponse(t, handler, url.Values{"q": {"the agent pool is drained first"}}.Encode())
-	if body.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the query as typed: one comment holds every word", body.Query)
-	}
 	if len(body.Results) != 1 || searchResultOf(body, "comment", comment) == nil {
 		t.Fatalf("results = %#v, want the comment %s alone", body.Results, comment)
 	}
 
-	// Three words of the issue's title, which is the AND it has always been.
+	// Three words of the issue's title.
 	found := searchResponse(t, handler, url.Values{"q": {"controller restarts deploy"}}.Encode())
-	if found.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the query as typed: the title holds every word", found.Query)
-	}
 	if searchResultOf(found, "issue", issue.Key) == nil {
 		t.Fatalf("results = %#v, want the issue %s, whose title holds every word", found.Results, issue.Key)
 	}
 }
 
-// A query only the fallback can answer - the AND of its words matches nothing at all - is
-// broadened, whatever its length, and the words the question excludes are ANDed onto the
-// fallback's own, so a -word still leaves its rows out.
-func TestSearchBroadensAQuestionThatAnswersNothing(t *testing.T) {
+// A question no item holds whole is answered by the items holding some of its words, whatever its
+// length, the item holding more of them first, and a -word leaves its rows out.
+//
+// A question that writes an operator is read as Postgres's websearch_to_tsquery reads it, which
+// requires every positive word beside the operator (readSearchEngine), so the exclusion is tested
+// with words the issue holds all of.
+func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
 	comment := searchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
 
 	// Six words, one of them ("zebraquill") in nothing: the issue holds three of them and the
-	// comment two, and the AND of all six holds nowhere.
+	// comment two, and no item holds all six.
 	body := searchResponse(t, handler,
 		url.Values{"q": {"controller restarts deploy agent pool zebraquill"}}.Encode())
-	if !body.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the fallback for a question nothing answers", body.Query)
-	}
 	if len(body.Results) == 0 || body.Results[0].Kind != "issue" || body.Results[0].ID != issue.Key {
 		t.Fatalf("results = %#v, want the issue first: it holds three of the six words where the comment holds two",
 			body.Results)
@@ -373,61 +363,27 @@ func TestSearchBroadensAQuestionThatAnswersNothing(t *testing.T) {
 		t.Fatalf("results = %#v, want the comment %s, which holds two of the words", body.Results, comment)
 	}
 
-	// The same question, less what it excludes: the comment holds "drained" and goes, the issue
-	// stays. Without the exclusion ANDed onto the fallback's words, ORing them back in would
-	// return the comment the question refused.
-	less := searchResponse(t, handler,
-		url.Values{"q": {"controller restarts deploy agent pool zebraquill -drained"}}.Encode())
-	if !less.Query.Broadened || !slices.Equal(less.Query.Operators, []string{contracts.SearchOperatorExclude}) {
-		t.Fatalf("query reading = %#v, want a broadened query read as excluding a word", less.Query)
-	}
-	if searchResultOf(less, "comment", comment) != nil {
-		t.Fatalf("results = %#v, want nothing of the comment %s, which holds the excluded word",
-			less.Results, comment)
-	}
-	if searchResultOf(less, "issue", issue.Key) == nil {
-		t.Fatalf("results = %#v, want the issue %s, which holds none of the excluded word", less.Results, issue.Key)
-	}
-
-	// A short question is broadened on the same terms: five words, one of them in nothing, is the
-	// fallback's as much as a sentence is.
+	// A short question is answered on the same terms: five words, one of them in nothing, are
+	// ranked as a sentence's are.
 	brief := searchResponse(t, handler, url.Values{"q": {"controller restarts deploy agent zebraquill"}}.Encode())
-	if !brief.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the fallback: no item holds all five words", brief.Query)
-	}
 	if len(brief.Results) == 0 || brief.Results[0].ID != issue.Key {
 		t.Fatalf("results = %#v, want the issue first: it holds three of the five words", brief.Results)
 	}
-}
 
-// The fallback searches for the query's rarest words, not its own first ones: rarity is the
-// document frequency the project's term statistics already hold (search_term_stats, the counts
-// relatedCoordinationRank weighs its terms by), and the fallback keeps searchBroadenWords of
-// them. Here the two commonest words of the question lead it, and the five rare ones that name
-// what the question is about are what the fallback searches for, so the dozen comments holding a
-// common word are no part of the answer.
-func TestSearchBroadensToTheRarestWordsNotTheFirstOnes(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	ctx := context.Background()
-	issue := createInteractionIssue(t, handler, "SRCH", "Instrument notes", "")
-	for i := range 12 {
-		searchComment(t, handler, issue.Key, "alice", "The mooring at the harbour is clear, "+strconv.Itoa(i)+".")
+	// The issue's own words, less what a comment written now holds: that comment holds "drained"
+	// and goes, the issue stays.
+	excluded := searchComment(t, handler, issue.Key, "alice", "Controller restarts deploy once the pool is drained.")
+	less := searchResponse(t, handler,
+		url.Values{"q": {"controller restarts deploy -drained"}}.Encode())
+	if !slices.Equal(less.Query.Operators, []string{contracts.SearchOperatorExclude}) {
+		t.Fatalf("query reading = %#v, want a query read as excluding a word", less.Query)
 	}
-	ask := createSearchAsk(t, handler, issue.Key, "Chronometer alidade quadrant astrolabe sextant?")
-	RefreshEverySearchTermStats(ctx, database.Pool)
-
-	// Eight words: the two the corpus holds a dozen times, the five one ask holds once each, and
-	// one no item holds at all, which is what leaves the AND with nothing.
-	body := searchResponse(t, handler, url.Values{
-		"q": {"mooring harbour chronometer alidade quadrant astrolabe sextant zzzabsent"},
-	}.Encode())
-	if !body.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the fallback: no item holds every word", body.Query)
+	if searchResultOf(less, "comment", excluded) != nil {
+		t.Fatalf("results = %#v, want nothing of the comment %s, which holds the excluded word",
+			less.Results, excluded)
 	}
-	if len(body.Results) != 1 || body.Results[0].Kind != "ask" || body.Results[0].ID != ask {
-		t.Fatalf("results = %#v, want the ask %s alone: the fallback drops the two common words",
-			body.Results, ask)
+	if searchResultOf(less, "issue", issue.Key) == nil {
+		t.Fatalf("results = %#v, want the issue %s, which holds none of the excluded word", less.Results, issue.Key)
 	}
 }
 
@@ -633,18 +589,24 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 
 // A delete clears a post's body, so the keyword arm drops the post at once, and it drops the
 // post's windows in the same transaction (TestDeleteDropsThePostsWindowsBeforeAnyTick). A
-// hit of a deleted post is what the mark is the backstop for, which this row makes by writing
-// the post's windows back: the meaning arm then returns the deleted comment or message with an
-// empty snippet, the hit carries the post's delete mark so its reader can say the post is
-// deleted, and a hit of a post that stands carries none (stampSearchPostMarks). The windows are written and embedded as the package's
-// meaning rows seed them; after the delete each deleted post's windows are written back as
-// they stood and the post is marked owed its windows, which is what a delete that dropped no
-// window would leave (refs.recordItemIndexed), and the tick is not run between that and the
-// search.
+// hit of a deleted post is what the mark is the backstop for: the hit carries the post's delete
+// mark so its reader can say the post is deleted, and a hit of a post that stands carries none
+// (stampSearchPostMarks).
+//
+// The messages are meaning hits. Their windows are written and embedded as the package's meaning
+// rows seed them; after the delete the deleted message's windows are written back as they stood
+// and the message is marked owed its windows, which is what a delete that dropped no window would
+// leave (refs.recordItemIndexed), and the tick is not run between that and the search, which
+// returns the deleted message with the empty snippet its cleared body gives. The comments are
+// keyword hits, since the present finds no comment by meaning alone
+// (searchMeaningUnindexedKinds), and the keyword arm drops a deleted comment with its body: so
+// the comments' page is the one a search answered before the delete, which a reader still holds
+// when the delete commits, and stampSearchPostMarks stamps that page after it. The deleted
+// comment's windows are written back too, and the tick then drops both posts' windows.
 func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := searchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")
 	keptComment := searchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
@@ -660,42 +622,65 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
 		left[ownerKey] = postWindowRows(t, database, ownerKey)
 	}
+	// Both comments hold the word, so the page answered before the delete holds both, neither
+	// marked.
+	const commentQuery = "q=remark&keywords_only=true"
+	commentPage := searchResponse(t, handler, commentQuery)
+	for _, id := range []string{deletedComment, keptComment} {
+		if hit := searchHit(t, commentPage, "comment", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
+			t.Fatalf("before the delete, the comment %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
+		}
+	}
 
 	comment := deleteThreadComment(t, handler, deletedComment, "alice")
 	message := deleteIssueMessage(t, handler, deletedMessage, "alice")
 	if comment.DeletedAt == nil || message.DeletedAt == nil {
 		t.Fatalf("the deletes answered no mark: comment %#v, message %#v", comment.DeletedAt, message.DeletedAt)
 	}
+	// The keyword arm finds the comment that stands and not the one whose delete cleared its body,
+	// so a search run now gives no hit of the deleted comment to stamp.
+	if cleared := searchResponse(t, handler, commentQuery); searchResultOf(cleared, "comment", deletedComment) != nil ||
+		searchResultOf(cleared, "comment", keptComment) == nil {
+		t.Fatalf("after the delete, results = %#v, want the comment %s that stands and not the deleted %s",
+			cleared.Results, keptComment, deletedComment)
+	}
 	writeBackPostWindows(t, database, "comment_block_state", "comment_id", deletedComment, left["comment/"+deletedComment])
 	writeBackPostWindows(t, database, "message_block_state", "message_id", deletedMessage, left["message/"+deletedMessage])
-	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
+	for ownerKey := range left {
 		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
-			t.Fatalf("%s holds no window after its windows were written back, so no meaning hit can be what this row reads", ownerKey)
+			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
+	if err := served.stampSearchPostMarks(context.Background(), commentPage.Results); err != nil {
+		t.Fatalf("stamp the page answered before the delete: %v", err)
+	}
 
-	// The keyword leg alone finds none of the four posts, so each hit below, the two standing
-	// posts' among them, is the meaning leg's: a search that fell back to keywords alone, the one
-	// that answers Degraded, would find none of them.
+	// The keyword leg alone finds none of the four posts for the messages' query, so each message
+	// hit below, the standing one's among them, is the meaning leg's: a search that fell back to
+	// keywords alone, the one that answers Degraded, would find neither.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	page := searchResponse(t, handler, "q=wibbleflorp")
+	messagePage := searchResponse(t, handler, "q=wibbleflorp")
 	for _, want := range []struct {
 		kind, id string
+		page     displaymodel.SearchResponse
 		at       *time.Time
+		// cleared is whether the hit was read after the delete, and so carries the empty snippet
+		// the cleared body gives.
+		cleared bool
 	}{
-		{"comment", deletedComment, comment.DeletedAt},
-		{"comment", keptComment, nil},
-		{"message", deletedMessage, message.DeletedAt},
-		{"message", keptMessage, nil},
+		{"comment", deletedComment, commentPage, comment.DeletedAt, false},
+		{"comment", keptComment, commentPage, nil, false},
+		{"message", deletedMessage, messagePage, message.DeletedAt, true},
+		{"message", keptMessage, messagePage, nil, true},
 	} {
-		hit := searchHit(t, page, want.kind, want.id)
+		hit := searchHit(t, want.page, want.kind, want.id)
 		if want.at == nil {
 			if hit.DeletedAt != nil || hit.DeletedBy != nil {
 				t.Fatalf("the %s %s, which stands, carries the delete mark %v by %#v", want.kind, want.id, hit.DeletedAt, hit.DeletedBy)
 			}
 			continue
 		}
-		if hit.Snippet != "" {
+		if want.cleared && hit.Snippet != "" {
 			t.Fatalf("the deleted %s %s's snippet = %q, want the empty one its cleared body gives", want.kind, want.id, hit.Snippet)
 		}
 		if hit.DeletedAt == nil || !hit.DeletedAt.Equal(*want.at) {
@@ -706,13 +691,15 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		}
 	}
 
-	// The tick then drops the windows left behind, and the meaning arm no longer finds them.
+	// The tick then drops the windows left behind, and the meaning arm no longer finds the message.
 	windowOwedItems(t, database)
-	after := searchResponse(t, handler, "q=wibbleflorp")
-	for _, gone := range []struct{ kind, id string }{{"comment", deletedComment}, {"message", deletedMessage}} {
-		if searchResultOf(after, gone.kind, gone.id) != nil {
-			t.Fatalf("after the tick, results = %#v still hold the deleted %s %s", after.Results, gone.kind, gone.id)
+	for ownerKey := range left {
+		if windows := postEmbeddingWindows(t, database, ownerKey); windows != 0 {
+			t.Fatalf("%s keeps %d windows after the tick", ownerKey, windows)
 		}
+	}
+	if after := searchResponse(t, handler, "q=wibbleflorp"); searchResultOf(after, "message", deletedMessage) != nil {
+		t.Fatalf("after the tick, results = %#v still hold the deleted message %s", after.Results, deletedMessage)
 	}
 }
 
@@ -750,10 +737,12 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 
 // A delete drops the post's embedding windows in its own transaction (clearDeletedPostBody,
 // refs.TombstoneItem), so the moment the delete answers, with no block-index tick run since,
-// a deleted comment and a deleted message hold no window and the meaning arm of search returns
-// neither. The windows are written and embedded as the package's meaning rows seed them, and
-// the same query finds all four posts before the delete, so the arm reached the two it then
-// loses; a comment and a message that stand are the control after it, found as before.
+// a deleted comment and a deleted message hold no window, and the meaning arm of search returns
+// no deleted message. The windows are written and embedded as the package's meaning rows seed
+// them, and the same query finds both messages before the delete, so the arm reached the one it
+// then loses; a comment and a message that stand are the control after it, each keeping its
+// windows and the message found as before. A comment is held by its windows alone: the present
+// finds no comment by meaning alone (searchMeaningUnindexedKinds).
 func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -770,44 +759,40 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, angledVector(0.9, 5))
 	processAllPending(t, database, embedder)
 
-	deleted := []struct{ kind, id, ownerKey string }{
-		{"comment", deletedComment, "comment/" + deletedComment},
-		{"message", deletedMessage, "message/" + deletedMessage},
-	}
-	kept := []struct{ kind, id string }{{"comment", keptComment}, {"message", keptMessage}}
+	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage}
+	kept := []string{"comment/" + keptComment, "message/" + keptMessage}
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	before := searchResponse(t, handler, "q=wibbleflorp")
-	for _, post := range deleted {
-		searchHit(t, before, post.kind, post.id)
-		if windows := postEmbeddingWindows(t, database, post.ownerKey); windows == 0 {
-			t.Fatalf("%s holds no window before its delete, so dropping them proves nothing", post.ownerKey)
+	for _, ownerKey := range deleted {
+		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
+			t.Fatalf("%s holds no window before its delete, so dropping them proves nothing", ownerKey)
 		}
 	}
-	for _, post := range kept {
-		searchHit(t, before, post.kind, post.id)
-	}
+	searchHit(t, before, "message", deletedMessage)
+	searchHit(t, before, "message", keptMessage)
 
 	deleteThreadComment(t, handler, deletedComment, "alice")
 	deleteIssueMessage(t, handler, deletedMessage, "alice")
 
-	for _, post := range deleted {
-		if windows := postEmbeddingWindows(t, database, post.ownerKey); windows != 0 {
+	for _, ownerKey := range deleted {
+		if windows := postEmbeddingWindows(t, database, ownerKey); windows != 0 {
 			t.Fatalf("%s keeps %d windows after its delete answered: a meaning search reaches it until a tick drops them",
-				post.ownerKey, windows)
+				ownerKey, windows)
+		}
+	}
+	for _, ownerKey := range kept {
+		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
+			t.Fatalf("%s, which stands, holds no window after the other posts' deletes", ownerKey)
 		}
 	}
 	// The keyword leg alone finds none of the four posts (requireNoKeywordHit above), so the
-	// standing posts found here are the meaning leg's: this search reached that leg, where a
+	// standing message found here is the meaning leg's: this search reached that leg, where a
 	// search that fell back to keywords alone, the one that answers Degraded, would miss the
-	// deleted posts whatever became of their windows.
+	// deleted message whatever became of its windows.
 	after := searchResponse(t, handler, "q=wibbleflorp")
-	for _, post := range kept {
-		searchHit(t, after, post.kind, post.id)
-	}
-	for _, post := range deleted {
-		if hit := searchResultOf(after, post.kind, post.id); hit != nil {
-			t.Fatalf("the meaning arm still returns the deleted %s %s after its delete: %#v", post.kind, post.id, hit)
-		}
+	searchHit(t, after, "message", keptMessage)
+	if hit := searchResultOf(after, "message", deletedMessage); hit != nil {
+		t.Fatalf("the meaning arm still returns the deleted message %s after its delete: %#v", deletedMessage, hit)
 	}
 }
 
@@ -898,13 +883,10 @@ func TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed(t *testing.T) {
 	if !slices.Equal(read.Query.Operators, want) {
 		t.Fatalf("query operators = %v, want %v", read.Query.Operators, want)
 	}
-	if read.Query.Broadened {
-		t.Fatalf("query reading = %#v, want no fallback: the words as typed match an issue", read.Query)
-	}
 
 	plain := searchResponse(t, handler, "q=astrolabe")
-	if len(plain.Query.Operators) != 0 || plain.Query.Broadened {
-		t.Fatalf("query reading = %#v, want no operator and no fallback", plain.Query)
+	if len(plain.Query.Operators) != 0 {
+		t.Fatalf("query reading = %#v, want no operator", plain.Query)
 	}
 	if plain.Filters != (model.SearchFilters{}) {
 		t.Fatalf("filters = %#v, want none: the request named none", plain.Filters)

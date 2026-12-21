@@ -13,16 +13,24 @@ import (
 // and a group set at its zero values still writes each of its keys. The issuer fields are on every
 // answer, the starting one too, null when not set.
 func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
-	completedAt, age, read, unread := "2026-11-19T00:00:00Z", 0.5, true, false
+	t.Parallel()
+	completedAt, age, read, unread, cutover := "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
-		CICache:         "not_applicable",
-		Error:           "durable consumer unavailable: refused",
-		Google:          &unread,
-		DurableLag:      &listenerwire.DurableLag{},
-		OIDC:            &read,
-		RoleClaimRepair: &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
-		SessionCache:    &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
-		Status:          listenerwire.HealthDegraded,
+		Bucket:               "envoy_sessions",
+		CICache:              "not_applicable",
+		ConsumerNames:        "UNKNOWN",
+		ConsumerNamesUnknown: "the durable consumer's read failed",
+		Cutover:              &cutover,
+		Error:                "durable consumer unavailable: refused",
+		Google:               &unread,
+		Key:                  "envoy.bucket",
+		MissingBuckets:       []string{"envoy_known_sessions"},
+		DurableLag:           &listenerwire.DurableLag{},
+		OIDC:                 &read,
+		Reason:               "cutover not done",
+		RoleClaimRepair:      &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
+		SessionCache:         &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
+		Status:               listenerwire.HealthDegraded,
 	}
 	got, err := json.Marshal(full)
 	if err != nil {
@@ -40,19 +48,26 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		t.Fatalf("encode the role claim repair: %v", err)
 	}
 	contract := map[string]string{
-		"ci_cache":             `"not_applicable"`,
-		"error":                `"durable consumer unavailable: refused"`,
-		"google":               `false`,
-		"num_ack_pending":      `0`,
-		"num_pending":          `0`,
-		"oidc":                 `true`,
-		"role_claim_repair":    string(repair),
-		"session_cache_ready":  `false`,
-		"session_cache_size":   `0`,
-		"session_gone_horizon": `"1h0m0s"`,
-		"session_max_age":      `"2h0m0s"`,
-		"session_watch_error":  `""`,
-		"status":               `"degraded"`,
+		"bucket":                 `"envoy_sessions"`,
+		"ci_cache":               `"not_applicable"`,
+		"consumer_names":         `"UNKNOWN"`,
+		"consumer_names_unknown": `"the durable consumer's read failed"`,
+		"cutover":                `""`,
+		"error":                  `"durable consumer unavailable: refused"`,
+		"google":                 `false`,
+		"key":                    `"envoy.bucket"`,
+		"missing_buckets":        `["envoy_known_sessions"]`,
+		"num_ack_pending":        `0`,
+		"num_pending":            `0`,
+		"oidc":                   `true`,
+		"reason":                 `"cutover not done"`,
+		"role_claim_repair":      string(repair),
+		"session_cache_ready":    `false`,
+		"session_cache_size":     `0`,
+		"session_gone_horizon":   `"1h0m0s"`,
+		"session_max_age":        `"2h0m0s"`,
+		"session_watch_error":    `""`,
+		"status":                 `"degraded"`,
 	}
 	for key, value := range contract {
 		if field, ok := fields[key]; !ok {
@@ -75,5 +90,18 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 	}
 	if starting, _ := json.Marshal(listenerwire.Health{Status: listenerwire.HealthStarting}); string(starting) != `{"google":null,"oidc":null,"status":"starting"}` {
 		t.Fatalf("the starting answer is %s, want {\"google\":null,\"oidc\":null,\"status\":\"starting\"}", starting)
+	}
+	// A consumer decodes the starting reason without a service-local health type. Checks
+	// that do not apply stay null, and the reason survives another encoding of the value.
+	const waiting = `{"error":"waiting for NATS stores","google":null,"oidc":null,"status":"starting"}`
+	var consumer listenerwire.Health
+	if err := json.Unmarshal([]byte(waiting), &consumer); err != nil {
+		t.Fatalf("decode the starting answer: %v", err)
+	}
+	if consumer.Status != listenerwire.HealthStarting || consumer.Error != "waiting for NATS stores" || consumer.Google != nil || consumer.OIDC != nil {
+		t.Fatalf("the consumer lost the starting reason or null checks: %+v", consumer)
+	}
+	if starting, err := json.Marshal(consumer); err != nil || string(starting) != waiting {
+		t.Fatalf("the consumer writes %s, %v; want %s", starting, err, waiting)
 	}
 }

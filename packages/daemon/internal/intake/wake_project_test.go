@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -80,15 +81,18 @@ func (d *wakeDelivery) answers() (int, []time.Duration, []string) {
 }
 
 // wakeSpec is the wake durable's specification for project INFRA, logging to logs. HandlerLimit
-// is set because consumeMessage reads it as given, and a zero limit would cut every handler.
+// is set because consumeMessage reads it as given, and a zero limit would cut every handler. The
+// wake durable hears no Dispatch fact, so its reader of Dispatch's events answers every read as
+// failed (dispatchtest.NoStoredEventsReader), with no test to fail: the spec is made with none.
 func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "INFRA", AckWait: time.Second, NakDelay: time.Second, HandlerLimit: time.Minute,
-		Logger: slog.New(slog.NewTextHandler(logs, nil))}
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(nil, "the wake durable's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the wake durable's spec")}
 }
 
 // consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of
 // spec: spec normalized as OpenConsumers normalizes it, the delivery's metadata parsed once and
-// handed on with it, over pool, with handlers.
+// handed on with it, over pool counted as the daemon's own pool is, with handlers.
 func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool store.TxPool, handlers ...Handler) bool {
 	t.Helper()
 	spec, err := normalizedSpec(spec)
@@ -96,7 +100,7 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 		t.Fatal(err)
 	}
 	metadata, _ := delivery.Metadata()
-	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	run := consumerRun{spec: spec, pool: countedFixturePool(pool), names: &issueNames{}, remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	return consumeMessage(context.Background(), delivery, metadata, run, handlers)
 }
 
@@ -105,10 +109,10 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 // processed_events row. The control is a role report of INFRA's own role, consumed the same way:
 // it runs the handler once and leaves its row. An agent report names a session and no project,
 // and a listener_ready report names neither, so both are wakes whatever project the daemon serves
-// (row (d)). The daemon's project is INFRA, whose token is infra. A role is read in either form of
-// its name: the token alone, or a project and then the token. A role of INFRA named under INFRA is
-// a wake of its token. Named as a project and then the token, a role of another project is no
-// fact, and so is a role named under another project.
+// (TestDecodeTheListenerWakeReport). The daemon's project is INFRA, whose token is infra. A role
+// is read in either form of its name: the token alone, or a project and then the token. A role of
+// INFRA named under INFRA is a wake of its token. Named as a project and then the token, a role of
+// another project is no fact, and so is a role named under another project.
 func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
@@ -116,7 +120,7 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 	roleReport := func(token string) string { return `{"kind":"role_message","role":"` + token + `","at":` + millis + `}` }
 	decode := func(t *testing.T, id, payload string) Fact {
 		t.Helper()
-		decoded, err := decodeMessage(legionWakeSubject, "INFRA", nil, envelopeJSON(t, id, "envoy", payload))
+		decoded, err := decodeMessage(legionWakeSubject, "INFRA", nil, nil, envelopeJSON(t, id, "envoy", payload), nil)
 		if err != nil {
 			t.Fatalf("decode the wake report %s: %v", payload, err)
 		}
@@ -171,28 +175,9 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 		}
 	})
 
-	t.Run("(b) a role of the project infra is a wake", func(t *testing.T) {
-		const token = "legion-infra-infra-12-implementer"
-		want := ListenerWake{Kind: ListenerWakeRole, Role: token, At: at, Report: "wake-infra"}
-		if fact := decode(t, "wake-infra", roleReport(token)); !reflect.DeepEqual(fact, want) {
-			t.Fatalf("decoded fact = %#v, want %#v", fact, want)
-		}
-	})
-
 	t.Run("(c) a role of the project infrax is no fact", func(t *testing.T) {
 		if fact := decode(t, "wake-infrax", roleReport("legion-infrax-infrax-12-implementer")); fact != nil {
 			t.Fatalf("decoded fact = %#v, want none: infrax is another project whose token begins with infra", fact)
-		}
-	})
-
-	t.Run("(d) an agent report and a listener_ready report are wakes", func(t *testing.T) {
-		agent := ListenerWake{Kind: ListenerWakeAgent, Session: "session-1", At: at, Report: "wake-agent"}
-		if fact := decode(t, "wake-agent", `{"kind":"agent_message","session":"session-1","at":`+millis+`}`); !reflect.DeepEqual(fact, agent) {
-			t.Fatalf("decoded agent report = %#v, want %#v", fact, agent)
-		}
-		ready := ListenerWake{Kind: ListenerWakeReady, At: at, Report: "wake-ready"}
-		if fact := decode(t, "wake-ready", `{"kind":"listener_ready","at":`+millis+`}`); !reflect.DeepEqual(fact, ready) {
-			t.Fatalf("decoded listener_ready report = %#v, want %#v", fact, ready)
 		}
 	})
 
@@ -221,7 +206,7 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 		payload := `{"kind":"followed_topic","session":"session-1","topic":"` + topic + `","at":` + millis + `}`
 		want := ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: topic, At: at, Report: "wake-followed"}
 		for _, project := range []string{"INFRA", "BET"} {
-			decoded, err := decodeMessage(legionWakeSubject, project, nil, envelopeJSON(t, want.Report, "envoy", payload))
+			decoded, err := decodeMessage(legionWakeSubject, project, nil, nil, envelopeJSON(t, want.Report, "envoy", payload), nil)
 			if err != nil {
 				t.Fatalf("decode the followed report for %s: %v", project, err)
 			}

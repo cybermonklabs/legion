@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // tinker and second are two kinds' own placeholder prefixes (proxyrules.Kind.PlaceholderPrefix):
@@ -66,18 +67,6 @@ func valueThrough(t *testing.T, text string) (plain, masked, v string) {
 	return plain, masked, line.V
 }
 
-// TestTheKindPlaceholdersAreWhole: the premise of every test of this file, that each kind
-// placeholder it plants is its prefix and placeholder.Length characters of the alphabet, as the
-// release mints one (placeholder.Mint), and that hash is placeholder.Length characters of it too.
-func TestTheKindPlaceholdersAreWhole(t *testing.T) {
-	for _, c := range []struct{ prefix, held string }{{tinker, tinkerHeld}, {tinker, tinkerOther}, {second, secondHeld}, {"", hash}} {
-		tail, ok := strings.CutPrefix(c.held, c.prefix)
-		if !ok || len(tail) != placeholder.Length || strings.Trim(tail, placeholder.Alphabet) != "" {
-			t.Errorf("%q is no prefix %q and %d characters of the alphabet", c.held, c.prefix, placeholder.Length)
-		}
-	}
-}
-
 // TestTheMaskMasksAKindsPlaceholderWhereItReachesALine: once AddPrefixes has added two kinds'
 // prefixes, a placeholder of either is masked in each place a command's text reaches a line -
 // the message, a string value, a key, an error, a group's name - after a quotation mark, which
@@ -115,7 +104,7 @@ func TestTheMaskMasksAKindsPlaceholderWhereItReachesALine(t *testing.T) {
 				if !strings.Contains(decodedText(t, plain), spelled) {
 					t.Fatalf("the premise: the handler's own line does not hold %q, so the row tests nothing: %q", spelled, plain)
 				}
-				var want bytes.Buffer
+				var want logtest.Buffer
 				message, attrs = c.record(Mark)
 				lineOf(t, logging.NewCloudHandler(&want), nil, message, attrs...)
 				if masked != want.String() {

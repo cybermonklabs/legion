@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // procgroup.Err is execRunner's one classification of a command's error: nil for an ordinary exit
@@ -26,13 +28,13 @@ func TestRunCheckedSucceedsWhenACommandExitsZeroWithAChildStillHoldingItsOutputO
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "sleep.pid")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\necho done\nsleep 3 & echo $! >" + pidFile + "\nexit 0\n"
+	script := "#!/bin/sh\necho done\nsleep 3 & echo $! >" + shellprefix.Literal(pidFile) + "\nexit 0\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
 	t.Cleanup(func() { killPIDFile(t, pidFile) })
 
-	run := NewRunner(5*time.Second, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, 5*time.Second, map[string]string{"git": fakeGit})
 
 	result, err := RunChecked(context.Background(), run, []string{"git"}, nil, dir)
 	if err != nil {
@@ -55,13 +57,13 @@ func TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastT
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "sleep.pid")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\necho 'fatal: unable to access' >&2\nsleep 30 & echo $! >" + pidFile + "\nexit 128\n"
+	script := "#!/bin/sh\necho 'fatal: unable to access' >&2\nsleep 30 & echo $! >" + shellprefix.Literal(pidFile) + "\nexit 128\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
 	t.Cleanup(func() { killPIDFile(t, pidFile) })
 	timeout := procgroup.WaitDelay - 100*time.Millisecond
-	run := NewRunner(timeout, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": fakeGit})
 
 	started := time.Now()
 	result, err := run.Run(context.Background(), Command{Dir: dir, Argv: []string{"git"}, Timeout: timeout})
@@ -87,11 +89,11 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\n: >" + started + "\nexec sleep 30\n"
+	script := "#!/bin/sh\n: >" + shellprefix.Literal(started) + "\nexec sleep 30\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
-	run := NewRunner(time.Minute, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go cancelOnceExists(ctx, cancel, started)
@@ -168,6 +170,37 @@ func TestRunCommandReportsABudgetSpentBeforeItStartedAsATimeout(t *testing.T) {
 	}
 }
 
+// The commands of one request share its budget, so the command the budget ends may have run for a
+// small part of it while the commands before it spent the rest. The report names how long the
+// budget ran and how much of that the command it ended ran, so a reader can tell the two apart.
+func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
+	t.Parallel()
+	// The budget ends 3 s after the command is asked for, so a test held up to 3 s before the
+	// command starts still sees it start and run.
+	budget := 33 * time.Second
+	started := time.Now().Add(-30 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), started.Add(budget))
+	defer cancel()
+
+	_, err := RunCommand(ctx, procgroup.NoReaper, budget, started, []string{"PATH=" + os.Getenv("PATH")}, t.TempDir(), nil, []string{"sleep", "30"})
+
+	report := regexp.MustCompile(`^Command timed out after 33 s \(([0-9.]+) s since its budget began, ([0-9.]+) s of them in this command\): sleep 30$`)
+	if err == nil {
+		t.Fatal("RunCommand past its budget answered no error, want a timeout")
+	}
+	found := report.FindStringSubmatch(err.Error())
+	if found == nil {
+		t.Fatalf("RunCommand past its budget = %q, want it to match %s", err, report)
+	}
+	sinceBudget, _ := strconv.ParseFloat(found[1], 64)
+	inCommand, _ := strconv.ParseFloat(found[2], 64)
+	// The 30 s spent before the command are the budget's and not the command's, whatever the load
+	// spent between the budget's start and the command's.
+	if spentBefore := sinceBudget - inCommand; sinceBudget < 33 || spentBefore < 29.9 || inCommand <= 0 {
+		t.Fatalf("RunCommand past its budget says %.1f s since the budget began and %.1f s in the command, want at least 33 s, of which the 30 s before the command are not the command's", sinceBudget, inCommand)
+	}
+}
+
 // A command RunCommand's caller stopped was not cut off by the budget: the restore runs under the
 // launcher's own context (internal/launcher), so a launcher stopped mid-restore must read the
 // signal its stop sent the command (procgroup.Err), never a timeout naming a budget that had not
@@ -213,7 +246,7 @@ func TestACommandASignalEndedKeepsItsReport(t *testing.T) {
 		if err := execfile.Write(fakeGit, []byte("#!/bin/sh\n"+strings.ReplaceAll(script, "$1", lock)+"\n"), 0o700); err != nil {
 			t.Fatalf("write the fake git: %v", err)
 		}
-		run := NewRunner(time.Minute, map[string]string{"git": fakeGit})
+		run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})
 		if _, err := run.Run(context.Background(), Command{Dir: dir, Argv: []string{"git"}, Timeout: time.Minute}); err == nil || err.Error() != "signal: killed" {
 			t.Errorf("Run = %v, want the signal alone: the runner's error carries no stderr a caller has not scrubbed", err)
 		}

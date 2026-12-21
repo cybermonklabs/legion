@@ -51,7 +51,8 @@ const contractOrderForm = "v1:"
 // EnumeratedValue's Since, a TypedSetting's Since and Until, a RemovedRoutes value, an
 // AcceptedField's LeftAt — and the registry resolves each such value to the entry's number, so
 // a row moves verbatim from a frozen table into an entry's file. An opened field names no
-// contract at all: it is opened at the entry's own number (openedFields).
+// contract at all: it is opened at the entry's own number (openedFields), and an ended setting
+// names none either: it ends below the entry's own number (endedSettings).
 type contractEntry struct {
 	id   int
 	slug string
@@ -66,7 +67,9 @@ type contractEntry struct {
 	standIns []standIn
 	// answers are whole rows of Answers, the answers the entry adds; answerRoutes are routes it
 	// adds to an answer older than it; identityAnswers are answers shapeAnswer serves the same to
-	// every contract (identityAnswer), each an answer no case of shapeAnswer names.
+	// every contract (identityAnswer), each an answer no case of shapeAnswer named when the entry
+	// merged. A later entry that adds a key to one of them adds a case of shapeAnswer for it, which
+	// shapeAnswer reads before the identity answers, and leaves the merged entry's row as it is.
 	answers         []Answer
 	answerRoutes    []answerRoutes
 	identityAnswers []AnswerID
@@ -85,6 +88,12 @@ type contractEntry struct {
 	typedSettings  []TypedSetting
 	removedRoutes  map[string]int
 	acceptedByName []AcceptedField
+	// endedSettings are the keys of typedSettings the entry takes off the state's settings block:
+	// each key's row typed with no end, a frozen row or an earlier entry's, ends at the contract
+	// below the entry's number, since no reader from the entry on types the key. The row stays
+	// where it stands, as its entry fixture's `{"key": .., "until": true}` ends it in answers.json
+	// (entry_fixtures_test.go's withAnswerRows).
+	endedSettings []string
 }
 
 // answerRoutes is the routes an entry adds to answer, a row of Answers older than the entry: one
@@ -367,6 +376,15 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 	for place := range r.typedSettings {
 		r.typedSettings[place].Since = resolved(r.typedSettings[place].Since)
 		r.typedSettings[place].Until = resolved(r.typedSettings[place].Until)
+	}
+	for _, entry := range ordered {
+		for _, key := range entry.endedSettings {
+			at := slices.IndexFunc(r.typedSettings, func(row TypedSetting) bool { return row.Key == key && row.Until == 0 })
+			if at < 0 {
+				return fmt.Errorf("%s ends the typed setting `%s`, which no row of typedSettings types with no end", entry.fileName(), key)
+			}
+			r.typedSettings[at].Until = r.numbers[entry.id] - 1
+		}
 	}
 	for route, contract := range r.removedRoutes {
 		r.removedRoutes[route] = resolved(contract)

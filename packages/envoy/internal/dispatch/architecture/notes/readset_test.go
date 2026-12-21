@@ -19,7 +19,9 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
 	"github.com/sjawhar/envoy/internal/runnerlog"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // ReadSet over what a checkout holds: a valid set, a set holding a broken note, and a set beside
@@ -75,7 +77,7 @@ func TestReadSetOverTestdata(t *testing.T) {
 	})
 	t.Run("entries that are not notes", func(t *testing.T) {
 		t.Parallel()
-		dir := testdataDir(t, "mixed")
+		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
 		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil {
 			t.Fatalf("ReadSet(%s): %v", dir, err)
@@ -312,14 +314,11 @@ func parseProblems(err error) []error {
 	return []error{err}
 }
 
-// testdataDir is the absolute path of name under this package's testdata directory.
+// testdataDir is the absolute path of name under this package's testdata directory, the
+// checkout's copy: under Bazel each file of the runfiles tree is a link, which ReadSet refuses.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("testdata", name))
 }
 
 // names is the names of files, sorted.

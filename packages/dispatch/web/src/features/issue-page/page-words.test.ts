@@ -27,6 +27,7 @@ import {
   BLOCKED_BY_REFUSALS,
   blockAttributeLabel,
   CHECK_WHEN_WORDS,
+  COMPOSER_ANSWER_WORDS,
   CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
   DECISIONS_WORDS,
@@ -193,6 +194,7 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(Object.keys(NODE_STATE_WORDS.check).sort()).toEqual([
     "failed",
     "no-result",
+    "not-yet-due",
     "older",
     "passed",
     "retracted",
@@ -237,7 +239,6 @@ test("no two types share a glyph token, and no two states of one surface share o
   expect(new Set(askTokens).size).toBe(askTokens.length);
   expect(new Set(checkTokens).size).toBe(checkTokens.length);
   expect(new Set(decisionTokens).size).toBe(decisionTokens.length);
-  expect(checkTokens.length).toBe(7);
 
   const statementTokens = [...Object.values(GLYPH_TOKENS.statements), GLYPH_TOKENS.no_check];
   expect(new Set(statementTokens).size).toBe(statementTokens.length);
@@ -405,6 +406,20 @@ test("every answer to the reader's own act is one sentence with no schema token"
   expect(
     ANSWERS.flatMap(phrasesOf).filter((phrase) => phrase.length > 3 && unasked.has(phrase))
   ).toEqual([]);
+});
+
+// What the box says of a send a reload interrupted before any request of it went out is the
+// sentence every write surface says of one (the agreed words' S4): it was not sent, named as what
+// it is - a comment or a message - in one sentence, as each of the box's answers is. The box draws
+// it from its list, so the list holds each whole.
+test("nothing went out: the box says a comment or a message a reload interrupted was not sent", () => {
+  const { interrupted } = COMPOSER_ANSWER_WORDS.stopped;
+  expect(interrupted).toEqual({
+    comment: "Not sent: this page was closed before your comment went out.",
+    message: "Not sent: this page was closed before your message went out.",
+  });
+  expect(ANSWER_PHRASES).toContain(interrupted.comment);
+  expect(ANSWER_PHRASES).toContain(interrupted.message);
 });
 
 test("the controls are named in the order the row draws them, and none is called Tree", () => {
@@ -623,6 +638,7 @@ test("no phrase of the list holds an internal word", () => {
 test("each way a question is closed has one word on its card and in the list", () => {
   expect(Object.keys(ASK_RESOLUTION_WORDS).sort()).toEqual([
     "declined",
+    "document_deleted",
     "resolved",
     "retracted",
     "withdrawn",

@@ -55,6 +55,12 @@ const (
 	ChangeKindIssueFilings = "issue_filings"
 )
 
+// ChangeKinds are the kinds written to the delivery change log.
+var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
+
+// PendingChangeKinds are the change kinds that go through the delivery outbox.
+var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
+
 // ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
 const ChangeRetention = 24 * time.Hour
 
@@ -85,20 +91,11 @@ const ChangesChannel = "delivery_changes"
 //     update, then its jobs in name order, then the change log.
 //   - Last, in the statement that ends its transaction: the issue.deployed write
 //     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
-//     the update that locks the row.
-//   - After its row locks, in the repository rename pass (store.RewriteRenamedRepositories):
-//     the pass locks the rows each delivery line finds naming an old name, which it then updates
-//     or deletes, before any of its triggers can run. It locks runs before jobs and locks a run's
-//     jobs in name order. The rows it writes under a new key, each run and each pull request
-//     under its new name, are rows it cannot lock first: one statement of its line inserts them
-//     all, its first that fires a change trigger, and a statement's triggers run at its end, so
-//     the pass waits for a row another writer holds under the new name before it takes the
-//     lock, and a row stored there meanwhile is a collision, whose row under the old name it
-//     deletes. Its other writes are of rows it already holds: the settings' one row, whose key no
-//     write changes, and the jobs it points at its copy of their run, which no other writer can
-//     store a job of. Each delivery line writes no row but those it locked and those it wrote
-//     since: a row stored naming an old name after its locks stays as it is for the next boot's
-//     pass, so the line never waits on it while it holds the lock.
+//     the update that locks the row; a complete head write (UpsertPullRequestHead), whose last
+//     batch, the statements before its commit, ends with the write of its issue to the pull
+//     request's row (followHeadIssue); and the walk of the stored pull requests
+//     (AttributePullRequests), which locks the rows it writes for no key update, appends its events
+//     and moves its head rows, and then writes every row of its batch in its last statement.
 //   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
 //     the session groups (writeSessionGroup, after the reads that decide it).
 //   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
@@ -110,8 +107,7 @@ const ChangesChannel = "delivery_changes"
 // the rows they reference after row 1's trigger took the lock (AttributePullRequests' issues, and
 // the fixtures' inserts of many pull requests or jobs). No cycle follows: FOR KEY SHARE waits only
 // for FOR UPDATE, a delete or a change of the row's key. Intake takes no such lock on an issue,
-// project or run. The rename pass locks the runs it will delete before locking the jobs and
-// before taking the change log's lock.
+// project or run.
 //
 // A path that takes it last holds it for its last statement and its commit; one that takes it
 // first, for the rest of its transaction, so those transactions are short and do their reads
@@ -161,6 +157,8 @@ const drainBatch = 250
 //     when its last one leaves, and drains nothing while no page subscribes;
 //   - the next Legion facts pass's, every pending row, after its commit (legionfacts' writePass);
 //   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
+//
+// The boot takes no duty lease for this drain.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {
@@ -196,7 +194,7 @@ func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
 // ChangesSince reads up to limit changes after seq, oldest first. Every seq is drawn under the
 // change log's lock (lockChangesStatement), so a reader that has read through seq never meets a
 // row below it later: its cursor never skips a change row.
-func ChangesSince(ctx context.Context, q Querier, seq int64, limit int) ([]Change, error) {
+func ChangesSince(ctx context.Context, q store.Queryer, seq int64, limit int) ([]Change, error) {
 	rows, err := q.Query(ctx, `
 		select seq, at, kind, coalesce(run_kind, ''), coalesce(repo, ''), coalesce(ref, ''), t_old, t_new
 		from delivery_changes
@@ -221,7 +219,7 @@ func ChangesSince(ctx context.Context, q Querier, seq int64, limit int) ([]Chang
 
 // OldestChangeSeq is the oldest kept change's seq, or 0 when the log is empty: a reader whose
 // cursor is below it has missed changes PruneChanges removed.
-func OldestChangeSeq(ctx context.Context, q Querier) (int64, error) {
+func OldestChangeSeq(ctx context.Context, q store.Queryer) (int64, error) {
 	var seq int64
 	err := q.QueryRow(ctx, `select coalesce(min(seq), 0) from delivery_changes`).Scan(&seq)
 	return seq, err
@@ -295,7 +293,7 @@ func (c ChangeCursor) Through(changes []Change, limit int, checked time.Time) Ch
 //
 // The change at the cursor, the log's newest seq and the database's clock are one statement's,
 // so they describe one log.
-func CursorLost(ctx context.Context, q Querier, cursor ChangeCursor, now time.Time) (bool, error) {
+func CursorLost(ctx context.Context, q store.Queryer, cursor ChangeCursor, now time.Time) (bool, error) {
 	var held *time.Time
 	var latest int64
 	var clock time.Time
@@ -322,7 +320,7 @@ func CursorLost(ctx context.Context, q Querier, cursor ChangeCursor, now time.Ti
 // one), and the position a hub's recompute reads through. The two are one row of one statement,
 // so they name one change. ReadAt is zero: a move to the head is a read of the log to its end,
 // which the reader that moves its cursor there stamps by its own clock (ChangeCursor).
-func ChangesHead(ctx context.Context, q Querier) (ChangeCursor, error) {
+func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
 	var head ChangeCursor
 	err := q.QueryRow(ctx, `select seq, at from delivery_changes order by seq desc limit 1`).Scan(&head.Seq, &head.At)
 	if errors.Is(err, pgx.ErrNoRows) {

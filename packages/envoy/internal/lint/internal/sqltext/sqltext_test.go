@@ -2,6 +2,7 @@ package sqltext_test
 
 import (
 	"go/ast"
+	"regexp"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -73,4 +74,30 @@ func TestEachVariableWithTextExportsItsText(t *testing.T) {
 func TestAPackageOfAnotherModuleExportsNoFact(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), sqltext.Analyzer, "example.com/other")
+}
+
+// TablePattern matches a table by its bare name, qualified by public, quoted, and with its schema
+// quoted, up to the end of the name, and no longer name that starts with it, quoted or qualified.
+func TestTablePatternMatchesEachNameOfTheTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		table, text, want string
+	}{
+		{"artifact_reviews", "artifact_reviews where", "artifact_reviews"},
+		{"artifact_reviews", "public.artifact_reviews r", "public.artifact_reviews"},
+		{"artifact_reviews", `"artifact_reviews" r`, `"artifact_reviews"`},
+		{"artifact_reviews", `"public"."artifact_reviews"`, `"public"."artifact_reviews"`},
+		{"artifact_reviews", `"public".artifact_reviews`, `"public".artifact_reviews`},
+		{"artifact_reviews", `public."artifact_reviews"`, `public."artifact_reviews"`},
+		{"artifact_reviews", "artifact_reviews.id", "artifact_reviews"},
+		{"artifact_reviews", "artifact_reviews_by_artifact_event_seq", ""},
+		{"artifact_reviews", `"artifact_reviews_by_artifact_event_seq"`, ""},
+		{"artifact_reviews", "public.artifact_reviews_by_artifact_event_seq", ""},
+		{"asks", `"public"."asks" a`, `"public"."asks"`},
+		{"asks", "asks_archive", ""},
+	} {
+		if got := regexp.MustCompile("^" + sqltext.TablePattern(tc.table)).FindString(tc.text); got != tc.want {
+			t.Errorf("TablePattern(%q) matches %q at its start, in %q; want %q", tc.table, got, tc.text, tc.want)
+		}
+	}
 }

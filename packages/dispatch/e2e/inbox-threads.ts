@@ -172,11 +172,7 @@ export async function seedBroadcastThread({
   return copy.message.id;
 }
 
-/**
- * A Send the session took as a turn of its live conversation, with a reply under it. The Inbox
- * lists no Agent row for such a message however the session answers it, while the Agents page's
- * **New replies** badge still counts that reply.
- */
+/** A Send taken as a live conversation turn, with a reply in the sender's Inbox. */
 export async function seedAcceptedSend({
   body,
   reply,
@@ -251,11 +247,8 @@ export async function seedBulkReplyThreads({
   `);
 }
 
-/**
- * `count` unread Agent rows for `login` in one statement: a one-off message to the session and
- * a reply from it, the pair `count` times. An Agent row needs no delivery row - the Inbox reads
- * the message and its reply, and leaves out only a root an attempt was accepted on.
- */
+/** `count` unread Agent rows for `login`: direct messages to the session and replies from it.
+ *  The Inbox reads each message and reply without a delivery row. */
 export async function seedBulkAgentThreads({
   count,
   login = "alice",
@@ -315,7 +308,11 @@ export async function holdReadMarks(page: Page): Promise<void> {
     await page.route(pattern, (route) =>
       route.request().method() === "GET"
         ? route.fallback()
-        : route.fulfill({ body: "{}", contentType: "application/json", status: 503 })
+        : route.fulfill({
+            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
+            contentType: "application/json",
+            status: 503,
+          })
     );
   }
 }
@@ -404,7 +401,7 @@ const decisionSpec = [
 ].join("\n");
 
 /** What one seeded list holds, by row id, so each assertion names the row it means. */
-export interface Twelve {
+export interface Thirteen {
   readonly accepted: string;
   readonly agents: readonly string[];
   readonly askThread: string;
@@ -422,9 +419,8 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
 }
 
 /**
- * Twelve rows: three asks (two questions and a decision block), two approval requests, four
- * unread Reply threads and three unread Agent rows - plus a Send the session took as a turn of
- * its live conversation, which is no row at all.
+ * Thirteen rows: three asks, two approval requests, four unread Reply threads and four unread
+ * Agent rows, including a Send the session took as a turn of its live conversation.
  *
  * The ask thread's issue is bob's and its ask is answered, so the Inbox lists it as a Reply row
  * and as no Ask row: an open ask on an issue assigned to the reader is their Waiting-on-you row
@@ -433,7 +429,7 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
  * Shared by `inbox-threads.stub.e2e.ts` and `inbox-threads.e2e.ts`, whose rows read the same
  * list from two layers.
  */
-export async function seedTwelve(): Promise<Twelve> {
+export async function seedThirteen(): Promise<Thirteen> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
 
@@ -491,5 +487,5 @@ export async function seedTwelve(): Promise<Twelve> {
     body: "Steer: take this as your own turn.",
     reply: "Took it.",
   });
-  return { accepted, agents, askThread, listed: 12, replies };
+  return { accepted, agents, askThread, listed: 13, replies };
 }

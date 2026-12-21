@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A closed issue still takes a comment, so its document still takes that comment's anchor under
@@ -323,7 +325,7 @@ func browserCommentMark(t *testing.T, service *Service, artifactID, markID, text
 			paragraph := tree.Children[0]
 			paragraph.Children = append(paragraph.Children, &pmdoc.Node{
 				Type: "text", Text: text,
-				Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": markID, "by": "user:alice"}}},
+				Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(markID), By: pmdoc.Some("user:alice")}}}},
 			})
 			return tree
 		})
@@ -473,7 +475,7 @@ func closedIssueRoomService(t *testing.T, database *store.Store, artifactID stri
 	}
 	service := New(Deps{
 		Store: database, Persistence: held, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 	})
 	testcleanup.Add(t, func() {
@@ -492,9 +494,5 @@ func holdOneRoomUpdate(t *testing.T, held *heldStore, write func()) {
 	t.Helper()
 	held.armed.Store(true)
 	write()
-	select {
-	case <-held.entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's own append of the browser's update never reached the store")
-	}
+	testwait.Receive(t, "the room's own append of the browser's update to reach the store", held.entered)
 }

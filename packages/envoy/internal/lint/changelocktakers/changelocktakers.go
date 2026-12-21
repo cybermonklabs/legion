@@ -41,7 +41,7 @@ import (
 // that no such function has.
 var Analyzer = &analysis.Analyzer{
 	Name: "changelocktakers",
-	Doc:  "reports a top-level function of internal/dispatch/delivery whose body names queueLockChanges or lockChangesStatement and that changeLockGoTakers (change_outbox_test.go) does not name as <file>:<function> -> <name>, and a name of that census no such function has",
+	Doc:  "reports a top-level function of a non-test file of internal/dispatch/delivery whose body names queueLockChanges or lockChangesStatement and that changeLockGoTakers (change_outbox_test.go) does not name as <file>:<function> -> <name>, and a name of that census no such function has",
 	Run:  run,
 }
 

@@ -36,6 +36,14 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
+consumer_names: fixed                  # how the daemon names its durable consumers: fixed (the default,
+                                       # legion-go-<project>-<kind>) or fresh (a new name at each creation,
+                                       # selected by the daemon's intake_consumers table). Set fresh once the
+                                       # operator's consumer-names cutover is done: fixed then stops at its start
+                                       # or at its next NATS reconnect
+# controller_p0: true                  # let the controller make work of this project P0 with its own
+#                                      # Dispatch credential, with no person's token; it needs
+#                                      # dispatch_token_broker: true. Off by default
 # controller_turn_bound_minutes: 90    # under controller: daemon, how long a controller turn may stay
 #                                      # open, steps or none, before the daemon ends that launch and
 #                                      # counts the end against the session; once the session has
@@ -74,17 +82,26 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
                                        # back; 1 by default, and a value below 1 is refused
 # worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
 #                                      # no task may go with no recorded step before the daemon sends it
-#                                      # its phase's task again; 30 by default, and a value under 16 is
-#                                      # refused, since a healthy worker that says it is waiting stays
-#                                      # quiet for 15 minutes before its own reminder comes again
-# worker_background_hours: 4           # age of a running activity report before the daemon tells the
-#                                      # architect, including when the report blocks working-copy
-#                                      # adoption. The notice does not release the hold. Default 4.
+#                                      # its phase's task again; 30 by default, and a value under 6 is
+#                                      # refused, since a healthy worker that has not completed its phase
+#                                      # stays quiet for 5 minutes before its own reminder comes again
+# worker_background_hours: 4           # how long a session may report background work running in
+#                                      # every report since it began, or a turn/send hold on
+#                                      # working-copy adoption may last, before the daemon tells the
+#                                      # architect. A report that nothing runs ends that count.
+#                                      # The notice does not release the hold. Default 4.
 #                                      # The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
+# state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
+#                                      # state (GET /legion/v1/state); it opens that route, an issue's
+#                                      # record and the issue's pod release records, and no other
+#                                      # route. The same value goes in Dispatch's legionStateTokens
+#                                      # for this project, with this daemon's URL as its stateUrl.
 dispatch_url: https://dispatch.example.com
-dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true           # required beside dispatch_url: the daemon trades its pod identity
+                                      # at the secrets broker for its own Dispatch token, and each role
+                                      # trades its pod's identity for its own (agent_secrets below)
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
@@ -104,6 +121,11 @@ projects:
   #                                    # and what a project that names no key gets) runs the check
   #                                    # as the tester; off opens none. The key decides the checks
   #                                    # opened after a load, never one already open
+  #   review_on_github: approve        # optional: the review this project's reviewer submits on
+  #                                    # GitHub: approve (the default), whose APPROVE or
+  #                                    # REQUEST_CHANGES decides its review round, or comment, a
+  #                                    # COMMENT that decides nothing; this release refuses
+  #                                    # comment until the reviewer's completion carries its verdict
   #   commit_issue_trailer_repos: [acme/widgets] # optional: the repositories whose commits carry
   #                                    # their issue key, as the Dispatch: <KEY> trailer the pane's
   #                                    # jj appends, so a squash landing the branch carries the key.
@@ -111,20 +133,23 @@ projects:
   #                                    # misspelled name stamps no commit and no line says so; a
   #                                    # pane of any other repository stamps nothing
   #   watched_workflows:
-  #     - acme/widgets/release.yml     # optional: the workflows whose completed runs on their
-  #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # repository's default branch
-  #                                    # reach this project's controller. An entry is
-  #                                    # <owner>/<repo>/<file>, the file one of the repository's
-  #                                    # .github/workflows/, then optionally @ and the trigger
-  #                                    # events whose runs count, comma-separated, as a workflow's
-  #                                    # on: names them; an entry with no @ watches schedule runs
-  #                                    # alone. Write one entry a line, as here: in a [...] list a
-  #                                    # comma ends the entry. Write the owner and the repository
-  #                                    # as GitHub spells them (gh api repos/<owner>/<repo> --jq
-  #                                    # .full_name): a topic is case-sensitive, so an entry
-  #                                    # spelled otherwise hears nothing. A run a pull request
-  #                                    # names never reaches the controller. It needs no
-  #                                    # controller setting, runtime or secrets broker
+  #     - acme/widgets/release.yml     # optional: the workflows whose runs on their repository's
+  #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # default branch are watched:
+  #                                    # with LEGION_ALERT_TOPIC in the daemon's environment, the
+  #                                    # daemon sends each failed run to that topic; without it,
+  #                                    # the alert is logged as undelivered and reaches no
+  #                                    # controller. An entry is <owner>/<repo>/<file>, the file
+  #                                    # one of the
+  #                                    # repository's .github/workflows/, then optionally @ and
+  #                                    # the trigger events whose runs count, comma-separated, as
+  #                                    # a workflow's on: names them; an entry with no @ watches
+  #                                    # schedule runs alone. Write one entry a line, as here: in
+  #                                    # a [...] list a comma ends the entry. Write the owner and
+  #                                    # the repository as GitHub spells them (gh api
+  #                                    # repos/<owner>/<repo> --jq .full_name): a topic is
+  #                                    # case-sensitive, so an entry spelled otherwise hears
+  #                                    # nothing. No run a pull request names is watched. It
+  #                                    # needs no controller setting, runtime or secrets broker
   #   memory:                          # optional: what each tree this project opens runs with. The
   #                                    # block is the experiment named memory (experiments below),
   #                                    # so write the block or experiments.memory, never both; the
@@ -245,6 +270,20 @@ projects:
 #                                      # refuses acme/a -> acme/b beside acme/c -> d/c.
 #                                      # legion config check prints one line
 #                                      # per pair, to read the equivalence back before a transfer.
+# prepush_repositories:                # optional: the repositories whose pushes from a pod run
+#   - https://github.com/acme/widgets.git # the push step, each a repository URL. A file
+#                                      # that names no key trusts none, as
+#                                      # prepush_repositories: [] does, so no push runs the
+#                                      # step until a repository is listed. A github.com URL
+#                                      # matches a push to that owner and name, compared without
+#                                      # case, in any spelling git writes it in (https, ssh or
+#                                      # git@github.com:<owner>/<name>); another host's URL
+#                                      # matches a push to that exact URL alone. The daemon
+#                                      # writes the list into every role's gh bundle as the
+#                                      # read-only prepush-repositories.txt; a pod made before
+#                                      # the key reads none, and trusts none until its next pod.
+#                                      # The loader refuses an entry that is no repository URL,
+#                                      # naming the key and the entry's index.
 # hooks:                               # optional: the words the daemon puts in front of an
 #   - name: work-back                  # issue's workers when its work keeps going back to an
 #     on: work_back                    # earlier phase. A file that names no hooks key runs this
@@ -253,10 +292,11 @@ projects:
 #     roles: [implementer, tester, reviewer] # hook's own and is named once in the file. on is
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
-#                                      # hook counts, each written <from>-<to> of two different
-#                                      # workflow phases (testing-implementing,
-#                                      # reviewing-implementing, merging-implementing, or any
-#                                      # other of the 28 moves back a task's line can make,
+#                                      # hook counts, each written <from>-<to> of two workflow
+#                                      # phases, which differ but in step-step
+#                                      # (testing-implementing, reviewing-implementing,
+#                                      # merging-implementing, or any other of the 41 moves
+#                                      # back a task's line can make,
 #                                      # such as testing-reviewing on a task whose review step
 #                                      # comes before its test step; a move into retro or
 #                                      # merging, or from implementing to a later step, is
@@ -265,9 +305,10 @@ projects:
 #                                      # as well. every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
-#                                      # writes to, at least one of implementer, tester,
-#                                      # reviewer, planner and merger; the architect is refused,
-#                                      # since the daemon's own wake to an architect is a notice.
+#                                      # writes to, at least one, each implementer, tester,
+#                                      # reviewer, planner, merger or a role of `roles`. The
+#                                      # architect is refused, since the daemon's own wake to an
+#                                      # architect is a notice.
 #                                      # The words are prompt here or prompt_file below, never
 #                                      # both and never neither. Each refusal at load names the
 #                                      # hook by its place in the list and the key at fault, as
@@ -289,19 +330,20 @@ projects:
 #                                      # the boot and legion config check with it.
 gates:
   design: [spec]                       # the design gate steps, in the order a person approves
-                                       # them: decisions (the root issue's decisions document),
-                                       # criteria (its Verification document), spec (its primary
-                                       # document). The daemon keeps one gate record per step,
-                                       # and the tree's phases, each released child and the
-                                       # merger's READY wait until a person has approved the
-                                       # document of every step listed here.
+                                       # them: criteria (the root issue's Verification
+                                       # document), spec (its primary document). The daemon
+                                       # keeps one gate record per step, and the tree's phases,
+                                       # each released child and the merger's READY wait until a
+                                       # person has approved the document of every step listed
+                                       # here.
                                        # [spec] is the default, and the word root-issues means
                                        # it. [] gates nothing, and the word off means that: each
                                        # registration opens its record at once and no person is
                                        # asked. Any other word, a value that is neither a word
-                                       # nor a list, and a list naming one step twice are
+                                       # nor a list, a list naming one step twice and a list
+                                       # naming decisions (decisions are nodes of the spec) are
                                        # refused at load. legion config check prints the resolved
-                                       # list, design-gate-steps=decisions,criteria, or
+                                       # list, design-gate-steps=criteria,spec, or
                                        # design-gate-steps=none when the list is empty.
 github_apps:
   implement:
@@ -384,14 +426,19 @@ github_apps:
 # is instead (docs/deployment.md, "The runtime.tmux block"):
 # runtime:
 #   tmux:
-#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; refused: PATH, a name the
-#                                      # runtime sets, the git identity, a launch secret's _FILE
-#                                      # pointer, a variable that places Oh My Pi's sessions, a provider
-#                                      # key or its _FILE pointer, a credential-shaped name, and a URL
-#                                      # value with a password (a secret reaches a pane as a file,
-#                                      # never as a value on tmux's command line)
-#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names in PI_CONFIG_FILES, in order;
-#                                      # Legion adds none of its own, so these and role_config_files are all
+#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; PATH and the four XDG_*
+#                                      # directories are the operator's to set here, and a PATH set
+#                                      # here must lead with <state_dir>/bin, as the daemon's own does;
+#                                      # refused: a name the runtime sets, the git identity, a launch
+#                                      # secret's _FILE pointer, a variable that places Oh My Pi's
+#                                      # sessions, a provider key or its _FILE pointer, a
+#                                      # credential-shaped name, and a URL value with a password (a
+#                                      # secret reaches a pane as a file, never as a value on tmux's
+#                                      # command line)
+#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names first in PI_CONFIG_FILES,
+#                                      # in order. Legion adds none of its own, so only role_config_files
+#                                      # and the config_files of each experiment arm a pane's unit was
+#                                      # drawn into follow them
 #     take_over: kubernetes            # only while moving a project from runtime kubernetes onto this
 #                                      # host: take over the claims its pods held (docs/deployment.md,
 #                                      # "Moving a project onto tmux")
@@ -538,6 +585,10 @@ runtime:
     #                                  # nothing until a daemon hands it settings again (docs/kubernetes.md).
     kubeconfig: ./kubeconfig           # the daemon's own identity
     context: legion-daemon
+    agent_secrets:                     # the secrets broker every pod enrolls with; dispatch_token_broker
+      url: https://secrets.example.com # needs exchange_audience, the audience of the projected token
+      token_file: /var/run/legion/agent-secrets-token/token # each role trades for its own Dispatch token
+      exchange_audience: legion-broker-exchange
     # plugins:                         # the exact pi-legion/pi-envoy pair a stale-plugin relaunch installs
     #   pi_legion: 9.7.0               # into a kept pod from npm (bun add --exact), in place of the pod's
     #   pi_envoy: 9.6.1                # image's own copies. Each value is an exact version (never a dist-tag
@@ -634,8 +685,8 @@ runtime:
 # overlay, read by the image probe) and every pod's reservation (resources above, which the
 # daemon's defaults fill for every pod, so that row is present on every Kubernetes deployment). A
 # gap never stops the daemon; it is yours to close, or to decide here, by name and with the reason,
-# which the report then shows in the gap's place. This example configures no broker, so it decides
-# that one.
-capabilities:
-  decided:
-    secrets: "this example configures no runtime.kubernetes.agent_secrets, so no pod is enrolled with the secrets broker or asks it for a secret"
+# which the report then shows in the gap's place. This example configures the broker above, which
+# dispatch_token_broker needs, so the secrets row is boot's to measure.
+# capabilities:
+#   decided:
+#     secrets: "<why this deployment leaves the secrets broker open>"

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,9 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // uploadBase is the token an upload replacing a document names: the one the document carries
@@ -354,11 +352,10 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 // naming the live token is checked and taken and is not counted, and a first upload replaces
 // nothing and is not counted either.
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	if sample := unguardedReplacementSample(t, registry); sample != "" {
@@ -777,7 +774,7 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 	f := newUploadRaceFixture(t)
 	base := uploadBase(t, f.handler, f.document.ID)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	testcleanup.Add(t, cancel)
 
 	f.persistence.holdNextAppend()
 	firsts := make(chan *httptest.ResponseRecorder, 1)

@@ -1,13 +1,9 @@
-// Package issuecolumns holds the Legion status guard, the guard of a Legion issue's status, labels
-// and parent, to every write it judges: only the writers Writers names write an issue's status,
-// labels or parent.
-//
-// The guard refuses a write of a Legion issue's status, the removal of the legion label and a
-// move of a Legion issue out from under every labelled issue, from a credential that holds
-// neither the person scope nor the legion-status scope
-// (internal/dispatch/api/legion_status_scope.go). The rule holds only while every write of an
-// issue's status, labels or parent goes through its guard: a route or a job that writes one of
-// the three columns past the guard writes a Legion issue's status for any caller.
+// Package issuecolumns holds every write of an issue's status, labels or parent to the writers
+// Writers names. R24, the parent-status rule, judges each write of an issue's status or parent
+// through parentStatusConflictOf (internal/dispatch/api/parent_status_rule.go), so the rule holds
+// only while every such write goes through that check or judges the rule itself: a route or a job
+// that writes one of the columns past the check can leave a parent's status out of line with its
+// children's.
 //
 // The rule reads every non-test file of the module, in three shapes: a statement as package
 // sqltext folds it that writes one of the three columns (an update that sets one, an insert or a
@@ -19,14 +15,13 @@
 //   - a write outside the writers Writers names;
 //   - a named writer in which the rule finds no write, because a rule that finds nothing proves
 //     nothing;
-//   - the judged writer, internal/dispatch/api/issue_patch.go, not calling refuseIssueWritePlan;
-//   - the first statement of refuseIssueWritePlan (internal/dispatch/api/parent_status_rule.go)
-//     not being the guard, refuseLegionStatusWrite, with its refusal returned.
+//   - the judged writer, internal/dispatch/api/issue_patch.go, calling parentStatusConflictOf
+//     nowhere, by a plain call or through a selector.
 //
 // A test writes rows directly on purpose, so test files are outside it. The migrations are SQL,
 // and a migration runs once, at the boot of the release that brings it, and no caller's request
-// runs it, so it makes no call for the guard to judge. A new writer belongs behind the guard:
-// make it call refuseIssueWritePlan before its first write, then name it in Writers.
+// runs it, so it makes no call for the rule to judge. A new writer belongs behind the check: make
+// it call parentStatusConflictOf before its first write, then name it in Writers.
 package issuecolumns
 
 import (
@@ -47,31 +42,22 @@ import (
 )
 
 // Analyzer reports each write of an issue's status, labels or parent outside Writers, each writer
-// of Writers in which it finds none, and a judged writer whose writes the guard does not judge
-// first.
+// of Writers in which it finds none, and a judged writer that does not call the plan's check.
 var Analyzer = &analysis.Analyzer{
 	Name:     "issuecolumns",
-	Doc:      "reports a write of an issue's status, labels or parent outside the writers issuecolumns.Writers names, a named writer that writes none, and a PATCH whose writes R26's guard does not judge first",
+	Doc:      "reports a write of an issue's status, labels or parent in a non-test file outside the writers issuecolumns.Writers names, a named writer that writes none, and a PATCH that does not call parentStatusConflictOf, R24's check of its plan",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
 
-// judgedIssueWriter is the source file whose writes of an issue's status, labels and parent the
-// guard judges: the PATCH's write core (writeIssue). It calls issueWritePlanCheck before its first
-// write.
+// judgedIssueWriter is the source file whose writes of an issue's status, labels and parent go
+// through the one check of a write's plan: the PATCH's write core (writeIssue). It calls
+// issueWritePlanCheck before its first write.
 const judgedIssueWriter = "internal/dispatch/api/issue_patch.go"
 
 // issueWritePlanCheck is the one check of a write's plan, which a judged writer calls before its
-// first write. Its first statement is legionStatusGuard, and the parent status rule's checks
-// (parent_status_rule.go) come after it.
-const issueWritePlanCheck = "refuseIssueWritePlan"
-
-// issueWritePlanCheckSource is the source file that declares issueWritePlanCheck.
-const issueWritePlanCheckSource = "internal/dispatch/api/parent_status_rule.go"
-
-// legionStatusGuard is the guard, the function that judges a write of an issue's status, labels or
-// parent (legion_status_scope.go).
-const legionStatusGuard = "refuseLegionStatusWrite"
+// first write: R24's judgement of the plan (parent_status_rule.go).
+const issueWritePlanCheck = "parentStatusConflictOf"
 
 // Writer is a place of the module that may write an issue's status, labels or parent: a file by
 // its path within packages/envoy, or, where Path ends in a slash, a directory, every Go file under
@@ -86,8 +72,8 @@ type Writer struct {
 
 // Writers is every place of the module that may write an issue's status, labels or parent.
 var Writers = []Writer{
-	{Path: judgedIssueWriter, Reason: "the PATCH's write core, whose every write R26 judges: it calls " + issueWritePlanCheck + ", which opens with " + legionStatusGuard + ", before its first write"},
-	{Path: "internal/dispatch/api/issue_create.go", Reason: "the creation of an issue, which R26 never refuses: it writes the new issue's parent and labels, and no status"},
+	{Path: judgedIssueWriter, Reason: "the PATCH's write core: it calls " + issueWritePlanCheck + ", which judges R24, before its first write"},
+	{Path: "internal/dispatch/api/issue_create.go", Reason: "the creation of an issue, which judges R24 itself (createParentConflict): it writes the new issue's parent and labels, and no status"},
 	{Path: "cmd/dispatch-seed/", Reason: "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
 	{Path: "internal/dispatch/delivery/deliveryseed/deliveryseed.go", Reason: "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, and which no request reaches: no package of the server imports it",
 		ServerImportsNone: true},
@@ -95,8 +81,8 @@ var Writers = []Writer{
 	{Path: "internal/dispatch/mergewindow/mergewindowtest/harness.go", Reason: "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 }
 
-// judgedIssueColumns is the three columns of Dispatch's issues table whose write the guard
-// judges, as the alternation of a regular expression.
+// judgedIssueColumns is the three columns of Dispatch's issues table whose writes the rule holds
+// to the writers it names, as the alternation of a regular expression.
 const judgedIssueColumns = "status|labels|parent_key"
 
 // statusLabelsOrParentWrite matches a statement, lower-cased with its whitespace collapsed, that
@@ -130,7 +116,7 @@ func run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 			report.Reportf(pass, write.at, "%s writes an issue's status, labels or parent (%s) outside the writers issuecolumns.Writers names. "+
-				"Make the writer call %s before its first write, so that R26 judges it, and name it in issuecolumns.Writers",
+				"Make the writer call %s before its first write, so that R24 judges it, and name it in issuecolumns.Writers",
 				site.Path, write.what, issueWritePlanCheck)
 		}
 	}
@@ -154,13 +140,8 @@ func run(pass *analysis.Pass) (any, error) {
 	if file, ok := files[judgedIssueWriter]; !ok {
 		report.Absence(pass, token.NoPos, "the rule did not read %s, the judged writer", judgedIssueWriter)
 	} else if !callsFunction(file, issueWritePlanCheck) {
-		report.Absence(pass, file.Package, "%s writes an issue's status, labels and parent and does not call %s, so neither R26 nor R24 judges its writes",
+		report.Absence(pass, file.Package, "%s writes an issue's status, labels and parent and does not call %s, so R24 does not judge its writes",
 			judgedIssueWriter, issueWritePlanCheck)
-	}
-	if file, ok := files[issueWritePlanCheckSource]; !ok {
-		report.Absence(pass, token.NoPos, "the rule did not read %s, which declares %s", issueWritePlanCheckSource, issueWritePlanCheck)
-	} else if at, missing := legionStatusGuardMissing(file, issueWritePlanCheck); missing != "" {
-		report.Absence(pass, at, "%s: %s, so R26 does not judge first each write that %s judges", issueWritePlanCheckSource, missing, issueWritePlanCheck)
 	}
 	return nil, nil
 }
@@ -291,67 +272,4 @@ func callsFunction(file *ast.File, name string) bool {
 		return !called
 	})
 	return called
-}
-
-// legionStatusGuardMissing says what is missing, and where, when the function check, which file
-// declares, does not open with the guard in the shape that refuseIssueWritePlan writes:
-//
-//	if err := refuseLegionStatusWrite(...); err != nil {
-//		return ..., err
-//	}
-//
-// It answers the empty string when the function opens with the guard. A guard after another
-// statement can come after a check that answers first. A guard that does not return its error
-// refuses nothing. The place is the function's first statement, or the function where its body
-// is empty, and the file's package clause where it declares no such function.
-func legionStatusGuardMissing(file *ast.File, check string) (token.Pos, string) {
-	for _, declared := range file.Decls {
-		function, ok := declared.(*ast.FuncDecl)
-		if !ok || function.Name.Name != check || function.Body == nil {
-			continue
-		}
-		if len(function.Body.List) > 0 && isLegionStatusGuard(function.Body.List[0]) {
-			return token.NoPos, ""
-		}
-		at := function.Pos()
-		if len(function.Body.List) > 0 {
-			at = function.Body.List[0].Pos()
-		}
-		return at, "the first statement of " + check + " is not R26's guard, if err := " + legionStatusGuard + "(...); err != nil { return ..., err }"
-	}
-	return file.Package, "it declares no function " + check
-}
-
-// isLegionStatusGuard says whether statement is an if whose init assigns the result of a call of
-// legionStatusGuard to one variable, whose condition is that variable != nil, and whose body
-// returns that variable as its last result.
-func isLegionStatusGuard(statement ast.Stmt) bool {
-	named := func(expression ast.Expr, name string) bool {
-		identifier, ok := expression.(*ast.Ident)
-		return ok && identifier.Name == name
-	}
-	guard, ok := statement.(*ast.IfStmt)
-	if !ok {
-		return false
-	}
-	init, ok := guard.Init.(*ast.AssignStmt)
-	if !ok || len(init.Lhs) != 1 || len(init.Rhs) != 1 {
-		return false
-	}
-	refusal, ok := init.Lhs[0].(*ast.Ident)
-	if !ok {
-		return false
-	}
-	if call, ok := init.Rhs[0].(*ast.CallExpr); !ok || astread.CalledName(call.Fun) != legionStatusGuard {
-		return false
-	}
-	condition, ok := guard.Cond.(*ast.BinaryExpr)
-	if !ok || condition.Op != token.NEQ || !named(condition.X, refusal.Name) || !named(condition.Y, "nil") {
-		return false
-	}
-	if len(guard.Body.List) != 1 {
-		return false
-	}
-	answer, ok := guard.Body.List[0].(*ast.ReturnStmt)
-	return ok && len(answer.Results) > 0 && named(answer.Results[len(answer.Results)-1], refusal.Name)
 }

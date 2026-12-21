@@ -1,4 +1,4 @@
-package api // want package:`\Q") internal/dispatch/api (declares 10, imports internal/dispatch/docs internal/dispatch/graphstore internal/dispatch/itemblocks, bodies internal/dispatch/api.commentInput): api.blockBoundError {}; api.refuseSpecWriter {}; api.server.idle {}; api.server.comment {pool pool.Pool.Exec "update issues set updated_at = now() where key = $1", pool pool.Pool.Exec unread, pool pool.Pool.BeginTx readonly, pool pool.Pool.Begin, pool pool.Pool.SendBatch, rawquery FormValue, rawquery Query, builds successorWriter, projection, runtime delete from table(r), runtime update "comments", storewrite Write, decisioncheck, speccheck, 0 docs.Rooms arg 2 "select id from rooms", 1 docs.API.ApplyOps -> docs.Service.ApplyOps after 0 arg 0 "spec", 2 api.server.later after 0 1}; api.server.later {0 api.server.later.func@69 go}; api.server.later.func@69 {pool pool.Pool.CopyFrom}; type api.server {comment later}; store internal/dispatch/api.routeDecl.Handler {api.server.comment} | internal/dispatch/docs (declares 2, copy lock "select pg_advisory_xact_lock($1, hashtext($2))"): docs.Service.ApplyOps {lock, pending, pool pool.Pool.Exec "select pg_advisory_xact_lock($1, hashtext($2))", pool pool.Pool.Exec "insert into doc_settlements_pending (id) values ($1)"}; docs.Rooms {pool pool.Pool.Query param 2}; type docs.Service {ApplyOps} | internal/dispatch/graphstore (declares 1) | internal/dispatch/itemblocks (declares 1): itemblocks.Check {}}\E$`
+package api // want package:`\Q") internal/dispatch/api (declares 9, imports internal/dispatch/docs internal/dispatch/graphstore internal/dispatch/itemblocks, bodies internal/dispatch/api.commentInput): api.blockBoundError {}; api.server.idle {}; api.server.comment {pool pool.Pool.Exec "update issues set updated_at = now() where key = $1", pool pool.Pool.Exec unread, pool pool.Pool.BeginTx readonly, pool pool.Pool.Begin, pool pool.Pool.SendBatch, rawquery FormValue, rawquery Query, builds successorWriter, projection, runtime delete from table(r), runtime update "comments", storewrite Write, decisioncheck, 0 docs.Rooms arg 2 "select id from rooms", 1 docs.API.ApplyOps -> docs.Service.ApplyOps after 0 field internal/dispatch/api.server.documents arg 0 "spec", 2 api.server.later after 0 1}; api.server.later {0 api.server.later.func@66 go}; api.server.later.func@66 {pool pool.Pool.CopyFrom}; type api.server {comment later}; store internal/dispatch/api.routeDecl.Handler {api.server.comment} | internal/dispatch/docs (declares 2, copy lock "select pg_advisory_xact_lock($1, hashtext($2))"): docs.Service.ApplyOps {lock, pending, pool pool.Pool.Exec "select pg_advisory_xact_lock($1, hashtext($2))", pool pool.Pool.Exec "insert into doc_settlements_pending (id) values ($1)"}; docs.Rooms {pool pool.Pool.Query param 2}; type docs.Service {ApplyOps} | internal/dispatch/graphstore (declares 1) | internal/dispatch/itemblocks (declares 1): itemblocks.Check {}}\E$`
 
 import (
 	"context"
@@ -27,11 +27,9 @@ func declareRoute(route routeDecl) routeDecl { return route }
 
 type apiError struct{}
 
-// blockBoundError and refuseSpecWriter are the checks a rule names: the summary keeps them,
-// though they do nothing a rule reads.
+// blockBoundError is a check a rule names: the summary keeps it, though it does nothing a rule
+// reads.
 func blockBoundError(err error) *apiError { return nil }
-
-func refuseSpecWriter() error { return nil }
 
 // successorWriter is a writer only a /api/v1 chain builds.
 type successorWriter struct{ http.ResponseWriter }
@@ -54,7 +52,6 @@ func (s *server) comment(w http.ResponseWriter, r *http.Request) {
 	_ = s.pool.Begin(ctx)
 	_ = s.pool.SendBatch(ctx, nil)
 	_ = docs.Rooms(ctx, s.pool, "select id from rooms")
-	_ = refuseSpecWriter()
 	_ = s.documents.ApplyOps("spec")
 	graphstore.Write(ctx)
 	_ = fmt.Sprintf("update %s set seq = 1 where id = $1", "comments")

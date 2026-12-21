@@ -51,7 +51,7 @@ import (
 // program no longer holds as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "copylockorder",
-	Doc:      "reports a call that takes the copy lock (docs.projectCopiesLock) after a call that wrote a doc_settlements_pending row or appended an event, on some path of a function of the server program, and a stale entry of copylockorder.OwnTransactionFunctions or copylockorder.LockTakers",
+	Doc:      "reports a call that takes the copy lock (docs.projectCopiesLock) after a call that wrote a doc_settlements_pending row or appended an event, on some path of a function of the server program's non-test files, and a stale entry of copylockorder.OwnTransactionFunctions or copylockorder.LockTakers",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }
@@ -98,8 +98,9 @@ type Function struct {
 // caller's, and commit it before they return: each settlement settleOwedNow runs opens and
 // commits its own, and SettleIssueDocuments, which settleIssueBeforeClose calls, refuses a joined
 // context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
-// begins and commits its own, so what one call of it takes does not order its caller's later
-// calls; the pass of the parent status fix under its lease (parentStatusFixPass.run) holds no
+// runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
+// back, so what one attempt or one call takes does not order the next attempt or its caller's
+// later calls; the pass of the parent status fix under its lease (parentStatusFixPass.run) holds no
 // transaction and no ledger across its steps: its planning transaction rolls back before the first
 // step, each step commits its own in writeIssue, and its record is a statement of its own, so the
 // pass holds nothing when it returns and a later try of the lease is not ordered after it; and the
@@ -113,6 +114,7 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/docs/ask_lifecycle.go", "Service.settleOwedNow"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
+	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssue"},
 	{"internal/dispatch/api/parent_status_fix.go", "parentStatusFixPass.run"},
 	{"cmd/dispatch/main.go", "restoreDecidedWordings"},
@@ -193,7 +195,7 @@ func run(pass *analysis.Pass) (any, error) {
 		switch {
 		case pkg == nil:
 		case fn == nil:
-			program.Report(pass, program.Stale(fn, pkg), "%s.%s, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own, is gone: point the list at its replacement",
+			program.Report(pass, program.Stale(fn, pkg), "the rule finds no function %s.%s, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own: point the list at its replacement, or teach the rule to see it",
 				pkg.Name, entry.Name)
 		default:
 			own[fn] = true

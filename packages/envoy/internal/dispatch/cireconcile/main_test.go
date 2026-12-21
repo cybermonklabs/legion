@@ -10,9 +10,12 @@ import (
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 //
+// storetest.RunEager makes Open's template before any test runs, so no leaf test pays its
+// one-time build: the time stays in the package's time, which go test prints beside the package.
+//
 // Each test has its own JetStream account on testnats.Main's shared server (testnats.URL).
-// storetest.Run drops the cloned databases after testnats.Main shuts down that server.
+// storetest.RunEager drops the cloned databases after testnats.Main shuts down that server.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(storetest.RunEager(func() int { return testnats.Main(m) }))
 }

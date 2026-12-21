@@ -8,30 +8,30 @@
 // and the nodes under it hit and read, the position of the node it is directly under, the name of
 // the subplan it begins (a CTE's plan is `CTE <name>`) and the output list a VERBOSE plan prints
 // of it (Nodes), with each node's children and subtree read from those positions (Children,
-// Subtree), and each bitmap heap scan with the bitmap it reads its rows through
-// (BitmapHeapScans). It also answers, from the catalog, the first key column of a named index and
-// whether a scan's condition names it, which is what tells a read served by an index from one
-// that reads the whole index and filters it, and it holds a whole plan to that
+// Subtree), each bitmap heap scan with the bitmap it reads its rows through (BitmapHeapScans),
+// each scan with the relation it reads, a Bitmap Index Scan's being its bitmap heap scan's, and
+// the rows it read of it (ScanReads), and the scans of one relation no index condition keys
+// (ScansWithoutIndexCondOf). It also answers, from the catalog, the first key column of a named
+// index and whether a scan's condition names it, which is what tells a read served by an index
+// from one that reads the whole index and filters it, and it holds a whole plan to that
 // (RequireIndexKeyed) and builds the generic plan a prepared statement settles on, which is the
 // plan an index is lost in, explained (GenericPlan) or run and measured (AnalyzedGenericPlan),
 // runs a statement with sequential scans off and measures the plan it read its rows by
 // (AnalyzedPlan), measures the plan made for a statement's values under the caller's own settings
-// (AnalyzedPlanUnder), and writes a plan's shape for a test's log (Outline). A test that holds
-// such a plan to a check it writes itself holds the same check to failing a control's plan
-// (RequireControlFails). For a statement over a batch of rows (batch.go) it runs the statement a
-// writer sent, after the statements it sent first, under each plan-cache mode (ExplainAfter), and
-// holds the analyzed plan to reading the batch once and each named table by a probe of one row's
-// key (UnprobedReads, RequireEachRowProbedOnce), with a control that must fail it
-// (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's own
-// settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
+// (AnalyzedPlanUnder), writes a plan's shape for a test's log (Outline), and logs that shape with
+// the shared buffers the plan's top node hit and read and each index scan's condition (LogPlan). A
+// test that holds such a plan to a check it writes itself holds the same check to failing a
+// control's plan (RequireControlFails). For a statement over a batch of rows (batch.go) it runs
+// the statement a writer sent, after the statements it sent first, under each plan-cache mode
+// (ExplainAfter), and holds the analyzed plan to reading the batch once and each named table by a
+// probe of one row's key (UnprobedReads, RequireEachRowProbedOnce), with a control that must fail
+// it (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's
+// own settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
 // RequireStatementReadsListOnce holds a statement's plan with its values and its generic plan to
-// reading once the list the statement is given. cipher/requests, dispatch/access, dispatch/api,
-// dispatch/benchtime, dispatch/delivery, dispatch/docs, dispatch/embedqueue, dispatch/graphcensus,
-// dispatch/graphstore, dispatch/legion/legionbench, dispatch/legion/metrics, dispatch/legionfacts,
-// dispatch/refs, dispatch/sessionanswers, dispatch/store and dispatch/textversions each pin a plan
-// with these checks, so they live here once rather than as a second (or third) hand copy of the
-// same recursive walk; it is an ordinary package rather than a _test.go file because Go cannot
-// share test-only code across packages (see internal/stacktest's identical reasoning).
+// reading once the list the statement is given. The plan tests of many packages hold their plans
+// to these checks, so they live here once rather than as a second (or third) hand copy of the same
+// recursive walk; it is an ordinary package rather than a _test.go file because Go cannot share
+// test-only code across packages (see internal/stacktest's identical reasoning).
 package explaintest
 
 import (
@@ -67,33 +67,33 @@ var indexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Index Sca
 // index in, the output list a plan explained with VERBOSE prints of it (nil without VERBOSE), and
 // its children.
 type planNode struct {
-	NodeType                  string            `json:"Node Type"`
-	RelationName              string            `json:"Relation Name"`
-	IndexName                 string            `json:"Index Name"`
-	IndexCond                 *string           `json:"Index Cond"`
-	Filter                    string            `json:"Filter"`
-	RecheckCond               string            `json:"Recheck Cond"`
-	JoinType                  string            `json:"Join Type"`
-	HashCond                  string            `json:"Hash Cond"`
-	MergeCond                 string            `json:"Merge Cond"`
-	JoinFilter                string            `json:"Join Filter"`
-	SubplanName               string            `json:"Subplan Name"`
-	ParentRelationship        string            `json:"Parent Relationship"`
-	ActualLoops               float64           `json:"Actual Loops"`
-	ActualRows                float64           `json:"Actual Rows"`
-	HeapFetches               float64           `json:"Heap Fetches"`
-	RowsRemovedByFilter       float64           `json:"Rows Removed by Filter"`
-	RowsRemovedByJoinFilter   float64           `json:"Rows Removed by Join Filter"`
-	RowsRemovedByIndexRecheck float64           `json:"Rows Removed by Index Recheck"`
-	SharedHitBlocks           float64           `json:"Shared Hit Blocks"`
-	SharedReadBlocks          float64           `json:"Shared Read Blocks"`
-	CTEName                   string            `json:"CTE Name"`
-	FunctionName              string            `json:"Function Name"`
-	Alias                     string            `json:"Alias"`
-	Command                   string            `json:"Command"`
-	OrderBy                   string            `json:"Order By"`
-	Output                    []string          `json:"Output"`
-	Plans                     []json.RawMessage `json:"Plans"`
+	NodeType                  string     `json:"Node Type"`
+	RelationName              string     `json:"Relation Name"`
+	IndexName                 string     `json:"Index Name"`
+	IndexCond                 *string    `json:"Index Cond"`
+	Filter                    string     `json:"Filter"`
+	RecheckCond               string     `json:"Recheck Cond"`
+	JoinType                  string     `json:"Join Type"`
+	HashCond                  string     `json:"Hash Cond"`
+	MergeCond                 string     `json:"Merge Cond"`
+	JoinFilter                string     `json:"Join Filter"`
+	SubplanName               string     `json:"Subplan Name"`
+	ParentRelationship        string     `json:"Parent Relationship"`
+	ActualLoops               float64    `json:"Actual Loops"`
+	ActualRows                float64    `json:"Actual Rows"`
+	HeapFetches               float64    `json:"Heap Fetches"`
+	RowsRemovedByFilter       float64    `json:"Rows Removed by Filter"`
+	RowsRemovedByJoinFilter   float64    `json:"Rows Removed by Join Filter"`
+	RowsRemovedByIndexRecheck float64    `json:"Rows Removed by Index Recheck"`
+	SharedHitBlocks           float64    `json:"Shared Hit Blocks"`
+	SharedReadBlocks          float64    `json:"Shared Read Blocks"`
+	CTEName                   string     `json:"CTE Name"`
+	FunctionName              string     `json:"Function Name"`
+	Alias                     string     `json:"Alias"`
+	Command                   string     `json:"Command"`
+	OrderBy                   string     `json:"Order By"`
+	Output                    []string   `json:"Output"`
+	Plans                     []planNode `json:"Plans"`
 
 	// subplan is the subplan this node runs under, which the walk carries down from the node
 	// that began it (nodesUnder), and so is no field of the plan's own JSON.
@@ -107,7 +107,7 @@ type planNode struct {
 func (n planNode) asNode() Node {
 	found := Node{
 		Type: n.NodeType, Relation: n.RelationName, Index: n.IndexName,
-		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan,
+		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan, FunctionName: n.FunctionName,
 		Parent: n.parent, SubplanName: n.SubplanName, Output: n.Output,
 		Loops: n.ActualLoops, Rows: n.ActualRows,
 		Filter: n.Filter, RecheckCond: n.RecheckCond,
@@ -147,19 +147,19 @@ func OnePlan(t testing.TB, raw []byte) json.RawMessage {
 // filter over this one walk, so the tree is descended in one place rather than once per check.
 func planNodes(t testing.TB, planJSON json.RawMessage) []planNode {
 	t.Helper()
-	return nodesUnder(t, planJSON, "", -1, nil)
+	var root planNode
+	if err := json.Unmarshal(planJSON, &root); err != nil {
+		t.Fatalf("decode plan node: %v", err)
+	}
+	return nodesUnder(root, "", -1, nil)
 }
 
 // nodesUnder is that walk of one node and the tree below it, appended to nodes, the walk so far,
 // whose node at position parent the node is directly under (-1 for the root): a node whose
 // parent relationship is SubPlan begins a subplan, and every node under it belongs to that one,
-// since a plan under a subplan runs as often as the subplan does.
-func nodesUnder(t testing.TB, planJSON json.RawMessage, subplan string, parent int, nodes []planNode) []planNode {
-	t.Helper()
-	var node planNode
-	if err := json.Unmarshal(planJSON, &node); err != nil {
-		t.Fatalf("decode plan node: %v", err)
-	}
+// since a plan under a subplan runs as often as the subplan does. planNodes decodes the tree once,
+// whole: a node decoded apart decodes every byte of its subtree again at each level above it.
+func nodesUnder(node planNode, subplan string, parent int, nodes []planNode) []planNode {
 	if node.ParentRelationship == "SubPlan" {
 		subplan = node.SubplanName
 		if subplan == "" {
@@ -169,9 +169,11 @@ func nodesUnder(t testing.TB, planJSON json.RawMessage, subplan string, parent i
 	node.subplan = subplan
 	node.parent = parent
 	position := len(nodes)
+	children := node.Plans
+	node.Plans = nil
 	nodes = append(nodes, node)
-	for _, child := range node.Plans {
-		nodes = nodesUnder(t, child, subplan, position, nodes)
+	for _, child := range children {
+		nodes = nodesUnder(child, subplan, position, nodes)
 	}
 	return nodes
 }
@@ -237,13 +239,70 @@ func ScansWithoutIndexCond(t testing.TB, planJSON json.RawMessage) []string {
 	t.Helper()
 	var unkeyed []string
 	for _, node := range planNodes(t, planJSON) {
-		unkeyedScan := node.NodeType == "Seq Scan" ||
-			(slices.Contains(indexScanTypes, node.NodeType) && node.IndexCond == nil)
-		if unkeyedScan {
+		if unkeyedScan(node) {
 			unkeyed = append(unkeyed, describeScan(node.NodeType, node.RelationName, node.IndexName))
 		}
 	}
 	return unkeyed
+}
+
+// ScansWithoutIndexCondOf is ScansWithoutIndexCond narrowed to the scans of relation, a "Bitmap
+// Index Scan" read as a scan of the relation its bitmap heap scan reads (scanRelation). A Bitmap
+// Index Scan names its index and no relation, so a check that matched each node's own relation
+// against relation would pass over every one of them, an unkeyed one too: a partial index whose
+// predicate is the read's own condition is read whole in just such a scan, with no "Index Cond"
+// (testdata/bitmap_or_scan_reads.json).
+func ScansWithoutIndexCondOf(t testing.TB, planJSON json.RawMessage, relation string) []string {
+	t.Helper()
+	nodes := planNodes(t, planJSON)
+	var unkeyed []string
+	for at, node := range nodes {
+		if unkeyedScan(node) && scanRelation(nodes, at) == relation {
+			unkeyed = append(unkeyed, describeScan(node.NodeType, node.RelationName, node.IndexName))
+		}
+	}
+	return unkeyed
+}
+
+// unkeyedScan reports whether node reads what it scans with no index condition keying the read:
+// it is a "Seq Scan", or an index scan carrying no "Index Cond".
+func unkeyedScan(node planNode) bool {
+	return node.NodeType == "Seq Scan" || (slices.Contains(indexScanTypes, node.NodeType) && node.IndexCond == nil)
+}
+
+// scanRelation is the relation the node at position at of nodes, planNodes' walk, reads: the one
+// it names, or, for a "Bitmap Index Scan", which names only its index, the one named by the
+// "Bitmap Heap Scan" its bitmap feeds (bitmapHeapScanOf). It is empty for a node that reads no
+// relation.
+func scanRelation(nodes []planNode, at int) string {
+	if nodes[at].NodeType != "Bitmap Index Scan" {
+		return nodes[at].RelationName
+	}
+	heap := bitmapHeapScanOf(nodes, at)
+	if heap < 0 {
+		return ""
+	}
+	return nodes[heap].RelationName
+}
+
+// bitmapHeapScanOf is the position in nodes, planNodes' walk, of the "Bitmap Heap Scan" whose
+// bitmap the "Bitmap Index Scan" at position at feeds, directly or through the "BitmapAnd" and
+// "BitmapOr" nodes that combine it with other bitmaps, and -1 where it feeds none. A scan's bitmap
+// is its one child of parent relationship Outer, and a BitmapAnd or BitmapOr holds the bitmaps it
+// combines as its children of parent relationship Member, so the index scan climbs Member children
+// to an Outer child of a Bitmap Heap Scan (BitmapHeapScans).
+func bitmapHeapScanOf(nodes []planNode, at int) int {
+	for at >= 0 && nodes[at].ParentRelationship == "Member" {
+		at = nodes[at].parent
+	}
+	if at < 0 || nodes[at].ParentRelationship != "Outer" {
+		return -1
+	}
+	heap := nodes[at].parent
+	if heap < 0 || nodes[heap].NodeType != "Bitmap Heap Scan" {
+		return -1
+	}
+	return heap
 }
 
 // Scan is one node of a plan that reads a relation: which relation, through which index (empty
@@ -274,6 +333,46 @@ func Scans(t testing.TB, planJSON json.RawMessage) []Scan {
 		})
 	}
 	return scans
+}
+
+// ScanRead is one node of an analyzed plan that reads a relation (ScanReads): the node, the
+// relation it reads, and RowsRead, the rows it read of it, Loops × (Rows + RowsRemovedByFilter +
+// RowsRemovedByIndexRecheck): every row it answered and every row its Filter or a bitmap heap
+// scan's recheck removed, over every time it ran. A scan that answers a handful of rows can read
+// thousands and filter them away, so a read held to reading only the rows it answers for is held
+// to a bound on RowsRead rather than on Rows.
+type ScanRead struct {
+	Node     Node
+	Relation string
+	RowsRead float64
+}
+
+// String names the read as a test's log cites it: the node, the rows it read and their relation.
+func (r ScanRead) String() string {
+	return fmt.Sprintf("%s read %.0f rows of %s", r.Node, r.RowsRead, r.Relation)
+}
+
+// ScanReads is every node of planJSON — one "Plan" node of `EXPLAIN (ANALYZE, FORMAT JSON)`'s
+// top-level array — that reads a relation, at any depth, in the order the walk meets them, each
+// with the rows it read (ScanRead): every node that names a relation, as Scans reads them, and
+// every "Bitmap Index Scan", read as a read of the relation its bitmap heap scan reads
+// (scanRelation), so a bound on a relation's reads holds the index half of a bitmap scan of it
+// too.
+func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
+	t.Helper()
+	nodes := planNodes(t, planJSON)
+	var reads []ScanRead
+	for at, node := range nodes {
+		relation := scanRelation(nodes, at)
+		if relation == "" {
+			continue
+		}
+		reads = append(reads, ScanRead{
+			Node: node.asNode(), Relation: relation,
+			RowsRead: node.ActualLoops * (node.ActualRows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck),
+		})
+	}
+	return reads
 }
 
 // Node is one node of a plan, whatever that node reads: its type, the relation, index and CTE
@@ -312,7 +411,9 @@ func Scans(t testing.TB, planJSON json.RawMessage) []Scan {
 // or recheck does. Alias is the name the statement gives the relation it reads, which a condition
 // of another node spells that relation's columns with. OrderBy is the "Order By" an index scan
 // prints for an ordered read of its index, as an HNSW index scan carries its distance there and no
-// index condition, and empty where the node prints none.
+// index condition, and empty where the node prints none. FunctionName is the function a Function
+// Scan of one function reads, and empty on a Function Scan of several, as one of
+// `unnest($1, $2)` is, and on every other node.
 //
 // SharedHitBlocks and SharedReadBlocks are the shared buffers the node and every node under it
 // hit in the cache and read into it, which a plan explained with the BUFFERS option carries, and
@@ -323,6 +424,7 @@ func Scans(t testing.TB, planJSON json.RawMessage) []Scan {
 // statement read them once (testdata/verbose_buffers.json).
 type Node struct {
 	Type, Relation, Index, CTE, Alias, OrderBy, Subplan string
+	FunctionName                                        string
 	Parent                                              int
 	SubplanName                                         string
 	Output                                              []string
@@ -336,11 +438,14 @@ type Node struct {
 }
 
 // String names the node as a failure message cites it: its type, and whichever of the relation,
-// the index and the CTE it names.
+// the index, the CTE and the function it names.
 func (n Node) String() string {
 	description := describeScan(n.Type, n.Relation, n.Index)
 	if n.CTE != "" {
 		description += " on " + n.CTE
+	}
+	if n.FunctionName != "" {
+		description += " on " + n.FunctionName
 	}
 	return description
 }
@@ -485,6 +590,21 @@ func Outline(t testing.TB, plan json.RawMessage) string {
 	return strings.Join(lines, "\n")
 }
 
+// LogPlan logs plan under label for a test that judges it: the shared buffers its top node, and so
+// the whole statement, hit and read and their total, its Outline, and each index scan with its
+// condition (IndexScans).
+func LogPlan(t testing.TB, label string, plan json.RawMessage) {
+	t.Helper()
+	top := planNodes(t, plan)[0]
+	var scans []string
+	for _, scan := range IndexScans(t, plan) {
+		scans = append(scans, fmt.Sprintf("%s: %s", scan, cmp.Or(scan.Cond, "no index condition")))
+	}
+	hit, read := top.SharedHitBlocks, top.SharedReadBlocks
+	t.Logf("%s: top-node shared buffers hit=%.0f read=%.0f total=%.0f\n%s\n%s",
+		label, hit, read, hit+read, Outline(t, plan), strings.Join(scans, "\n"))
+}
+
 // outlineName names node as Outline and requireListReadOnce cite it: its type, its kind of join
 // or set operation, the relation, function or CTE it reads and the name the statement gives that,
 // and the subplan it runs under.
@@ -563,14 +683,8 @@ func BitmapHeapScans(t testing.TB, planJSON json.RawMessage, relation string) []
 		if node.NodeType != "Bitmap Index Scan" {
 			continue
 		}
-		top := position
-		for nodes[top].ParentRelationship == "Member" {
-			top = nodes[top].parent
-		}
-		if nodes[top].ParentRelationship == "Outer" {
-			if at, ok := scanAt[nodes[top].parent]; ok {
-				scans[at].BitmapIndexScans = append(scans[at].BitmapIndexScans, node.asNode())
-			}
+		if at, ok := scanAt[bitmapHeapScanOf(nodes, position)]; ok {
+			scans[at].BitmapIndexScans = append(scans[at].BitmapIndexScans, node.asNode())
 		}
 	}
 	return scans

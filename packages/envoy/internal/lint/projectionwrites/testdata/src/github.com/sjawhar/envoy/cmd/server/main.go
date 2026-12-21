@@ -90,13 +90,16 @@ func rawRuntime(table string) {
 
 // formatted builds writes whose table a format's verb names as fmt reads it: through an explicit
 // index, and past a verb whose width a star takes from an argument of its own. A verb whose index
-// fmt refuses, one below 1 or one that is not digits, takes no argument and so names no table: its
-// write is one whose table the rule cannot read.
+// fmt refuses (below 1, not digits, or past the last argument) takes no argument, and a plain verb
+// past the last argument has none passed: each names no table, so its write is one whose table the
+// rule cannot read.
 func formatted(id, table string, width, batch int) {
 	_ = fmt.Sprintf("update %[2]s set block_id = $1 where id = %[1]s", id, table)        // want `^projectionwrites: update table inside main\.formatted: the statement's table is built at run time`
 	_ = fmt.Sprintf("/* batch %*d */ delete from %s where id = $1", width, batch, table) // want `^projectionwrites: delete from table inside main\.formatted: the statement's table is built at run time`
-	_ = fmt.Sprintf("update %[0]s set block_id = $1 where id = $2", table)               // want `^projectionwrites: update an argument the call does not pass inside main\.formatted: the statement's table is built at run time`
-	_ = fmt.Sprintf("update %[-1]s set block_id = $1 where id = $2", table)              // want `^projectionwrites: update an argument the call does not pass inside main\.formatted: the statement's table is built at run time`
+	_ = fmt.Sprintf("update %[0]s set block_id = $1 where id = $2", table)               // want `^projectionwrites: update no argument: fmt refuses the verb's index inside main\.formatted: the statement's table is built at run time`
+	_ = fmt.Sprintf("update %[-1]s set block_id = $1 where id = $2", table)              // want `^projectionwrites: update no argument: fmt refuses the verb's index inside main\.formatted: the statement's table is built at run time`
+	_ = fmt.Sprintf("update %[9]s set block_id = $1 where id = $2", table)               // want `^projectionwrites: update no argument: fmt refuses the verb's index inside main\.formatted: the statement's table is built at run time`
+	_ = fmt.Sprintf("/* %s */ update %s set block_id = $1 where id = $2", id)            // want `^projectionwrites: update an argument the call does not pass inside main\.formatted: the statement's table is built at run time`
 }
 
 // blocksAt is a site of RuntimeTableSites that reaches document_blocks, so it is held as a delete

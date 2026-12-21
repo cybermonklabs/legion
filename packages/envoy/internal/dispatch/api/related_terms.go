@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"regexp"
@@ -50,17 +51,22 @@ const searchTermStatsLease = "search-term-stats"
 
 // relatedQOpener is the related-item check's q in place of search's (searchQOpener): the chosen
 // lexemes as a tsquery already built (relatedTerms.TSQuery), never re-stemmed through
-// websearch_to_tsquery, no issue named by key, since no issue key is the whole text, and none of
-// search's three filters, which this check never narrows by. It names search's own columns so the
-// two bodies it shares with search read one q whichever opener wrote it.
+// websearch_to_tsquery, no issue named by key, since no issue key is the whole text, none of
+// search's three filters, which this check never narrows by. The caller's viewer is at $seen+1,
+// following the acting credential at $seen; every arm holds its rows' projects to that viewer
+// (searchReadable). It names search's own columns so the two bodies it shares with search read
+// one q whichever opener wrote it.
 // The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it.
-const relatedQOpener = `
+func relatedQOpener(seen int) string {
+	return fmt.Sprintf(`
 with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,
-                  ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),
-`
+                  ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since,
+                  $%d::jsonb as viewer),
+`, seen+1)
+}
 
 // searchTermItemsSQL selects the search vector of every searchable item of the project
-// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegsSQL scopes
+// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegs scopes
 // it: an issue, each doc artifact's row in document_search (the vector of the version search
 // reads), a comment or an ask by its issue's project or else its document's, a message by its
 // issue's.
@@ -353,7 +359,7 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 // every item of every project.
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
 	started := time.Now()
-	projects, err := searchTermStatsProjects(ctx, pool)
+	projects, err := SearchTermStatsProjects(ctx, pool)
 	if err != nil {
 		slog.Warn("dispatch: list the projects whose search term statistics to refresh", "error", err)
 		return
@@ -382,10 +388,9 @@ func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
 		"swept", swept, "duration", time.Since(started).Round(time.Millisecond))
 }
 
-// searchTermStatsProjects is every project a whole pass builds, in key order: the pass of this
-// release and the pass cmd/dispatch-seed runs on the schema of the release before its snapshot
-// columns read the same list in the same order.
-func searchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
+// SearchTermStatsProjects returns the project keys in key order. Both the server refresh and
+// the seed build on the schema before snapshots read this list.
+func SearchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select key from projects order by key`)
 	if err != nil {
 		return nil, err
@@ -594,7 +599,8 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 //
 // An item on no document (an issue's comment or ask) is never the excluded document's, so the
 // document test applies only when $4 names one: `is distinct from` a null $4 would leave out
-// every such item.
+// every such item. A document its delete marked is no item the check can offer (search's
+// document arms leave it out), so it answers no lexeme.
 //
 // Parameters: $1 project, $2 lexemes, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none).
@@ -608,6 +614,7 @@ select p.lexeme from probe p
                  from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
                  join artifacts a on a.id = v.artifact_id
                 where a.kind = 'doc' and a.project_key = $1
+                  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
                   and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
     or exists (select 1 from comments c
                  left join issues i on i.key = c.issue_key

@@ -29,11 +29,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each one-row read of artifact_reviews that approval_review.go declares and
-// newestReviewQueries does not name.
+// Analyzer reports each package-level constant of approval_review.go that reads one row of
+// artifact_reviews and that newestReviewQueries does not name.
 var Analyzer = &analysis.Analyzer{
 	Name: "newestreview",
-	Doc:  "reports a constant of internal/dispatch/docs/approval_review.go that reads one row of artifact_reviews and is not in newestReviewQueries, the census of the docs package's plan test",
+	Doc:  "reports a package-level constant of internal/dispatch/docs/approval_review.go that reads one row of artifact_reviews and is not in newestReviewQueries, the census of the docs package's plan test",
 	Run:  run,
 }
 

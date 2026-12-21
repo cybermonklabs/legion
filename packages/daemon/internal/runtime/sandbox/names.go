@@ -198,8 +198,8 @@ const (
 	// defaultAgent is Oh My Pi, by the path the image installs it at (LEGION_OMP_PATH).
 	defaultAgent = "/opt/omp/bin/omp"
 	// claudeBun is the bun a Claude role's one MCP server runs on; claudePluginDir is the
-	// claude-envoy package root the image carries, whose `legion/` directory is the generated
-	// Legion plugin and whose `dist/envoy-channel.js` is that server (claudelaunch). A Claude
+	// claude-envoy package root the image carries, whose `legion/` directory holds each role's
+	// generated plugins and whose `dist/envoy-channel.js` is that server (claudelaunch). A Claude
 	// role's launch names both — the first in its MCP document, the second there and in its agent
 	// command — so both are the image's own (imageOwnedPaths). claudeCodePin is the directory
 	// holding the package.json and package-lock.json that pin Claude Code
@@ -295,11 +295,17 @@ const (
 	cacheTokenKey     = "LEGION_REPOSITORY_CACHE_TOKEN"
 )
 
+// envoyTokenKey is the launch secret that carries the daemon's Envoy bearer to every launch
+// (internal/daemon's launchSecrets), which a daemon that holds none (Options.ListenerBroker) names
+// in no launch.
+const envoyTokenKey = "ENVOY_TOKEN"
+
 // The keys of a role's Secret that carry its GitHub credential beside the launcher token: each
 // bundle directory's rendered hosts.yml and config.yml (ghconfig.Bundle), the bundle's
-// configured renames and its default owner, written for every launcher role: every workflow role
-// of an issue pod and the controller's. credentialFromSecret hashes the launcher token alone, so
-// the refresher rewrites the gh keys without changing the launcher's binding.
+// configured renames, the deployment's trusted list and its default owner, written for every
+// launcher role: every workflow role of an issue pod and the controller's. credentialFromSecret
+// hashes the launcher token alone, so the refresher rewrites the gh keys without changing the
+// launcher's binding.
 const GitHubDefaultKey = "github-default"
 
 // GitHubPairsKey is the role Secret's key holding the bundle's configured renames, the file the
@@ -309,6 +315,15 @@ const GitHubDefaultKey = "github-default"
 // always projects it and the drift check can read its absence as a pod of an older one
 // (movedGhDirs).
 const GitHubPairsKey = "github-renames"
+
+// PrepushRepositoriesKey is the role Secret's key holding the deployment's trusted list
+// (Options.PrepushRepositories, rendered by ghconfig.RenderPrepushRepositories), the file the
+// pod projects into its gh bundle's root beside the renames (ghconfig.PrepushRepositoriesFile):
+// the repositories a push from the pod runs the push step for. It is written for every launcher
+// role at launch, empty where the deployment trusts none, and rewritten by each refresh that finds
+// it stale (writeSlotCredential). A pod created before it existed projects no item for it and so
+// trusts no repository until its next pod; that is no drift (ghProjectionOf reads no such item).
+const PrepushRepositoriesKey = "prepush-repositories"
 
 // githubHostsPrefix and githubConfigPrefix are the one spelling of the gh keys' prefixes, which
 // GitHubHostsKey and GitHubConfigKey write and GitHubHostsDir reads back.
@@ -362,6 +377,26 @@ const (
 // Secrets: a Sandbox is kept across the pods it runs, which may run in either sandbox, while the
 // template is rebuilt for every pod from the sandbox the launch that builds it decided.
 const labelSandbox = "legion.dev/sandbox"
+
+// labelGatewayClass marks a pod template whose pod gets the model gateway's high class with the
+// one value gatewayClassHigh: the project controller's pod always, and an issue pod while this
+// daemon's record of its issue resolves to P0 (Issue.StartsNow). Every other pod carries no label
+// of this key. Agent Sandbox copies template labels onto the running pod in place and removes a
+// label that leaves the template, and the gateway's Service selects pods by this label. It is on
+// the pod template alone (podTemplate), never on the Sandbox, its Secrets or any volume claim
+// template, and no drift reader reads it.
+const (
+	labelGatewayClass = "legion.dev/gateway-class"
+	gatewayClassHigh  = "high"
+)
+
+// gatewayClassSeqAnnotation is the decimal fencing counter written beside labelGatewayClass on the
+// pod template of every issue pod and controller pod: the record's gateway_class_seq counter (1 or
+// more) for a recorded issue, 0 for an issue key with no record of this project, and the running
+// daemon's boot id for the controller's pod. Agent Sandbox copies template annotations onto the
+// pod in place, so a counter update replaces no pod. It is internal to the daemon's fencing of
+// gateway-class writes, appears in no API answer, and no drift reader reads it.
+const gatewayClassSeqAnnotation = "legion.dev/gateway-class-seq"
 
 // labelVolume marks the claim template of an issue's kept volume with the one value volumeKept:
 // the `issue` template that issuePod.disk writes for a microVM pod under keep_volume
@@ -518,7 +553,10 @@ func roleSecretName(sandbox string, role claim.Role) string {
 	return sandbox + "-" + string(role) + "-boot"
 }
 
-func roleVolume(prefix string, role claim.Role) string { return prefix + "-" + string(role) }
+// roleVolume is the volume of prefix (claim.SlotVolumePrefixes) of the slot of role's agent.
+func roleVolume(prefix string, role claim.Role) string {
+	return claim.SlotVolume(prefix, claim.Agent(role))
+}
 
 // ProvidersSecretName is the Secret the operator keeps the provider keys in, the TypeScript
 // runtime's legion-<project>-providers (k8s-manifests.ts, providersSecretName), project being the

@@ -1,3 +1,5 @@
+/** @stack real the new card arrives over the live socket; a read-mark write moves under the
+ *  reader */
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
 import { holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
@@ -42,8 +44,7 @@ async function readingAnchor(page: Page, root: string, item: string): Promise<st
   return value ?? "";
 }
 
-// @pr: A delivery arriving: a new card must not move the Conversation under a reader who scrolled up.
-test("a reader scrolled up keeps their Conversation viewport when a new card arrives @pr", async ({
+test("a reader scrolled up keeps their Conversation viewport when a new card arrives", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

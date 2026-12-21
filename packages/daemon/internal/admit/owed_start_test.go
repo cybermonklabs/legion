@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // midPhaseStart is one supervise start row of an issue, with whether a lane may run it now
@@ -112,7 +114,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 	parent := root
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: key, Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: key, LastDispatchSeq: 1})
-	role := phase.RoleFor(stands)
+	role := recordtest.LineRole(stands)
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -126,15 +128,14 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
 	})
-	putClaimRow(t, pool, root, key, role, 1, "suspended")
+	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
 	return token
 }
 
 // A3's eighth return, which is admission's own start rather than a transition: a re-admitted
-// tree whose two children stand mid-phase. The child in testing waits for a slot of its own,
-// because the cap counts the issues whose change is still to write and the tree's one root slot
-// no longer carries its children; the child in retro waits for none, since retro keeps no slot
-// (record.KeepsSlot), so its start is claimable as soon as the branch row ahead of it is run.
+// tree whose two children stand mid-phase. The child in testing waits for a slot of its own;
+// the tree's root slot does not cover it. The retro child has no live binding, so its start
+// needs no slot and is claimable as soon as the branch row ahead of it runs.
 //
 // The promotion writes everything but the tasks in the fact's own transaction: the root's new
 // generation and Dispatch status, each child's branch row, and a task-less start of each role of
@@ -154,13 +155,17 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 // promotion itself stops and resumes nothing, and the start row is what resumes it, when the
 // child's slot comes.
 func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
+	t.Parallel()
 	const root, testing_, retro = "LEGION-208", "LEGION-209", "LEGION-211"
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
-		Clock: func() time.Time { return fixedNow }}, nil)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so its todo re-admits its tree as today.
+	confirmNeverMerged(t, pool, root)
 	tester := midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
 	implementer := midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
@@ -192,10 +197,9 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase
-		// waits says the child's start waits for an admission slot, which the phase it stands
-		// in decides (record.SlotRule.PhaseKeepsSlot, read by workflow.StartOrOwe): the tester's start
-		// waits, and the retro implementer's does not, since retro keeps no row for that start
-		// to wait for.
+		// waits says whether the child's start waits for an admission slot. workflow.StartOrOwe
+		// reads record.SlotRule.KeepsSlotAt for the child and the phase of its start. The tester
+		// waits, but the retro implementer has no live binding and does not wait.
 		waits bool
 	}{testing_: {role: claim.RoleTester, phase: phase.Testing, waits: true}, retro: {role: claim.RoleImplementer, phase: phase.Retro}} {
 		// The re-admission rewrites no phase: the phase a member's record carries is the phase it
@@ -255,7 +259,7 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	var claims []supervise.Claim
 	for child, token := range workers {
 		stands := issue(t, pool, child)
-		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: phase.RoleFor(stands.Phase),
+		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: recordtest.LineRole(stands.Phase),
 			Generation: 1, State: supervise.StateSuspended}
 		claims = append(claims, c)
 	}
@@ -270,14 +274,14 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	})
 }
 
-// entryOf is the phase entry role's phases row of issue is on and the work that entry names.
+// entryOf is the phase entry role of issue stands on and the work that entry names: a phase
+// worker's on the run whose start raised it (entryRun), the architect's on its own phases row.
 func entryOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) (int64, string) {
 	t.Helper()
-	var entry int64
-	var task string
-	if err := pool.QueryRow(context.Background(), `select entry, entry_task from phases where issue = $1 and role = $2`,
-		issue, string(role)).Scan(&entry, &task); err != nil {
-		t.Fatalf("read the %s's entry on %s: %v", role, issue, err)
+	if role == claim.RoleArchitect {
+		row := phaseRow(t, pool, issue, role)
+		return row.Entry, row.EntryTask
 	}
-	return entry, task
+	run := entryRun(t, pool, issue, role)
+	return run.Entry.Entry, run.Entry.Task
 }

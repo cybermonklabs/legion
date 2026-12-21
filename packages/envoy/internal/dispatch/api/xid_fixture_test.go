@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,15 +36,16 @@ const (
 
 // xidFixtureSettlesNothing is the settle delay of a fixture that settles nothing during its test,
 // newXidFixture's default: a delay past every -timeout this package runs under, so no settlement
-// of the seeding runs during a test. An hour is not past them: the race-api legs run the package
-// under -timeout 70m, where a settlement armed an hour out in the binary's first 9.5 minutes fires
-// before the binary's deadline, and docs.Service.IdleForTest, which counts a settlement armed to
-// fire before that deadline as work, would hold the quiet wait until it fired.
+// of the seeding runs during a test. An hour is not past them: the race targets run the package
+// under a 70-minute deadline (deadline = 4200 in BUILD.bazel, which sets Go's timeout), where a
+// settlement armed an hour out in the binary's first 9.5 minutes fires before the binary's
+// deadline, and docs.Service.IdleForTest, which counts a settlement armed to fire before that
+// deadline as work, would hold the quiet wait until it fired.
 const xidFixtureSettlesNothing = 24 * time.Hour
 
-// xidSpec is the fixture spec, storetest.XidSpec on the fixture's project: about 40 KB of tables
+// xidSpec is the fixture spec, xidwindowtest.XidSpec on the fixture's project: about 40 KB of tables
 // and prose as the harness's large specs, and its requirement cells.
-func xidSpec(seed uint64) (string, []string) { return storetest.XidSpec(xidProject, seed) }
+func xidSpec(seed uint64) (string, []string) { return xidwindowtest.XidSpec(xidProject, seed) }
 
 // xidFixture is a server on a traced pool holding one issue whose spec is xidSpec with twenty open
 // anchors on it, written by a session through the API as the harness's seed writes them.
@@ -51,7 +53,7 @@ type xidFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
-	tracer   *storetest.XidTracer
+	tracer   *xidwindowtest.XidTracer
 	issueKey string
 	specID   string
 	// spec is the spec's text as the steps run on the fixture have left it (revise, accepted).
@@ -94,7 +96,7 @@ type xidFixture struct {
 func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFixture {
 	t.Helper()
 	started := time.Now()
-	fixture := &xidFixture{tracer: storetest.NewXidTracer()}
+	fixture := &xidFixture{tracer: xidwindowtest.NewXidTracer()}
 	if options.settle == 0 {
 		options.settle = xidFixtureSettlesNothing
 	}
@@ -180,7 +182,7 @@ func seedXidTemplate(t *testing.T, key string, database *store.Store, seeding te
 	t.Helper()
 	started := time.Now()
 	seeding.store = database
-	handler, deps, stop := newStoppableTestServer(t, seeding)
+	handler, deps, _, stop := newStoppableTestServer(t, seeding)
 	defer stop()
 	issue := createInteractionIssue(t, handler, xidProject, "Large spec under review", spec)
 	seed := xidSeed{issueKey: issue.Key, specID: issue.PrimaryArtifactID}

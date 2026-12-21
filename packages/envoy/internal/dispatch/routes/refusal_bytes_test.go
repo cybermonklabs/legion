@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -127,8 +126,8 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 	rows.record(t, "no-route/api/v2/x", "NO_ROUTE", 404, get(handler, refusalOrigin+"/api/v2/x"), false, false)
 	before, after := testAPIV1End.Add(-time.Hour), testAPIV1End.Add(time.Hour)
-	rows.record(t, "no-route/api/v1/x", "NOT_FOUND", 404, get(apiV1EndRouter(t, testAPIV1End, &before), refusalOrigin+"/api/v1/x"), false, false)
-	rows.record(t, "api-v1-ended", "API_V1_ENDED", 410, get(apiV1EndRouter(t, testAPIV1End, &after), refusalOrigin+"/api/v1/x"), false, false)
+	rows.record(t, "no-route/api/v1/x", "NOT_FOUND", 404, get(apiV1EndRouter(t, nil, testAPIV1End, &before), refusalOrigin+"/api/v1/x"), false, false)
+	rows.record(t, "api-v1-ended", "API_V1_ENDED", 410, get(apiV1EndRouter(t, nil, testAPIV1End, &after), refusalOrigin+"/api/v1/x"), false, false)
 	rows.record(t, "no-route/auth/start-former-host", "NOT_FOUND", 404, get(handler, "http://former.dispatch.test/auth/start"), false, false)
 
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))
@@ -221,7 +220,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 
 	domain := newDomainSignInRig(t)
 	domain.people.afterSignIn = func() {
-		if err := domain.people.SignInSubject(t.Context(), rigGoogleEmail, "other-subject", "other-refresh"); err != nil {
+		if err := domain.people.SignInSubject(t.Context(), rigGoogleEmail, "other-subject", "other-refresh", ""); err != nil {
 			t.Errorf("record superseding sign-in: %v", err)
 		}
 	}
@@ -301,7 +300,7 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.refusal", PEM: pem}, github)
 	if err != nil {
 		t.Fatal(err)

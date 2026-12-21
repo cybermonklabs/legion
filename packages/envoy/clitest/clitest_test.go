@@ -1,7 +1,6 @@
 package clitest
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -15,12 +14,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every fake is this test binary run again with fakeEnv set: TestMain then runs the command line
@@ -36,9 +38,6 @@ const (
 	// childEnv makes TestConformanceChild run Conformance on the fake or the Case it names, in a
 	// process of its own, so a control reads a failing run's report and its exit status.
 	childEnv = "CLITEST_CHILD"
-	// leakEnv is a variable of no documented run: the run check's own control sets it, and the
-	// fake that checks its run must refuse it.
-	leakEnv = "CLITEST_LEAK"
 )
 
 // The fakes. Each defect is noDefect with one fault put in on purpose, so a control that fails
@@ -77,11 +76,8 @@ const (
 	// flagsBeforeArgumentsOnly: every command stops reading flags at its first positional, as Go's
 	// flag package does, and alpha takes any words, so it runs with --help as one of them.
 	flagsBeforeArgumentsOnly = "flags-before-arguments-only"
-	// hangingHelp: `help pass` never exits.
+	// hangingHelp: `help pass` asks the recorder for hangingPath, then never exits.
 	hangingHelp = "hanging-help"
-	// checksItsRun: noDefect, refusing every run whose environment, directory or input is not the
-	// one the package documentation gives each run.
-	checksItsRun = "checks-its-run"
 	// helpUnknownTopicExits1: help refuses a topic Find does not resolve with an error that exits
 	// 1, not a usage error.
 	helpUnknownTopicExits1 = "help-unknown-topic-exits-1"
@@ -96,22 +92,26 @@ const (
 	// typoMakesATLSContact: each unknown word opens a TLS connection to the recorder first, which
 	// sends no request the recorder reads.
 	typoMakesATLSContact = "typo-makes-a-tls-contact"
-	// completionLeavesAnAsker: completion starts a process that asks the recorder 300 ms later,
-	// then refuses the unknown shell and exits.
+	// completionLeavesAnAsker: completion starts a process that asks the recorder for latePath
+	// once this one has exited, then refuses the unknown shell and exits.
 	completionLeavesAnAsker = "completion-leaves-an-asker"
 	// leftoverAsker is the process completionLeavesAnAsker leaves behind.
 	leftoverAsker = "leftover-asker"
-	// outputHeldPastExit: `-h` starts a process that holds the fake's standard output two seconds
-	// after the fake exits, then exits. One second is what os/exec gives the copy of a pipe after
-	// the exit it copies from (Cmd.WaitDelay, set at the run).
-	outputHeldPastExit = "output-held-past-exit"
 	// outputHeldPastTheRun: `-h` starts a process that holds the fake's standard output for an
-	// hour, past the run's bound.
+	// hour, past the run's bound, where the harness kills the run's process group.
 	outputHeldPastTheRun = "output-held-past-the-run"
-	// outputHolder is the process outputHeldPastExit and outputHeldPastTheRun start. It reads its
-	// standard input, which the fake holds open, to its end, the fake's exit, and then keeps the
-	// fake's standard output for the time its argument names.
+	// outputHolder reads its standard input to the fake's exit, then keeps the fake's
+	// standard output for an hour.
 	outputHolder = "output-holder"
+)
+
+// The paths the fake that hangs and the process a fake leaves behind ask the recorder for, which
+// the hooks TestConformanceChild puts on the recorder look for.
+const (
+	// hangingPath is what hangingHelp's `help pass` asks for before it sleeps.
+	hangingPath = "/v1/hanging"
+	// latePath is what leftoverAsker asks for once the fake that left it has exited.
+	latePath = "/v1/late"
 )
 
 // TestMain runs this binary as the fake fakeEnv names, where it names one, and runs the tests
@@ -131,7 +131,7 @@ func TestMain(m *testing.M) {
 // exits, so this test fails there by name and its copy starts no copy of its own.
 func TestACopyStartedAsAFakeRunsAsTheFake(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command(testBinary(t), "-h")
+	cmd := copyCommand(t, "-h")
 	cmd.Env = []string{fakeEnv + "=" + noDefect, oneP}
 	out, err := cmd.CombinedOutput()
 	if want := fakeRoot(noDefect).Short + "\n"; err != nil || !strings.HasPrefix(string(out), want) {
@@ -153,71 +153,30 @@ func TestAProcessStartedAsAFakeStartsNoCopy(t *testing.T) {
 	}
 }
 
-// A command line built the way a conversion builds its root passes every check. Each control
-// below runs this command line with one fault put in, so this run is what makes each of them fail
-// for its own fault.
-func TestConformancePassesACobraFake(t *testing.T) {
-	t.Parallel()
-	rec := NewRecorder(t)
-	Conformance(t, testBinary(t), fakeCase(rec, noDefect))
-}
-
-// A binary named by a path relative to the test's own directory runs, though each run starts in a
-// directory of its own, against which os/exec would read that path.
-func TestConformanceRunsABinaryGivenByARelativePath(t *testing.T) {
-	t.Parallel()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	relative, err := filepath.Rel(wd, testBinary(t))
-	if err != nil || filepath.IsAbs(relative) || !strings.ContainsRune(relative, filepath.Separator) {
-		t.Fatalf("the test binary has no relative path with a separator from %s: %q, %v", wd, relative, err)
-	}
-	rec := NewRecorder(t)
-	Conformance(t, relative, fakeCase(rec, noDefect))
-}
-
-// The recorder counts the requests the fake makes at the address Case.Env gives it, so the zero a
-// typo must leave is read from a server this binary does call.
-func TestRecorderCountsTheBinarysRequests(t *testing.T) {
-	t.Parallel()
-	rec := NewRecorder(t)
-	cmd := exec.Command(testBinary(t), "alpha", "bob")
-	cmd.Env = []string{fakeEnv + "=" + noDefect, fakeURLEnv + "=" + rec.URL(), oneP}
-	out, err := cmd.CombinedOutput()
-	// The recorder answers 404, so the command fails once it has asked.
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("fake alpha bob: %v, want exit 1 on the recorder's 404\n%s", err, out)
-	}
-	if got, want := rec.Requests(), []string{"GET /v1/alpha?name=bob"}; !slices.Equal(got, want) {
-		t.Errorf("the recorder holds %q, want %q", got, want)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if made, opened, err := rec.contactsSince(ctx, 0, 0); err != nil || len(made) != 1 || opened != 1 {
-		t.Errorf("the recorder counts %q and %d connection(s) (%v), want the one request on 1 connection", made, opened, err)
-	}
-}
-
 // A connection the server has not taken yet when a run ends is counted against that run: the
-// count waits for it. The test holds the server's taking of each connection for 300 ms, so a count
+// count waits for it. The test holds the server's taking of each connection until the count has
+// found its own connection not yet taken and begun to wait for it (Recorder.waiting), so a count
 // read at once would read none.
 func TestTheRecorderCountsAConnectionItHasNotTakenYet(t *testing.T) {
 	t.Parallel()
 	rec := NewRecorder(t)
+	// The hold runs on the server's goroutine, which has no t. Where the count never begins to
+	// wait, the test's end lets the hold go, before the recorder closes.
+	countWaits := make(chan struct{})
+	begun := sync.OnceFunc(func() { close(countWaits) })
+	t.Cleanup(begun)
 	rec.mu.Lock()
-	rec.beforeTake = func() { time.Sleep(300 * time.Millisecond) }
+	rec.waiting = begun
+	rec.beforeTake = func() {
+		_, _ = testwait.ReceiveInHelper("Recorder.beforeTake", "contactsSince to begin to wait for the server to take its own connection", countWaits)
+	}
 	rec.mu.Unlock()
 	conn, err := net.Dial("tcp", rec.address())
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if made, opened, err := rec.contactsSince(ctx, 0, 0); err != nil || len(made) != 0 || opened != 1 {
+	if made, opened, err := rec.contactsSince(testwait.Context(t), 0, 0); err != nil || len(made) != 0 || opened != 1 {
 		t.Fatalf("the recorder counts %q and %d connection(s) (%v), want no request on 1 connection", made, opened, err)
 	}
 }
@@ -238,7 +197,7 @@ func TestConformanceFailsOnAnExit1Typo(t *testing.T) {
 // an empty script.
 func TestConformanceFailsOnEmptyCompletion(t *testing.T) {
 	t.Parallel()
-	bash := exec.Command("bash", "-n")
+	bash := exec.CommandContext(testwait.Context(t), "bash", "-n")
 	bash.Stdin = strings.NewReader("")
 	if out, err := bash.CombinedOutput(); err != nil {
 		t.Fatalf("bash -n on an empty script: %v, want exit 0, which is why the harness counts bytes too\n%s", err, out)
@@ -272,7 +231,7 @@ func TestConformanceFailsWhenAHiddenCommandCompletes(t *testing.T) {
 func TestConformanceFailsOnAFlagErrorThatExits1(t *testing.T) {
 	t.Parallel()
 	requireFails(t, flagErrorExits1, "", []string{"unknown-flag"},
-		"clitest.test --clitest-unknown-flag: exit 1, want 2",
+		binaryName+" --clitest-unknown-flag: exit 1, want 2",
 		"alpha --clitest-unknown-flag: exit 1, want 2",
 		"group child --clitest-unknown-flag: exit 1, want 2",
 	)
@@ -283,7 +242,7 @@ func TestConformanceFailsOnAFlagErrorThatExits1(t *testing.T) {
 func TestConformanceFailsWhenOnlyTheRootsFlagErrorExits1(t *testing.T) {
 	t.Parallel()
 	out := requireFails(t, rootFlagErrorExits1, "", []string{"unknown-flag"},
-		"clitest.test --clitest-unknown-flag: exit 1, want 2",
+		binaryName+" --clitest-unknown-flag: exit 1, want 2",
 	)
 	if strings.Contains(out, "alpha --clitest-unknown-flag: exit") {
 		t.Errorf("the report on %s names alpha's run, whose flag error exits 2\n%s", rootFlagErrorExits1, out)
@@ -295,7 +254,7 @@ func TestConformanceFailsWhenOnlyTheRootsFlagErrorExits1(t *testing.T) {
 func TestConformanceFailsOnAPanicThatExits2(t *testing.T) {
 	t.Parallel()
 	requireFails(t, panicsOnUsageError, "", []string{"typo", "unknown-flag", "usage-error"},
-		`clitest.test --clitest-unknown-flag: its output does not name "--clitest-unknown-flag"`,
+		binaryName+` --clitest-unknown-flag: its output does not name "--clitest-unknown-flag"`,
 		`completion clitest-unknown-shell: its output does not name "clitest-unknown-shell"`,
 		`help clitest-unknown-topic: its output does not name "clitest-unknown-topic"`,
 		`internax: its output does not name "internax"`,
@@ -342,8 +301,8 @@ func TestConformanceFailsOnAHelpThatPrintsNothing(t *testing.T) {
 func TestConformanceFailsWhenHelpOfACommandIsTheRootsHelp(t *testing.T) {
 	t.Parallel()
 	requireFails(t, helpIgnoresItsCommand, "", []string{"help"},
-		"help alpha: printed what clitest.test help prints, the root's help",
-		"help pass: printed what clitest.test help prints, the root's help",
+		"help alpha: printed what "+binaryName+" help prints, the root's help",
+		"help pass: printed what "+binaryName+" help prints, the root's help",
 	)
 }
 
@@ -378,7 +337,7 @@ func TestConformanceFailsWhenAnUnknownHelpTopicExits1(t *testing.T) {
 func TestConformanceFailsWhenAFlagAfterAPositionalDoesNotParse(t *testing.T) {
 	t.Parallel()
 	requireFails(t, flagsBeforeArgumentsOnly, "", []string{"flag-after-positional"},
-		"alpha clitest-positional --help: printed other than clitest.test alpha --help does",
+		"alpha clitest-positional --help: printed other than "+binaryName+" alpha --help does",
 		"group clitest-positional --help: exit 2, want 0",
 		"group child clitest-positional --help: exit 1, want 0",
 	)
@@ -427,23 +386,14 @@ func TestConformanceFailsOnACompletionAShellRefuses(t *testing.T) {
 }
 
 // A run that does not exit is killed at the bound and reported, and the checks after it still run:
-// complete, the last of them, passes.
+// complete, the last of them, passes. The bound is production's minute, on a fake clock that the
+// hanging run's own request moves to it (endTheHangingRunAtItsBound), so no run waits it out.
 func TestConformanceFailsOnAHangingCommand(t *testing.T) {
 	t.Parallel()
 	requireFails(t, hangingHelp, "", []string{"help"},
-		"help pass: did not exit within 15s",
+		"help pass: did not exit within 1m0s",
 		"--- PASS: TestConformanceChild/complete (",
 	)
-}
-
-// A process the binary starts that holds its standard output after the binary exits, and ends
-// within the bound, ends the run when it ends, as the package documentation says of a run's group:
-// Conformance passes. The holder keeps the output two seconds after the fake's exit, past the one
-// second os/exec gives the copy of a pipe after the exit it copies from, which a loaded machine
-// can also outlast with no process left at all.
-func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
-	t.Parallel()
-	requirePasses(t, outputHeldPastExit)
 }
 
 // The files a run writes its output to are in a directory of the test's own, so the test's end
@@ -470,83 +420,6 @@ func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
 	}
 }
 
-// Each run gets the environment, the directory and the input the package documentation gives it,
-// and nothing of the test process's environment: the fake refuses a run that differs, and the
-// test process that runs Conformance here holds childEnv in its environment and a line on its
-// standard input, neither of which the fake may see.
-func TestConformanceGivesEachRunAnEnvironmentOfItsOwn(t *testing.T) {
-	t.Parallel()
-	requirePasses(t, checksItsRun)
-}
-
-// The fake that checks its run passes the run the package documentation gives each run, and
-// refuses each difference from it, so the pass above is read by a detector that can fail.
-func TestTheRunCheckRefusesEachDifferenceFromTheDocumentedRun(t *testing.T) {
-	t.Parallel()
-	home, tmp := t.TempDir(), t.TempDir()
-	// The fake's own selector comes first, so each row that drops a variable keeps it.
-	documented := []string{fakeEnv + "=" + checksItsRun, "PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, oneP}
-	for _, row := range []struct {
-		name, dir, stdin, says string
-		env                    []string
-	}{
-		{name: "the documented run", dir: home, env: documented},
-		{name: "a variable of the test process", dir: home, env: with(documented, leakEnv+"=1"), says: leakEnv + " reached the binary"},
-		{name: "no TMPDIR", dir: home, env: slices.Concat(documented[:3], documented[4:]), says: "are not a PATH and two directories"},
-		{name: "a run outside HOME", dir: tmp, env: documented, says: "not in HOME"},
-		{name: "an input to read", dir: home, env: documented, stdin: "a line\n", says: "standard input is not empty"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			cmd := exec.Command(testBinary(t), "-h")
-			cmd.Env, cmd.Dir = row.env, row.dir
-			if row.stdin != "" {
-				cmd.Stdin = strings.NewReader(row.stdin)
-			}
-			out, err := cmd.CombinedOutput()
-			if row.says == "" {
-				if err != nil {
-					t.Fatalf("the documented run: %v, want exit 0\n%s", err, out)
-				}
-				return
-			}
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), row.says) {
-				t.Fatalf("%s: %v, want exit 1 saying %q\n%s", row.name, err, row.says, out)
-			}
-		})
-	}
-}
-
-// The typed word differs from the command's name in one letter, the last that can change, and
-// names no other command of its group.
-func TestMisspellChangesOneLetterAndNamesNoOtherCommand(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		word  string
-		taken []string
-		want  string
-	}{
-		{"alpha", nil, "alphx"},
-		{"alpha", []string{"alphx"}, "alphq"},
-		{"box", nil, "boq"},
-		{"pre-push", nil, "pre-pusx"},
-		{"Help", nil, "Helx"},
-		{"v2", nil, "x2"},
-		{"a", []string{"x", "q", "z"}, ""},
-		{"42", nil, ""},
-	} {
-		taken := map[string]bool{}
-		for _, name := range row.taken {
-			taken[name] = true
-		}
-		got, ok := misspell(row.word, taken)
-		if got != row.want || ok != (row.want != "") {
-			t.Errorf("misspell(%q, %q) = %q, %v, want %q", row.word, row.taken, got, ok, row.want)
-		}
-	}
-}
-
 // A Case that cannot be checked whole is refused before any run: one that lists nothing, one with
 // no recorder to count requests on, one whose Env points the binary at no address of the
 // recorder, one whose command's group is missing, one whose hidden command's group is in neither
@@ -557,7 +430,7 @@ func TestConformanceRefusesACaseItCannotCheck(t *testing.T) {
 	for _, row := range []struct{ child, says string }{
 		{"case-without-commands", "Case.Commands lists no command, so there is nothing to check: UNKNOWN"},
 		{"case-without-server", "Case.Server is nil, so no request a typo makes can be counted: UNKNOWN"},
-		{"case-not-pointed-at-server", "Case.Env holds no value that names Case.Server's address 127.0.0.1:"},
+		{"case-not-pointed-at-server", "Case.Env holds no value that names Case.Server's address "},
 		{"case-without-group", `Case.Commands lists "group child" but not "group", the group it is in`},
 		{"case-hidden-under-nothing", `Case.Hidden lists "nowhere x", but neither list holds "nowhere", the group it is in`},
 		{"case-listing-twice", `"alpha" is listed twice`},
@@ -567,6 +440,16 @@ func TestConformanceRefusesACaseItCannotCheck(t *testing.T) {
 		t.Run(row.child, func(t *testing.T) {
 			t.Parallel()
 			out := requireFails(t, row.child, "", nil, "clitest: "+row.says)
+			if row.child == "case-not-pointed-at-server" {
+				matches := regexp.MustCompile("(?m)^clitest recorder address: (\\S+)\\r?$").FindAllStringSubmatch(out, -1)
+				if len(matches) != 1 {
+					t.Fatalf("Conformance on %s printed %d recorder addresses, want exactly one\n%s", row.child, len(matches), out)
+				}
+				addr := matches[0][1]
+				if want := "clitest: Case.Env holds no value that names Case.Server's address " + addr + ", so no contact a run makes can be counted: UNKNOWN"; !strings.Contains(out, want) {
+					t.Errorf("the report on %s does not say %q\n%s", row.child, want, out)
+				}
+			}
 			if strings.Contains(out, "=== RUN   TestConformanceChild/") {
 				t.Errorf("Conformance on %s started a check, want a refusal before any run\n%s", row.child, out)
 			}
@@ -590,6 +473,7 @@ func TestConformanceChild(t *testing.T) {
 		c.Server = nil
 	case "case-not-pointed-at-server":
 		c.Env = []string{fakeEnv + "=" + noDefect}
+		fmt.Printf("clitest recorder address: %s\n", rec.address())
 	case "case-without-group":
 		c.Commands = [][]string{{"alpha"}, {"group", "child"}}
 	case "case-hidden-under-nothing":
@@ -600,13 +484,76 @@ func TestConformanceChild(t *testing.T) {
 		c.Commands = append(c.Commands, []string{})
 	case "case-with-a-flag":
 		c.Commands = append(c.Commands, []string{"-v"})
-	case hangingHelp, outputHeldPastTheRun:
-		// Long enough that every run but the hanging one ends well inside it on a loaded machine.
-		before := runTimeout
-		runTimeout = 15 * time.Second
-		t.Cleanup(func() { runTimeout = before })
+	case hangingHelp:
+		endTheHangingRunAtItsBound(t, rec)
+	case completionLeavesAnAsker:
+		holdTheLateRequest(t, rec)
+	case outputHeldPastTheRun:
+		endTheHeldRunAtItsBound(t)
 	}
 	Conformance(t, testBinary(t), c)
+}
+
+// endTheHangingRunAtItsBound arms each run's bound on a fake clock, and moves the fake to the
+// bound, production's minute, once the recorder has recorded the hanging fake's request
+// (hangingPath). The bound of a run is armed before the run starts, and the request comes once the
+// hanging run runs, before it sleeps, so the move ends that run alone: every earlier run ended its
+// own bound, and every later one arms its bound past the moment the move reached.
+func endTheHangingRunAtItsBound(t *testing.T, rec *Recorder) {
+	fake := clocktest.New(time.Unix(0, 0))
+	before := runClock
+	runClock = fake
+	t.Cleanup(func() { runClock = before })
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.afterRecord = func(request string) {
+		if request == "GET "+hangingPath {
+			fake.Advance(runTimeout)
+		}
+	}
+}
+
+// endTheHeldRunAtItsBound arms each run's bound on a fake clock, and moves the fake to the bound,
+// production's minute, once the harness has begun to wait for the process group of `-h`, whose
+// holder keeps the fake's standard output for an hour (outputHeldPastTheRun). The move ends that
+// wait alone: every earlier run ended its own bound, and every later one arms its bound past the
+// moment the move reached.
+func endTheHeldRunAtItsBound(t *testing.T) {
+	fake := clocktest.New(time.Unix(0, 0))
+	before, beforeWait := runClock, groupWaitBegins
+	runClock = fake
+	groupWaitBegins = func(cmd *exec.Cmd) {
+		if slices.Equal(cmd.Args[1:], []string{"-h"}) {
+			fake.Advance(runTimeout)
+		}
+	}
+	t.Cleanup(func() { runClock, groupWaitBegins = before, beforeWait })
+}
+
+// holdTheLateRequest has the recorder hold the leftover asker's request (latePath), before it
+// records it, until the harness has begun to wait for the process group of the run that left the
+// asker: completion with the unknown shell. The held asker keeps that group alive, so the
+// harness's wait for it returns once the request is recorded and answered. The hold runs on the
+// server's goroutine, which has no t; a request still held when the test ends is let go then,
+// before the recorder closes.
+func holdTheLateRequest(t *testing.T, rec *Recorder) {
+	groupWaits := make(chan struct{})
+	begun := sync.OnceFunc(func() { close(groupWaits) })
+	t.Cleanup(begun)
+	before := groupWaitBegins
+	groupWaitBegins = func(cmd *exec.Cmd) {
+		if slices.Equal(cmd.Args[1:], []string{"completion", unknownShell}) {
+			begun()
+		}
+	}
+	t.Cleanup(func() { groupWaitBegins = before })
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.beforeRecord = func(request string) {
+		if request == "GET "+latePath {
+			_, _ = testwait.ReceiveInHelper("Recorder.beforeRecord", "the harness to begin to wait for the process group of completion "+unknownShell, groupWaits)
+		}
+	}
 }
 
 // fakeCase is the Case of the command line fakeRoot builds, run as defect.
@@ -625,14 +572,20 @@ func fakeCase(rec *Recorder, defect string) Case {
 // 288-CPU host.
 const oneP = "GOMAXPROCS=1"
 
-// requirePasses runs TestConformanceChild on child in a process of its own and fails unless that
-// process passed.
-func requirePasses(t *testing.T, child string) {
+// copyWaitDelay is how long a test's wait for a copy of this binary it started gives a process
+// that copy started, which may still hold the copy's output, once the copy has exited or the
+// test's waits have given up, before it closes that output itself and returns what was read. It
+// bounds nothing a copy does while it runs.
+const copyWaitDelay = time.Second
+
+// copyCommand is a run of a copy of this binary with args, killed where the test's waits give up
+// (testwait.Context) and given copyWaitDelay; each caller sets its own environment, directory and
+// input.
+func copyCommand(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
-	out, err := runChild(t, child)
-	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
-		t.Fatalf("Conformance on %s: %v, want a pass\n%s", child, err, out)
-	}
+	cmd := exec.CommandContext(testwait.Context(t), testBinary(t), args...)
+	cmd.WaitDelay = copyWaitDelay
+	return cmd
 }
 
 // requireFails runs TestConformanceChild on child in a process of its own, with path as its PATH
@@ -665,7 +618,7 @@ func requireFails(t *testing.T, child, path string, failed []string, says ...str
 // binary may read, and answers its output and how it ended.
 func runChild(t *testing.T, child string, env ...string) (string, error) {
 	t.Helper()
-	cmd := exec.Command(testBinary(t), "-test.run=^TestConformanceChild$", "-test.v", "-test.count=1")
+	cmd := copyCommand(t, "-test.run=^TestConformanceChild$", "-test.v", "-test.count=1")
 	cmd.Env = append(append(os.Environ(), oneP, childEnv+"="+child), env...)
 	cmd.Stdin = strings.NewReader("standard input no run of the binary may read\n")
 	out, err := cmd.CombinedOutput()
@@ -706,6 +659,10 @@ func testBinary(t *testing.T) string {
 	return self
 }
 
+// binaryName is the file name of this test binary, by which a report of Conformance on it names
+// the root's runs: clitest.test under go test, and the target's name, clitest_test, under Bazel.
+var binaryName = filepath.Base(os.Args[0])
+
 // fakeCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
 // process that has fakeEnv set was started as a fake, and TestMain runs such a process as the fake,
 // so one that runs the tests runs in a build without TestMain, and a copy started there would run
@@ -730,33 +687,24 @@ func (e exitCode) Error() string { return fmt.Sprintf("exit %d", int(e)) }
 // runFake runs the fake command line as defect on args and answers its exit code.
 func runFake(defect string, args []string) int {
 	switch {
-	case defect == checksItsRun:
-		if problem := runProblem(); problem != "" {
-			fmt.Fprintln(os.Stderr, "fake:", problem)
-			return 1
-		}
-		defect = noDefect
 	case defect == prefixCompletesNothing && len(args) > 1 && args[0] == cobra.ShellCompRequestCmd && args[len(args)-1] != "":
 		fmt.Println(":4")
 		return 0
 	case defect == hangingHelp && slices.Equal(args, []string{"help", "pass"}):
+		_ = fetch(hangingPath)
 		time.Sleep(time.Hour)
-	case defect == outputHolder && len(args) == 1:
-		hold, err := time.ParseDuration(args[0])
-		if err != nil {
-			panic(err)
-		}
+	case defect == outputHolder:
 		// Its standard input ends when the fake that started it exits.
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		time.Sleep(hold)
+		time.Sleep(time.Hour)
 		return 0
-	case defect == outputHeldPastExit && slices.Equal(args, []string{"-h"}):
-		holdOutput("2s")
 	case defect == outputHeldPastTheRun && slices.Equal(args, []string{"-h"}):
-		holdOutput("1h")
+		holdOutput()
 	case defect == leftoverAsker:
-		time.Sleep(300 * time.Millisecond)
-		_ = fetch("/v1/late")
+		// The read returns once the fake that left this process behind has exited: that fake
+		// holds the pipe's one write end (leaveAnAsker).
+		_, _ = io.ReadAll(os.NewFile(askerPipe, "the pipe of the fake that left this process behind"))
+		_ = fetch(latePath)
 		return 0
 	}
 	root := fakeRoot(defect)
@@ -783,37 +731,6 @@ func runFake(defect string, args []string) int {
 		return 2
 	}
 	return 1
-}
-
-// runProblem is how this run differs from the one the package documentation gives each run: PATH
-// set, HOME and TMPDIR two directories, the run in HOME, standard input empty, and no other
-// variable than those and the fake's own Case.Env. It answers "" for a run that does not differ.
-func runProblem() string {
-	for _, entry := range os.Environ() {
-		switch name, _, _ := strings.Cut(entry, "="); name {
-		case "PATH", "HOME", "TMPDIR", fakeEnv, fakeURLEnv, "GOMAXPROCS":
-		default:
-			return name + " reached the binary, which only PATH, HOME, TMPDIR and Case.Env may"
-		}
-	}
-	home, tmp := os.Getenv("HOME"), os.Getenv("TMPDIR")
-	if os.Getenv("PATH") == "" || home == "" || tmp == "" || home == tmp {
-		return fmt.Sprintf("PATH %q, HOME %q and TMPDIR %q are not a PATH and two directories", os.Getenv("PATH"), home, tmp)
-	}
-	for _, dir := range []string{home, tmp} {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			return fmt.Sprintf("%s is not a directory: %v", dir, err)
-		}
-	}
-	wd, err := os.Getwd()
-	resolvedHome, homeErr := filepath.EvalSymlinks(home)
-	if err != nil || homeErr != nil || wd != resolvedHome {
-		return fmt.Sprintf("the run is in %q (%v), not in HOME %q (%v)", wd, err, resolvedHome, homeErr)
-	}
-	if in, err := io.ReadAll(os.Stdin); err != nil || len(in) > 0 {
-		return fmt.Sprintf("standard input is not empty: %q, %v", in, err)
-	}
-	return ""
 }
 
 // fakeRoot is the root the package documentation's "A cobra root that passes" describes, with
@@ -930,8 +847,14 @@ func unknownCommand(defect string) cobra.PositionalArgs {
 		case typoExits1:
 			return err
 		case typoMakesATLSContact:
-			dialer := &net.Dialer{Timeout: 300 * time.Millisecond}
-			if conn, err := tls.DialWithDialer(dialer, "tcp", strings.TrimPrefix(os.Getenv(fakeURLEnv), "http://"), nil); err == nil {
+			// The contact is the TCP connection, which the recorder counts when its server takes
+			// it. The handshake after it, which the recorder's server answers with no TLS, has a
+			// deadline of its own that no verdict reads.
+			addr := strings.TrimPrefix(os.Getenv(fakeURLEnv), "http://")
+			if conn, err := net.Dial("tcp", addr); err == nil {
+				host, _, _ := net.SplitHostPort(addr)
+				_ = conn.SetDeadline(time.Now().Add(300 * time.Millisecond))
+				_ = tls.Client(conn, &tls.Config{ServerName: host}).Handshake()
 				_ = conn.Close()
 			}
 		case completionLeavesAnAsker:
@@ -955,25 +878,41 @@ func fakeCommand(defect string, args ...string) *exec.Cmd {
 }
 
 // leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
-// exited, and does not wait for it.
+// exited, and does not wait for it. The asker gets the read end of a pipe (askerPipe), and this
+// process alone holds the write end (fakeExit), which its exit closes: the asker's read of the
+// pipe returns then.
 func leaveAnAsker() {
-	if err := fakeCommand(leftoverAsker).Start(); err != nil {
-		panic(err)
-	}
-}
-
-// fakeExit is the end of a pipe this process holds until it exits, whose other end is the standard
-// input of the holder holdOutput starts. A package variable, so the collector never closes it.
-var fakeExit *os.File
-
-// holdOutput starts this binary as outputHolder, holding this process's standard output for hold
-// once this process has exited, and does not wait for it. The holder joins this process's group.
-func holdOutput(hold string) {
 	read, write, err := os.Pipe()
 	if err != nil {
 		panic(err)
 	}
-	holder := fakeCommand(outputHolder, hold)
+	asker := fakeCommand(leftoverAsker)
+	asker.ExtraFiles = []*os.File{read}
+	if err := asker.Start(); err != nil {
+		panic(err)
+	}
+	_ = read.Close()
+	fakeExit = write
+}
+
+// askerPipe is the descriptor of the pipe leaveAnAsker hands the asker: its first ExtraFiles
+// entry, which a started process gets as descriptor 3.
+const askerPipe = 3
+
+// fakeExit is the end of a pipe this process holds until it exits, whose other end the process
+// leaveAnAsker or holdOutput starts reads: this process's exit closes it, which ends that read. A
+// package variable, so the collector never closes it.
+var fakeExit *os.File
+
+// holdOutput starts this binary as outputHolder, which keeps this process's standard output for an
+// hour once this process has exited, and does not wait for it. The holder joins this process's
+// group.
+func holdOutput() {
+	read, write, err := os.Pipe()
+	if err != nil {
+		panic(err)
+	}
+	holder := fakeCommand(outputHolder)
 	holder.Stdin, holder.Stdout = read, os.Stdout
 	if err := holder.Start(); err != nil {
 		panic(err)

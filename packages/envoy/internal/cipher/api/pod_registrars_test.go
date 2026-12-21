@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -66,7 +67,7 @@ func (ts *testServer) audienceToken(t *testing.T, account, podUID, audience stri
 func TestASessionAccountLoginCannotRegister(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, workerAccount, sessionAccount))
-	ts.ServiceLogins[sessionAccount] = "example-session"
+	ts.ServiceLogins[sessionAccount] = enroll.ServiceLogin{Service: "example-session"}
 	login := ts.accountToken(t, sessionAccount, "pod-uid-session", time.Hour)
 	for _, c := range []struct{ name, podToken, podAccount string }{
 		{"a Legion pod", ts.accountToken(t, workerAccount, "pod-uid-worker", time.Hour), workerAccount},
@@ -137,14 +138,7 @@ func (ts *testServer) exchangePodToken(t *testing.T, subjectToken, session strin
 // holding key makes, which a registration bound to key's thumbprint admits.
 func (ts *testServer) exchangeProvedBy(t *testing.T, key *ecdsa.PrivateKey, subjectToken, session string) exchanged {
 	t.Helper()
-	form := url.Values{
-		"grant_type": {cipherclient.GrantTypeTokenExchange}, "client_id": {oauthwire.ExchangeClientID},
-		"subject_token": {subjectToken}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypeKubernetes},
-		oauthwire.FormSession: {session},
-	}
-	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	answer := send(t, client, request(t, http.MethodPost, ts.URL+"/v1/oauth/token", strings.NewReader(form.Encode()),
-		map[string]string{"Content-Type": "application/x-www-form-urlencoded"}))
+	answer := tokenEndpointCall(t, ts.URL, key, podExchangeForm(subjectToken, session))
 	var body struct {
 		AccessToken string `json:"access_token"`
 		Error       string `json:"error"`
@@ -154,6 +148,25 @@ func (ts *testServer) exchangeProvedBy(t *testing.T, key *ecdsa.PrivateKey, subj
 		t.Fatalf("decode the exchange's answer, status %d: %v", answer.status, err)
 	}
 	return exchanged{status: answer.status, code: body.Error, description: body.Description, issued: body.AccessToken != ""}
+}
+
+// podExchangeForm is the form a pod's RFC 8693 exchange of subjectToken for session posts to
+// POST /v1/oauth/token.
+func podExchangeForm(subjectToken, session string) url.Values {
+	return url.Values{
+		"grant_type": {cipherclient.GrantTypeTokenExchange}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token": {subjectToken}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypeKubernetes},
+		oauthwire.FormSession: {session},
+	}
+}
+
+// tokenEndpointCall posts form to base's POST /v1/oauth/token with a DPoP proof of key, read
+// whole.
+func tokenEndpointCall(t *testing.T, base string, key *ecdsa.PrivateKey, form url.Values) answered {
+	t.Helper()
+	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return send(t, client, request(t, http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"}))
 }
 
 // rolesPodToken is pod's token of ciphertest.ExchangeRolesAccount at the broker's own audience.

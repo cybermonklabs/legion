@@ -3,8 +3,9 @@
 // internal/dispatch is at a site Exempt lists, and each site Exempt lists still makes one.
 //
 // A head of stored text that a reader draws with its references is cut by
-// internal/dispatch/refs/heads.go (FirstLine, itemExcerpt, BlockExcerpt), which cut where no
-// reference crosses the cut, so a head never shows half a key as a working link to another issue.
+// internal/dispatch/refs/heads.go (FirstLine, itemExcerpt, BlockExcerpt, findingExcerpt), which cut
+// where no reference crosses the cut, so a head never shows half a key as a working link to another
+// issue.
 // Every other call of the plain cuts is listed in Exempt, by its file and function, with the reason
 // no reader draws its head with references. A new call is refused until it is one or the other, so
 // a head a reader draws is never cut by the plain rule unnoticed; a listed site that makes no plain
@@ -33,7 +34,7 @@ import (
 // site that makes none.
 var Analyzer = &analysis.Analyzer{
 	Name: "headcuts",
-	Doc:  "reports a call of text.HeadRunes, text.HeadWords or contracts.OneLineSummary under internal/dispatch at a site headcuts.Exempt does not list, and a listed site that makes no such call",
+	Doc:  "reports a call of text.HeadRunes, text.HeadWords or contracts.OneLineSummary in a non-test file under internal/dispatch at a site headcuts.Exempt does not list, and a listed site that makes no such call",
 	Run:  run,
 }
 
@@ -41,16 +42,19 @@ var Analyzer = &analysis.Analyzer{
 // site's file, from internal/dispatch, a space and the function's own name (a method's without its
 // receiver), each with the reason no reader draws the head it cuts with its references.
 var Exempt = map[string]string{
-	"api/messages.go messageReplyPreview":     "the parent's text a reply's event and delivery frame carry, which an agent reads as written",
-	"api/priorities.go priorityChangedQuote":  "the stored title or description a 409 PRIORITY_CHANGED refusal quotes in its error message, which a caller reads as its characters, and which the page names by its code alone (web/src/features/writes/conflicts.ts)",
-	"api/results.go cut":                      "a check's line in the pull request body, which GitHub draws, not Dispatch",
-	"api/results_ci.go ciObserved":            "a CI run's output, a check result's observed text drawn as the characters it is",
-	"api/results_ci.go ciUnreadDetail":        "the server's own words on a CI read it could not make, quoting GitHub's error",
-	"api/status_change.go claimedSessionName": "a session id a request's body named, which the comment Dispatch signs quotes as an inline code span, so every reader draws it as its characters and reads no reference in it",
-	"docs/edits.go boundedReadBack":           "a document edit's read-back, the edits route's written field: the markdown the writer just wrote, which the dispatch command prints back to that writer as its characters and no page draws",
-	"embed/embed.go boundBatch":               "the input of an embedding, which no person reads",
-	"itemblocks/windows.go windowText":        "the text of an embedding window, which no person reads",
-	"outbox/publisher.go payloadSummary":      "an envelope's one-line summary, which an agent's notification carries",
+	"api/check_states_ci.go checkStatesCIAt":            "the check states settler's own words on a read of the listener's CI record it could not make, quoting the bus's error, cut as the results route cuts its own (ciUnreadDetailRunes); no reader draws them, since a check.state_changed event carries the read's CI case alone (checkStateAt)",
+	"api/delivery_live_hub_freshness.go freshnessError": "the reconcile error a live hub's freshness frame carries, cut as migration 0156's delivery_freshness notification cuts it (left(new.last_error, 1000)) so a frame and a notification carry one text, which the page draws as its characters in plain strings (web/src/features/delivery/lib/freshness.ts, reconciledRow)",
+	"api/messages.go messageReplyPreview":               "the parent's text a reply's event and delivery frame carry, which an agent reads as written",
+	"api/priorities.go priorityChangedQuote":            "the stored title or description a 409 PRIORITY_CHANGED refusal quotes in its error message, which a caller reads as its characters, and which the page names by its code alone (web/src/features/writes/conflicts.ts)",
+	"api/results.go cut":                                "a check's line in the pull request body, which GitHub draws, not Dispatch",
+	"api/results_ci.go ciObserved":                      "a CI run's output, a check result's observed text drawn as the characters it is",
+	"api/results_ci.go ciUnreadDetail":                  "the server's own words on a CI read it could not make, quoting GitHub's error",
+	"api/status_change.go claimedSessionName":           "a session id a request's body named, which the comment Dispatch signs quotes as an inline code span, so every reader draws it as its characters and reads no reference in it",
+	"docs/edits.go boundedReadBack":                     "a document edit's read-back, the edits route's written field: the markdown the writer just wrote, which the dispatch command prints back to that writer as its characters and no page draws",
+	"embed/embed.go boundBatch":                         "the input of an embedding, which no person reads",
+	"itemblocks/windows.go windowText":                  "the text of an embedding window, which no person reads",
+	"mergewindow/checkrun.go unreadText":                "the read's failure reason in a merge-window check summary, which GitHub draws, not Dispatch",
+	"outbox/publisher.go payloadSummary":                "an envelope's one-line summary, which an agent's notification carries",
 }
 
 // dispatchDirectory is the directory, within the module, whose packages the rule reads, and the

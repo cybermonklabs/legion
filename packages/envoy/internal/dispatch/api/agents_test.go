@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +35,7 @@ func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -102,6 +103,34 @@ func TestAgentsFallsBackToMachineIDWhenListenerReportsNoHost(t *testing.T) {
 	rows := decodeBody[[]map[string]any](t, response)
 	if rows[0]["host"] != "example-listener" {
 		t.Fatalf("host = %v, want the machine_id fallback", rows[0]["host"])
+	}
+}
+
+// GET /api/v1/agents carries the machine label the listener answered for a session, beside its
+// host, which stays where its process runs, and leaves the key out for a session with none, which
+// the Agents page lists under its host.
+func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[` +
+			`{"session_id":"pod","title":"planner","machine_id":"example-listener","host":"example-pod-a","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"box","title":"reviewer","machine_id":"example-hub","host":"example-box","last_seen":100}]`))
+	}))
+	defer listener.Close()
+
+	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", response.Code, response.Body.String())
+	}
+	rows := decodeBody[[]map[string]any](t, response)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %v, want the two sessions", rows)
+	}
+	if rows[0]["session_id"] != "pod" || rows[0]["machine_label"] != "example-devpods" || rows[0]["host"] != "example-pod-a" {
+		t.Fatalf("labelled row = %v, want machine_label example-devpods beside host example-pod-a", rows[0])
+	}
+	if label, named := rows[1]["machine_label"]; named {
+		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
 	}
 }
 
@@ -366,7 +395,7 @@ func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.In
 		calls.Add(1)
 		_, _ = w.Write([]byte(answer))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL, calls
 }
 
@@ -606,7 +635,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			answerListRefilling(w, retryAfter)
 		}))
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		response := dispatchRequest(t, agentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice")
 		requireEnvoyRefilling(t, response, want)
 	}
@@ -615,7 +644,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		w.Header().Set("Retry-After", "1")
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
 	}))
-	t.Cleanup(plain.Close)
+	testcleanup.Add(t, plain.Close)
 	response := dispatchRequest(t, agentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a 503 without the refilling code: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())

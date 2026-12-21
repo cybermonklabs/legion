@@ -1,5 +1,5 @@
 import type { AskThread, IssueAskRow, MyReplyRow, MyReplySession } from "./dispatch-api.generated";
-import type { INBOX_THREAD_KINDS } from "./dispatch-api-constants";
+import type { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "./dispatch-api-constants";
 
 /**
  * What a person and a session each have waiting: the narrowings the Inbox reads its rows
@@ -29,11 +29,10 @@ export interface MyReplyThreadRow extends MyReplyRow {
   readonly version: number;
 }
 
-/** An Agent row of the Inbox, narrowed the same way: one of the caller's one-off messages to an
- *  agent session, with a reply from that session. It is on no issue and in no document, so it
- *  carries no owner, no priority, no project, no anchor and no read mark - its replies are read
- *  by id, which is why `session`, the session the thread was sent to, and `unread_reply_ids`,
- *  the ids the row drew as unread, are the two a row of this kind always carries. */
+/** An Agent row of the Inbox: a direct message to a session with a reply, including one the session
+ *  took as a turn, except a message starting with `/` or `!` taken as a turn. It is on no issue or
+ *  document, so it has no owner, priority, project, anchor or read mark. Its replies are read by id,
+ *  so `session` and `unread_reply_ids` are always present. */
 export interface MyReplyAgentRow extends MyReplyRow {
   readonly kind: "agent";
   readonly session: MyReplySession;
@@ -49,6 +48,8 @@ export const INBOX_LIST_STATES = ["unread", "inbox", "dismissed"] as const;
 export type InboxListState = (typeof INBOX_LIST_STATES)[number];
 
 export type InboxThreadKind = (typeof INBOX_THREAD_KINDS)[number];
+
+export type InboxThreadType = (typeof INBOX_THREAD_TYPES)[number];
 
 /** A priority the Inbox's Mark all read narrows to: `P0` to `P3` as the Inbox's filter writes
  *  them, or `none` for a thread whose issue carries no priority, a thread on a project document,

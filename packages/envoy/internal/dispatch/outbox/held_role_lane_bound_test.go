@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // heldRoleLaneBound is the longest a role route's forward waits for an unnamed mention, measured
@@ -35,7 +35,7 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 	const first = "first-unanswered-role"
 	const second = "second-unanswered-role"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	route := "role:" + routed
 	roleTopic := contracts.RoleTopicPrefix + routed
 

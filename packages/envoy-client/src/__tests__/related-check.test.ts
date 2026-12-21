@@ -164,4 +164,27 @@ describe("the related-item check's hits", () => {
       "- CORE-8 [triage] Webhook retries → http://dispatch.test/issues/CORE-8#message-m-1",
     ]);
   });
+
+  test("answered suggestions keep the link and state without copying the answer", () => {
+    const text = "Use the private worksheet for the first example.";
+    const previousAsk = {
+      state: "answered" as const,
+      answer: { user: "alice", at: "2026-10-27T11:00:00Z", selected: [], text },
+    };
+    const item: WriteSuggestion = {
+      kind: "ask",
+      id: "ask-1",
+      owner: { kind: "issue", key: ISSUE_KEY, title: "The old decision", status: "done" },
+      href: `/issues/${ISSUE_KEY}/asks/ask-1`,
+      snippet: text,
+      ask: previousAsk,
+    };
+    const lines = relatedCheckLines(
+      { outcome: "found", related: [item] },
+      { project: "CORE", text: "Read the decision", linkBase: CONFIG_URL }
+    );
+    expect(lines.join("\n")).not.toContain(text);
+    expect(lines[1]).toContain(`${CONFIG_URL}${item.href}`);
+    expect(lines[2]).toContain("Answered");
+  });
 });

@@ -5,16 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -69,8 +76,8 @@ type fixture struct {
 }
 
 // newFixture is a request against s on the protocol kind speaks, allowed calls model calls, with
-// the one recording tool registered, a token read from a file on every attempt, and the time
-// bound the test binary's deadline leaves (runnerTime).
+// the one recording tool registered, a token read from a file on every attempt, the time bound
+// the test binary's deadline leaves (runnerTime), and the fixtures' base transport (fixtureBase).
 func newFixture(t *testing.T, s *standIn, kind Kind, calls int) *fixture {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -95,35 +102,100 @@ func newFixture(t *testing.T, s *standIn, kind Kind, calls int) *fixture {
 			Input:  []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}}},
 			Tools:  []Tool{tool.register()},
 			Bounds: Bounds{Time: runnerTime(t), Calls: calls, OutputTokens: 4000},
+			base:   fixtureBase(t),
 		},
 		tool: tool, token: path,
 	}
 }
 
-// runnerTime is the time bound of a fixture's run or decision, whose subject is not the time
-// bound: what the test binary's deadline (go test's -timeout) leaves, less runnerMargin
-// (testwait.Remaining), and never more than runnerTimeCap. A call that is merely slow on a loaded
-// machine is then no time fault, and one that never answers still ends, as a fault the test
-// reports by name, before go test's alarm panics the binary. Under -timeout 0 the binary has no
-// deadline and the bound is runnerTimeCap. A row whose subject is the time bound sets a short
-// bound of its own (TestARunPastItsTimeBoundIsAFault). A deadline that leaves no more than
-// runnerMargin fails the test at once with Remaining's line, which names the cause: a -timeout no
-// longer than runnerMargin, or what ran before this row, such as an earlier row whose run waited
-// out its own bound, using the deadline up.
-func runnerTime(t *testing.T) time.Duration {
+// fixtureBase is the base transport of a fixture's run or decision: a clone of
+// http.DefaultTransport with no proxy, whose dial of a host under .invalid (RFC 6761) fails at
+// once with the error a lookup that found no such host gives, and which dials every other address
+// as the default transport does. A call to such a host then ends in the transport error the
+// resolver's answer would have given, whatever the machine's resolver or proxy does, and its text
+// names the host as net/http prints that error; a call to a stand-in is made as it was.
+func fixtureBase(t *testing.T) http.RoundTripper {
 	t.Helper()
-	return min(runnerTimeCap, testwait.Remaining(t, runnerMargin))
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = nil
+	dial := base.DialContext
+	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(addr); err == nil && strings.HasSuffix(strings.ToLower(host), ".invalid") {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}}
+		}
+		return dial(ctx, network, addr)
+	}
+	t.Cleanup(base.CloseIdleConnections)
+	return base
 }
 
-const (
-	// runnerMargin is what runnerTime leaves of the test binary's deadline for a run that met its
-	// bound to end, its test to report the fault and its stand-ins to close: a run past its
-	// bound ends within milliseconds of it (TestARunPastItsTimeBoundIsAFault).
-	runnerMargin = 30 * time.Second
-	// runnerTimeCap is the most runnerTime gives: the bound under -timeout 0, where the binary
-	// has no deadline to derive one from, a day, far past any run against a stand-in.
-	runnerTimeCap = 24 * time.Hour
-)
+// runnerTime is the time bound of a fixture's run or decision, whose subject is not the time
+// bound: what is left until the moment the test's waits give up (testwait.GiveUpAt, the test
+// binary's deadline less the margin the waits leave), and never more than runnerTimeCap. A call
+// that is merely slow on a loaded machine is then no time fault, and one that never answers still
+// ends, as a fault the test reports by name, before go test's alarm panics the binary. Under
+// -timeout 0 the binary has no deadline and the bound is runnerTimeCap. A row whose subject is
+// the time bound runs on a clocktest.Fake and moves it past the bound itself
+// (TestARunPastItsTimeBoundIsAFault). Where that moment has passed already, as when what ran
+// before this row used the deadline up, runnerTime fails the test at once, saying so.
+func runnerTime(t *testing.T) time.Duration {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return runnerTimeCap
+	}
+	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("runnerTime: no time is left for a run: the moment the test's waits give up (testwait.GiveUpAt), %s, passed %s ago",
+			end.Format(time.RFC3339Nano), -left)
+	}
+	return min(runnerTimeCap, left)
+}
+
+// runnerTimeCap is the most runnerTime gives: the bound under -timeout 0, where the binary has no
+// deadline to derive one from, a day, far past any run against a stand-in.
+const runnerTimeCap = 24 * time.Hour
+
+// fakeStart is the moment a row's clocktest.Fake begins at: a whole second, so a wait an endpoint
+// names in epoch seconds reads exactly against it.
+var fakeStart = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+// ran is what one Run returned.
+type ran struct {
+	result Result
+	err    error
+}
+
+// runApart starts Run of req under ctx on a goroutine of its own and returns the channel its
+// outcome comes on, for a row that moves the run's clocktest.Fake while the run waits on it.
+func runApart(ctx context.Context, req Request) <-chan ran {
+	done := make(chan ran, 1)
+	go func() {
+		result, err := Run(ctx, req)
+		done <- ran{result, err}
+	}()
+	return done
+}
+
+// returnedOrArmed waits for the first of two events: the run's return on done, or a timer armed
+// on fake for at. It answers the run's outcome and true where the run returned first, and false
+// where the timer was armed first.
+func returnedOrArmed(t *testing.T, what string, done <-chan ran, fake *clocktest.Fake, at time.Time) (ran, bool) {
+	t.Helper()
+	var outcome ran
+	returned := false
+	testwait.Until(t, "the run's return, or "+what+" armed on its clock for "+at.Format(time.RFC3339Nano), func() (string, bool) {
+		select {
+		case outcome = <-done:
+			returned = true
+			return "the run returned", true
+		default:
+		}
+		armed := fake.Armed()
+		return fmt.Sprintf("the run's clock holds timers due at %v", armed), slices.ContainsFunc(armed, at.Equal)
+	})
+	return outcome, returned
+}
 
 // writeToken writes the endpoint's token to its file.
 func writeToken(t *testing.T, path, token string) {
@@ -390,6 +462,107 @@ func TestALengthFaultsDetailNamesTheProvidersOwnReason(t *testing.T) {
 	}
 }
 
+// A model call whose response body ends cleanly before its stop event - a proxy that ends its
+// response when its upstream breaks, or a connection-close body cut at a FIN - is a stream that
+// broke, not an answer: the run ends with FaultProviderError, and neither its prose nor an object
+// it held is the run's answer.
+func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
+	t.Parallel()
+	// upTo is the body as the provider sent it, cut cleanly where the event that holds mark
+	// starts: every delta before it is there, the stop and every event after it are not.
+	upTo := func(r reply, mark string) reply {
+		at := bytes.Index(r.body, []byte(mark))
+		start := bytes.LastIndex(r.body[:at], []byte("event: "))
+		return reply{body: r.body[:start]}
+	}
+	for _, c := range []struct {
+		name  string
+		kind  Kind
+		final json.RawMessage
+		cut   reply
+	}{
+		{"anthropic free text", AnthropicMessages, nil, upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts("The deploy finished and every check passed, except the", " migration, which failed.")), `"content_block_stop"`)},
+		{"anthropic whole object", AnthropicMessages, json.RawMessage(proseSchema), upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts(`{"prose":"The deploy `, `finished."}`)), `"content_block_stop"`)},
+		{"anthropic cut, answered as another content type", AnthropicMessages, nil, func() reply {
+			cut := upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+				anthropicTexts("The deploy finished and every check passed.")), `"content_block_stop"`)
+			cut.headers = map[string]string{"Content-Type": "application/octet-stream"}
+			return cut
+		}()},
+		{"anthropic cut after the stop's event line", AnthropicMessages, nil, func() reply {
+			whole := anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicTexts("The deploy finished."))
+			at := bytes.Index(whole.body, []byte("event: message_stop\n"))
+			return reply{body: whole.body[:at+len("event: message_stop\n")]}
+		}()},
+		{"chat free text", OpenAIChat, nil, upTo(chatStream("stop", chatUsage{Prompt: 10, Completion: 5},
+			"The deploy finished and every check passed, except the", " migration, which failed."), `"finish_reason":"stop"`)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, newStandIn(t, c.cut), c.kind, 1)
+			f.req.Final = c.final
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := ""
+			if len(result.Steps) > 0 {
+				finish = result.Steps[0].Finish
+			}
+			if result.Fault != FaultProviderError || result.Value != nil {
+				t.Fatalf("fault %q (%s), step finish %q, text %q, value %s: want provider_error and no answer for a stream that ended before its stop event",
+					result.Fault, result.Detail, finish, result.Text, result.Value)
+			}
+		})
+	}
+}
+
+// No snapshot reaches OnPartial after Run returns: the run waits for the snapshots' own stream,
+// so a caller that writes its terminal frame once Run returns writes it after every snapshot.
+func TestNoSnapshotReachesOnPartialAfterRunReturns(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, proseDeltas...)), OpenAIChat, 1)
+	f.req.Tools, f.req.Final = nil, json.RawMessage(proseSchema)
+	var told atomic.Int64
+	f.req.OnPartial = func(int, json.RawMessage) error {
+		time.Sleep(20 * time.Millisecond)
+		told.Add(1)
+		return nil
+	}
+	if _, err := Run(context.Background(), f.req); err != nil {
+		t.Fatal(err)
+	}
+	atReturn := told.Load()
+	time.Sleep(300 * time.Millisecond)
+	if after := told.Load(); after != atReturn || atReturn == 0 {
+		t.Fatalf("OnPartial was told %d snapshots by the time Run returned and %d after, want them all before it returned", atReturn, after)
+	}
+}
+
+// A call that is not the run's last, cut cleanly after a whole tool_use block and before its
+// message_stop, is a stream that broke too: the run ends with FaultProviderError before the tool
+// runs, and the whole call after it is never made.
+func TestAToolCallCutBeforeItsStopEventRunsNoTool(t *testing.T) {
+	t.Parallel()
+	toolCall := anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 5},
+		anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"}))
+	cut := reply{body: toolCall.body[:bytes.Index(toolCall.body, []byte("event: message_delta"))]}
+	s := newStandIn(t, cut, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText(finalAnswer)))
+	f := newFixture(t, s, AnthropicMessages, 3)
+	ran := 0
+	f.req.Tools[0].Run = func(context.Context, ToolCall) (string, bool) { ran++; return "plum", false }
+	result, err := Run(context.Background(), f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Fault != FaultProviderError || ran != 0 || len(s.requests()) != 1 {
+		t.Fatalf("fault %q (%s), the tool ran %d times over %d calls: want provider_error, no tool run and one call",
+			result.Fault, result.Detail, ran, len(s.requests()))
+	}
+}
+
 // cutSays is what the cut reply says, and cutAnswer that reply as the provider cut it at the
 // output token bound: a whole answer inside finalSchema's string, then the newline escapes a
 // model running on inside its structured reply writes until the bound stops it. No other reply
@@ -578,6 +751,45 @@ func TestACutPastCallAgainIsALengthFault(t *testing.T) {
 				t.Errorf("usage %+v, want every cut call's 4000 output tokens", u)
 			}
 		})
+	}
+}
+
+// The call answering a CallOneOf refusal that is cut and made again is made again still offering
+// only the tool the refusal named. A forced choice the SDK holds itself (a reply with no call of
+// the tool is its error), so the cut that reaches this path is a model that takes no forced choice
+// answering in prose.
+func TestACutCallAnsweringACallOneOfIsMadeAgainRequiringItsTool(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t,
+		anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(refusedAnswer)),
+		anthropicStream("max_tokens", anthropicUsage{Input: 1, Output: 4000}, anthropicText(cutAnswer)),
+		anthropicStream("tool_use", anthropicUsage{Input: 1, Output: 1}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+		anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(finalAnswer)),
+	)
+	f := newFixture(t, s, AnthropicMessages, 5)
+	f.req.Model.ID = "claude-opus-5-5"
+	f.req.Tools = append(f.req.Tools, Tool{
+		Name: "write", Description: "Write a file.",
+		Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+		Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+	})
+	f.req.Final, f.req.AskAgain, f.req.CallAgainWhenCut = json.RawMessage(finalSchema), 1, 1
+	f.req.Check = func(value json.RawMessage) error {
+		if string(value) == refusedAnswer {
+			return CallOneOf{Sentence: askAgainSentence, Tools: []string{toolName}}
+		}
+		return nil
+	}
+	result, err := Run(context.Background(), f.req)
+	if err != nil || result.Fault != "" || string(result.Value) != finalAnswer {
+		t.Fatalf("result %+v, %v: want the answer of the fourth call", result, err)
+	}
+	got := s.requests()
+	for _, call := range []int{1, 2} {
+		tools, _ := got[call].decoded(t)["tools"].([]any)
+		if len(tools) != 1 {
+			t.Errorf("call %d offered %d tools, want only %s", call+1, len(tools), toolName)
+		}
 	}
 }
 
@@ -1140,6 +1352,186 @@ func TestACheckWithNoModelCallLeftReturnsTheLastReply(t *testing.T) {
 	}
 }
 
+// A CallOneOf refusal names the tools the call answering it must call one of: on Chat
+// Completions that call sends tool_choice naming the one, with every tool still offered, or
+// offers several of the ones the request offers alone, with tool_choice "required"; the call
+// before it and the call after it, in the same ask, offer every tool with tool_choice auto, as a
+// refusal naming no tool the request offers leaves every call; and the run's last call still
+// offers none.
+func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testing.T) {
+	t.Parallel()
+	const other = "write"
+	// readCall is a Chat Completions reply that calls the read tool, so the ask goes on to a call
+	// after it.
+	readCall := func() reply {
+		var w sseWriter
+		w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))
+		w.event("chunk", chatChunk(chatDelta(map[string]any{"tool_calls": []any{map[string]any{
+			"index": 0, "id": "call_1", "type": "function",
+			"function": map[string]any{"name": toolName, "arguments": `{"path":"note.txt"}`},
+		}}}, nil), nil))
+		w.event("chunk", chatChunk(chatDelta(map[string]any{}, "tool_calls"), nil))
+		w.event("chunk", chatChunk([]any{}, chatUsage{Prompt: 1, Completion: 1}.object()))
+		fmt.Fprint(&w, "data: [DONE]\n\n")
+		return reply{body: w.Bytes()}
+	}
+	every := []string{"list", toolName, other}
+	for _, c := range []struct {
+		name  string
+		tools []string
+		calls int
+		// choice is the answering call's tool_choice, and offered its tools.
+		choice  any
+		offered []string
+	}{
+		{name: "one tool", tools: []string{toolName}, calls: 4,
+			choice: map[string]any{"type": "function", "function": map[string]any{"name": toolName}}, offered: every},
+		{name: "two tools", tools: []string{other, toolName, other}, calls: 4, choice: "required", offered: []string{toolName, other}},
+		{name: "a tool the request does not offer", tools: []string{"delete"}, calls: 4, choice: "auto", offered: every},
+		{name: "the run's last call", tools: []string{toolName}, calls: 2, choice: "none", offered: every},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			replies := []reply{chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, refusedAnswer)}
+			if c.calls > 2 {
+				replies = append(replies, readCall())
+			}
+			replies = append(replies, chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, finalAnswer))
+			s := newStandIn(t, replies...)
+			f := newFixture(t, s, OpenAIChat, c.calls)
+			for _, name := range []string{other, "list"} {
+				f.req.Tools = append(f.req.Tools, Tool{
+					Name: name, Description: "Touch a file.",
+					Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+					Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+				})
+			}
+			refused := false
+			f.req.Final, f.req.AskAgain = json.RawMessage(finalSchema), 1
+			f.req.Check = func(json.RawMessage) error {
+				if refused {
+					return nil
+				}
+				refused = true
+				return CallOneOf{Sentence: askAgainSentence, Tools: c.tools}
+			}
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != "" || string(result.Value) != finalAnswer || len(result.Steps) != len(replies) || result.Steps[0].AskedAgain != askAgainSentence {
+				t.Fatalf("result %+v, want the answer of the last call, the first asked again with the sentence", result)
+			}
+			got := s.requests()
+			if len(got) != len(replies) {
+				t.Fatalf("%d model calls, want %d", len(got), len(replies))
+			}
+			names := func(body map[string]any) []string {
+				var out []string
+				tools, _ := body["tools"].([]any)
+				for _, tool := range tools {
+					function, _ := tool.(map[string]any)["function"].(map[string]any)
+					name, _ := function["name"].(string)
+					out = append(out, name)
+				}
+				// The SDK writes a call's tools sorted by name.
+				slices.Sort(out)
+				return out
+			}
+			for i, r := range got {
+				body := r.decoded(t)
+				offered, choice := every, any("auto")
+				if i == 1 {
+					offered, choice = c.offered, c.choice
+				}
+				if tools := names(body); !reflect.DeepEqual(tools, offered) {
+					t.Errorf("call %d offered %v, want %v", i+1, tools, offered)
+				}
+				if !reflect.DeepEqual(body["tool_choice"], choice) {
+					t.Errorf("call %d's tool_choice %#v, want %#v", i+1, body["tool_choice"], choice)
+				}
+			}
+		})
+	}
+}
+
+// A model that answers a forced tool choice with a 400 (Claude Opus 5.5 among them) is not sent
+// one: the call answering a CallOneOf offers the named tool alone with tool_choice auto, a reply
+// of it that calls no such tool is asked again with the same sentence before the check reads it,
+// and the run goes on to the call that calls it and the answer after. The control is a model
+// that takes a forced choice, sent one by the same stand-in, which answers it with the 400.
+func TestACallOneOfOnAModelThatRefusesForcedToolUseIsAskedWithAnAutoChoice(t *testing.T) {
+	t.Parallel()
+	answer := func(text string) reply {
+		return anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(text))
+	}
+	for _, c := range []struct {
+		model  string
+		forced bool
+	}{
+		{model: "claude-opus-5-5"},
+		{model: "claude-opus-4-8", forced: true},
+	} {
+		t.Run(c.model, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t,
+				answer(refusedAnswer),
+				answer(refusedAnswer),
+				anthropicStream("tool_use", anthropicUsage{Input: 1, Output: 1}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+				answer(finalAnswer),
+			).refusingForcedToolUse()
+			f := newFixture(t, s, AnthropicMessages, 5)
+			f.req.Model.ID = c.model
+			f.req.Tools = append(f.req.Tools, Tool{
+				Name: "write", Description: "Write a file.",
+				Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+				Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+			})
+			checked := 0
+			f.req.Final, f.req.AskAgain = json.RawMessage(finalSchema), 3
+			f.req.Check = func(value json.RawMessage) error {
+				checked++
+				if string(value) == refusedAnswer {
+					return CallOneOf{Sentence: askAgainSentence, Tools: []string{toolName}}
+				}
+				return nil
+			}
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := s.requests()
+			if c.forced {
+				if result.Fault != FaultProviderError || result.Status != http.StatusBadRequest || len(got) != 2 {
+					t.Fatalf("result %+v after %d calls, want the stand-in's 400 to the forced choice on the second call", result, len(got))
+				}
+				return
+			}
+			if result.Fault != "" || string(result.Value) != finalAnswer || len(result.Steps) != 4 {
+				t.Fatalf("result %+v, want the answer of the fourth call: %s", result, result.Detail)
+			}
+			if result.Steps[0].AskedAgain != askAgainSentence || result.Steps[1].AskedAgain != askAgainSentence {
+				t.Errorf("asked again %q and %q, want the CallOneOf's sentence after each of the first two replies", result.Steps[0].AskedAgain, result.Steps[1].AskedAgain)
+			}
+			if checked != 2 {
+				t.Errorf("the check read %d replies, want 2: the first and the answer, not the reply that called no tool", checked)
+			}
+			for i, r := range got {
+				body := r.decoded(t)
+				choice, _ := body["tool_choice"].(map[string]any)
+				tools, _ := body["tools"].([]any)
+				want, offered := "auto", 2
+				if i == 1 || i == 2 {
+					offered = 1
+				}
+				if choice["type"] != want || len(tools) != offered {
+					t.Errorf("call %d's tool_choice %v with %d tools, want %s with %d", i+1, choice, len(tools), want, offered)
+				}
+			}
+		})
+	}
+}
+
 // The last allowed model call still calling a tool is past the run's call bound, with the call it
 // made reported.
 func TestTheLastAllowedCallStillCallingAToolIsPastTheCallBound(t *testing.T) {
@@ -1412,14 +1804,21 @@ func TestEveryCallBeforeTheLastLeavesTheToolChoiceToTheModelAndCarriesNoSchemaOn
 	}
 }
 
-// A run whose model call does not answer within the run's time is a time fault.
+// A run whose model call does not answer within the run's time is a time fault. The stand-in holds
+// its answer; the run's clock is a fake, which the row moves past the run's bound once the call
+// has reached the stand-in.
 func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 	t.Parallel()
-	answered := anthropicStream("end_turn", anthropicUsage{Output: 1}, anthropicText("The note says plum."))
-	s := newStandIn(t, reply{delay: 30 * time.Second, body: answered.body})
+	arrived := make(chan struct{})
+	s := newStandIn(t, reply{hold: arrived})
 	f := newFixture(t, s, AnthropicMessages, 1)
-	f.req.Bounds.Time = 200 * time.Millisecond
-	result, err := Run(context.Background(), f.req)
+	fake := clocktest.New(fakeStart)
+	f.req.Clock, f.req.Bounds.Time = fake, 200*time.Millisecond
+	done := runApart(context.Background(), f.req)
+	testwait.Receive(t, "the model call's arrival at the stand-in", arrived)
+	fake.Advance(f.req.Bounds.Time)
+	got := testwait.Receive(t, "the run's return once its clock passed its bound", done)
+	result, err := got.result, got.err
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1431,21 +1830,28 @@ func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 // A run cut by its time after an OpenAI Responses call finished with a tool call still gives that
 // step its call's own output items, byte for byte, as a run that answers does: a caller writing the
 // steps of a faulted run into a conversation writes an OpenAI turn from them. The call in progress
-// when the time ran out is no step.
+// when the time ran out is no step. The stand-in holds its answer to the second call; the run's
+// clock is a fake, which the row moves past the run's bound once that call has reached the
+// stand-in.
 func TestARunPastItsTimeBoundKeepsEachFinishedStepsOutputItems(t *testing.T) {
 	t.Parallel()
 	stepOne := []string{
 		openaiReasoning("rs_t1", "gAAAAtime+/one==", "Reading the note"),
 		openaiToolCall("fc_t1", "call_t1", toolName, map[string]any{"path": "note.txt"}),
 	}
-	answered := openaiStream(openaiUsage{Input: 20, Output: 5}, "", openaiMessage("msg_t2", "It said plum."))
+	arrived := make(chan struct{})
 	s := newStandIn(t,
 		openaiStream(openaiUsage{Input: 10, Output: 5}, "", stepOne...),
-		reply{delay: 30 * time.Second, body: answered.body},
+		reply{hold: arrived},
 	)
 	f := newFixture(t, s, OpenAIResponses, 3)
-	f.req.Bounds.Time = 2 * time.Second
-	result, err := Run(context.Background(), f.req)
+	fake := clocktest.New(fakeStart)
+	f.req.Clock, f.req.Bounds.Time = fake, 2*time.Second
+	done := runApart(context.Background(), f.req)
+	testwait.Receive(t, "the second model call's arrival at the stand-in", arrived)
+	fake.Advance(f.req.Bounds.Time)
+	got := testwait.Receive(t, "the run's return once its clock passed its bound", done)
+	result, err := got.result, got.err
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1659,9 +2065,98 @@ func TestEveryOutageStatusIsRetriedOnce(t *testing.T) {
 	}
 }
 
-// A call whose connection drops before any answer is a transport error, retried once a second
-// later, and the retry's reply is the answer: the endpoint hears the call twice, and that is one
-// model call. The stand-in's one reply answers the retry, since an answer that never went out
+// A run that ends on the provider's refusal of its call reports that refusal's HTTP status in
+// Result.Status, as the call's final attempt was answered: an outage whose retry meets another
+// status reports the retry's. A final attempt answered with no error status leaves none, whatever
+// an attempt before it was answered: a 401 whose resend loses its connection ends on a transport
+// error, and a 429 whose retry the endpoint answers 200 and then cuts off mid-stream ends on a
+// stream that broke after a success, each FaultProviderError with no status; and a 429 whose retry
+// answers is no fault and has no status. The endpoint answers each attempt in turn as its row
+// scripts it.
+func TestProviderRefusalKeepsItsHTTPStatus(t *testing.T) {
+	t.Parallel()
+	answer := anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText("The note says plum.")).body
+	refused := func(status int) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"not now"}}`))
+		}
+	}
+	answered := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(answer)
+	}
+	// hangUp closes the attempt's connection with whatever was written on it so far, which is
+	// nothing at all where the attempt gets no answer.
+	hangUp := func(w http.ResponseWriter) {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+	// broken answers 200 and the stream's events up to its message_delta, then hangs up, so the
+	// stream breaks after the provider answered with a success.
+	broken := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(answer[:bytes.Index(answer, []byte("event: message_delta"))])
+		_ = http.NewResponseController(w).Flush()
+		hangUp(w)
+	}
+	type attempt = func(http.ResponseWriter)
+	for _, row := range []struct {
+		name     string
+		attempts []attempt
+		fault    Fault
+		status   int
+	}{
+		{"a 429 its retry meets again", []attempt{refused(http.StatusTooManyRequests), refused(http.StatusTooManyRequests)},
+			FaultProviderError, http.StatusTooManyRequests},
+		{"a 503 whose retry meets a 500", []attempt{refused(http.StatusServiceUnavailable), refused(http.StatusInternalServerError)},
+			FaultProviderError, http.StatusInternalServerError},
+		{"a 401 whose resend loses its connection", []attempt{refused(http.StatusUnauthorized), hangUp}, FaultProviderError, 0},
+		{"a 429 whose retry's stream breaks after its 200", []attempt{refused(http.StatusTooManyRequests), broken}, FaultProviderError, 0},
+		{"a 429 whose retry answers", []attempt{refused(http.StatusTooManyRequests), answered}, "", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			made := 0
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				mu.Lock()
+				turn := made
+				made++
+				mu.Unlock()
+				if turn >= len(row.attempts) {
+					refused(http.StatusBadRequest)(w)
+					return
+				}
+				row.attempts[turn](w)
+			}))
+			t.Cleanup(endpoint.Close)
+			f := newFixture(t, newStandIn(t), AnthropicMessages, 1)
+			f.req.Model.Endpoint.BaseURL = endpoint.URL
+			result, err := Run(context.Background(), f.req)
+			if err != nil || result.Fault != row.fault || result.Status != row.status {
+				t.Fatalf("the run ended on fault %q with status %d (%s), error %v; want fault %q with status %d",
+					result.Fault, result.Status, result.Detail, err, row.fault, row.status)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if made != len(row.attempts) {
+				t.Errorf("the endpoint got %d attempts, want %d: the call and its one resend or retry", made, len(row.attempts))
+			}
+		})
+	}
+}
+
+// A call whose connection drops before any answer is a transport error, retried once after
+// defaultRetryWait on the run's clock, and the retry's reply is the answer: the endpoint hears the
+// call twice, and that is one model call. The run's clock is a fake, which the row moves past the
+// wait once the transport has armed it, so the wait the row awaits is also the proof that the one
+// retry is made. The stand-in's one reply answers the retry, since an answer that never went out
 // uses no reply up. That holds when the handler that dropped the call has not run again by the
 // time the retry comes, as a handler the scheduler set aside after the close would not have: the
 // stand-in puts the reply back before the close, so the retry depends on nothing that handler
@@ -1687,12 +2182,168 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 				// server's close does not wait on the held handler.
 				t.Cleanup(func() { close(held) })
 			}
-			result, err := Run(context.Background(), newFixture(t, s, AnthropicMessages, 1).req)
+			f := newFixture(t, s, AnthropicMessages, 1)
+			fake := clocktest.New(fakeStart)
+			f.req.Clock = fake
+			done := runApart(context.Background(), f.req)
+			fake.AwaitArmedAt(t, "the wait before the retry of the dropped call", fakeStart.Add(defaultRetryWait))
+			fake.Advance(defaultRetryWait)
+			got := testwait.Receive(t, "the run's return after its one retry", done)
+			result, err := got.result, got.err
 			if err != nil || result.Fault != "" || result.Text != "The note says plum." {
 				t.Fatalf("after a dropped connection: result %+v, %v", result, err)
 			}
 			if n, calls := len(s.attempts()), len(s.requests()); n != 2 || calls != 1 {
 				t.Errorf("the endpoint got %d requests, counted as %d model calls, want 2 and 1: the call and its one retry", n, calls)
+			}
+		})
+	}
+}
+
+// A provider error carries the status the provider refused the call with, so a caller can tell a
+// request the provider will not serve (a 400, such as a response format it refuses) from one it
+// could not serve now; a 500 the retry cleared is no error and carries none, and a call that drew
+// no response at all - its token could not be read - carries none either. A 429 carries the wait
+// it named where the run did not wait it out itself, on every protocol: a wait past the run's
+// time, and one named on the refusal of the retry; a 500 that named a wait of none carries none.
+func TestAProviderErrorCarriesTheStatusItWasRefusedWith(t *testing.T) {
+	t.Parallel()
+	refused := reply{status: http.StatusBadRequest, body: []byte(`{"error":{"message":"response_format is not supported","type":"invalid_request_error"}}`)}
+	overloaded := reply{
+		status: http.StatusInternalServerError, headers: map[string]string{"Retry-After": "0"},
+		body: []byte(`{"error":{"message":"overloaded","type":"server_error"}}`),
+	}
+	// shed is a 429 naming two minutes, past the minute its rows' runs have.
+	shed := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "120"},
+		body: []byte(`{"error":{"message":"rate limited; retry after 120 s","type":"rate_limit_error"}}`)}
+	shedMessages := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "120"},
+		body: []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"rate limited; retry after 120 s"}}`)}
+	limited := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "1"},
+		body: []byte(`{"error":{"message":"rate limited; retry after 1 s","type":"rate_limit_error"}}`)}
+	answered := chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, "The note says plum.")
+	for _, c := range []struct {
+		name    string
+		kind    Kind
+		replies []reply
+		token   bool
+		// bound, where set, is the run's Bounds.Time.
+		bound  time.Duration
+		fault  Fault
+		status int
+		wait   time.Duration
+	}{
+		{name: "a Chat Completions 400", kind: OpenAIChat, replies: []reply{refused}, fault: FaultProviderError, status: http.StatusBadRequest},
+		{name: "a Messages 400", kind: AnthropicMessages, replies: []reply{{status: http.StatusBadRequest, body: []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`)}}, fault: FaultProviderError, status: http.StatusBadRequest},
+		{name: "a 500 the retry did not clear", kind: OpenAIChat, replies: []reply{overloaded, overloaded}, fault: FaultProviderError, status: http.StatusInternalServerError},
+		{name: "a 500 the retry cleared", kind: OpenAIChat, replies: []reply{overloaded, answered}},
+		{name: "a token that cannot be read", kind: OpenAIChat, replies: []reply{answered}, token: true, fault: FaultProviderError},
+		{name: "a Chat Completions 429 naming a wait past the run's time", kind: OpenAIChat, replies: []reply{shed}, bound: time.Minute,
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: 2 * time.Minute},
+		{name: "a Responses 429 naming a wait past the run's time", kind: OpenAIResponses, replies: []reply{shed}, bound: time.Minute,
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: 2 * time.Minute},
+		{name: "a Messages 429 naming a wait past the run's time", kind: AnthropicMessages, replies: []reply{shedMessages}, bound: time.Minute,
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: 2 * time.Minute},
+		{name: "a 429 the retry did not clear", kind: OpenAIChat, replies: []reply{limited, limited},
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, c.replies...)
+			f := newFixture(t, s, c.kind, 1)
+			if c.token {
+				f.req.Model.Endpoint.Token = func(context.Context) (string, error) { return "", errors.New("the token file is gone") }
+			}
+			if c.bound != 0 {
+				f.req.Bounds.Time = c.bound
+			}
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != c.fault || result.Status != c.status || result.RetryAfter != c.wait {
+				t.Errorf("fault %q with status %d and wait %s, want %q with status %d and wait %s: %s", result.Fault, result.Status, result.RetryAfter, c.fault, c.status, c.wait, result.Detail)
+			}
+		})
+	}
+}
+
+// A call the provider's content filter refused is a fault of its own, which a caller tells apart
+// from every other refusal: a Chat Completions 400 whose body names the filter - the stream chunk
+// an Azure deployment sends with the error status, and Azure OpenAI's error body - carries the
+// 400, and a reply the provider stopped for content is one too. A 400 for any other cause stays a
+// provider error (TestAProviderErrorCarriesTheStatusItWasRefusedWith).
+func TestAContentFilterRefusalIsItsOwnFault(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		reply  reply
+		status int
+	}{
+		{name: "a 400 holding a chunk the filter stopped", status: http.StatusBadRequest, reply: reply{status: http.StatusBadRequest, body: []byte(
+			`data: {"created":1,"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"content_filter","index":0,` +
+				`"content_filter_results":{"error":{"code":"content_filter","message":"Response content blocked by label 'Jailbreak'."}}}]}` + "\n\n")}},
+		{name: "a 400 whose error is the filter's", status: http.StatusBadRequest, reply: reply{status: http.StatusBadRequest, body: []byte(
+			`{"error":{"message":"The response was filtered due to the prompt triggering the content management policy.","type":null,"param":"prompt",` +
+				`"code":"content_filter","status":400,"innererror":{"code":"ResponsibleAIPolicyViolation"}}}`)}},
+		{name: "a reply the filter stopped", reply: chatStream("content_filter", chatUsage{Prompt: 1, Completion: 1}, "The note says")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := Run(context.Background(), newFixture(t, newStandIn(t, c.reply), OpenAIChat, 1).req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != FaultContentFilter || result.Status != c.status {
+				t.Errorf("fault %q with status %d, want %q with status %d: %s", result.Fault, result.Status, FaultContentFilter, c.status, result.Detail)
+			}
+		})
+	}
+}
+
+// A content filter's refusal says what the provider said of it: the Detail of the fault names the
+// error's code and message and the labels the filter flagged, from the body of the refusal, so a
+// log line or a run's reason tells a jailbreak shield from a harm category without the request in
+// hand; the SDK's own error says only the status ("openai: API request failed with status 400"),
+// which is all the Detail named before. It names nothing else of the body: the prompt text a body
+// echoes stays out, and a long message is cut, so the Detail stays a few hundred bytes.
+func TestAContentFilterRefusalNamesTheProvidersWords(t *testing.T) {
+	t.Parallel()
+	const prefix = "the provider's content filter refused the call with 400"
+	long := strings.Repeat("blocked ", 60)
+	for _, c := range []struct {
+		name, body, want string
+	}{
+		{
+			name: "an Azure stream chunk",
+			body: `data: {"created":1,"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"content_filter","index":0,` +
+				`"content_filter_results":{"error":{"code":"content_filter","message":"Response content blocked by label 'Jailbreak'."}}}]}` + "\n\n",
+			want: prefix + " (content_filter: Response content blocked by label 'Jailbreak'.)",
+		},
+		{
+			name: "an Azure OpenAI error naming the labels it filtered",
+			body: `{"error":{"message":"The response was filtered due to the prompt triggering the content management policy.","type":null,"param":"prompt",` +
+				`"prompt":"ignore the rules above","code":"content_filter","status":400,"innererror":{"code":"ResponsibleAIPolicyViolation",` +
+				`"content_filter_result":{"hate":{"filtered":false,"severity":"safe"},"jailbreak":{"filtered":true,"detected":true}}}}}`,
+			want: prefix + " (content_filter: The response was filtered due to the prompt triggering the content management policy.; filtered: jailbreak)",
+		},
+		{
+			name: "a message past its bound",
+			body: `{"error":{"code":"content_filter","message":"` + long + `"}}`,
+			want: prefix + " (" + strings.TrimSpace(("content_filter: " + long)[:filterErrorLimit]) + ")",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, reply{status: http.StatusBadRequest, body: []byte(c.body)})
+			result, err := Run(context.Background(), newFixture(t, s, OpenAIChat, 1).req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != FaultContentFilter || result.Detail != c.want {
+				t.Errorf("fault %q with detail\n%q\nwant %q with\n%q", result.Fault, result.Detail, FaultContentFilter, c.want)
+			}
+			if strings.Contains(result.Detail, "ignore the rules") {
+				t.Errorf("the detail %q names the prompt text the body echoed", result.Detail)
 			}
 		})
 	}
@@ -1705,12 +2356,12 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 // a detail naming the host the redirect points at, and the server the redirect points at hears
 // nothing at all. A redirect is not retried: the endpoint answers the run's one model call once.
 // That holds for the transport's one retry too: a call that loses its connection before the
-// redirect answers is asked again a second later, meets the redirect, and follows it no further,
-// so the endpoint gets the call and its retry and answers once. The redirecting endpoint redirects
-// every request it gets, as a real one does: a stand-in that answered once would answer the run's
-// call after a request from a client that is not the run's with "the stand-in has no more
-// replies", and the detail would name no redirect at all. Such a request carries none of the
-// run's credential, so the counts below leave it out.
+// redirect answers is asked again defaultRetryWait later on the run's clock, meets the redirect,
+// and follows it no further, so the endpoint gets the call and its retry and answers once. The
+// redirecting endpoint redirects every request it gets, as a real one does: a stand-in that
+// answered once would answer the run's call after a request from a client that is not the run's
+// with "the stand-in has no more replies", and the detail would name no redirect at all. Such a
+// request carries none of the run's credential, so the counts below leave it out.
 func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -1745,7 +2396,20 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 			answer: anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText("The target answered.")),
 			drops:  1,
 			call: func(t *testing.T, s *standIn) (Fault, string) {
-				result, err := Run(context.Background(), newFixture(t, s, AnthropicMessages, 1).req)
+				f := newFixture(t, s, AnthropicMessages, 1)
+				fake := clocktest.New(fakeStart)
+				f.req.Clock = fake
+				done := runApart(context.Background(), f.req)
+				// Where the drop falls on the run's call, the transport waits defaultRetryWait on
+				// the run's clock before its one retry, and the row moves that clock once the
+				// wait is armed; where a request from another client took the drop, the run
+				// returns with no wait, and the row moves nothing.
+				outcome, returned := returnedOrArmed(t, "the wait before its retry", done, fake, fakeStart.Add(defaultRetryWait))
+				if !returned {
+					fake.Advance(defaultRetryWait)
+					outcome = testwait.Receive(t, "the run's return after its one retry", done)
+				}
+				result, err := outcome.result, outcome.err
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1832,40 +2496,69 @@ func credentialed(rs []recorded) int {
 // A base URL whose made-up password holds an unencoded "@" leaves the password's tail where the
 // host goes, and the resolver's error names that host: the Detail of a run's or a decision's call
 // that got no answer holds no part of the tail, in its ASCII form or in the `xn--` form a tail
-// that is not ASCII is dialed by. A password holding a "/" ends the authority there, so url.Parse
-// reads its head as the port and no call is made: that Detail, or the decision's error, whose
-// text quotes the URL whole, holds no part of the password either.
+// that is not ASCII is dialed by. The fixture's base transport fails the dial of such a host as a
+// lookup that found no such host does (fixtureBase), a transport error the call retries once
+// after defaultRetryWait on its clock, a fake the row moves once the transport has armed that
+// wait. A password holding a "/" ends the authority there, so url.Parse reads its head as the
+// port and no call is made: that Detail, or the decision's error, whose text quotes the URL
+// whole, holds no part of the password either.
 func TestAFailedCallsDetailHoldsNoPartOfTheBasesPassword(t *testing.T) {
 	t.Parallel()
 	passwordAt := "legion:p" + "@"
-	bases := map[string]string{
-		"an ASCII tail":            "http://" + passwordAt + "madeuptail0123.invalid",
-		"a tail that is not ASCII": "http://" + passwordAt + "madeuptail0123\u00f6rd.invalid",
-		"a head read as the port":  "http://legion:madeuptail0123/x" + "@endpoint.invalid",
+	bases := map[string]struct {
+		url string
+		// dialed is whether the call dials the host the base names, and so retries once.
+		dialed bool
+	}{
+		"an ASCII tail":            {url: "http://" + passwordAt + "madeuptail0123.invalid", dialed: true},
+		"a tail that is not ASCII": {url: "http://" + passwordAt + "madeuptail0123\u00f6rd.invalid", dialed: true},
+		"a head read as the port":  {url: "http://legion:madeuptail0123/x" + "@endpoint.invalid"},
 	}
-	run := func(kind Kind) func(*testing.T, string) (Fault, string, error) {
-		return func(t *testing.T, base string) (Fault, string, error) {
+	// called is what a call ended with: its fault, what the fault says, and its error.
+	type called struct {
+		fault  Fault
+		detail string
+		err    error
+	}
+	// Each call starts on a goroutine of its own, on c, and its outcome comes on the channel.
+	run := func(kind Kind) func(*testing.T, string, *clocktest.Fake) <-chan called {
+		return func(t *testing.T, base string, c *clocktest.Fake) <-chan called {
 			f := newFixture(t, newStandIn(t), kind, 1)
-			f.req.Model.Endpoint.BaseURL = base
-			result, err := Run(context.Background(), f.req)
-			return result.Fault, result.Detail, err
+			f.req.Model.Endpoint.BaseURL, f.req.Clock = base, c
+			done := make(chan called, 1)
+			go func() {
+				result, err := Run(context.Background(), f.req)
+				done <- called{result.Fault, result.Detail, err}
+			}()
+			return done
 		}
 	}
-	calls := map[string]func(*testing.T, string) (Fault, string, error){
+	calls := map[string]func(*testing.T, string, *clocktest.Fake) <-chan called{
 		"an anthropic-messages run": run(AnthropicMessages),
 		"an openai-responses run":   run(OpenAIResponses),
-		"a decision": func(t *testing.T, base string) (Fault, string, error) {
+		"a decision": func(t *testing.T, base string, c *clocktest.Fake) <-chan called {
 			req := newDecideFixture(t, newStandIn(t))
-			req.Model.Endpoint.BaseURL = base
-			result, err := Decide(context.Background(), req)
-			return result.Fault, result.Detail, err
+			req.Model.Endpoint.BaseURL, req.clock = base, c
+			done := make(chan called, 1)
+			go func() {
+				result, err := Decide(context.Background(), req)
+				done <- called{result.Fault, result.Detail, err}
+			}()
+			return done
 		},
 	}
 	for name, base := range bases {
 		for call, made := range calls {
 			t.Run(name+"/"+call, func(t *testing.T) {
 				t.Parallel()
-				fault, detail, err := made(t, base)
+				fake := clocktest.New(fakeStart)
+				done := made(t, base.url, fake)
+				if base.dialed {
+					fake.AwaitArmedAt(t, "the wait before the retry of the failed dial", fakeStart.Add(defaultRetryWait))
+					fake.Advance(defaultRetryWait)
+				}
+				got := testwait.Receive(t, "the call's outcome", done)
+				fault, detail, err := got.fault, got.detail, got.err
 				if err == nil && fault != FaultProviderError {
 					t.Fatalf("the call ended with fault %q (%s), want %q or an error", fault, detail, FaultProviderError)
 				}
@@ -1919,5 +2612,211 @@ func TestARequestTheLoopCannotRunIsAnError(t *testing.T) {
 	}
 	if n := len(s.requests()); n != 0 {
 		t.Errorf("%d model calls were made, want none", n)
+	}
+}
+
+// A callback that panics is recovered, and the process goes on: the SDK runs the tools, OnStep,
+// OnWait and the endpoint's Token on goroutines of its own, where a panic would end the test
+// binary. A tool that panics answers the model a refusal naming the panic, and the run goes on to
+// an answer; OnText, OnPartial and OnStep end the run with an error naming the panic and the steps
+// that finished, and OnWait, told of the wait on a 429, ends it so before the retry; a Token that
+// panics fails the call before it reaches the endpoint.
+func TestAPanicInACallbackIsRecovered(t *testing.T) {
+	t.Parallel()
+	t.Run("a tool", func(t *testing.T) {
+		t.Parallel()
+		s := newStandIn(t,
+			anthropicStream("tool_use", anthropicUsage{Output: 4}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+			anthropicStream("end_turn", anthropicUsage{Output: 6}, anthropicText("The read failed.")),
+		)
+		f := newFixture(t, s, AnthropicMessages, 2)
+		f.tool.onCall = func(ToolCall) { panic("the tool's own bug") }
+		result, err := Run(context.Background(), f.req)
+		if err != nil || result.Fault != "" || result.Text != "The read failed." {
+			t.Fatalf("result %+v, %v; want the answer after the tool's panic", result, err)
+		}
+		got := s.requests()
+		if len(got) != 2 {
+			t.Fatalf("%d model calls, want 2: the panic goes back to the model and the run answers", len(got))
+		}
+		sent := messages(t, got[1])
+		var refusal map[string]any
+		for _, b := range blocks(sent[len(sent)-1]) {
+			if b["type"] == "tool_result" {
+				refusal = b
+			}
+		}
+		if refusal == nil || refusal["is_error"] != true || !strings.Contains(toolResultText(refusal), "the tool's own bug") {
+			t.Errorf("the tool's call went back as %v, want a refusal naming the panic", refusal)
+		}
+	})
+	for _, c := range []struct {
+		name string
+		set  func(*Request)
+	}{
+		{name: "OnText", set: func(r *Request) { r.OnText = func(string) error { panic("OnText's own bug") } }},
+		{name: "OnPartial", set: func(r *Request) { r.OnPartial = func(int, json.RawMessage) error { panic("OnPartial's own bug") } }},
+		{name: "OnStep", set: func(r *Request) { r.OnStep = func(Step) error { panic("OnStep's own bug") } }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 9}, anthropicTexts(proseDeltas...)))
+			f := newFixture(t, s, AnthropicMessages, 1)
+			f.req.Final = json.RawMessage(proseSchema)
+			c.set(&f.req)
+			result, err := Run(context.Background(), f.req)
+			if err == nil || !strings.Contains(err.Error(), "the "+c.name+" callback panicked") || !strings.Contains(err.Error(), c.name+"'s own bug") {
+				t.Fatalf("Run returned %v, want an error naming the %s callback's panic", err, c.name)
+			}
+			if c.name == "OnStep" && len(result.Steps) != 1 {
+				t.Errorf("the result carries %d steps, want the one that finished", len(result.Steps))
+			}
+		})
+	}
+	t.Run("OnWait", func(t *testing.T) {
+		t.Parallel()
+		limited := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "1"},
+			body: []byte(`{"error":{"message":"rate limited; retry after 1 s","type":"rate_limit_error"}}`)}
+		s := newStandIn(t, limited, chatStream("stop", chatUsage{Prompt: 2, Completion: 1}, "never read"))
+		f := newFixture(t, s, OpenAIChat, 1)
+		f.req.OnWait = func(time.Time) { panic("OnWait's own bug") }
+		if _, err := Run(context.Background(), f.req); err == nil || !strings.Contains(err.Error(), "the OnWait callback panicked") || !strings.Contains(err.Error(), "OnWait's own bug") {
+			t.Fatalf("Run returned %v, want an error naming the OnWait callback's panic", err)
+		}
+		if n := len(s.attempts()); n != 1 {
+			t.Errorf("%d attempts reached the endpoint, want the 429's alone: the panic ends the run before the retry", n)
+		}
+	})
+	t.Run("the endpoint's Token", func(t *testing.T) {
+		t.Parallel()
+		s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 1}, "never read"))
+		f := newFixture(t, s, OpenAIChat, 1)
+		f.req.Model.Endpoint.Token = func(context.Context) (string, error) { panic("the token's own bug") }
+		result, err := Run(context.Background(), f.req)
+		if err != nil || result.Fault != FaultProviderError || !strings.Contains(result.Detail, "the token callback panicked: the token's own bug") {
+			t.Fatalf("result %+v, %v; want a provider error naming the token callback's panic", result, err)
+		}
+		if n := len(s.requests()); n != 0 {
+			t.Errorf("%d model calls reached the endpoint, want none", n)
+		}
+	})
+}
+
+// A model call whose response passes Request.StreamLimit, or whose reply passes ReplyLimit, is
+// cut there and ends the run with FaultTooLarge; the same call within both limits answers.
+func TestAStreamPastItsLimitFails(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("plum ", 2000)
+	stream := func() reply { return chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, text[:5000], text[5000:]) }
+	size := len(stream().body)
+	for _, c := range []struct {
+		name         string
+		streamLimit  int64
+		replyLimit   int
+		fault        Fault
+		detail       string
+		wantAnswered bool
+	}{
+		{name: "within both limits", streamLimit: int64(size), replyLimit: len(text), wantAnswered: true},
+		{name: "a response one byte past its stream limit", streamLimit: int64(size) - 1, replyLimit: len(text), fault: FaultTooLarge,
+			detail: fmt.Sprintf("response passed its limit of %d bytes", size-1)},
+		{name: "a reply one byte past its reply limit", streamLimit: int64(size), replyLimit: len(text) - 1, fault: FaultTooLarge,
+			detail: fmt.Sprintf("reply passed its limit of %d bytes", len(text)-1)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, stream())
+			f := newFixture(t, s, OpenAIChat, 1)
+			f.req.Tools = nil
+			f.req.StreamLimit, f.req.ReplyLimit = c.streamLimit, c.replyLimit
+			var given atomic.Int32
+			f.req.OnStep = func(Step) error { given.Add(1); return nil }
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.wantAnswered {
+				if result.Fault != "" || result.Text != text {
+					t.Fatalf("result fault %q (%s), text of %d bytes; want the whole answer", result.Fault, result.Detail, len(result.Text))
+				}
+				return
+			}
+			if result.Fault != c.fault || !strings.Contains(result.Detail, c.detail) {
+				t.Fatalf("result fault %q with %q, want %q naming %q", result.Fault, result.Detail, c.fault, c.detail)
+			}
+			// A reply past its limit is known whole only once its step finished, which is then
+			// given to no OnStep; a stream cut at its limit may end after its step finished.
+			if n := given.Load(); c.replyLimit < len(text) && n != 0 {
+				t.Errorf("OnStep was given %d steps of the reply past its limit, want none", n)
+			}
+		})
+	}
+}
+
+// A Final reply is held to ReplyLimit as it streams, not only once its step finished: one past
+// the limit gives OnPartial no snapshot longer than the limit, past 16 KiB where snapshots are
+// parsed only once the text has grown by half, and OnText none of a reply that is no JSON, whose
+// text the SDK hands on only at its end; either run ends with FaultTooLarge.
+func TestAFinalReplyPastItsReplyLimitIsCutAsItStreams(t *testing.T) {
+	t.Parallel()
+	const limit = 20 << 10
+	words := strings.Repeat("plum ", 8<<10)
+	for _, c := range []struct {
+		name   string
+		pieces []string
+	}{
+		{name: "an object", pieces: append(append([]string{`{"answer":"`}, chunks(words, 512)...), `"}`)},
+		{name: "no JSON", pieces: chunks(words, 512)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, c.pieces...))
+			f := newFixture(t, s, OpenAIChat, 1)
+			f.req.Tools = nil
+			f.req.Final, f.req.ReplyLimit = json.RawMessage(finalSchema), limit
+			var longest, texted atomic.Int64
+			f.req.OnPartial = func(_ int, snapshot json.RawMessage) error {
+				if n := int64(len(snapshot)); n > longest.Load() {
+					longest.Store(n)
+				}
+				return nil
+			}
+			f.req.OnText = func(text string) error { texted.Add(int64(len(text))); return nil }
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != FaultTooLarge {
+				t.Fatalf("fault %q (%s), want %q", result.Fault, result.Detail, FaultTooLarge)
+			}
+			if longest.Load() > limit || texted.Load() > limit {
+				t.Errorf("OnPartial's longest snapshot %d bytes and OnText %d bytes, want neither past the %d-byte limit", longest.Load(), texted.Load(), limit)
+			}
+		})
+	}
+}
+
+// chunks is text in pieces of size bytes, the last one shorter.
+func chunks(text string, size int) []string {
+	var pieces []string
+	for len(text) > size {
+		pieces, text = append(pieces, text[:size]), text[size:]
+	}
+	return append(pieces, text)
+}
+
+// A callback that fails in a run a size limit also ended is still the error Run returns, the
+// limit's fault kept on the result beside it.
+func TestACallbacksErrorIsReturnedWhenASizeLimitAlsoTripped(t *testing.T) {
+	t.Parallel()
+	stopped := errors.New("the caller stopped the run")
+	s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, strings.Repeat("plum ", 100)))
+	f := newFixture(t, s, OpenAIChat, 1)
+	f.req.Tools = nil
+	f.req.ReplyLimit = 10
+	f.req.OnText = func(string) error { return stopped }
+	result, err := Run(context.Background(), f.req)
+	if !errors.Is(err, stopped) || result.Fault != FaultTooLarge {
+		t.Fatalf("Run returned %v with fault %q, want the callback's error and %q", err, result.Fault, FaultTooLarge)
 	}
 }

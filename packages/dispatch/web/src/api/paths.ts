@@ -1,12 +1,18 @@
 // Every request the dashboard makes is named by the route pattern the Dispatch route table holds
 // it under (`/api/v1/issues/{key}/events`), and its path parameters, its query parameters, its
-// request body and its response are read from `paths` in `@legion/contracts` - the module
-// generated from that table. Nothing here restates a wire shape: a route the table no longer
-// holds, a path parameter it renamed, a query parameter it dropped and a response field it
-// changed each stop the type checker at the call site that asks for them.
+// request body and its response are read from `paths` of the two documents `@legion/contracts`
+// generates from that table, /api/v1's and /api/v2's, whose patterns never overlap. Nothing here
+// restates a wire shape: a route the table no longer holds, a path parameter it renamed, a query
+// parameter it dropped and a response field it changed each stop the type checker at the call
+// site that asks for them.
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
-import type { paths } from "@legion/contracts";
+import type { paths as PathsV1 } from "@legion/contracts";
+import type { paths as PathsV2 } from "@legion/contracts/dispatch-api-v2";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
+
+/** The route patterns of both documents, which `e2e/api.ts` types its own calls by. */
+export type paths = PathsV1 & PathsV2;
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */
@@ -154,13 +160,45 @@ export function routeUrl(pattern: string, params: object, query?: object): strin
   return query === undefined ? path : pathWithQuery(path, query);
 }
 
-/** `owner/name` as the two path parameters every route that addresses a repository names it in.
- *  Anything else throws: a repository that is not exactly two non-empty segments would build a
- *  URL addressing another repository or none. */
+const NOT_OWNER_REPO = "repository must be formatted as owner/repo";
+
+/** A stored name as the `{repo}` path parameter that addresses it. A route reads its
+ *  `{owner}/{repo}` through `refs.ParseGitHubRepo`, which trims one trailing `.git`, so a stored
+ *  name that itself ends in `.git` (`x.git`, which a typed `x.git.git` is stored as) takes one
+ *  more `.git` in the path, for that trim to take away. */
+function repoPathName(name: string): string {
+  return name.endsWith(".git") ? `${name}.git` : name;
+}
+
+/** `owner/name` as a person typed it, as the two path parameters every route that addresses a
+ *  repository names it in. The value is read by the server's own rule (`parseGitHubRepository`)
+ *  into the form the server stores, in lower case and with one trailing `.git` trimmed, and the
+ *  name goes into the path as `repoPathName` puts it, so the route's own read of the path gives
+ *  back that stored form. Anything the server would refuse throws, since it would build a URL
+ *  addressing another repository or none. */
 export function repoParams(repo: string): { owner: string; repo: string } {
-  const [owner, name, ...rest] = repo.split("/");
-  if (owner === "" || name === "" || rest.length !== 0) {
-    throw new Error("repository must be formatted as owner/repo");
+  const repository = parseGitHubRepository(repo);
+  if (repository === undefined) {
+    throw new Error(NOT_OWNER_REPO);
   }
-  return { owner, repo: name };
+  return { owner: repository.owner, repo: repoPathName(repository.name) };
+}
+
+/** A repository's stored name, as the two path parameters that address it. It takes the server's
+ *  stored form (`owner/name` as the server answers a source's `repo`): the name as it is, with no
+ *  `.git` trimmed first, since `owner/x.git` is a stored name of its own, goes into the path as
+ *  `repoPathName` puts it. A value in any other form throws: one whose path the rule, read as the
+ *  route reads it (`refs.ParseGitHubRepo`), does not give back as that same owner and name. */
+export function storedRepoParams(repo: string): { owner: string; repo: string } {
+  const slash = repo.indexOf("/");
+  if (slash !== -1) {
+    const owner = repo.slice(0, slash);
+    const name = repo.slice(slash + 1);
+    const params = { owner, repo: repoPathName(name) };
+    const read = parseGitHubRepository(`${params.owner}/${params.repo}`);
+    if (read !== undefined && read.owner === owner && read.name === name) {
+      return params;
+    }
+  }
+  throw new Error(NOT_OWNER_REPO);
 }

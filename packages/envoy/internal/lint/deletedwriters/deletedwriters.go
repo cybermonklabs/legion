@@ -33,7 +33,7 @@ import (
 // package declares.
 var Analyzer = &analysis.Analyzer{
 	Name:      "deletedwriters",
-	Doc:       "reports a declaration of setAskServerAttributes or IsAnswerAttribute in internal/dispatch/docs or internal/dispatch/pmdoc, a rollWindowAskAttributes that does not open with `if !<ident> { return nil }`, and a rollWindowAskAttributes or restoresApprovedText that neither package declares",
+	Doc:       "reports a declaration of setAskServerAttributes or IsAnswerAttribute in a non-test file of internal/dispatch/docs or internal/dispatch/pmdoc, a rollWindowAskAttributes that does not open with `if !<ident> { return nil }`, and a rollWindowAskAttributes or restoresApprovedText that neither package declares",
 	Run:       run,
 	FactTypes: []analysis.Fact{new(keptFunctions)},
 }

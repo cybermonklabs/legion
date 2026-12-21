@@ -24,6 +24,7 @@ import (
 // 400 and no access token, for a pod's, a workflow run's, a machine's and a person's token alike,
 // while a sound token of each type trades.
 func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
+	t.Parallel()
 	s := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = []kubernetes.AccountEntry{{Account: account, Project: project, Person: person}}
 		id.workflows = []github.WorkflowEntry{{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person}}
@@ -110,6 +111,7 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 // answered as a pod's trade, as it was before: the pod's type names no actor, so nothing holds
 // the stray actor token to anything.
 func TestAnActorTokenBesideAPodsTokenIsIgnoredAsBefore(t *testing.T) {
+	t.Parallel()
 	s := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = []kubernetes.AccountEntry{{Account: account, Project: project, Person: person}}
 	})
@@ -121,11 +123,10 @@ func TestAnActorTokenBesideAPodsTokenIsIgnoredAsBefore(t *testing.T) {
 	s.introspectsAs(t, accessTokenOf(t, status, body), "implementer-g1", person, project)
 }
 
-// TestTheExchangeClientPermitsEveryRegisteredType: the exchange client may present every subject
-// type an identity provider registers, configured or not, beside the broker's own access token,
-// and the machine's actor type and nothing else as an actor, as it listed them before the
-// registry.
+// The exchange client lists both actor types; the token handlers enforce which subject each may
+// accompany, since the library's client registration cannot express that pairing.
 func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
+	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	store := oauthstore.New(f.pool)
 	if _, err := oauth.New(oauth.Config{
@@ -143,12 +144,12 @@ func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	want := slices.Sorted(slices.Values([]string{
 		oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
-		oauthwire.SubjectTokenTypeAccessToken,
+		oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession,
 	}))
 	if !slices.Equal(subject, want) {
 		t.Errorf("subject token types = %v, want %v", subject, want)
 	}
-	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine}) {
-		t.Errorf("actor token types = %v, want the machine's Google identity token alone", got)
+	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine, oauthwire.SubjectTokenTypeAccessToken}) {
+		t.Errorf("actor token types = %v, want the machine's Google identity token and a daemon's broker access token", got)
 	}
 }

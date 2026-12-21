@@ -25,7 +25,7 @@ func markerSubscriber(t *testing.T, subject string) (*nats.Conn, chan *nats.Msg)
 	if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 		t.Fatalf("subscribe to the marker: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the marker's subscription: %v", err)
 	}
 	return subscriber, received
@@ -71,7 +71,7 @@ func receivedOnceSettled(t *testing.T, relay *testnats.StallRelay, subscriber *n
 	t.Helper()
 	relay.Move()
 	relay.AwaitEnded(t)
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber: %v", err)
 	}
 	for {
@@ -279,9 +279,10 @@ func closeSendsMarker(t *testing.T, conn, peer net.Conn, marker []byte) bool {
 
 // A socket the dialer hands out while a write is marked is marked too, so its close is a reset. This
 // is the mark that covers each socket nats.go dials to reconnect (severableDialer.Dial). End to end it
-// is a safeguard: the bus refuses a publish while nats.go reconnects (ReconnectBufSize -1, nats.go
+// is needed: the bus refuses a publish made while nats.go reconnects (ReconnectBufSize -1, nats.go
 // v1.55.0 :2426 and :4758), and nats.go drops what it had buffered for the old socket as it binds the
-// new one (bindToNewConn, :2336), so a hand-back cannot reach a socket dialed after its mark. The row
+// new one (bindToNewConn, :2336), but a publish that waits for nats.go's lock while a reconnect attempt
+// holds it (doReconnect, :3375-3632) is written on the new socket once that attempt succeeds. The row
 // dials a stalled peer (stalledPeer), queues a marker behind the full window, and closes the socket.
 // Two subtests: with nothing marked (the control), the close is normal and the peer reads the marker;
 // with a write marked before the dial, the close is a reset and the peer never reads it. The negative

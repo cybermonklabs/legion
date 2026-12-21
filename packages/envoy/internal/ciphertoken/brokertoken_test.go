@@ -3,6 +3,7 @@ package ciphertoken_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,13 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -111,7 +114,7 @@ func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
-		Replay:    store.NewDPoPProofs(database.Pool),
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		Address:   sourceAddress,
 		Now:       tick.now,
 	}
@@ -316,18 +319,18 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestAConsentedTokenCarriesOnlyConsentableScopes holds the new project-scope word to the exact
-// shape the broker mints. Changing the consented arm to accept a missing person, a missing
-// sign-in, read, a cut, a word no sign-in may hold or a word named twice makes one of the refusal
-// rows pass. The non-consentable word is legion-status, not approve: approveShapeOf refuses any
-// answer holding approve before the consented arm runs, so a row holding approve reaches no code
-// of that arm. p0 is consentable (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa),
-// beside person or alone, so taking it out of the consentable list makes those two rows fail. A
-// run goes beside a results token alone, and shapeOf refuses it beside every other token before
+// TestAConsentedTokenCarriesOnlyReaderSupportedScopes holds the consented project-scope word to
+// the reader-supported shape, including issue-create. Changing the consented arm to accept a
+// missing person, a missing sign-in, read, a cut, an unsupported word or a word named twice makes
+// one of the refusal rows pass. The unsupported word is legion-status,
+// not approve: approveShapeOf refuses any answer holding approve before the consented arm runs,
+// so a row holding approve reaches no code of that arm. p0 is reader-supported beside person or
+// alone, as is issue-create; removing either from the reader list makes its acceptance rows fail.
+// A run goes beside a results token alone, and shapeOf refuses it beside every other token before
 // the consented arm runs, so the row with a run fails where that rule stops covering a consented
 // token. The Caller carries the answer's sign-in, from which its principal is built
 // (Caller.Principal).
-func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
+func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const signIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
@@ -339,6 +342,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	withP0.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeP0
 	p0Alone := consented
 	p0Alone.Scope = oauthwire.ScopeP0
+	issueCreate := consented
+	issueCreate.Scope = oauthwire.ScopeIssueCreate
+	issueCreatePerson := consented
+	issueCreatePerson.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopePerson
+	issueCreateP0 := consented
+	issueCreateP0.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeP0
 	for name, tc := range map[string]struct {
 		answer ciphertoken.Introspection
 		want   ciphertoken.Caller
@@ -348,6 +357,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"person and p0": {withP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
 			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeP0}, SignIn: signIn}},
 		"p0 alone": {p0Alone, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{oauthwire.ScopeP0}, SignIn: signIn}},
+		"issue-create alone": {issueCreate, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate}, SignIn: signIn}},
+		"issue-create and person": {issueCreatePerson, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, SignIn: signIn}},
+		"issue-create and p0": {issueCreateP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopeP0}, SignIn: signIn}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")
@@ -373,6 +388,10 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	twice.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopePerson
 	withRun := consented
 	withRun.CI = resultsRun()
+	issueCreateTwice := consented
+	issueCreateTwice.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeIssueCreate
+	readIssueCreate := consented
+	readIssueCreate.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopeIssueCreate
 	for name, answer := range map[string]ciphertoken.Introspection{
 		"without a person":                noPerson,
 		"without a sign-in":               noSignIn,
@@ -381,6 +400,8 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"with a word no sign-in may hold": nonConsentable,
 		"with a word named twice":         twice,
 		"with a run":                      withRun,
+		"with issue-create named twice":   issueCreateTwice,
+		"with read and issue-create":      readIssueCreate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "invalid-consented-" + strings.ReplaceAll(name, " ", "-")
@@ -1154,6 +1175,151 @@ func TestABrokerThatCannotBeReachedIsTheUnreachableOutcome(t *testing.T) {
 	}
 }
 
+// heldBroker makes rig's broker answer token live for caller once the returned release is called,
+// and not before: a broker that has taken the introspection and not yet answered it.
+func heldBroker(rig *rig, caller *signer, token string) (release func()) {
+	held := make(chan struct{})
+	answer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Answers(token, func(w http.ResponseWriter) {
+		<-held
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	return sync.OnceFunc(func() { close(held) })
+}
+
+// TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers: with no WaitArm, one
+// introspection gets five seconds. A broker that has taken it and holds its answer is the
+// unreachable outcome, never a refusal, reached no sooner than the bound. The broker answers at
+// the test's give-up (testwait.Context), so a verifier with no bound fails here on the caller it
+// was answered, not at the binary's deadline.
+func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newRig(t)
+	caller := newSigner(t)
+	const token = "a-token-the-broker-holds-its-answer-on"
+	release := heldBroker(rig, caller, token)
+	t.Cleanup(release)
+	context.AfterFunc(testwait.Context(t), release)
+
+	began := time.Now()
+	_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+	took := time.Since(began)
+	release()
+	if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+		t.Fatalf("a broker holding its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
+	}
+	if took < 5*time.Second {
+		t.Fatalf("the introspection ended after %v, before its five-second bound", took)
+	}
+}
+
+// TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace: a verifier given a WaitArm hands it the
+// introspection's context and the five-second bound, waits as the arm says with no Timeout of
+// its own client beside it, and releases the arm once the introspection returns, answered or
+// not. An earlier deadline of the caller's context, which the arm keeps, still ends it.
+func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
+	t.Parallel()
+	type arming struct {
+		mu       sync.Mutex
+		bounds   []time.Duration
+		released int
+	}
+	armed := func(a *arming) func(*ciphertoken.Options) {
+		return func(o *ciphertoken.Options) {
+			o.WaitArm = func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+				a.mu.Lock()
+				a.bounds = append(a.bounds, bound)
+				a.mu.Unlock()
+				ctx, cancel := context.WithCancel(ctx)
+				return ctx, func() {
+					a.mu.Lock()
+					a.released++
+					a.mu.Unlock()
+					cancel()
+				}
+			}
+		}
+	}
+	t.Run("a broker answering past five seconds is waited for", func(t *testing.T) {
+		t.Parallel()
+		arm := &arming{}
+		rig := newRig(t, armed(arm))
+		caller := newSigner(t)
+		const token = "a-token-the-broker-answers-six-seconds-on"
+		release := heldBroker(rig, caller, token)
+		t.Cleanup(release)
+		time.AfterFunc(6*time.Second, release)
+
+		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+			t.Fatalf("an armed verifier answered %v for a broker that answered six seconds on, want the caller", err)
+		}
+		arm.mu.Lock()
+		defer arm.mu.Unlock()
+		if !slices.Equal(arm.bounds, []time.Duration{5 * time.Second}) || arm.released != 1 {
+			t.Fatalf("the arm was given the bounds %v and released %d times, want the five-second bound once, released once", arm.bounds, arm.released)
+		}
+	})
+	t.Run("the caller's own deadline still ends it", func(t *testing.T) {
+		t.Parallel()
+		arm := &arming{}
+		rig := newRig(t, armed(arm))
+		caller := newSigner(t)
+		const token = "a-token-the-broker-holds-past-the-callers-deadline"
+		release := heldBroker(rig, caller, token)
+		t.Cleanup(release)
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		_, err := rig.verifier.Verify(ctx, caller.at(resourcePath, token))
+		release()
+		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+			t.Fatalf("a caller's deadline passing while the broker held its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
+		}
+		arm.mu.Lock()
+		defer arm.mu.Unlock()
+		if arm.released != 1 {
+			t.Fatalf("the arm was released %d times after the introspection failed, want once", arm.released)
+		}
+	})
+}
+
+// TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter: the broker answers an
+// introspection 503 asking for a wait when it could not check Dispatch's own account token
+// because the key set of that token's issuer could not be read. That is the unreachable outcome,
+// never a refusal of the token presented, and it carries the broker's wait (RetryAfter), which
+// whoever mounts the check sends on as its own Retry-After, so a wait past a minute is carried
+// whole; a 503 naming no wait carries none. The stub replays the broker's own answer, captured
+// from its server (unreadablekeysettest).
+func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
+	outage := unreadablekeysettest.Read(t).JSONRoute
+	for _, row := range []struct {
+		name       string
+		retryAfter string
+		wait       time.Duration
+		carried    bool
+	}{
+		{"a 503 asking 5 s", "5", 5 * time.Second, true},
+		{"a 503 asking 90 s", "90", 90 * time.Second, true},
+		{"a 503 naming no wait", "", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRig(t)
+			const presented = "a-token-the-broker-could-not-check-its-caller-for"
+			answer := outage.Asking(row.retryAfter)
+			rig.broker.Answers(presented, answer.Write)
+
+			_, err := rig.verifier.Verify(t.Context(), newSigner(t).at(resourcePath, presented))
+			if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+				t.Fatalf("a broker answering %d with Retry-After %q answered %v, want ErrBrokerUnreachable and no refusal", answer.Status, answer.RetryAfter, err)
+			}
+			if wait, carried := ciphertoken.RetryAfter(err); wait != row.wait || carried != row.carried {
+				t.Fatalf("RetryAfter(%v) = %s, %t, want %s, %t", err, wait, carried, row.wait, row.carried)
+			}
+		})
+	}
+}
+
 // A broker URL holding a made-up token, as the user name or in the query, that cannot be reached:
 // the unreachable outcome holds no part of the token, though net/http's error quotes the request's
 // URL with only a password masked. Boot refuses such a DISPATCH_AGENT_SECRETS_URL; the verifier
@@ -1278,7 +1444,7 @@ func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 				BrokerURL: "https://broker.test",
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 				Origins:   origins,
-				Replay:    store.NewDPoPProofs(database.Pool),
+				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 				Address:   sourceAddress,
 			})
 			if err == nil {
@@ -1299,7 +1465,7 @@ func TestNewRefusesAVerifierWithNoSourceAddress(t *testing.T) {
 			BrokerURL: "https://broker.test",
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 			Origins:   []string{dispatchOrigin},
-			Replay:    store.NewDPoPProofs(database.Pool),
+			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		}
 	}
 	if _, err := ciphertoken.New(options()); err == nil {
@@ -1376,5 +1542,101 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	rig.broker.Says("a-websocket-token", liveToken(caller.jkt, time.Hour))
 	if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, "a-websocket-token")); !errors.Is(err, ciphertoken.ErrRateLimited) {
 		t.Fatalf("Live with the address's bucket spent = %v, want ErrRateLimited", err)
+	}
+}
+
+func TestNamedTokenIssueCreateScope(t *testing.T) {
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.ServesReadOnly = true
+		o.ServesResults = true
+		o.ServesApproveOnly = true
+	})
+	caller := newSigner(t)
+
+	withIssueCreate := liveToken(caller.jkt, time.Hour)
+	withIssueCreate.Scope = ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-issue-create", withIssueCreate)
+	got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named with issue-create) = %v, want acceptance", err)
+	}
+	if !got.IssueCreate || got.LegionStatus || got.ProjectScope != ciphertoken.ProjectScopeNamed || !slices.Equal(got.Projects, withIssueCreate.Projects) {
+		t.Fatalf("Verify(named with issue-create) = %+v, want IssueCreate=true, LegionStatus=false, named %v", got, withIssueCreate.Projects)
+	}
+
+	withoutIssueCreate := liveToken(caller.jkt, time.Hour)
+	withoutIssueCreate.Scope = ""
+	rig.broker.Says("named-without-issue-create", withoutIssueCreate)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-without-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named without issue-create) = %v, want acceptance", err)
+	}
+	if got.IssueCreate {
+		t.Fatalf("Verify(named without issue-create) = %+v, want IssueCreate=false", got)
+	}
+
+	// callerOf scans every scope word without returning early on legion-status.
+	bothScopes := liveToken(caller.jkt, time.Hour)
+	bothScopes.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-both-scopes", bothScopes)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-both-scopes"))
+	if err != nil {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %v, want acceptance", err)
+	}
+	if !got.LegionStatus || !got.IssueCreate {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %+v, want both flags read", got)
+	}
+
+	readNamed := liveToken(caller.jkt, time.Hour)
+	readNamed.ProjectScope = oauthwire.ProjectScopeReadNamed
+	readNamed.Scope = ciphertoken.ScopeRead + " " + ciphertoken.ScopeIssueCreate
+
+	readPerson := liveToken(caller.jkt, time.Hour)
+	readPerson.ProjectScope, readPerson.Projects = oauthwire.ProjectScopeReadPerson, nil
+	readPerson.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson + " " + ciphertoken.ScopeIssueCreate
+
+	personlessNoProject := liveToken(caller.jkt, time.Hour)
+	personlessNoProject.Person, personlessNoProject.Service, personlessNoProject.Projects = "", "system:serviceaccount:example-ns:example-public", nil
+	personlessNoProject.Scope = ciphertoken.ScopeIssueCreate
+
+	personlessJob := liveToken(caller.jkt, time.Hour)
+	personlessJob.Person, personlessJob.Service = "", "system:serviceaccount:example-ns:example-job"
+	personlessJob.Scope = ciphertoken.ScopeIssueCreate
+
+	publicJob := liveToken(caller.jkt, time.Hour)
+	publicJob.Person, publicJob.Service, publicJob.ProjectScope, publicJob.Projects = "", "system:serviceaccount:example-ns:example-job", ciphertoken.ProjectScopePublic, nil
+	publicJob.Scope = ciphertoken.ScopeIssueCreate
+
+	resultsWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	resultsWithIssueCreate.ProjectScope = ciphertoken.ProjectScopeResults
+	resultsWithIssueCreate.CI = resultsRun()
+	resultsWithIssueCreate.Scope = ciphertoken.ScopeResults + " " + ciphertoken.ScopeIssueCreate
+
+	approveWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	approveWithIssueCreate.ProjectScope, approveWithIssueCreate.Projects = ciphertoken.ProjectScopePerson, nil
+	approveWithIssueCreate.Scope = oauthwire.ScopePerson + " " + ciphertoken.ScopeApprove + " " + ciphertoken.ScopeIssueCreate
+
+	for name, answer := range map[string]ciphertoken.Introspection{
+		"read-narrowed named token holding issue-create":        readNamed,
+		"read-narrowed person token holding issue-create":       readPerson,
+		"personless named account token holding issue-create":   personlessNoProject,
+		"personless named job token holding issue-create":       personlessJob,
+		"public job token holding issue-create":                 publicJob,
+		"results token holding issue-create":                    resultsWithIssueCreate,
+		"confirmed box sign-in approve token with issue-create": approveWithIssueCreate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := "refused-issue-create-" + strings.ReplaceAll(name, " ", "-")
+			rig.broker.Says(token, answer)
+			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("Verify(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("Live(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, err := ciphertoken.SessionCaller(answer); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("SessionCaller(%s) = %v, want ErrNotASession", name, err)
+			}
+		})
 	}
 }

@@ -1,5 +1,5 @@
-// Command dispatch registers the wake on another hub and builds no installer.
-package main // want `^schemawake: main\.go does not register the block schema's channel through schemanodes\.RegisterWake\(listenerHub\)$` `^schemawake: main\.go builds no schemanodes\.Installer, so nothing reinstalls the block schema or closes the document sockets when it moves$`
+// Command dispatch registers the schema's wake outside startup_wakes.go and builds no installer.
+package main // want `^schemawake: cmd/dispatch builds no schemanodes\.Installer, so nothing reinstalls the block schema or closes the document sockets when it moves$`
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -7,6 +7,7 @@ import (
 )
 
 func main() {
-	otherHub := &pglisten.Hub{}
-	<-schemanodes.RegisterWake(otherHub)
+	listenerHub := &pglisten.Hub{}
+	<-schemanodes.RegisterWake(listenerHub) // a registration outside startup_wakes.go stands for none
+	registerWakes()
 }

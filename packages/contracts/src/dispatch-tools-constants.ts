@@ -1,16 +1,17 @@
 /**
  * Constants of Dispatch's tool contract that a reader may need without the schemas: the issue
- * statuses, the ask urgencies, the block units and the two limits a caller is held to, the kinds
- * a search ranks, the step and plan writes' codes and forms, and the artifact command's rule
- * wordings and its reading of an upload's name, with the small functions over them. Not every
- * constant of the tool contract is here: `dispatch-tools.ts` keeps those whose every reader takes
- * the schemas anyway, `DISPATCH_ITEM_BLOCKS`, `SEARCH_KIND_DEPTH` and `STEP_ANSWERS_MAX` among
- * them.
+ * statuses, the ask urgencies, the block units and the three limits a caller is held to (two on
+ * text, one on a comment's mentions), the kinds a search ranks and its window budgets, the step
+ * and plan writes' codes and forms, and the artifact command's rule wordings and its reading of an
+ * upload's name, with the small functions over them. Not every constant of the tool contract is
+ * here:
+ * `dispatch-tools.ts` keeps those whose every reader takes the schemas anyway,
+ * `DISPATCH_ITEM_BLOCKS`, `SEARCH_KIND_DEPTH` and `STEP_ANSWERS_MAX` among them.
  *
  * Why they are a module of their own, beside `dispatch-tools.ts` rather than inside it. That
  * module builds the tool schemas at its top level, and a bundler may drop none of them: a value
  * is used, so the module is kept and the schemas are kept with it, zod and all. The dashboard
- * reads the statuses, the urgencies and the two limits and validates nothing, so through that
+ * reads the statuses, the urgencies and the limits and validates nothing, so through that
  * module it would pay for the schema builder on every page load to have them. A constant
  * a reader needs must not drag a schema builder into a browser, so each one the dashboard reads
  * lives here, and `dispatch-tools.ts` re-exports this module whole, so that module and the
@@ -50,6 +51,10 @@ export const DISPATCH_BLOCK_UNITS = 32000;
  */
 export const DISPATCH_EVENT_BODY_MAX = 32000;
 
+/** The most mentions one comment carries, and the refusal of one more, both as Dispatch states
+ *  them (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
+export const MAX_COMMENT_MENTIONS = 10;
+
 /**
  * Longest `dispatch_search` query (`GET /api/v1/search`'s `q`, trimmed), in UTF-16 units.
  * Generated into Go as `contracts.SearchQueryMax`, which the server enforces.
@@ -87,6 +92,19 @@ type SearchKindParameter = NonNullable<
  * would refuse does not compile.
  */
 export const SEARCH_KINDS = SEARCH_RESULT_KINDS satisfies readonly SearchKindParameter[];
+
+/**
+ * Each kind's window budget for a meaning search of the present, until comments and documents
+ * have vector indexes of their own: the most document vectors, and apart from them the most comment
+ * vectors, one search reads to rank its keyword-matched documents and comments with the meaning of
+ * their own windows, and the most windows the reader may see it counts of each kind, but one, to
+ * decide which of them fit. Generated into Go as `contracts.SearchOwnWindowDocumentWindows` and
+ * `contracts.SearchOwnWindowCommentWindows`, where the server walks each kind's candidates
+ * (`searchOwnWindowLegs` in packages/envoy/internal/dispatch/api/search.go); the `dispatch_search`
+ * and `dispatch_related` descriptions name them.
+ */
+export const SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS = 250;
+export const SEARCH_OWN_WINDOW_COMMENT_WINDOWS = 50;
 
 /** Issue lifecycle statuses the Dispatch server accepts (`model.IssueStatuses`), in lifecycle order. */
 export const ISSUE_STATUSES = [
@@ -171,7 +189,7 @@ export function fileNameExistsRule(kind: string, statesToken: boolean): string {
  * such an upload under that name whatever it carries, `--force` and a token included (400
  * ARTIFACT_KIND_MISMATCH, "give it another name"), so the rule names another name and nothing
  * else. A change of kind Dispatch takes is not this rule's: a Markdown upload under the name
- * of an issue's plan, Verification document or decisions document that an earlier upload stored as
+ * of an issue's plan or Verification document that an earlier upload stored as
  * a file or a picture, which it takes as that artifact's next version and makes the document; the
  * command advises `--force` for it (`artifactNameExistsProblem`, packages/envoy-client).
  */
@@ -207,9 +225,9 @@ export function uploadStoredName(name: string): string {
 /**
  * The extension that decides the type `dispatch artifact` sends an upload as, or undefined for a
  * name with none, read once from the end of the name Dispatch stores (`uploadStoredName`), in time
- * linear in its length, because the name is the writer's own argument and AskGate reads it on the
- * session's thread. A last part of the digits 0 to 9 alone is a version or a date rather than a
- * type, so it is cut and the part before it read: `rows.jsonl.1` reads as `jsonl`, `x.md.1` as `md`,
+ * linear in its length, because the name is the writer's own argument. A last part of the digits
+ * 0 to 9 alone is a version or a date rather than a type, so it is cut and the part before it
+ * read: `rows.jsonl.1` reads as `jsonl`, `x.md.1` as `md`,
  * and `Plan v1.2` as none. Any other last part is the extension when it holds only Unicode
  * letters, marks and digits, `_`, `-` and `+` (`gz` in x.tar.gz, `jsonl_`, `данные`), and at most
  * 32 of them; else the name has none: `x.`, `notes.md/`, `Dr. Smith's notes`, `notes v2. draft`.
@@ -250,9 +268,7 @@ const MARKDOWN_EXTENSION = /^(md|markdown)$/i;
  * path; and `path` for a name with no extension, sent as the path's type. Dispatch stores a
  * `text/markdown` upload as a document and any other as its bytes, so the name says the kind
  * wherever it has an extension: `--name cases.txt --path cases.md` stores a file (INFRA-4071
- * R15). Inline content goes only under a `markdown` or a `path` name (artifactProblem), and
- * AskGate reviews an upload by the same reading (`uploadIsDocument`,
- * packages/envoy-client/src/askgate-marker.ts).
+ * R15). Inline content goes only under a `markdown` or a `path` name (artifactProblem).
  */
 export function uploadTypeFrom(name: string): "markdown" | "name" | "path" {
   const extension = uploadExtensionOf(name);
@@ -336,3 +352,13 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
 /** STEP_TASK_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
  *  `contracts.StepTaskRule`. */
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
+
+/** The form of a whole commit id as GitHub and git name one: lowercase hexadecimal, 40 digits in a
+ *  repository whose objects are named in SHA-1 and 64 in one named in SHA-256. Generated into Go as
+ *  `contracts.CommitIDPattern`, which envoy's `commitid.Valid` holds every Dispatch route, reader
+ *  and writer of a commit to; the tools a client calls refuse a commit outside it first. */
+export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** COMMIT_ID_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
+ *  `contracts.CommitIDRule`, envoy's `commitid.Words`. */
+export const COMMIT_ID_RULE_WORDS = "40 lowercase hex characters, or 64 for a SHA-256 repository";

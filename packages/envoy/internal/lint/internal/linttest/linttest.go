@@ -1,8 +1,10 @@
 // Package linttest holds what the code-rule analyzers' tests share: a recorder that takes
 // analysistest's complaints in place of a *testing.T, the run of a rule judged in a package's test
 // pass alone, the run that answers the diagnostics a root reports in a file analysistest cannot
-// match to a // want row, the run of a tree that holds no // want row, and the check that each
-// package a rule reads is a package of the module.
+// match to a // want row, the run of a tree that holds no // want row, the checks that each
+// package a rule reads is a package of the module and each file a census names is a file of it,
+// the path, from an analyzer's test, of a file or directory of the module (FromTest), and the
+// path in the module of a file a census names less internal/dispatch/.
 package linttest
 
 import (
@@ -224,9 +226,16 @@ func Diagnostics(t *testing.T, dir string, a *analysis.Analyzer, pattern string)
 	return found, counts
 }
 
+// FromTest is the path, from an analyzer's test, of a file or directory of the module,
+// packages/envoy, given by its path in the module: go test runs an analyzer's tests in its
+// package's directory, internal/lint/<name>.
+func FromTest(path string) string {
+	return filepath.Join("..", "..", "..", filepath.FromSlash(path))
+}
+
 // PackageDir is the directory of the module's package at path, from the directory of an
-// analyzer's package (internal/lint/<name>), which go test runs its tests in. Where path is no
-// package path of the module it fails the test, and ok is false.
+// analyzer's package. Where path is no package path of the module it fails the test, and ok is
+// false.
 func PackageDir(t *testing.T, path string) (dir string, ok bool) {
 	t.Helper()
 	within, ok := strings.CutPrefix(path, report.ModulePath+"/")
@@ -234,12 +243,13 @@ func PackageDir(t *testing.T, path string) (dir string, ok bool) {
 		t.Errorf("the rule names %s, which is no package of the module", path)
 		return "", false
 	}
-	return filepath.Join("..", "..", "..", filepath.FromSlash(within)), true
+	return FromTest(within), true
 }
 
 // RequirePackages holds that each of paths, the packages a rule reads, is a package of the module,
 // packages/envoy, whose directory holds a non-test Go file, so a package that was moved or deleted
-// fails the test: a rule that returns for any other package would pass by reading nothing.
+// fails the test: a rule that returns for any other package would pass by reading nothing. Under
+// Bazel a package is there only where the test's data holds its go_files.
 func RequirePackages(t *testing.T, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
@@ -249,13 +259,38 @@ func RequirePackages(t *testing.T, paths ...string) {
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			t.Errorf("the rule reads %s, which is no directory of the module: %v", path, err)
+			t.Errorf("the rule reads %s, which is no directory of the module, or whose go_files the test's data does not hold: %v", path, err)
 			continue
 		}
 		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
-			return entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go")
+			return !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go")
 		}) {
-			t.Errorf("the rule reads %s, whose directory holds no non-test Go file", path)
+			t.Errorf("the rule reads %s, whose directory holds no non-test Go file, or whose go_files the test's data does not hold", path)
 		}
 	}
+}
+
+// RequireFiles holds that each of paths, the files or directories a census names by their path in
+// the module, packages/envoy, is one of the module, so an entry whose file was moved or deleted
+// fails the test rather than leaving the rule a file it never reads. census names the census, or
+// its entry, in each failure. Under Bazel a file is there only where the test's data holds it: the
+// go_files of its package, in the test's BUILD.bazel.
+func RequireFiles(t *testing.T, census string, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Stat(FromTest(path)); err != nil {
+			t.Errorf("%s names %s, which is no file of the module, or one the test's data does not hold (its package's go_files): %v", census, path, err)
+		}
+	}
+}
+
+// DispatchOrModule is the path in the module, packages/envoy, of a file or directory a census
+// names less internal/dispatch/ where it is under it: its path under internal/dispatch where that
+// is one of the module, and name otherwise.
+func DispatchOrModule(name string) string {
+	under := "internal/dispatch/" + name
+	if _, err := os.Stat(FromTest(under)); err == nil {
+		return under
+	}
+	return name
 }

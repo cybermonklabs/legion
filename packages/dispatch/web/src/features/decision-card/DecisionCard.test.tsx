@@ -5,9 +5,15 @@ import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
+import type { DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { fromDecision } from "./adapters";
+import { fromEntry } from "./adapters";
 import {
   type CardChangeAct,
   type CardDecision,
@@ -23,18 +29,17 @@ import {
   DECISION_LINK_WORDS,
   DECISION_STATE_WORDS,
 } from "./decision-card-words";
-import { decision } from "./decision-fixture";
+import { decisionRef, KEY } from "./decision-fixture";
 
 /**
  * The decision card (R19) and its setting (R20), drawn from each shape a read gives a decision:
- * the bare `decisions` member through `fromDecision`, and a decision shaped as INFRA-1150's
- * `entries` and as INFRA-1253's tree read, each built here as a `CardDecision` directly, since
- * neither read is on `main` and no adapter exists for either.
+ * an entry of `entries` through `fromEntry`, and a decision with author/level/change or a tree
+ * person's decision built as a `CardDecision`.
  */
 
 const PATHS: CardPaths = {
   ask: (id) => `/issues/CORE-1/asks/${id}`,
-  statement: (blockId) => `/issues/CORE-1/spec#b-${blockId}`,
+  statement: (link) => `/issues/CORE-1/spec#b-${link.block_id}`,
 };
 
 /** Draws the text the card hands it as it is, so a row reads which text that was. */
@@ -78,14 +83,14 @@ const WHOLE: CardDecision = {
   links: [
     {
       block_id: "p1",
-      changed_at: "2026-11-03T00:00:00Z",
+      changed_since_tie: true,
       created_at: "2026-11-02T00:00:00Z",
       stale: true,
       text: "Notices are stored.\nEach in a row.",
     },
     {
       block_id: "p2",
-      changed_at: null,
+      changed_since_tie: false,
       created_at: "2026-11-02T00:00:00Z",
       stale: false,
       text: "Old rows expire.",
@@ -178,12 +183,18 @@ test("a statement with no words is a link by the card's word for it, with Change
       ...WHOLE.links,
       {
         block_id: "p3",
-        changed_at: "2026-11-03T00:00:00Z",
+        changed_since_tie: true,
         created_at: "2026-11-02T00:00:00Z",
         stale: true,
         text: undefined,
       },
-      { block_id: "p4", created_at: "2026-11-02T00:00:00Z", stale: false, text: "" },
+      {
+        block_id: "p4",
+        changed_since_tie: false,
+        created_at: "2026-11-02T00:00:00Z",
+        stale: false,
+        text: "",
+      },
     ],
   };
   const { card, view } = drawCard(nameless);
@@ -220,6 +231,7 @@ test("a statement's link reads its first line as plain words", async () => {
     links: [
       {
         block_id: "p1",
+        changed_since_tie: false,
         created_at: "2026-11-02T00:00:00Z",
         stale: false,
         text: "**Warm** the [index](https://example.test/index) first.\nThen cut.",
@@ -358,6 +370,39 @@ test("a write the reader stopped draws the words the tab drew on main", async ()
   }
 });
 
+// The Change is a comment of the decision's issue (`change-anchor.ts`'s `createCommentRequest`),
+// so its mention of the issue's own role nobody holds is kept for the role's next session
+// (`keptForIssueRole` in the Go API): the picker's row says so, as every box that writes a comment
+// of the issue does.
+test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const user = userEvent.setup();
+  const view = render(
+    <MemoryRouter>
+      <DecisionCard
+        authorLine={false}
+        change={CHANGE}
+        decision={WHOLE}
+        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        issueKey={KEY}
+        keep={KEEP}
+        paths={PATHS}
+        renderText={renderText}
+      />
+    </MemoryRouter>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: DECISION_ACT_WORDS.change }));
+    const field = view.getByLabelText(DECISION_ACT_WORDS.your_change) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(user, field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 /** A decision shaped as INFRA-1150's `entries` would hand it: its author, its level and its
  *  reason apart from its text, the person who kept it, and a change a person asked of it. Built
  *  directly: no adapter for that read exists on `main`. */
@@ -398,23 +443,54 @@ const TREE_PERSON: CardDecision = {
   waiting_review: false,
 };
 
-/** The bare `decisions` member, an agent's decision its maker was unsure of, kept by a person. */
+/** An entry of `entries` with no decider, an agent's decision its maker was unsure of, kept by
+ *  a person. */
 function bareMember(): CardDecision {
-  return fromDecision(
-    decision("store", {
-      changed_at: "2026-11-01T00:00:00Z",
-      kept: {
-        artifact_id: "doc",
-        block_id: "store",
-        changed_version: 3,
-        kept_at: "2026-11-02T00:00:00Z",
-        kept_by: "alice",
-      },
-      text: "## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.",
-      unsure: true,
-      waiting_review: false,
-    })
-  );
+  const entry: DecisionEntry = {
+    answer: null,
+    answer_state: null,
+    answered_at: null,
+    answered_by: null,
+    changed_at: "2026-11-01T00:00:00Z",
+    changed_version: 3,
+    decided_by: null,
+    declined: false,
+    declined_note: null,
+    document: {
+      artifact_id: "doc",
+      block: `${KEY}/spec#store`,
+      block_id: "store",
+      ref: `dispatch://${KEY}/spec`,
+    },
+    from_ask: [],
+    kept: {
+      artifact_id: "doc",
+      block_id: "store",
+      changed_version: 3,
+      kept_at: "2026-11-02T00:00:00Z",
+      kept_by: "alice",
+    },
+    kept_by: "alice",
+    kept_text_sum: "sha256:store",
+    kind: "agent",
+    multiple: null,
+    node: { id: `${KEY}/spec#store`, kind: "block" },
+    options: null,
+    question: null,
+    readings: null,
+    ref: decisionRef("store"),
+    replaced: false,
+    resolution: null,
+    selected: null,
+    shaped: [],
+    text: ":::decision{#store}\n## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.\n:::\n",
+    text_sha256: "sha256:store",
+    uncertainty: null,
+    uncertainty_reason: null,
+    urgency: null,
+    waiting_review: false,
+  };
+  return { ...fromEntry(entry), unsure: true };
 }
 
 test("setting off: the bare member draws no author, Unsure as its one level word, and its state", () => {

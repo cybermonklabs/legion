@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
+import { useContext } from "react";
 
 import { projectsQuery } from "../../api/queries";
 import type { Project } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 /**
  * Which bare issue keys a reader of a text asks Dispatch about. A word of prose shaped like an
@@ -14,15 +16,34 @@ import { issueProject } from "../../lib/issue-key";
  * (`plain-text.tsx`, `markdown-engine.ts`'s `candidateTarget`).
  */
 
-/** The keys of a project list. */
+/** The key set `projectKeys` answered last. */
+let lastKeys: ReadonlySet<string> | undefined;
+
+/** The keys of a project list: the set it answered last while the list names the same keys. A
+ *  reader is drawn again whenever its selected data is another object, and every body on the
+ *  page reads this, so a read of the list that changes a project's other fields - its counts, its
+ *  settings - draws no body again. */
 function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
-  return new Set(projects.map((project) => project.key));
+  const keys = new Set(projects.map((project) => project.key));
+  if (lastKeys?.size === keys.size && [...keys].every((key) => lastKeys?.has(key))) {
+    return lastKeys;
+  }
+  lastKeys = keys;
+  return keys;
 }
 
 /** The keys of the projects the page holds, or undefined while it holds no list: observed, and
- *  never read for this. */
+ *  never read for this. Every body observes the one list, so under a hold (`ReferenceReadsHeld`)
+ *  the observer stays unsubscribed and reads the list the cache holds as it renders: a thousand
+ *  bodies each subscribing to it would cost the page a scan of every observer the list already
+ *  has, each time one more subscribes. */
 export function useProjectKeys(): ReadonlySet<string> | undefined {
-  return useQuery({ ...projectsQuery(), enabled: false, select: projectKeys }).data;
+  return useQuery({
+    ...projectsQuery(),
+    enabled: false,
+    select: projectKeys,
+    subscribed: !useContext(ReferenceReadsHeld),
+  }).data;
 }
 
 /** Whether a bare issue key may name an issue, and so is worth a read: its prefix is a project

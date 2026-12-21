@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.sql `packages/envoy/internal/dispatch/api/projection_store_test.go#requireNoMigrationWritesAProjection`, which `packages/envoy/internal/dispatch/api/projection_store_test.go#TestNoProjectionRowIsWrittenWithoutTheStore` calls, reads each .sql file of the store's migrations for a write of a projected table
-
 import (
 	"context"
 	"errors"
@@ -17,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -30,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
@@ -45,23 +46,28 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // The source half is the code-rule analyzer projectionwrites (internal/lint/projectionwrites): it
 // names every statement of the module's Go code that writes a projected table, so a new writer
 // cannot arrive unnoticed, and holds each one that makes or unmakes a row or sets a column the
-// store states to the store writer's call path. This test holds the SQL of the same rule, read as
-// the analyzer reads a string (projectionwrites.Clauses) - no migration, and no stored function or
-// trigger of the schema, makes or unmakes a row of a projected table or sets a column the store
-// states (censustest.ProjectedColumns, which holds every column of a projected table the census
-// compares, as graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires)
-// - and its Postgres halves
-// are the proof: a failure injected between the two writes leaves neither side, a row whose node
-// was never written is refused inside the statement that writes it, the real write paths leave
-// every row they insert with its node and its tuples from the transaction that inserted the row,
-// and an update of a column a tuple projects carries the transaction of the tuple it appended.
+// store states to the store writer's call path. This test holds the migrations to the same rule,
+// read as the analyzer reads a string (projectionwrites.Clauses): no migration makes or unmakes a
+// row of a projected table or sets a column the store states (censustest.ProjectedColumns, which
+// holds every column of a projected table the census compares, as graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires).
+// TestAProjectionRowCommitsOnlyWithItsNode holds the Postgres halves, which are the proof.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	t.Run("no migration writes a projected table", func(t *testing.T) {
 		requireNoMigrationWritesAProjection(t)
 	})
+}
 
+// TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
+// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
+// the two writes leaves neither side, a row whose node was never written is refused inside the
+// statement that writes it, the real write paths leave every row they insert with its node and
+// its tuples from the transaction that inserted the row, and an update of a column a tuple
+// projects carries the transaction of the tuple it appended.
+func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
 	run := newProjectionRun(t)
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
 		requireNoStoredFunctionWritesAProjection(t, ctx, run)
@@ -164,7 +170,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The run's pool reports every statement to connectionWatch, so a watched write's statements
 	// are read on the connection each of them ran on, the ones a helper ran outside the
 	// transaction it was handed among them.
@@ -224,9 +230,11 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	// prolang is the oid of a pg_language row, so the language is named through pg_language.
 	// An internal function's body is the name of a C entry point, not statements, so it is left
 	// out. 'internal'::regtype::oid is the oid of the type named internal (2281), which no
-	// language has, so comparing prolang with it left nothing out.
+	// language has, so comparing prolang with it left nothing out. A function whose body is
+	// stored parsed (begin atomic, or return) has an empty prosrc, and its statements are what
+	// pg_get_function_sqlbody prints, so each scan reads both.
 	functions, read := catalogueProjectionWrites(t, ctx, run, `
-		select p.proname, p.prosrc
+		select p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = current_schema()
@@ -245,7 +253,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		select c.relname || '.' || t.tgname
 				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
 				|| ' -> ' || p.proname,
-			p.prosrc
+			p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_trigger t
 		join pg_class c on c.oid = t.tgrelid
 		join pg_namespace n on n.oid = c.relnamespace
@@ -358,9 +366,8 @@ func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Con
 		insert into comments (issue_key, author, body, node_kind, node_address)
 		values ($1, '{"kind":"user","id":"alice"}', 'A row whose node was never written.', $2, gen_random_uuid()::text)
 	`, run.issue, graphstore.KindComment)
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "23503" {
-		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's 23503", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's %s", err, pgerrcode.ForeignKeyViolation)
 	}
 	if _, err := tx.Exec(ctx, `select 1`); err == nil {
 		t.Error("the transaction read on after the refusal, so the check did not run inside the statement")
@@ -603,7 +610,8 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		name:  "the comment write",
 		table: "comments",
 		write: func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := commentStored(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), nil, &run.projectID, run.project, nil)
+			stored, err := commentStored(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(),
+				graphstore.VisibilityProject, nil, &run.projectID, run.project, nil)
 			if err != nil {
 				return err
 			}
@@ -637,7 +645,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		write: func(ctx context.Context, tx pgx.Tx) error {
 			markdown := "# Watched\n\nA watched passage.\n"
 			blocks := []model.ArtifactBlock{{ID: "watched", Type: "paragraph", From: 11, To: len(markdown) - 1}}
-			_, won, written, err := refs.IndexBlocks(ctx, tx, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{})
+			_, won, written, err := refs.IndexBlocks(ctx, tx, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 			if err != nil {
 				return err
 			}
@@ -857,7 +865,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 		t.Logf("%s: %d rows, each with its node and the facts its own transaction stated", table, written)
 	}
 	for _, comment := range run.comments {
-		node, found, err := graphstore.ReadNode(ctx, run.database.Pool, graphstore.KindComment, comment)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, run.database.Pool, graphstore.KindComment, comment)
 		if err != nil || !found {
 			t.Fatalf("read the node of comment %s: found %v, %v", comment, found, err)
 		}
@@ -906,9 +914,9 @@ func (r *projectionRun) relations(t *testing.T, ctx context.Context, kind string
 
 // moverMarkdown is the document requireAReparentCarriesItsTuplesTransaction reparents a block of:
 // a quote holding two paragraphs, the second of which (moverLine) the run moves out of the quote
-// to the document's own level. An edit's move lands a block at that level alone
-// (pmdoc.MoveBlock), so the block moves out of a container rather than into one, and the quote
-// keeps its first paragraph, as a move that would empty it is refused. Each paragraph is one
+// to the document's own level. A move anchored on the quote's own block lands beside the quote,
+// among the document's blocks (pmdoc.MoveBlock), so the block moves out of the container, and the
+// quote keeps its first paragraph, as a move that would empty it is refused. Each paragraph is one
 // line, so the moved one's text reads the same outside the quote as inside it, and the version
 // that moves it changes no text of it.
 const (
@@ -1046,14 +1054,17 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 // kinds the store holds of people and agents and the two its block schema writes, which no
 // projection backs, and the four kinds whose nodes name the project a read is limited by
 // - an issue, a document, an ask and a message, each written at its own
-// create site, beside the rows it writes, which carry no node columns.
+// create site, beside the rows it writes, which carry no node columns - and the two kinds of the
+// lens catalogue its migrations seed (20261123174710), a lens kind and the constraint that holds
+// its source.
 func requireOnlyTheMovedKindsReachedTheStore(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	moved := []string{"block", "block_ref", "comment"}
 	allowed := append(slices.Clone(moved),
 		graphstore.KindPerson, graphstore.KindSession, graphstore.KindRole, graphstore.KindPage,
 		"supertag", "attribute",
-		graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage)
+		graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage,
+		graphstore.KindLensKind, graphstore.KindConstraint)
 	for _, column := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {
 		kinds, err := readStrings(ctx, run.database.Pool, column+" order by 1")
 		if err != nil {
@@ -1161,7 +1172,7 @@ func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 
 // --- small readers ------------------------------------------------------------------------
 
-func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...any) ([]string, error) {
+func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -1178,14 +1189,17 @@ func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...
 	return answers, rows.Err()
 }
 
-// repositoryRoot is the directory the repository's sources start at, found by climbing out of
-// the package this test runs in.
+// repositoryRoot is the directory the repository's files start at. Under Bazel it is the root of
+// the test's runfiles tree (testcheckout.Runfile), which holds the files the target declares and
+// no other, so a test reads only its declared inputs and the read of an undeclared file fails;
+// under go test it is the checkout's root, found by climbing out of the package's directory to
+// the directory that holds .git or .jj.
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	here, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("read the test's own directory: %v", err)
+	if runfiles := testcheckout.Runfile(""); runfiles != "" {
+		return runfiles
 	}
+	here := testcheckout.Dir(t)
 	for directory := here; ; {
 		for _, marker := range []string{".git", ".jj"} {
 			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {

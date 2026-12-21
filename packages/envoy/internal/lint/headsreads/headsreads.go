@@ -46,10 +46,10 @@ import (
 )
 
 // Analyzer reports each break of the heads reads' inventory of package delivery, and each type,
-// field or function that keeps a request's answers past it.
+// field or function of its non-test files that keeps a request's answers past it.
 var Analyzer = &analysis.Analyzer{
 	Name: "headsreads",
-	Doc:  "reports, in internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, and a heads read whose statement its one function does not reach or another exported function reaches",
+	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, and a heads read whose statement its one function does not reach or another exported function reaches",
 	Run:  run,
 }
 

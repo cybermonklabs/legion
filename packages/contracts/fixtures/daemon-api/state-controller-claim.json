@@ -51,6 +51,15 @@
         ]
       }
     ],
+    "rank": {
+      "setting": "priority_first",
+      "order": [
+        "LEGION-210",
+        "LEGION-211"
+      ],
+      "readAt": "2126-10-06T18:03:01Z",
+      "unread": null
+    },
     "slots": {
       "inUse": 1,
       "cap": 7,
@@ -136,7 +145,8 @@
           "argsBytes": 96,
           "argsHash": "5a1c7e03b94d26f8",
           "startedAt": "2126-10-06T18:03:01Z"
-        }
+        },
+        "launchProfile": "rebuilt"
       },
       "priority": null,
       "workers": {},
@@ -153,6 +163,7 @@
         "state": "idle",
         "since": "2126-10-06T18:02:11Z"
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T18:03:01Z",
       "quietHours": 0.002777777777777778
     },
@@ -170,6 +181,7 @@
         "state": "blocked",
         "reason": "The design gate of its tree stands shut: LEGION-208 waits for a person's approval of each gated step's document at its current version, and the daemon starts no issue of that tree until it opens."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T18:03:01Z",
       "quietHours": 0.002777777777777778
     },
@@ -201,16 +213,16 @@
         "partPlace": 1,
         "partLength": 2,
         "holdsSlot": false,
-        "rootRank": "00010",
         "ownRank": "00010",
         "rootKey": "LEGION-210",
         "priority": null,
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, by its own Dispatch rank. It waits on LEGION-301, which is not done."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank. It waits on LEGION-301, which is not done."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T17:22:11Z",
       "quietHours": 0.6833333333333333
     },
@@ -242,18 +254,35 @@
         "partPlace": 2,
         "partLength": 2,
         "holdsSlot": false,
-        "rootRank": "00011",
         "ownRank": "00011",
         "rootKey": "LEGION-211",
         "priority": null,
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank."
       },
       "treeMovedAt": "2126-10-06T17:12:11Z",
-      "quietHours": 0.85
+      "quietHours": 0.85,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-211",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "claim": "legion-legion-legion-211-implementer",
+          "phaseEntryRole": "implementer",
+          "counts": {
+            "pass": 0
+          }
+        }
+      ]
     }
   },
   "pendingStatusWrites": [],
@@ -521,6 +550,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
@@ -603,10 +633,10 @@
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
-    "review_round_cap": 4,
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

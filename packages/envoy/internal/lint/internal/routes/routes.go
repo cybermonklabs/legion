@@ -1,13 +1,14 @@
 // Package routes reads the route table of the Dispatch server's package api
 // (internal/dispatch/api) from its route files' declarations, as the code rules about routes read
 // it: each `var _ = declareRoute(routeDecl{…})`, a route of /api/v1 or a test hook, and each
-// `var _ = declareRow(func(s *server) routeRow { return routeRow{…} })`, a routeRow
-// (routes_table.go, routes_versions.go). Of each it reads the method (a constant of net/http), the
-// pattern (a literal or a constant, through go/types), the handler (a method of the package), the
-// scopes, the versions, the test-hook and INFRA-979 marks, and the query and body types. The
-// routes the server mounts with its test hooks in, which of them register keys, and which the
-// rules of /api/v2 bind, are derived from them as routes(), keyedMethod (request_keys.go) and
-// apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
+// `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
+// function's last statement returns, its only return, whatever statements but a defer come
+// before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
+// net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
+// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
+// body types. The routes the server mounts with its test hooks in, which of them register keys,
+// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
+// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -44,17 +45,86 @@ const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
 // The fields of a declaration the reader reads, which an Unread names.
 const (
-	FieldMethod      = "Method"
-	FieldPattern     = "Pattern"
-	FieldHandler     = "Handler"
-	FieldOAuthScopes = "OAuthScopes"
-	FieldTestHook    = "TestHook"
-	FieldVersions    = "Versions"
-	FieldOfINFRA979  = "OfINFRA979"
-	FieldQuery       = "Query"
-	FieldBody        = "Body"
-	FieldShape       = "Shape"
+	FieldMethod       = "Method"
+	FieldPattern      = "Pattern"
+	FieldHandler      = "Handler"
+	FieldOAuthScopes  = "OAuthScopes"
+	FieldTestHook     = "TestHook"
+	FieldVersions     = "Versions"
+	FieldOfINFRA979   = "OfINFRA979"
+	FieldQuery        = "Query"
+	FieldBody         = "Body"
+	FieldShape        = "Shape"
+	FieldNoRequestKey = "NoRequestKey"
 )
+
+// readFields is each field of routeDecl and routeRow the reader reads into a declaration.
+var readFields = map[string][]string{
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+}
+
+// Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
+// why no rule about routes depends on it: none changes a route's method, pattern, handler or
+// scopes, the versions that serve it, whether the decoder reads it, its query and body types, or
+// whether register keys it. The reader lists as unreadable each field of either struct that it
+// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
+// decides keyedMethod, is reported by every rule about routes until the reader reads it.
+var Unmodelled = map[string]map[string]string{
+	"routeDecl": {
+		"Auth":                "who may call the route, which its handler checks",
+		"Description":         "the route's prose",
+		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
+		"Successor":           "the /api/v2 route its Link header names",
+		"WriteClass":          "the write class the project check reads",
+		"ID":                  "what the {id} of its pattern names",
+		"Read":                "the read class of a GET route",
+		"ResultsScope":        "that a results token may call it",
+		"CreatesCredential":   "that a box sign-in with approve cannot call it",
+		"ApproveOnly":         "that an approve-only token may call it",
+		"ApproveState":        "the state an approve-only token may send its successor",
+		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
+		"DelegationState":     "the one state of a successor with several that a delegated token may send",
+		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
+	},
+	"routeRow": {
+		"Auth":                    "who may call the route, which its handler checks",
+		"Description":             "the route's prose",
+		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
+		"Resource":                "the noun its path names",
+		"Kind":                    "what its resource is",
+		"Key":                     "the path segments that name one item",
+		"TimeFields":              "the time fields a windowed read takes",
+		"Position":                "the field a log's after and before read",
+		"CrossProject":            "that it reads across projects",
+		"Refusals":                "the refusals it answers",
+		"List":                    "a list's limit bounds",
+		"Authorities":             "the scopes one value of a request needs beside OAuthScopes",
+		"CreatesCredential":       "that a box sign-in with approve cannot call it",
+		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
+		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
+		"Scope":                   "the write class the project check reads",
+		"ProjectOf":               "the path object whose project its write belongs to",
+		"SessionPath":             "the path value that names the session its write belongs to",
+		"IDs":                     "what the {id} of its pattern names",
+		"Read":                    "the read class of a GET route",
+		"CallerIntrospection":     "that every credential class reaches it",
+		"CLI":                     "the commands that call it",
+		"NoCommand":               "why no command calls it",
+		"DataChecks":              "the checks its handler makes on the data, for clients",
+		"BodyLimit":               "the largest body it reads",
+		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
+		"Replay":                  "how a repeat of its keyed write is answered",
+		"Reread":                  "how a repeat of its keyed write is read again",
+		"Resumes":                 "that its keyed write commits its steps one by one",
+		"RefuseKey":               "how its keyed write refuses a key",
+		"KeyedFor":                "the recovery a body variant of its keyed write selects",
+		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
+		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
+	},
+}
 
 // Analyzer reads the route table of package api, and carries it to every package that imports
 // one carrying it.
@@ -72,7 +142,8 @@ var Analyzer = &analysis.Analyzer{
 type Table struct {
 	Declarations []Declaration
 	// Unreadable is each call of declareRoute or declareRow the reader could not read as a
-	// declaration at all, and each of the two functions the package does not declare.
+	// declaration at all, each of the two functions the package does not declare, and each field of
+	// routeDecl and routeRow the reader neither reads nor names in Unmodelled.
 	Unreadable []Unread
 }
 
@@ -113,6 +184,8 @@ type Declaration struct {
 	OfINFRA979 bool
 	// OnlyV2 is a routeRow whose Versions is onlyV2, served at /api/v2 alone.
 	OnlyV2 bool
+	// NoRequestKey is a routeRow declared with NoRequestKey, which register never keys.
+	NoRequestKey bool
 	// Query is the type of the struct the route's query keys are declared by, as
 	// types.TypeString writes it: a routeDecl's Shape.Params, a routeRow's Query; "" for none.
 	Query string
@@ -150,10 +223,10 @@ func (d *Declaration) Unknown(field string) bool {
 }
 
 // Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
-// all, and each of the two functions the package does not declare (Table.Unreadable), then each
-// field it could not read of each declaration of the table that is one of fields, in the table's
-// order and then each declaration's: what a rule that reads those fields reports, never passing a
-// row over.
+// all, each of the two functions the package does not declare and each field of routeDecl and
+// routeRow it neither reads nor names in Unmodelled (Table.Unreadable), then each field it could
+// not read of each declaration of the table that is one of fields, in the table's order and then
+// each declaration's: what a rule that reads those fields reports, never passing a row over.
 func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	return func(yield func(Unread) bool) {
 		for _, unread := range t.Unreadable {
@@ -183,7 +256,7 @@ func (d *Declaration) String() string {
 	for _, mark := range []struct {
 		on   bool
 		name string
-	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.Multipart, "multipart"}} {
+	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}} {
 		if mark.on {
 			text.WriteString(" " + mark.name)
 		}
@@ -272,9 +345,12 @@ func (r Route) V2Bound() bool {
 	return r.V2 && r.Decoded()
 }
 
-// Keyed is keyedMethod: a POST or a PATCH, and a PUT or a DELETE of a route the rules of /api/v2
-// bind.
+// Keyed is keyedMethod: never a routeRow declared with NoRequestKey; otherwise a POST or a PATCH,
+// and a PUT or a DELETE of a route the rules of /api/v2 bind.
 func (r Route) Keyed() bool {
+	if r.Declaration.NoRequestKey {
+		return false
+	}
 	switch r.Method {
 	case http.MethodPost, http.MethodPatch:
 		return true
@@ -382,8 +458,8 @@ type reader struct {
 
 // declaredForm is how a route file writes each kind of declaration, which an Unread of a whole
 // declaration names.
-const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { return routeRow{…} })`, " +
-	"each literal's fields named"
+const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, " +
+	"the function's last statement its only return and no statement of it a defer, each literal's fields named"
 
 // table reads every declaration of the pass's non-test files.
 func (r *reader) table() {
@@ -449,7 +525,9 @@ func (r *reader) table() {
 			default:
 				r.declaration(r.pass.Fset.File(file.Pos()).Name(), call, kind == "declareRow")
 			}
-			return false
+			// A call inside this one's argument, such as one in a row's function, is no
+			// package-level variable's value, and the walk goes on to list it.
+			return true
 		})
 	}
 	// Each Declared points at its own entry of the table, which is whole once every declaration
@@ -457,9 +535,36 @@ func (r *reader) table() {
 	for index := range r.result.Declared {
 		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
+	for _, name := range []string{"routeDecl", "routeRow"} {
+		r.coverFields(name)
+	}
 }
 
-// unreadable lists a declaration the reader could not read at all.
+// coverFields lists as unreadable each field of the package's struct name that the reader neither
+// reads (readFields) nor names in Unmodelled, at the field. A package that declares no such
+// struct lists nothing here: its declare function's absence, or its declarations', says so.
+func (r *reader) coverFields(name string) {
+	declared, ok := r.pass.Pkg.Scope().Lookup(name).(*types.TypeName)
+	if !ok {
+		return
+	}
+	shape, ok := declared.Type().Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	for index := range shape.NumFields() {
+		field := shape.Field(index)
+		if _, unmodelled := Unmodelled[name][field.Name()]; unmodelled || slices.Contains(readFields[name], field.Name()) {
+			continue
+		}
+		r.unreadable(field.Pos(), fmt.Sprintf("%s's field %s is one the route reader neither reads nor names in routes.Unmodelled: "+
+			"read it into the declaration where it changes what a rule about routes reads of a route, as NoRequestKey decides whether register keys it, "+
+			"or name it in routes.Unmodelled with why no such rule depends on it", name, field.Name()))
+	}
+}
+
+// unreadable lists what the reader could not read at all: a declaration, a declare function the
+// package lacks, or a field of routeDecl or routeRow it neither reads nor names in Unmodelled.
 func (r *reader) unreadable(at token.Pos, why string) {
 	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why, pos: at})
 }
@@ -476,11 +581,11 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	argument := ast.Unparen(call.Args[0])
 	if row {
 		function, ok := argument.(*ast.FuncLit)
-		if !ok || len(function.Body.List) != 1 {
+		if !ok || len(function.Body.List) == 0 {
 			return nil
 		}
-		returned, ok := function.Body.List[0].(*ast.ReturnStmt)
-		if !ok || len(returned.Results) != 1 {
+		returned, ok := function.Body.List[len(function.Body.List)-1].(*ast.ReturnStmt)
+		if !ok || len(returned.Results) != 1 || !returnsOnly(function.Body, returned) {
 			return nil
 		}
 		argument = ast.Unparen(returned.Results[0])
@@ -497,6 +602,27 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 		return nil
 	}
 	return literal
+}
+
+// returnsOnly reports whether last is the only way body's function gives its row: no other return
+// and no defer, outside the function literals body holds, whose returns and defers end those
+// functions alone. Another return would declare a row the reader never reads whenever the function
+// takes it, and a deferred call runs after last, where it can change a named result or recover a
+// panic into a zero row.
+func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
+	only := true
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			only = only && node == last
+		case *ast.DeferStmt:
+			only = false
+		}
+		return only
+	})
+	return only
 }
 
 // declaration reads the declaration call makes in file.
@@ -567,6 +693,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if marked, ok := fields[FieldOfINFRA979]; ok {
 			if declaration.OfINFRA979, ok = r.boolean(marked); !ok {
 				unread(FieldOfINFRA979, marked, "an OfINFRA979 that is no constant")
+			}
+		}
+		if exempt, ok := fields[FieldNoRequestKey]; ok {
+			if declaration.NoRequestKey, ok = r.boolean(exempt); !ok {
+				unread(FieldNoRequestKey, exempt, "a NoRequestKey that is no constant")
 			}
 		}
 		if query, ok := fields[FieldQuery]; ok {

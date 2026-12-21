@@ -1,7 +1,6 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -16,8 +15,9 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { SentenceParts } from "./SentenceParts";
+import { eventTextScope, SentenceParts } from "./SentenceParts";
 
 type AskEvent = Extract<DispatchEvent, { type: "ask.opened" | "ask.answered" | "ask.resolved" }>;
 
@@ -64,11 +64,13 @@ function AskEventBody({
         {event.type === "ask.opened" ? "Ask opened:" : "Ask:"}
       </p>
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={question}
         onRendered={onRendered}
         source={source}
         surface="activity-event-body"
         tree={payloadTree(event, "payload.question")}
+        wholeText
       />
       <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} source={source} />
       <p className={`mt-2 text-xs ${textMutedOnSurface}`}>
@@ -82,11 +84,13 @@ function AskEventBody({
           {answer.text === null || answer.text === "" ? null : (
             <div className="mt-2">
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={answer.text}
                 onRendered={onRendered}
                 source={source}
                 surface="activity-event-body"
                 tree={payloadTree(event, "payload.answer.text")}
+                wholeText
               />
             </div>
           )}
@@ -103,24 +107,28 @@ function AskEventBody({
                         sends a label with none, and the renderer then parses it, as it parses
                         every stored text of that server's events. */}
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={label}
                       onRendered={onRendered}
                       source={source}
                       surface="earlier-chosen-option"
                       tree={payloadTree(event, `payload.previous_answer.selected.${index}`)}
                       variant="inline"
+                      wholeText
                     />
                   </Fragment>
                 ))}
                 {wasSelected.length === 0 || wasText === "" ? null : " - "}
                 {wasText === "" ? null : (
                   <MarkdownBody
+                    taskComments={WHOLE_TEXT}
                     markdown={wasText}
                     onRendered={onRendered}
                     source={source}
                     surface="activity-event-body"
                     tree={payloadTree(event, "payload.previous_answer.text")}
                     variant="inline"
+                    wholeText
                   />
                 )}
               </s>
@@ -136,12 +144,14 @@ function AskEventBody({
               {" "}
               -{" "}
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={resolutionReason}
                 onRendered={onRendered}
                 source={source}
                 surface="activity-event-body"
                 tree={payloadTree(event, "payload.resolution.reason")}
                 variant="inline"
+                wholeText
               />
             </>
           )}{" "}
@@ -223,12 +233,14 @@ export function EventBody({
     return (
       <>
         <PostBody
+          taskComments={eventTextScope(event, "payload.body")}
           deleted={deleted}
           markdown={event.payload.body ?? ""}
           onRendered={onRendered}
           source={textSourceOf(message ? "message" : "comment", event.payload.id, event.issue_key)}
           surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}
+          wholeText
         />
         {whole === undefined ? null : (
           <p className="mt-1 text-xs">

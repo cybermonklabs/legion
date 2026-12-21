@@ -37,7 +37,7 @@ import (
 // an authorization request one of them sends before then reaches no replica, and the hub refuses
 // its client at its own timeout. Right after Ready, 25 of 40 rigs had a member without it, for 1 to
 // 3 ms, so the wait reads each member's interest (testnats.Cluster.WithoutInterest).
-func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
+func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	urls := cluster.URLs()
 	settings := serviceSettings(t, urls[0], keys)
@@ -157,7 +157,7 @@ type decisionLog struct {
 func newDecisionLog() *decisionLog { return &decisionLog{byName: map[string][]decided{}} }
 
 // wrap is decide, keeping each decision it admits.
-func (l *decisionLog) wrap(decide decideFunc) decideFunc {
+func (l *decisionLog) wrap(decide DecideFunc) DecideFunc {
 	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := decide(ctx, deps, services, req)
 		if err == nil {
@@ -300,14 +300,10 @@ var rigBuckets = slices.Concat(copiedBuckets, []string{sessionConsumers}, otherP
 // ENVOY_NOTIFICATIONS capped at maxConsumers (0 for the server's default), and returns the admin's
 // JetStream context. Each create is sent until the cluster answers it (testnats.SendCreate): a
 // create can land while its reply is lost, and the same create sent again is answered with the
-// stream it made. Before the first create it waits until every member holds every member's
-// JetStream statistics (testnats.Cluster.AwaitStatistics): a meta leader that lacks a member's
-// refuses the three-copy bucket, "no suitable peers for placement, peer offline", and the rig's
-// AwaitReady reads only the leader it found then.
+// stream it made.
 func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumers int) nats.JetStreamContext {
 	t.Helper()
 	admin, js := r.admin(t)
-	r.cluster.AwaitStatistics(t)
 	for _, bucket := range rigBuckets {
 		replicas := 1
 		if bucket == bus.SessionBucket {
@@ -532,8 +528,6 @@ func succeeds(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	return answer
 }
 
-type streamRequester func(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error)
-
 // createsStream creates config's named stream with a raw create on subject, sent on nc until the
 // cluster answers it (testnats.SendCreate). A create can land while its reply is lost, and the
 // same create sent again is answered with the stream it made. Any refusal fails the test at once
@@ -543,15 +537,8 @@ type streamRequester func(t *testing.T, nc *nats.Conn, subject string, body any)
 // answer alone decides.
 func createsStream(t *testing.T, nc *nats.Conn, subject string, config map[string]any) {
 	t.Helper()
-	createsStreamWith(t, nc, subject, config, requestAnswer)
-}
-
-// createsStreamWith is createsStream with the request function the test uses. Its caller can make
-// a reply unavailable after the server created the stream, the loss the send again recovers.
-func createsStreamWith(t *testing.T, nc *nats.Conn, subject string, config map[string]any, ask streamRequester) {
-	t.Helper()
 	err := testnats.SendCreate(t, nc, subject, answerWait, []string{subject}, func() error {
-		answer, err := ask(t, nc, subject, config)
+		answer, err := requestAnswer(t, nc, subject, config)
 		if err != nil {
 			return err
 		}
@@ -563,65 +550,68 @@ func createsStreamWith(t *testing.T, nc *nats.Conn, subject string, config map[s
 	require.NoError(t, err, "%s was refused", subject)
 }
 
-// outcome sends one request on subject and waits for its decisive outcome: either a publish
-// permissions violation naming subject raises the connection's count above what it was before the
-// request, or the request itself returns. nats-server drops a publish it refuses before routing it
-// and sends no-responders only for one it routed (client.go, processInboundClientMsg), so an
-// answer or nats.ErrNoResponders means the grant admitted the write and outcome returns an error
-// naming subject and what came. When the violation comes first, outcome cancels the request and
-// waits for it to end with context.Canceled and no message.
+// refusedFirst runs call, a call whose request o publishes on subject, with a context of its own,
+// and waits for whichever comes first: call's return, or a publish permissions violation naming
+// subject that raises the connection's count above what it was before the call. nats-server drops
+// a publish it refuses before routing it and answers nothing (client.go,
+// processInboundClientMsg), so a refused call would wait for its context alone and fail only at
+// the binary's deadline. When the violation comes first, refusedFirst cancels that context and
+// waits for call to return. It reports whether the violation came first, with call's error either
+// way; call has returned by then, so what it wrote is the caller's to read.
 //
 // The server's violation names no request, so every write of a subject on a connection goes
-// through outcome before a later count of that subject is taken.
-func (o *operatorConn) outcome(t *testing.T, subject string, body any) error {
+// through refusedFirst before a later count of that subject is taken.
+func (o *operatorConn) refusedFirst(t *testing.T, subject string, call func(context.Context) error) (bool, error) {
 	t.Helper()
-	payload := encoded(t, body)
 	want := `Permissions Violation for Publish to "` + subject + `"`
 	before := o.errs.count(want)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	type requestResult struct {
-		msg *nats.Msg
-		err error
-	}
 	type reading struct {
-		violations int
-		answered   bool
-		result     requestResult
+		returned bool
+		err      error
 	}
-	done := make(chan requestResult, 1)
-	go func() {
-		msg, err := o.RequestWithContext(ctx, subject, payload)
-		done <- requestResult{msg: msg, err: err}
-	}()
+	done := make(chan error, 1)
+	go func() { done <- call(ctx) }()
 	got := testwait.Until(t, fmt.Sprintf("a publish violation or answer for %s", subject), func() (reading, bool) {
 		select {
-		case res := <-done:
-			return reading{answered: true, result: res}, true
+		case err := <-done:
+			return reading{returned: true, err: err}, true
 		default:
 		}
-		after := o.errs.count(want)
-		return reading{violations: after}, after > before
+		return reading{}, o.errs.count(want) > before
 	})
-	describe := func(res requestResult) error {
-		switch {
-		case res.msg != nil:
-			return fmt.Errorf("%s was answered: %s", subject, res.msg.Data)
-		case errors.Is(res.err, nats.ErrNoResponders):
-			return fmt.Errorf("%s was admitted by the server with no responders (%w)", subject, res.err)
-		default:
-			return fmt.Errorf("%s returned %w", subject, res.err)
-		}
-	}
-	if got.answered {
-		return describe(got.result)
+	if got.returned {
+		return false, got.err
 	}
 	cancel()
-	res := testwait.Receive(t, fmt.Sprintf("the cancelled request on %s to return", subject), done)
-	if res.msg != nil || !errors.Is(res.err, context.Canceled) {
-		return describe(res)
+	return true, testwait.Receive(t, fmt.Sprintf("the cancelled call on %s to return", subject), done)
+}
+
+// outcome sends one request on subject and waits for its decisive outcome through refusedFirst:
+// either a publish permissions violation naming subject, or the request's own return. nats-server
+// sends no-responders only for a publish it routed (client.go, processInboundClientMsg), so an
+// answer or nats.ErrNoResponders means the grant admitted the write and outcome returns an error
+// naming subject and what came. When the violation comes first, refusedFirst cancels the request,
+// and outcome requires it to have ended with context.Canceled and no message.
+func (o *operatorConn) outcome(t *testing.T, subject string, body any) error {
+	t.Helper()
+	payload := encoded(t, body)
+	var msg *nats.Msg
+	refused, err := o.refusedFirst(t, subject, func(ctx context.Context) (err error) {
+		msg, err = o.RequestWithContext(ctx, subject, payload)
+		return err
+	})
+	switch {
+	case refused && msg == nil && errors.Is(err, context.Canceled):
+		return nil
+	case msg != nil:
+		return fmt.Errorf("%s was answered: %s", subject, msg.Data)
+	case errors.Is(err, nats.ErrNoResponders):
+		return fmt.Errorf("%s was admitted by the server with no responders (%w)", subject, err)
+	default:
+		return fmt.Errorf("%s returned %w", subject, err)
 	}
-	return nil
 }
 
 // refused requires a request on subject to draw this request's own publish permissions violation
@@ -629,6 +619,17 @@ func (o *operatorConn) outcome(t *testing.T, subject string, body any) error {
 func (o *operatorConn) refused(t *testing.T, subject string, body any) {
 	t.Helper()
 	require.NoError(t, o.outcome(t, subject, body))
+}
+
+// answers requires call, a JetStream call whose request o publishes on subject, to return with no
+// error before the server refuses that publish, waiting on whichever comes first through
+// refusedFirst: on the refusal the test fails at once, naming subject and the server's errors,
+// rather than at the binary's deadline.
+func (o *operatorConn) answers(t *testing.T, subject string, call func(context.Context) error) {
+	t.Helper()
+	refused, err := o.refusedFirst(t, subject, call)
+	require.False(t, refused, "the server refused the publish on %s: %s", subject, o.errs)
+	require.NoError(t, err, "%s", subject)
 }
 
 // encoded is body as a request's payload: nil for none, bytes as they are, anything else as JSON.

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,9 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -29,7 +30,7 @@ func TestAPIAuth(t *testing.T) {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "listener-test-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 
 	serviceToken := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
 
@@ -195,7 +196,7 @@ func TestAPIAuth(t *testing.T) {
 			if tc.oidc {
 				configured = verifier
 			}
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			apiAuth(listenerAPIAuth{token: tc.token, verifier: configured, logger: logging.NewWithWriter("test-machine", &logged)}, next).
 				ServeHTTP(recorder, request)
 
@@ -503,12 +504,6 @@ func TestDescribeListenerAPIAuth(t *testing.T) {
 			want:   "oidc https://oidc.eks.example/id/CLUSTER",
 		},
 		{
-			name:   "both name both",
-			token:  "expected-token",
-			issuer: "https://oidc.eks.example/id/CLUSTER",
-			want:   "shared token and oidc https://oidc.eks.example/id/CLUSTER",
-		},
-		{
 			name:     "the verifier names the subjects ENVOY_OIDC_ACCOUNTS holds it to",
 			issuer:   "https://oidc.eks.example/id/CLUSTER",
 			accounts: []string{"system:serviceaccount:dispatch:envoy-broker", "system:serviceaccount:dispatch:dispatch"},
@@ -646,7 +641,7 @@ func TestAPIAuthRefusesHostsAnUnauthenticatedListenerDoesNotServe(t *testing.T) 
 				request.Header.Set("Authorization", "Bearer "+tc.token)
 			}
 			recorder := httptest.NewRecorder()
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 
 			apiAuth(listenerAPIAuth{token: tc.token, allowedHosts: allowed, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
 

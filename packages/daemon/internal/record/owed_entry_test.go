@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -9,15 +9,17 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // Which roles are owed work is a question the record answers on its own, with every outbox row
-// of the issue deleted: the role's phases row names the entry the transition raised and the work
-// it named (PhaseRow.Entry, PhaseRow.EntryTask), and its claim names the entry it was last
-// queued a task of (RoleClaim.GivenEntry, which RoleRuns reads beside the queued rows). A claim
-// below its row's entry is owed that entry's work, whether the claim is live or suspended, and a
-// role the daemon holds no claim row of is owed it with nothing to read but the row.
+// of the issue deleted: the run whose start raised the role's entry names that entry and the work
+// it named (Run.Entry: RunEntry.Entry and Task, RoleEntryRun over EntryRuns), and its claim names
+// the entry it was last queued a task of (RoleClaim.GivenEntry, which RoleRuns reads beside the
+// queued rows). A claim below its role's entry is owed that entry's work, whether the claim is
+// live or suspended, and a role the daemon holds no claim row of is owed it with nothing to read
+// but the run.
 func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -52,10 +54,10 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		for _, r := range roles {
-			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: r.role, Claim: r.token,
-				Entry: r.entry, EntryTask: r.task, EntryRaisedAt: raised}))
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: r.role, Claim: r.token}))
+			seedEntry(t, tx, issue.Key, r.role, RunEntry{Entry: r.entry, Task: r.task}, raised)
 		}
 		// The tester's start is in the outbox before the delete below, so the read answers over
 		// an issue whose rows were there and are gone.
@@ -79,15 +81,11 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := records.Phases(ctx, tx, issue.Key)
+		entries, err := records.EntryRuns(ctx, tx, []string{issue.Key})
 		must(t, err)
-		entries := make(map[claim.Role]PhaseRow, len(rows))
-		for _, row := range rows {
-			entries[row.Role] = row
-		}
 		keys := make([]RoleRunKey, 0, len(roles))
 		for _, r := range roles {
-			keys = append(keys, RoleRunKey{Token: r.token, Issue: issue.Key, Role: r.role, Generation: issue.Generation})
+			keys = append(keys, RunKey(r.token, issue, r.role))
 		}
 		runs, err := records.RoleRuns(ctx, tx, keys)
 		must(t, err)
@@ -106,21 +104,21 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 			case r.claimed && run.Claim.State != r.state:
 				t.Fatalf("the %s's claim reads %s, want %s", r.role, run.Claim.State, r.state)
 			}
-			row, recorded := entries[r.role]
+			raise, recorded := RoleEntryRun(entries, issue.Key, r.role)
 			if !recorded {
-				t.Fatalf("%s holds no phases row of the %s, want the one the fixture wrote", issue.Key, r.role)
+				t.Fatalf("%s holds no run of the %s whose start raised an entry, want the one the fixture started", issue.Key, r.role)
 			}
 			given := int64(0)
 			if run.Claim != nil {
 				given = run.Claim.GivenEntry
 			}
-			if owed := row.Entry > given; owed != r.owed {
+			if owed := raise.Entry.Entry > given; owed != r.owed {
 				t.Fatalf("the %s is owed = %t on entry %d against the entry %d its claim was given, want owed = %t",
-					r.role, owed, row.Entry, given, r.owed)
+					r.role, owed, raise.Entry.Entry, given, r.owed)
 			}
-			if r.owed && row.EntryTask != r.task {
-				t.Fatalf("the %s is owed entry %d and its row names the work %q, want %q: what it is owed is the record's",
-					r.role, row.Entry, row.EntryTask, r.task)
+			if r.owed && raise.Entry.Task != r.task {
+				t.Fatalf("the %s is owed entry %d and its run names the work %q, want %q: what it is owed is the record's",
+					r.role, raise.Entry.Entry, raise.Entry.Task, r.task)
 			}
 		}
 	})

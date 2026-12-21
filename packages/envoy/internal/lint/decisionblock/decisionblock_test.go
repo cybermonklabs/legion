@@ -33,27 +33,29 @@ var rootNames = []string{"cmd/server", "internal/dispatch/api [internal/dispatch
 // unchecked is the report of a route that takes a body string and reaches no check, at the line
 // of its declaration in routes_table.go, as root reports it.
 func unchecked(root string, line int, route string) string {
-	return fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:%d: decisionblock: %s takes a body string a person reads and never reaches api.blockBoundError(itemblocks.Check(...)), so it stores a decision block unrefused", root, line, route)
+	return fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:%d: decisionblock: %s takes a body string a person reads and never reaches api.blockBoundError(itemblocks.Check(...)), so it stores an ask block unrefused", root, line, route)
 }
 
 // In each root that
 // holds api: a keyed route whose request carries a body string and reaches no check is reported
 // at its declaration: the plant, an edit whose check is gone, at both its
 // mounts; an arm of a kind union that a package-level variable holds, whose body is named under
-// tag options, at its /api/v2 mount, the one the server keys; a test hook's POST at both its
-// mounts; and a route that words a refusal of its own beside a check it does not hand the helper.
-// An exemption whose route reaches the check is reported at its declaration, and one whose route
-// the server does not serve at api's clause. What the rule leaves is not: a check in the handler,
-// in a helper, in a function literal handed to a call, and in a function a field holds; a request
-// whose body is read through a pointer or promoted from an embedded struct and checked; the arms
-// of a state union that carry no body; a member named body in Go and something else in JSON; a
-// body that is no string; an exempt route; a GET; a row of the INFRA-979 tree; and a route api's
-// own test file declares. The census's three seen routes hold.
+// tag options, at its /api/v2 mount, the one the server keys; a DELETE at its /api/v2 mount, the
+// one the server keys; a test hook's POST at both its mounts; and a route that words a refusal of
+// its own beside a check it does not hand the helper. An exemption whose route reaches the check
+// is reported at its declaration, and one whose route the server does not serve at api's clause.
+// What the rule leaves is not: a check in the handler, in a helper, in a function literal handed
+// to a call, in a function a field holds, in the method an interface's call reaches, and under a
+// condition; a request whose body is read through a pointer or promoted from an embedded struct
+// and checked; a request whose body is a member of an embedded struct a json tag names; the arms
+// of a state union that carry no body; a keyed route with no request type; a member named body in
+// Go and something else in JSON; a body that is no string; an exempt route; a GET; a row of the
+// INFRA-979 tree; and a route api's own test file declares. The census's three seen routes hold.
 //
-// The request types
-// here: no body at all (the ask's state), the comment write, the comment edit (a pointer), the
-// broadcast (promoted from an embedded struct), a body under tag options (the note), a body in Go
-// and reason in JSON, a body that is no string.
+// The request types here: none at all (the pin), no body (the ask's state), the comment write, the
+// comment edit (a pointer), the broadcast (promoted from an embedded struct), a body under tag
+// options (the note), a body in Go and reason in JSON, a body that is no string, a body under a
+// named embedded struct.
 func TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -67,6 +69,7 @@ func TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported(t *testing.T) {
 			unchecked(root, 95, "POST /api/v1/_test/seed"),
 			unchecked(root, 95, "POST /api/v2/_test/seed"),
 			unchecked(root, 99, "POST /api/v1/wordings"),
+			unchecked(root, 101, "DELETE /api/v2/notes/{id}"),
 		)
 	}
 	slices.Sort(want)
@@ -92,6 +95,7 @@ func TestASeenRouteTheRuleDoesNotSeeIsReported(t *testing.T) {
 		unchecked(root, 95, "POST /api/v1/_test/seed"),
 		unchecked(root, 95, "POST /api/v2/_test/seed"),
 		unchecked(root, 99, "POST /api/v1/wordings"),
+		unchecked(root, 101, "DELETE /api/v2/notes/{id}"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(blind), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"), want...)
@@ -113,4 +117,31 @@ func TestATableWithNoKeyedRouteIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nokeyed"), Analyzer, linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/api.go:3: decisionblock: the rule reads no keyed route off api's route table")
+}
+
+// A helper that words the check's answer that is gone, api.blockBoundError, is reported at api's
+// clause, and the rule judges no route without it.
+func TestAGoneRefusalIsReported(t *testing.T) {
+	t.Parallel()
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "norefusal"), Analyzer, linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
+		"cmd/server: internal/dispatch/api/api.go:3: decisionblock: api.blockBoundError, the check the rule reads a body route by, is gone")
+}
+
+// A route declaration whose method, pattern, handler, test-hook mark, shape, versions, INFRA-979
+// mark or body the route reader cannot read is reported at that field, one row each.
+func TestAFieldTheReaderCannotReadIsReported(t *testing.T) {
+	t.Parallel()
+	at := func(line int, field, why string) string {
+		return fmt.Sprintf("cmd/server: internal/dispatch/api/routes_table.go:%d: decisionblock: the route reader cannot read the %s of a route of package api (%s", line, field, why)
+	}
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "unread"), newAnalyzer(Census{}), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
+		at(67, "Method", "a Method that is no Method constant of net/http"),
+		at(69, "Pattern", "a Pattern that is neither a string literal nor a string constant"),
+		at(71, "Handler", "a Handler that is no method of package api"),
+		at(73, "TestHook", "a TestHook that is no constant"),
+		at(75, "Shape", "a Shape that is no routeShape literal"),
+		at(78, "Versions", "Versions that are no constant"),
+		at(82, "OfINFRA979", "an OfINFRA979 that is no constant"),
+		at(86, "Body", "a Body that is no requestBody literal"),
+	)
 }

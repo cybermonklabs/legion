@@ -17,12 +17,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -57,6 +59,7 @@ const (
 // for the rest of its tree instead (the workflow's closeMerged) and leaves no child mid-run to
 // hand over.
 func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
@@ -86,91 +89,78 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 	}
 }
 
-// A merged root's close waits for the rest of its tree: the merge leaves the root in merging,
-// holding no slot, since merging is past the root's own review (record.KeepsSlot). No child is
-// disturbed, and the close comes once the last of them leaves — here the architect parking each.
-// That close lingers the tree and opens the root's production check, whose first look its
-// implementer reports, since the tree's close waits for an open check (the workflow's check
-// tests). Nothing is left mid-run by then, so the linger's end hands no child over. A pull
-// request opened from the root's branch while it waits is new work and leaves the merge it waits
-// on standing.
+// A merged root's close waits in verifying for the rest of its tree, holding no slot, since
+// verifying is past the root's own review (record.KeepsSlot). No child is disturbed, and the
+// close comes at the read after the last of them leaves — here the architect parking each — and
+// once the production check of the root's generation recorded its pass, which this test seeds as
+// the check Legion opens in verifying. That close lingers the tree. Nothing is left mid-run by
+// then, so the linger's end hands no child over. A pull request opened from the root's branch
+// while it waits is new work and leaves the merge it waits on standing.
 //
-// One member does not hold the close: the released child that has never started a phase. It
-// stands at admitted beneath a root in merging, which is a root the daemon has already
-// accepted, so the daemon itself holds the child there while that root stands in
-// merging (record.AcceptedAncestor) — and a child the daemon pins is left out of the set the close
-// waits on (record.OpenBeneath). Counting it would deadlock the pair: the child waits for the
-// root to leave merging and the root waits for the child to leave, and no act of a person short of
-// parking the child breaks it. This is the one recorded departure from the spec of
-// dispatch://INFRA-980, decided on dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104.
+// The released child that has never started a phase holds the close too. A root in verifying is
+// not accepted (record.Accepted), so the daemon no longer holds the child at admitted beneath it:
+// the child is an issue beneath the root in the workflow, and the root waits for it (D10). Before
+// verifying, a root waiting in merging was accepted and left such a child out of its wait, the one
+// recorded departure from the spec of dispatch://INFRA-980.
 func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
-	if result, err := intake.ApplyFact(context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1"}, engine, admission); err != nil || result.Refusal != nil {
+	if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1"}, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("merge %s = %+v, %v", finishedRoot, result.Refusal, err)
 	}
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Merging || got.Lingers() {
-		t.Fatalf("the merged root = %#v, want it still in merging, not lingering", got)
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying || got.Lingers() {
+		t.Fatalf("the merged root = %#v, want it in verifying, not lingering", got)
 	}
-	// A root that waits for its merge stands in merging, which keeps none of the cap's rows, so
-	// it holds none while it waits. Its tree runs on, which the untouched children below say.
-	assertSlots(t, pool, nil)
 	for _, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting} {
 		if got := issue(t, pool, key); got.Generation != 1 || got.Tree != finishedRoot {
 			t.Fatalf("%s after its root's merge = %#v, want it untouched in %s's tree", key, got, finishedRoot)
 		}
 	}
-	if result, err := intake.ApplyFact(context.Background(), pool, "github", "follow-up-opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 2, Branch: "legion/LEGION-1", HeadSHA: "follow-up", UpdatedAt: fixedNow.Add(time.Hour)}, engine, admission); err != nil || result.Refusal != nil {
+	if result, err := applyRankedFact(t, context.Background(), pool, "github", "follow-up-opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 2, Branch: "legion/LEGION-1", HeadSHA: "follow-up", UpdatedAt: fixedNow.Add(time.Hour)}, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("open a follow-up pull request from %s's branch = %+v, %v", finishedRoot, result.Refusal, err)
 	}
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Merging {
-		t.Fatalf("the merged root once a follow-up pull request opened = %#v, want it still in merging", got)
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying {
+		t.Fatalf("the merged root once a follow-up pull request opened = %#v, want it still in verifying", got)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(context.Background(), tx, finishedRoot)
+		pr, err := record.NewStore().PullRequestOnBranch(context.Background(), tx, finishedRoot, claim.IssueBranch(finishedRoot))
 		if err != nil || pr == nil || pr.Number != 1 || pr.State != record.PullRequestMerged {
 			t.Fatalf("the root's pull request once a follow-up opened = %+v, %v, want #1 merged", pr, err)
 		}
 	})
 
-	// Every member that ran but the last leaves the root waiting. The released child that has
-	// never started a phase (unstarted) is the departure above: the daemon holds it at admitted
-	// beneath this accepted root, so it does not hold the close, and parking it afterwards finds
-	// the root already done.
+	// Every member leaves the root waiting, the unstarted one among them.
 	park := func(seq int, key string) {
 		t.Helper()
 		apply(t, pool, admission, "park-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: int64(seq) + 4, Type: "issue.updated", Status: "backlog", Title: key, Parent: finishedRoot, Rank: "B"}, engine)
 	}
-	for seq, key := range []string{planning, heldTesting, inRetro, awaiting} {
+	for seq, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting, unstarted} {
 		park(seq, key)
-		if got := issue(t, pool, finishedRoot); got.Phase != phase.Merging {
-			t.Fatalf("the root once %s was parked = %#v, want it still waiting for the rest of its tree", key, got)
+		if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying {
+			t.Fatalf("the root once %s was parked = %#v, want it still waiting in verifying", key, got)
 		}
 	}
-	if got := issue(t, pool, unstarted); got.Phase != phase.Admitted || !record.InWorkflow(got) {
-		t.Fatalf("the unstarted child while its root waits = %#v, want it still in the workflow at admitted, held there by its accepted root", got)
-	}
-	park(4, inAccepting)
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
-		t.Fatalf("the root once its last started child left = %#v, want it done and lingering, with the child it holds at admitted not counted", got)
-	}
-	assertSlots(t, pool, nil)
 	inTx(t, pool, func(tx pgx.Tx) {
-		check, err := record.NewStore().ProductionCheck(context.Background(), tx, finishedRoot)
-		if err != nil || check == nil || !check.Open() || check.Number != 1 || check.MergeSHA != "merge-1" {
-			t.Fatalf("the root's production check = %+v, %v, want it open on pull request #1 at merge-1", check, err)
+		opened := fixedNow.Truncate(time.Microsecond)
+		if err := record.NewStore().PutProductionCheck(context.Background(), tx, record.ProductionCheck{Issue: finishedRoot, Project: "LEGION", Tree: finishedRoot,
+			Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1", OpenedAt: opened, BoundAt: opened.Add(time.Hour), Role: claim.RoleTester, Looks: 1,
+			ClosedAt: &opened, Outcome: record.CheckRecorded, Generation: 1}); err != nil {
+			t.Fatalf("seed the root's recorded production check: %v", err)
 		}
 	})
-	if result, err := intake.ApplyFact(context.Background(), pool, "api", "check-pass", intake.CheckReport{Issue: finishedRoot, Look: 1, Verdict: "pass", Summary: "driven"}, engine, admission); err != nil || result.Refusal != nil {
-		t.Fatalf("report %s's production check = %+v, %v", finishedRoot, result.Refusal, err)
+	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", "read", intake.CloseChecksRead{Issue: finishedRoot, Generation: 1, ReadAt: fixedNow.Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: finishedRoot}}}, engine, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
 	}
+	settleOwedPasses(t, pool, admission)
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
+		t.Fatalf("the root at the read after its last child left = %#v, want it done and lingering", got)
+	}
+	assertSlots(t, pool, nil)
 
 	expireLinger(t, pool, admission, engine)
-	// The child the exclusion kept out of the close is the child the linger hands over. It is
-	// the other half of the departure above: leaving it where it stands would leave it todo at
-	// admitted in a closed tree for ever, with nobody told. Nothing else of this tree is handed
-	// over — every member that ran was parked before the close.
-	if got := handOvers(t, pool); len(got) != 1 || got[0] != unstarted {
-		t.Fatalf("hand-overs once the linger ended = %v, want %s alone: the child this root's close left at admitted runs as a root of its own, and every member that ran was parked", got, unstarted)
+	if got := handOvers(t, pool); len(got) != 0 {
+		t.Fatalf("hand-overs once the linger ended = %v, want none: every member was parked before the close", got)
 	}
 }
 
@@ -181,8 +171,9 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 // (workflow.ResumePhase): the merger merges, so a carried merging child's merger is started again
 // to merge. A child carried in reviewing keeps the commit its reviewer's newest recorded review
 // read (record.PhaseRow.ReviewedHead) on the reviewer's carried row, since readmit's carry returns
-// before the generation's clear, and the promoted reviewer's task names it.
+// before the generation's clear.
 func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		phase   phase.Phase
@@ -205,15 +196,17 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child, artifact = "LEGION-208", "LEGION-209", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			until := fixedNow.Add(time.Hour)
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until := fixedNow.Add(-time.Hour)
 			parent := root
+			var reviewedClaim claim.Token
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				puts := []error{
-					records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-					records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: tc.phase, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
+					seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: tc.phase, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 					records.PutGate(context.Background(), tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 					records.PutPullRequest(context.Background(), tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-42", Generation: 1, State: tc.prState}),
 					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
@@ -222,7 +215,42 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					records.RaiseTold(context.Background(), tx, child, record.AudienceHolder, "", []record.NewsItem{{Step: record.DesignStepSpec, To: 1}}, fixedNow),
 				}
 				if tc.reviewed != "" {
-					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "reviewer-claim", ReviewedHead: tc.reviewed}))
+					at := fixedNow.Add(-time.Hour)
+					run, err := recordtest.SeedEntry(context.Background(), tx, records, child, claim.RoleReviewer,
+						record.RunEntry{Entry: 1, Task: "Review the previous change."}, at)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := records.EndRun(context.Background(), tx, run.Ref, tc.reviewed); err != nil {
+						t.Fatal(err)
+					}
+					kept := run.Kept
+					historical := kept
+					historical.EndedAt, historical.EndCommit = new(at.Add(time.Second)), new(tc.reviewed)
+					historical.Session, historical.Result = new("carried-review-session"), new(string(workflow.ResultFailed))
+					body, err := json.Marshal(historical)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(context.Background(), `update step_starts set record = $7
+						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+						run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
+						t.Fatal(err)
+					}
+					reviewedClaim = run.Claim
+					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer,
+						Claim: reviewedClaim, StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(), ReviewedHead: tc.reviewed,
+						Decision: &record.ReviewDecision{State: "changes_requested", Head: tc.reviewed, Body: "Changes needed."}}))
+					at = fixedNow
+					_, err = records.StartRun(context.Background(), tx, run.Ref.Task(), run.Ref.Place().TaskPlace(),
+						record.RunStart{Claim: reviewedClaim, StartedAt: at, Entry: record.RunEntry{Entry: 2, Task: "Review the change."},
+							Record: func(ref record.StepRef) record.StepRecord {
+								kept.ID, kept.StartedAt = workflow.StepID(child, 1, ref.Place(), ref.Starts()), &at
+								return kept
+							}})
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				for _, put := range puts {
 					if put != nil {
@@ -243,7 +271,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				if err != nil || gate == nil || gate.ArtifactID != artifact || gate.LatestVersion != 2 || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 2 {
 					t.Fatalf("carried gate = %#v, %v", gate, err)
 				}
-				pr, err := records.PullRequest(context.Background(), tx, child)
+				pr, err := records.PullRequestOnBranch(context.Background(), tx, child, claim.IssueBranch(child))
 				if err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.State != tc.prState || pr.Generation != 1 {
 					t.Fatalf("carried pull request = %#v, %v; want it at head-42 with its settlement's generation 1 kept", pr, err)
 				}
@@ -256,16 +284,21 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				}
 				// The child's told row stays with it, as the gate copy does: the carry clears no
 				// generation, and the phase the promotion starts again inherits what its holder took
-				// rather than taking the carried gate's version as a new baseline. That phase's agent,
-				// the role the promotion starts, owns its own record, which its start writes by the
-				// fresh agent's rule from the issue's row, its task having run no step in the new
-				// generation. The new tree's architect takes the carried gate as its own baseline, at
-				// its approved version 2.
+				// rather than taking the carried gate's version as a new baseline. A phase worker the
+				// promotion starts owns its own record, which its start writes by the fresh agent's
+				// rule from the issue's row, its task having run no step in the new generation. The
+				// accepting step is the planned key owner's on the default plan the step-run upgrade
+				// backfills, whose record is the issue's own (record.PlaceAgents names no
+				// agent for it), so it keeps that row and adds none. The new tree's architect takes
+				// the carried gate as its own baseline, at its approved version 2.
 				told, err := records.TreeTold(context.Background(), tx, child)
 				want := []record.DesignTold{
 					{Issue: child, Audience: record.AudienceArchitect, Versions: map[record.DesignStep]int{record.DesignStepSpec: 2}},
 					{Issue: child, Audience: record.AudienceHolder, Versions: map[record.DesignStep]int{record.DesignStepSpec: 1}},
-					{Issue: child, Audience: record.AudienceHolder, Agent: claim.Agent(tc.role), Versions: map[record.DesignStep]int{record.DesignStepSpec: 1}},
+				}
+				if tc.role != claim.RoleArchitect {
+					want = append(want, record.DesignTold{Issue: child, Audience: record.AudienceHolder, Agent: claim.Agent(tc.role),
+						Versions: map[record.DesignStep]int{record.DesignStepSpec: 1}})
 				}
 				if err != nil || len(told) != len(want) {
 					t.Fatalf("the told rows of the handed-over child = %#v, %v; want its holder's row kept at spec 1, the %s's record started from it at spec 1, and its architect's at spec 2", told, err, tc.role)
@@ -306,15 +339,197 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				}
 			}
 			if tc.reviewed != "" {
-				row := phaseRow(t, pool, child, claim.RoleReviewer)
-				if row.ReviewedHead != tc.reviewed {
+				if row := phaseRow(t, pool, child, claim.RoleReviewer); row.ReviewedHead != tc.reviewed {
 					t.Errorf("the carried reviewer's row reads the reviewed commit %q, want %s: the carry keeps the phase rows", row.ReviewedHead, tc.reviewed)
 				}
-				starts := roleStarts(t, pool, child, claim.RoleReviewer)
-				if want := " " + reviewround.CommitLabel + ": " + tc.reviewed + "."; len(starts) != 1 || !strings.Contains(starts[0].Task, want) {
-					t.Fatalf("the promoted reviewer's starts = %+v, want one whose task names %q", starts, want)
-				}
 			}
+		})
+	}
+}
+
+func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		aReviewed  bool
+		bReviewed  bool
+		wantCredit bool
+	}{
+		{name: "one proven task among several", aReviewed: true, wantCredit: true},
+		{name: "two proven scopes are ambiguous", aReviewed: true, bReviewed: true},
+		{name: "no proven historical scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			records := record.NewStore()
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			const root, child = "LEGION-208", "LEGION-209"
+			const head = "1111111111111111111111111111111111111111"
+			const otherHead = "2222222222222222222222222222222222222222"
+			const role claim.Role = "critic"
+			ownerA, ownerB := agentToken(t, child, "p"), agentToken(t, child, "q")
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until, parent := fixedNow.Add(-time.Hour), root
+			inTx(t, pool, func(tx pgx.Tx) {
+				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "carried-plan",
+					Source: record.PlanSourceOwner, GivenBy: architectToken(t, root), GivenAt: fixedNow.Add(-time.Hour)}
+				tasks := []record.PlanTask{
+					{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					{Issue: child, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work b.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					{Issue: child, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Join a and b.", Needs: []string{"a", "b"},
+						Merges: true, State: record.TaskWaiting},
+				}
+				steps := []record.PlanStep{
+					{Issue: child, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+					{Issue: child, Generation: 1, Task: "a", Position: 2, Role: string(role), Type: "review", Agent: "p"},
+					{Issue: child, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
+					{Issue: child, Generation: 1, Task: "b", Position: 2, Role: string(role), Type: "review", Agent: "q"},
+					{Issue: child, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-m"},
+				}
+				for _, err := range []error{
+					seedPut(ctx, tx, records, record.Issue{Key: root, Tree: root, Project: testProject, Title: root,
+						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+						Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: child, Tree: root, Project: testProject, Title: child, Parent: &parent,
+						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
+
+					records.PutPlan(ctx, tx, version, tasks, steps),
+					records.PutPlanRoles(ctx, tx, child, 1, 1, []record.PlanRole{{Issue: child, Generation: 1, Role: string(role),
+						PlanVersion: 1, Type: "review", Prompt: "Review the task."}}),
+					records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "carried-spec", LatestVersion: 2, ApprovedVersion: new(2)}),
+					records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
+				} {
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, seed := range []struct {
+					task     string
+					owner    claim.Token
+					reviewed bool
+				}{{"a", ownerA, tc.aReviewed}, {"b", ownerB, tc.bReviewed}} {
+					task := storedTaskID(t, tx, records, child, 1, seed.task)
+					place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+					if _, err := records.AssignTaskBranch(ctx, tx, task); err != nil {
+						t.Fatal(err)
+					}
+					kept := record.StepRecord{Task: seed.task, Step: place.Position, Kind: place.Kind, Role: string(role),
+						Type: "review", Agent: string(seed.owner), Generation: 1}
+					at := fixedNow.Add(-time.Hour)
+					historical, err := records.StartRun(ctx, tx, task, place,
+						record.RunStart{Claim: seed.owner, StartedAt: at, Entry: record.RunEntry{Entry: int64(i + 1), Task: "Review " + seed.task + "."},
+							Record: func(ref record.StepRef) record.StepRecord {
+								kept.ID, kept.StartedAt = workflow.StepID(child, 1, ref.Place(), ref.Starts()), &at
+								return kept
+							}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					readHead := otherHead
+					if seed.reviewed {
+						readHead = head
+					}
+					if _, _, err := records.EndRun(ctx, tx, historical.Ref, readHead); err != nil {
+						t.Fatal(err)
+					}
+					ended := historical.Kept
+					ended.EndedAt, ended.EndCommit = new(at.Add(time.Second)), new(readHead)
+					ended.Session, ended.Result = new("session-"+seed.task), new(string(workflow.ResultPassed))
+					body, err := json.Marshal(ended)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(ctx, `update step_starts set record = $7
+						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+						historical.Ref.Issue(), int64(historical.Ref.Generation()), seed.task, historical.Ref.Kind(),
+						historical.Ref.Position(), historical.Ref.Starts(), body); err != nil {
+						t.Fatal(err)
+					}
+					at = fixedNow
+					if _, err := records.StartRun(ctx, tx, task, place,
+						record.RunStart{Claim: seed.owner, StartedAt: at, Entry: record.RunEntry{Entry: int64(i + 10), Task: "Continue " + seed.task + "."},
+							Record: func(ref record.StepRef) record.StepRecord {
+								kept.ID, kept.StartedAt = workflow.StepID(child, 1, ref.Place(), ref.Starts()), &at
+								return kept
+							}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				standing, err := records.Issue(ctx, tx, child)
+				if err != nil || standing == nil {
+					t.Fatalf("read the child after seeding its runs: %+v, %v", standing, err)
+				}
+				if err := seedIssueAt(ctx, tx, records, *standing, phase.Step); err != nil {
+					t.Fatal(err)
+				}
+				alias := record.PhaseRow{Issue: child, Role: role, Claim: ownerB, ReviewedHead: head,
+					Pass: 7, HandoffCommit: "current-b", HandoffRecord: "record-b", HandoffVersion: 1, Summary: "task b only"}
+				if err := records.PutPhase(ctx, tx, alias); err != nil {
+					t.Fatal(err)
+				}
+				standing, err = records.Issue(ctx, tx, child)
+				if err != nil || standing == nil {
+					t.Fatalf("read the child before preserving history: %+v, %v", standing, err)
+				}
+				if err := engine.PrepareCarriedReviewHistory(ctx, tx, *standing); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := records.Phases(ctx, tx, child)
+				if err != nil {
+					t.Fatal(err)
+				}
+				aliasKept, credited := false, false
+				for _, row := range rows {
+					if row.Role != role {
+						continue
+					}
+					if row.StepTask == "" {
+						aliasKept = row.Claim == alias.Claim && row.Pass == alias.Pass &&
+							row.HandoffCommit == alias.HandoffCommit && row.HandoffRecord == alias.HandoffRecord &&
+							row.HandoffVersion == alias.HandoffVersion && row.Summary == alias.Summary && len(row.Reviews) == 0
+					} else if len(row.Reviews) != 0 {
+						credited = row.StepTask == "a" && row.StepPlace == 2 && len(row.Reviews) == 1 &&
+							row.Reviews[ownerA] == (record.ReviewRead{Head: head, Entry: 1})
+						if row.Claim != "" || row.Pass != 0 || row.HandoffRecord != "" || row.Summary != "" {
+							t.Errorf("filing the historical review moved current alias metadata onto task a: %+v", row)
+						}
+					}
+				}
+				if !aliasKept || credited != tc.wantCredit {
+					t.Fatalf("history fold kept alias %t, credited %t, want true/%t: %+v", aliasKept, credited, tc.wantCredit, rows)
+				}
+			})
+			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
+				Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+			if got := issue(t, pool, child); got.Generation != 2 || got.Tree != child {
+				t.Fatalf("the legacy alias prevented carry: %+v", got)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				rows, err := records.Phases(ctx, tx, child)
+				if err != nil {
+					t.Fatal(err)
+				}
+				credited := false
+				for _, row := range rows {
+					if row.Role != role {
+						continue
+					}
+					if row.StepTask == "a" {
+						credited = row.Reviews[ownerA] == (record.ReviewRead{Head: head, Entry: 1})
+					} else if len(row.Reviews) != 0 {
+						t.Errorf("another task inherited task a's historical review: %+v", row)
+					}
+				}
+				if credited != tc.wantCredit {
+					t.Fatalf("the carried task retained historical credit %t, want %t: %+v", credited, tc.wantCredit, rows)
+				}
+			})
 		})
 	}
 }
@@ -325,17 +540,19 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 // catch-up does not forbid register_gate, so it registers its own spec as a fresh root's does, the
 // gate its READY needs.
 func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		for _, put := range []error{
-			records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}),
-			records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
+			seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}),
+			seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(context.Background(), tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 2}),
 		} {
@@ -355,7 +572,7 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 		if gates, err := records.GatesOf(context.Background(), tx, child); err != nil || len(gates) != 0 {
 			t.Fatalf("gates = %#v, %v; want none, since the old root had none", gates, err)
 		}
-		if pr, err := records.PullRequest(context.Background(), tx, child); err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.Generation != 1 {
+		if pr, err := records.PullRequestOnBranch(context.Background(), tx, child, claim.IssueBranch(child)); err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.Generation != 1 {
 			t.Fatalf("pull request = %#v, %v; want it carried with its settlement's generation 1 kept", pr, err)
 		}
 		if handedRoot, err := records.HandedOverRoot(context.Background(), tx, child); err != nil || handedRoot == nil || handedRoot.Generation != 2 || handedRoot.GateCarried {
@@ -373,6 +590,7 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 // registers no spec; a root without it registers its own, and still starts nothing on that gate's
 // approval.
 func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		gate    bool
@@ -385,15 +603,16 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 			ctx := context.Background()
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(time.Hour)
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until := fixedNow.Add(-time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				puts := []error{
-					records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-					records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
+					seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
 					records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 				}
 				if tc.gate {
@@ -407,7 +626,7 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 			})
 
 			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
-			if _, err := intake.ApplyFact(ctx, pool, "supervise", "supervise:architect-of-"+child+":1:ready",
+			if _, err := applyRankedFact(t, ctx, pool, "supervise", "supervise:architect-of-"+child+":1:ready",
 				intake.ClaimReady{Issue: child, Role: claim.RoleArchitect, Launch: 1}, engine, admission); err != nil {
 				t.Fatalf("apply the architect's ready: %v", err)
 			}
@@ -428,13 +647,14 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 // once the consumption commits, so the live proof can tell it from admission's orphan carry of the
 // same child.
 func TestTheOutboxsConsumptionOfAHandOverIsLogged(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedLingeringHandovers(t, pool, "LEGION-208", "LEGION-209")
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "outbox", "handover", intake.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}, engine, admission); err != nil {
 		t.Fatalf("consume the hand-over: %v", err)
 	}
 	lines := 0
@@ -453,12 +673,12 @@ func TestTheOutboxsConsumptionOfAHandOverIsLogged(t *testing.T) {
 	}
 }
 
-// A carried root's workers resume from what the carry kept. A carried merger is told the head the
-// carried review round approved, the one head its READY may name, so it does not send the round
-// back to review. A carried root held from a phase starts no worker, and the only held notice went
-// to the old tree's architect, so its own architect is told of the hold at promotion, to retry or
-// escalate it.
+// A carried root's workers resume from what the carry kept. A carried merger is resumed into
+// merging and told no approved head (below). A carried root held from a phase starts no worker,
+// and the only held notice went to the old tree's architect, so its own architect is told of the
+// hold at promotion, to retry or escalate it.
 func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -470,15 +690,16 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(time.Hour)
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until := fixedNow.Add(-time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				for _, put := range []error{
-					records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-					records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: tc.at, Hold: tc.hold, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
+					seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: tc.at, Hold: tc.hold, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 					records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "reviewer-claim", Decision: &record.ReviewDecision{State: "approved", Head: "approved-head"}}),
 					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 				} {
@@ -521,7 +742,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 	}
 }
 
-// roleStarts is every start of role on issue the outbox holds, in order.
+// roleStarts is each start of role on issue that effects retains, in order.
 func roleStarts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -550,17 +771,19 @@ func phaseStarts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role
 // the child stays in the reopened root's tree, and the daemon reasserts its phase status instead of
 // re-entering it or making it an orphan.
 func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
 	parent := root
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		for _, put := range []error{
-			records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-			records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
+			seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+			seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
 			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if put != nil {
@@ -568,6 +791,9 @@ func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 			}
 		}
 	})
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so its todo re-admits its tree as today.
+	confirmNeverMerged(t, pool, root)
 
 	// The reopen is an intake fact serialized before the child PATCH's daemon event, and it cancels
 	// the durable hand-over fence instead of deleting it. The next event sees that cancellation.
@@ -598,9 +824,10 @@ func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 // A delayed ordinary daemon todo of the child, without the label, neither promotes it nor touches
 // the fence; the hand-over still completes on its real event.
 func TestADaemonTodoWithoutTheLabelLeavesTheHandOverFence(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
 	seedLingeringHandovers(t, pool, root, child)
 
@@ -617,12 +844,13 @@ func TestADaemonTodoWithoutTheLabelLeavesTheHandOverFence(t *testing.T) {
 	}
 }
 
-// A person labelling one child of a lingering tree todo admits that child as an ordinary orphan;
-// it is not the tree's root coming back, so its siblings' hand-over fences stand.
+// A person labelling todo one child of a tree whose linger has ended admits that child as an
+// ordinary orphan; it is not the tree's root coming back, so its siblings' hand-over fences stand.
 func TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, first, second = "LEGION-208", "LEGION-209", "LEGION-210"
 	seedLingeringHandovers(t, pool, root, first, second)
 
@@ -637,15 +865,16 @@ func TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences(t *testing.T) {
 
 func seedLingeringHandovers(t *testing.T, pool *pgxpool.Pool, root string, children ...string) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
+		if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
 			t.Fatalf("seed root: %v", err)
 		}
 		for _, child := range children {
-			if err := records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
+			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
 				t.Fatalf("seed child: %v", err)
 			}
 			if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}); err != nil {
@@ -676,10 +905,11 @@ func handoverOf(t *testing.T, pool *pgxpool.Pool, issue string) *record.Handover
 // admitted under the old root's unopened gate) has nothing to carry: it is admitted fresh, with no
 // copied gate and no carried mark, so its architect registers its own spec.
 func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "finished root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "retro child", Tree: root.Key, Parent: &parent,
@@ -719,7 +949,7 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		pr, err := records.PullRequest(ctx, tx, child.Key)
+		pr, err := records.PullRequestOnBranch(ctx, tx, child.Key, claim.IssueBranch(child.Key))
 		if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != "head-42" {
 			t.Fatalf("pull request = %#v, %v; want open at head-42", pr, err)
 		}
@@ -763,9 +993,13 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 // close that lingers the tree over running children is a person's — a merged root's waits for the
 // rest of its tree (the workflow's closeMerged).
 func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so its todo re-admits its tree as today.
+	confirmNeverMerged(t, pool, finishedRoot)
 	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
 		t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering", root)
@@ -783,7 +1017,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 	t.Helper()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedSlotted(t, pool, finishedRoot, "A")
 	parent := finishedRoot
 	child := func(key string, at phase.Phase, status string) record.Issue {
@@ -799,17 +1033,17 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 		}
 		root.Phase = phase.Merging
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, *root),
+			seedPut(ctx, tx, records, *root),
 			records.PutPhase(ctx, tx, record.PhaseRow{Issue: finishedRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: "head-1", Summary: "READY #1 at head-1"}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: finishedRoot, Repo: "acme/widgets", Number: 1, Branch: "legion/LEGION-1", HeadSHA: "head-1", Generation: 1, State: record.PullRequestOpen}),
-			records.PutIssue(ctx, tx, child(planning, phase.Planning, "in_progress")),
-			records.PutIssue(ctx, tx, held),
-			records.PutIssue(ctx, tx, child(inRetro, phase.Retro, "retro")),
-			records.PutIssue(ctx, tx, child(awaiting, phase.Merging, "retro")),
-			records.PutIssue(ctx, tx, child(inAccepting, phase.Accepting, "needs_review")),
-			records.PutIssue(ctx, tx, child(finished, phase.Done, "done")),
-			records.PutIssue(ctx, tx, child(parked, phase.Done, "backlog")),
-			records.PutIssue(ctx, tx, child(unstarted, phase.Admitted, "todo")),
+			seedPut(ctx, tx, records, child(planning, phase.Planning, "in_progress")),
+			seedPut(ctx, tx, records, held),
+			seedPut(ctx, tx, records, child(inRetro, phase.Retro, "retro")),
+			seedPut(ctx, tx, records, child(awaiting, phase.Merging, "retro")),
+			seedPut(ctx, tx, records, child(inAccepting, phase.Accepting, "needs_review")),
+			seedPut(ctx, tx, records, child(finished, phase.Done, "done")),
+			seedPut(ctx, tx, records, child(parked, phase.Done, "backlog")),
+			seedPut(ctx, tx, records, child(unstarted, phase.Admitted, "todo")),
 		} {
 			if put != nil {
 				t.Fatalf("seed: %v", put)
@@ -821,7 +1055,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 
 func expireLinger(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "timer", "linger", intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger", intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, engine, admission); err != nil {
 		t.Fatalf("expire the linger: %v", err)
 	}
 }
@@ -873,6 +1107,7 @@ func architectStarts(t *testing.T, pool *pgxpool.Pool, key string) int {
 // arrives or the outbox consumes the hand-over directly: no carried mark, no copied gate, and its
 // fence gone.
 func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		consume func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler)
@@ -881,7 +1116,7 @@ func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-209", Parent: "LEGION-208", Rank: "B", HandedOver: true, DaemonActor: true}, engine)
 		}},
 		{name: "the outbox's direct consumption", consume: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
-			if _, err := intake.ApplyFact(context.Background(), pool, "outbox", "handover", intake.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}, engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}, engine, admission); err != nil {
 				t.Fatalf("consume the hand-over: %v", err)
 			}
 		}},
@@ -890,7 +1125,7 @@ func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 			ctx := context.Background()
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedFinishedChildUnderLingeringRoot(t, pool, "LEGION-208", "LEGION-209")
 
 			tc.consume(t, pool, admission, engine)
@@ -921,9 +1156,10 @@ func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 // fence is deleted then, so no later daemon todo of that root (a controller's reopen of it) is
 // mistaken for the stale hand-over and swallowed.
 func TestAFreshOrphanAdmissionDeletesTheChildsFence(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedFinishedChildUnderLingeringRoot(t, pool, "LEGION-208", "LEGION-209")
 
 	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-209", Parent: "LEGION-208", Rank: "B", HandedOver: true}, engine)
@@ -935,18 +1171,19 @@ func TestAFreshOrphanAdmissionDeletesTheChildsFence(t *testing.T) {
 	}
 }
 
-// seedFinishedChildUnderLingeringRoot is a done root lingering with an approved gate, and a child it
-// finished that a person set back to todo during the linger, with the hand-over fence its expiry
-// wrote for it.
+// seedFinishedChildUnderLingeringRoot is a done root whose linger has ended, with an approved gate,
+// and a child it finished that a person set back to todo during the linger, with the hand-over
+// fence the linger's expiry wrote for it.
 func seedFinishedChildUnderLingeringRoot(t *testing.T, pool *pgxpool.Pool, root, child string) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-			records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 1}),
+			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 1}),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: new(1)}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {

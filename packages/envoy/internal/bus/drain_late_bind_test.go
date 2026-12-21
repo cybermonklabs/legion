@@ -57,7 +57,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				if tc.late {
 					return
 				}
-				forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject), 2*time.Second)
+				forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject), 2*time.Second, Keep{})
 				if err == nil {
 					_, err = forward.Wait()
 				}
@@ -80,7 +80,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 			if err != nil {
 				t.Fatalf("bind: %v", err)
 			}
-			if err := client.Conn.Flush(); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the bind: %v", err)
 			}
 			publisher := testnats.Connect(t, uri)
@@ -90,7 +90,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 					t.Fatalf("publish: %v", err)
 				}
 			}
-			if err := publisher.Flush(); err != nil {
+			if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the publishes: %v", err)
 			}
 			testwait.Receive(t, "the first role message to reach the handler", started)

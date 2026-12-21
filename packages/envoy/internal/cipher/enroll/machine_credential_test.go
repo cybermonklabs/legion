@@ -125,7 +125,7 @@ func TestAMachinesSecondExchangeMovesItsOneCredential(t *testing.T) {
 // another login has moved the row onto a key the caller never proved. That is the race it closes
 // for authLauncher, whose two reads of one credential — the proof's own lookup of the pinned key
 // and the handler's read of the identity it acts under — are two queries with no lock between
-// them, while one row is shared by every login of a subject.
+// them, while every login of a subject bound to no pod, as a machine's is, moves one row.
 func TestACredentialReadByItsKeyIsGoneOnceThatKeyMoves(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -184,7 +184,7 @@ func TestOnlyAMachinesOwnCredentialEnrolsItsSession(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
 	svc.Policy = fleets(map[string]string{machineAccountEmail: machineFleet})
-	svc.ServiceLogins = map[string]string{"system:serviceaccount:example:example-daemon": "legion-daemon"}
+	svc.ServiceLogins = map[string]ServiceLogin{"system:serviceaccount:example:example-daemon": {Service: "legion-daemon"}}
 
 	daemon, err := svc.CredentialForKey(ctx, func() string {
 		tx, err := svc.Store.Pool.Begin(ctx)

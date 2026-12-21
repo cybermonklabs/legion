@@ -13,28 +13,49 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitingLineReason is the sentence a person reads for one member of the waiting line
-// (api.WaitingLineView.Reason): what put it there and when, the priority it waits at and whose
-// that is, where it stands in its band's part of the line, and what that place means for the slot
-// it waits for. It reads the entry the line holds for that member (record.LineEntry), partLength,
-// the length of the part of its priority's band the member stands in, and otherPart, the length of
-// that band's other part, and nothing else — no record of its own, no second count — so the
-// sentence has one source and every number in it is the member's own. The two lengths are the
-// caller's because the entry carries neither: a part's length is a fact about the line rather
-// than about the member.
-//
-// The last clause is the holder's wherever the member already holds one of the cap's slots
-// (record.LineEntry.Holds), in every kind of both parts and never read off the kind: a member
-// of any kind can hold a slot and any kind can stand in the line without one, and telling a
-// holder that it queues for a free slot is the defect this sentence exists to stop. A member of
-// the returned part whose record knows no moment (record.LineEntry.Since) names none, and a
-// member of the starting part with nothing in the other part says nothing about it: both
-// clauses end at the words that are true. A member that gave its slot back to wait on another
-// issue (record.LineWaitingOnIssue) is told it waits its turn (waitsItsTurn) only while its
-// entry still names a wait (record.LineEntry.Waits); with none left, the sentence says the wait
-// has ended and ends on the clause the rest of the returned part reads.
-func waitingLineReason(entry record.LineEntry, partLength, otherPart int) string {
-	placed, band := priorityPlaced(entry), bandWords(entry.Priority)
+// waitingForRank is the reason for a member of a line that no decision ranks any of: admission
+// starts nothing from it until a decision is read.
+const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+
+// unrankedLineReason is the reason for a member that Dispatch's last decision does not rank, in a
+// line where that decision ranks others: admission starts those, in its order, and this member
+// waits behind them until the next decision ranks it (record.LineFacts.RankRanked).
+func unrankedLineReason(ranked int) string {
+	return fmt.Sprintf("Dispatch's last delivery rank decision does not rank it, so it waits behind the %s "+
+		"that decision ranks until the daemon reads the next decision.", issuesCounted(ranked))
+}
+
+// waitingWithNoRankRoute is the reason for a member of a line whose Dispatch serves no
+// delivery-rank route (record.LineFacts.RankFallback), which takes the order before the reader
+// release (record.LineBeforeRank) and starts from it.
+const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."
+
+// fallbackLineReason is the reason of a member of such a line, with the clause that tells a
+// member holding its slot, or one the promotion passes over while its wait lasts, what it waits
+// for, as waitingLineReason tells it.
+func fallbackLineReason(entry record.LineEntry) string {
+	switch {
+	case entry.Holds:
+		return waitingWithNoRankRoute + holdsItsSlot
+	case entry.Kind == record.LineWaitingOnIssue && entry.WaitingOn != "":
+		return waitingWithNoRankRoute + takesItsRowBack
+	case entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0:
+		return waitingWithNoRankRoute + waitsItsTurn
+	}
+	return waitingWithNoRankRoute
+}
+
+// waitingLineReason describes the member's wait and its place within the part. partLength counts
+// the members of its own band and part, and returnedLength the returned part of its own band.
+func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) string {
+	if entry.Band == "" {
+		return waitingForRank
+	}
+	placed, band := "", ""
+	if entry.Band != record.BandAll {
+		placed = priorityPlaced(entry) + " "
+		band = " " + bandWords(entry.Priority)
+	}
 	switch entry.Part {
 	case record.PartReturned:
 		came := ""
@@ -46,9 +67,16 @@ func waitingLineReason(entry record.LineEntry, partLength, otherPart int) string
 		case record.LineFirstPhase:
 			came = "Its design gate opened"
 		case record.LineWaitingOnIssue:
-			came = "It gave its admission slot back to wait on another issue"
+			var waits []string
 			if len(entry.Waits) > 0 {
-				came = "It gave its admission slot back to wait on " + strings.Join(entry.Waits, ", ")
+				waits = append(waits, "to wait on "+strings.Join(entry.Waits, ", "))
+			}
+			if entry.WaitingOn != "" {
+				waits = append(waits, fmt.Sprintf("for its worker's declared wait (%q)", entry.WaitingOn))
+			}
+			came = "It gave its admission slot back to wait on another issue"
+			if len(waits) > 0 {
+				came = "It gave its admission slot back " + strings.Join(waits, " and ")
 			}
 		}
 		if !entry.Since.IsZero() {
@@ -56,18 +84,21 @@ func waitingLineReason(entry record.LineEntry, partLength, otherPart int) string
 		}
 		// A mark that still stands with nothing left to wait on: its blockers closed while the
 		// cap was full, and it now takes the next free slot like the rest of its part.
-		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) == 0 {
+		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) == 0 && entry.WaitingOn == "" {
 			came += ", and that wait has ended"
 		}
-		// The priority sentence opens the place clause, so every return below carries it.
-		place := fmt.Sprintf("%s It is %s of %s %s whose work came back",
+		place := fmt.Sprintf("%sIt is %s of %s%s whose work came back",
 			placed, englishOrdinal(entry.PartPlace), issuesCounted(partLength), band)
 		if entry.Holds {
 			return came + ". " + place + "." + holdsItsSlot
 		}
-		// The promotion passes over a member that still waits on an issue (its Waits), so it
-		// does not take the free slots before the rest of its band (admit.releaseSlotsForWaits).
-		// A member whose waits all ended takes them like the rest of its part.
+		// The promotion passes over a member that still waits on an issue (its Waits) or on its
+		// worker's declared wait (its WaitingOn), so it does not take the free slots before the
+		// rest of its band (admit.releaseSlotsForWaits). A member whose waits all ended takes them
+		// like the rest of its part.
+		if entry.Kind == record.LineWaitingOnIssue && entry.WaitingOn != "" {
+			return came + ". " + place + "." + takesItsRowBack
+		}
 		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0 {
 			return came + ". " + place + "." + waitsItsTurn
 		}
@@ -77,37 +108,28 @@ func waitingLineReason(entry record.LineEntry, partLength, otherPart int) string
 		}
 		// Within its band the returned part goes first; every band of a higher priority goes
 		// before it, so the clause names what it goes before and nothing more.
-		return fmt.Sprintf("%s. %s, and %s the free slots before the issues %s that have not started.", came, place, takes, band)
+		return fmt.Sprintf("%s. %s, and %s the free slots before the issues%s that have not started.", came, place, takes, band)
 	case record.PartStarting:
-		rank := ""
-		switch entry.Kind {
-		case record.LineQueuedRoot:
-			rank = "its own Dispatch rank"
-		case record.LineFirstPhase:
-			// The key of the tree root whose rank placed this member, read off the entry's own
-			// issue, which is where the line leaves it (record.LineEntry.RootRank).
-			rank = "the Dispatch rank of its tree root " + entry.Issue.Tree
-		}
 		started := "have"
 		if partLength == 1 {
 			started = "has"
 		}
-		place := fmt.Sprintf("%s It is %s of %s %s that %s not started, by %s",
-			placed, englishOrdinal(entry.PartPlace), issuesCounted(partLength), band, started, rank)
+		place := fmt.Sprintf("%sIt is %s of %s%s that %s not started, in Dispatch's delivery rank",
+			placed, englishOrdinal(entry.PartPlace), issuesCounted(partLength), band, started)
 		switch {
 		case entry.Holds:
 			return "It has not started. " + place + "." + holdsItsSlot
-		case otherPart == 0:
+		case returnedLength == 0:
 			return "It has not started. " + place + "."
 		}
 		stand := "stand"
-		if otherPart == 1 {
+		if returnedLength == 1 {
 			stand = "stands"
 		}
-		// The returned part of its own band alone stands ahead of it there: otherPart counts
+		// The returned part of its own band alone stands ahead of it there: returnedLength counts
 		// that band's returned part and no other band's.
-		return fmt.Sprintf("It has not started. %s, and %s %s whose work came back %s ahead of all of them.",
-			place, issuesCounted(otherPart), band, stand)
+		return fmt.Sprintf("It has not started. %s, and %s%s whose work came back %s ahead of all of them.",
+			place, issuesCounted(returnedLength), band, stand)
 	}
 	// Every entry the line builds stands in one of the two parts, set where the line places it
 	// (record.Waiting's final loops), so no member reaches this. A part this release has no
@@ -116,9 +138,7 @@ func waitingLineReason(entry record.LineEntry, partLength, otherPart int) string
 	return ""
 }
 
-// bandWords names the band an entry waits in, as the counts of its sentence read it: `at P1`, or
-// `with no priority` for an entry Dispatch resolves no priority for, or, with an older Dispatch
-// that resolves none, one that neither it nor its tree root has a priority for.
+// bandWords names the priority band in the counts of the sentence.
 func bandWords(priority record.Priority) string {
 	if priority == record.NoPriority {
 		return "with no priority"
@@ -126,33 +146,24 @@ func bandWords(priority record.Priority) string {
 	return "at " + priority.String()
 }
 
-// priorityPlaced is the sentence that says which priority placed entry in the line and whose it
-// is (record.LineEntry.Priority). Where Dispatch resolves the issue's priority
-// (record.Resolved.Known) it is the issue's own, or the one of the issue Dispatch names in
-// `priority_from`, the nearest above it on its Dispatch parent chain that has one, never the Legion
-// tree root; else, on a Dispatch release that resolves none, the issue's own, its tree root's, or
-// none on either. An entry with none waits after P3.
+// priorityPlaced explains the decision's band. An issue can inherit a higher band from
+// the rank of an issue it blocks, whose key the decision need not expose.
 func priorityPlaced(entry record.LineEntry) string {
-	if resolved := entry.Issue.Resolved; resolved.Known {
-		switch {
-		case resolved.Priority != record.NoPriority && resolved.From != "":
-			return "It waits at " + entry.Priority.String() + ", the priority of " + resolved.From + ", the nearest issue above it in Dispatch that has one."
-		case resolved.Priority != record.NoPriority:
-			return "It waits at " + entry.Priority.String() + ", its own priority."
-		case entry.Issue.Parent == nil:
-			return "It has no priority, so it waits after every issue at P0 to P3."
-		}
-		return "Neither it nor any issue above it in Dispatch has a priority, so it waits after every issue at P0 to P3."
-	}
-	switch {
-	case entry.Issue.Priority != record.NoPriority:
-		return "It waits at " + entry.Priority.String() + ", its own priority."
-	case entry.Priority != record.NoPriority:
-		return "It waits at " + entry.Priority.String() + ", the priority of its tree root " + entry.Issue.Tree + "."
-	case entry.Issue.Key == entry.Issue.Tree:
+	if entry.Priority == record.NoPriority {
 		return "It has no priority, so it waits after every issue at P0 to P3."
 	}
-	return "Neither it nor its tree root " + entry.Issue.Tree + " has a priority, so it waits after every issue at P0 to P3."
+	at := "It waits at " + entry.Priority.String()
+	base := entry.Issue.AdmissionPriority()
+	switch {
+	case base == record.NoPriority || entry.Priority < base:
+		return at + ", from the rank of an issue it blocks."
+	case base == entry.Priority && entry.Issue.Resolved.Known && entry.Issue.Resolved.From != "":
+		return at + ", the priority of " + entry.Issue.Resolved.From + ", the nearest issue above it in Dispatch that has one."
+	case base == entry.Priority:
+		return at + ", its own priority."
+	default:
+		return at + "."
+	}
 }
 
 // holdsItsSlot is the last clause of every member that already holds one of the cap's slots: it
@@ -168,6 +179,12 @@ const holdsItsSlot = " It already holds its admission slot, so it resumes at the
 // the clause says that it takes one by itself after the wait instead. It opens on a space for
 // the reason holdsItsSlot does. The rule is admit.releaseSlotsForWaits.
 const waitsItsTurn = " The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself."
+
+// takesItsRowBack is the last clause of a member whose worker's declared wait gave its slot back
+// and still stands (record.LineEntry.WaitingOn): the promotion passes over it while the wait
+// lasts, and its return is within its admitted run, so it takes its row back whatever the cap
+// (admit's capHold). It opens on a space for the reason holdsItsSlot does.
+const takesItsRowBack = " The promotion passes over it while that wait lasts, and when the wait ends it takes its row back whether or not one is free."
 
 // englishOrdinal is n as a person writes a place: 1st, 2nd, 3rd and `th` for the rest, with 11,
 // 12 and 13 taking `th` whatever their last digit says — so 11th, 12th and 13th, and 21st, 22nd,

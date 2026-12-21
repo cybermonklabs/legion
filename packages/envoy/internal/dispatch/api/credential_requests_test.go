@@ -15,9 +15,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -65,7 +68,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(t.Context()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(t.Context()) })
 	seedPeople(t, database, "alice", "bob")
 	depsInput := DepsInput{
 		Store:       database,
@@ -84,7 +87,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 
@@ -142,6 +145,92 @@ func TestCredentialRoutesAnswerFeatureOffWithNilClient(t *testing.T) {
 	}
 }
 
+func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
+	// Not parallel: captureLog replaces the default logger.
+	var brokerCalls atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		brokerCalls.Add(1)
+		WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	testcleanup.Add(t, broker.Close)
+	configured := newCredentialTestHandler(t, broker.URL)
+	unconfigured := newCredentialTestHandler(t, "")
+	configuredToken := mintPersonalToken(t, configured, "alice", actingTokenName, nil).Token
+	unconfiguredToken := mintPersonalToken(t, unconfigured, "alice", actingTokenName, nil).Token
+	code := map[string]any{"code": "ABCD-1234"}
+	for _, route := range []struct {
+		method, path     string
+		body             any
+		notesActingAgent bool
+		withoutBroker    string // successful body; empty means FEATURE_OFF
+	}{
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, true, ""},
+		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, false, ""},
+		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/machine-logins", nil, false, ""},
+		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/signins", nil, false, ""},
+		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, false, "null"},
+		{http.MethodGet, "/api/v1/credentials/capabilities", nil, false, `{"machine_code_page":false,"dispatch_sign_in":false}`},
+		{http.MethodGet, "/api/v2/credential-requests", nil, false, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, true, ""},
+		{http.MethodPost, "/api/v2/machine-login-lookups", code, true, ""},
+		{http.MethodGet, "/api/v2/credential-grants", nil, false, ""},
+		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, true, ""},
+		{http.MethodGet, "/api/v2/machine-logins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, true, ""},
+		{http.MethodGet, "/api/v2/me/signins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, true, ""},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			logged := captureLog(t)
+			separator := "?"
+			if strings.Contains(route.path, "?") {
+				separator = "&"
+			}
+			target := route.path + separator + "session=" + actingSession
+			calls := brokerCalls.Load()
+			on := agentRequest(t, configured, route.method, target, route.body, configuredToken)
+			if on.Code != http.StatusOK && on.Code != http.StatusNoContent {
+				t.Fatalf("with broker: status = %d, want success: %s", on.Code, on.Body.String())
+			}
+			if got := brokerCalls.Load() - calls; got != 1 {
+				t.Fatalf("with broker: %d broker calls, want 1", got)
+			}
+
+			off := agentRequest(t, unconfigured, route.method, target, route.body, unconfiguredToken)
+			if route.withoutBroker == "" {
+				want := errorBody{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || decodeBody[errorBody](t, off) != want {
+					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
+				}
+			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {
+				t.Fatalf("without broker: status = %d, body = %s, want 200 %s", off.Code, body, route.withoutBroker)
+			}
+
+			lines := accessLines(t, logged)
+			if len(lines) != 2 {
+				t.Fatalf("access log = %q, want one line per request", lines)
+			}
+			want := []string{"caller_kind=token", "caller=alice"}
+			if route.notesActingAgent {
+				want = []string{"caller_kind=session", "caller=" + actingSession, "credential=token:alice"}
+			}
+			for i, line := range lines {
+				for _, field := range want {
+					if !strings.Contains(line+" ", " "+field+" ") {
+						t.Fatalf("request %d: access line %q does not carry %q", i+1, line, field)
+					}
+				}
+			}
+		})
+	}
+}
+
 // Every page reads the pending list, since the Needs-you badge counts it, and a Dispatch with no
 // broker is an ordinary deployment: its list answers 200 null, never the 404 a browser logs as a
 // failed request, while the request is held to the same human caller and `approver=me` as one a
@@ -180,7 +269,7 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 }
 
 // fakeBrokerRig is a fake broker recording the last request it served, answering canned
-// status/body pairs keyed by "METHOD path".
+// status/body pairs keyed by "METHOD path", each with the headers set for its route.
 type fakeBrokerRig struct {
 	server        *httptest.Server
 	lastAuth      string
@@ -189,6 +278,7 @@ type fakeBrokerRig struct {
 	calls         int
 	statusByRoute map[string]int
 	bodyByRoute   map[string]string
+	headerByRoute map[string]http.Header
 	mu            sync.Mutex
 	relays        []credentialRelay
 }
@@ -208,7 +298,7 @@ func (rig *fakeBrokerRig) relaysSince(before int) []credentialRelay {
 
 func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 	t.Helper()
-	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}}
+	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}, headerByRoute: map[string]http.Header{}}
 	rig.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.calls++
 		rig.lastAuth = r.Header.Get("Authorization")
@@ -228,10 +318,13 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 			responseBody = `{"ok":true}`
 		}
 		w.Header().Set("Content-Type", "application/json")
+		for name, values := range rig.headerByRoute[key] {
+			w.Header()[name] = values
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(responseBody))
 	}))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 	return rig
 }
 
@@ -301,6 +394,36 @@ func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 			}
 			if strings.Contains(response.Body.String(), brokerWords) {
 				t.Fatalf("body = %s, holds the broker's words", response.Body.String())
+			}
+		})
+	}
+}
+
+// TestACredentialRouteRelaysTheBrokersRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE,
+// asking for a wait, when it could not check Dispatch's own account token because the key set of
+// that token's issuer could not be read. The page gets the broker's answer whole: its 503, its
+// body and its Retry-After, a wait past a minute included, so it does not ask again sooner than
+// the broker asked. The stand-in replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
+func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, retryAfter string }{
+		{"the broker's 503 asking 5 s", "5"},
+		{"the broker's 503 asking 90 s", "90"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			rig := newFakeBrokerRig(t)
+			const route = "GET /v1/pending"
+			rig.statusByRoute[route] = outage.Status
+			rig.bodyByRoute[route] = string(outage.Body)
+			rig.headerByRoute[route] = http.Header{"Content-Type": {outage.ContentType}, "Retry-After": {outage.RetryAfter}}
+			handler := newCredentialTestHandler(t, rig.server.URL)
+
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || response.Body.String() != string(outage.Body) {
+				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and its body %s",
+					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, outage.Body)
 			}
 		})
 	}
@@ -438,7 +561,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				}
 				WriteJSON(w, http.StatusOK, answer)
 			}))
-			t.Cleanup(broker.Close)
+			testcleanup.Add(t, broker.Close)
 			handler := newCredentialTestHandler(t, broker.URL)
 			for _, row := range machineCredentialRelays(id, "ABCD-2345", "deny") {
 				body := row.body
@@ -724,7 +847,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		delete(signIns, id)
 		_, _ = w.Write([]byte(`{"state":"revoked","tokens_ended":1}`))
 	}))
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 	handler := newCredentialTestHandler(t, broker.URL)
 
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "alice")

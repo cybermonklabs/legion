@@ -3,8 +3,8 @@ package delivery
 import (
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,7 +34,7 @@ func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
 					t.Fatal("a parked link must end after a merge without reading GitHub")
 				}
 			}
-			if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil || wake.Payload != parkedLinkRepo {
+			if wake := nextNotification(t, wakes, "the refresh wake that makes the parked link read due"); wake.Payload != parkedLinkRepo {
 				t.Fatalf("making the link read due woke %+v, want %s", wake, parkedLinkRepo)
 			}
 		})
@@ -128,7 +128,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 					}
 				}
 			} else {
-				pause := &pauseAfterQuery{sql: lockParkableLinkReads, paused: make(chan struct{}), release: make(chan struct{})}
+				pause := &pauseAfterQuery{sql: refs.PullRequestHeadsLock, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				r.pool = storetest.Traced(t, pool, pause, nil)
 				defer release()

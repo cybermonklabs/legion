@@ -20,7 +20,13 @@
 import { COMPOSER_WORDS, DISCARD_DRAFT_LABEL, OFFER_LABELS } from "../conversation/composer-words";
 import { MODE_LABELS, TITLES_JOINER } from "../conversation/delivery";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS } from "../conversation/send-words";
-import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "../writes/write-words";
+import {
+  notSentText,
+  SEND_KIND_WORDS,
+  STOP_TRYING_LABEL,
+  STOPPING_LABEL,
+  STOPPING_REASON,
+} from "../writes/write-words";
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
 
@@ -95,6 +101,16 @@ export const ADDRESS_FALLBACK_WORDS = freeze({
  */
 export const CURRENT_POINT = "location" as const;
 
+/** The box's one-sentence moved-send warning, split around the original address.
+ *  Its kind comes from `SEND_KIND_WORDS`.
+ *  A new write can repeat that unconfirmed send. */
+function movedAnswer({ noun }: { readonly noun: string }) {
+  return {
+    after: ", and a new write here can repeat it.",
+    before: `Dispatch has not confirmed this ${noun} sent `,
+  };
+}
+
 /**
  * What the box at the foot of the outline says in answer to the reader's act (root R22): each
  * answer one sentence, in the page's own words where the composer every other surface draws
@@ -104,7 +120,9 @@ export const CURRENT_POINT = "location" as const;
  * why Send refuses a draft (`send_refusals`), the warning of a plain mode (`delivery.plain`),
  * the presses' commands and the joiner of the sessions a notice names (`commands`,
  * `titles_joiner`), the words an address is said in - its prepositions, and a reply's -
- * (`address`), and why Stop trying takes no second press (`stopping_reason`).
+ * (`address`), why Stop trying takes no second press (`stopping_reason`), and what a send a
+ * reload interrupted before any request of it went out says (`stopped.interrupted`), the
+ * sentence every write surface says of one (`notSentText`).
  * `IssueComposer.tsx` hands the rest to the box (`OutlineLook.answers`):
  *
  * - `deleted_reply`: Send's refusal of a reply to a post deleted since, by its kind, with where
@@ -116,7 +134,9 @@ export const CURRENT_POINT = "location" as const;
  *   (`unsupported`), with the modes they take `instead`;
  * - `refused`: a send Dispatch refused, by its code, and `other` for any other code, a failure to
  *   reach Dispatch and a send it did not answer in time; each says the words are kept;
- * - `stopped`: a send that ended without Dispatch's verdict, by how it ended;
+ * - `stopped`: a send that ended without Dispatch's verdict, by how it ended, and for a reload
+ *   that interrupted it before any request of it went out (`interrupted`) and for one the reader
+ *   carried to another address (`moved`), by whether it is a comment or a message;
  * - `upload`: a file uploading into the draft that the reader stopped, that Dispatch refused by
  *   its code, or that ended any other way;
  * - `elsewhere`: Send's refusal of a refused draft written for another place than the box shows;
@@ -238,15 +258,16 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   stopped: {
     expired:
       "Dispatch has not confirmed this message and no longer holds its key, so a Retry sends it anew and may deliver it a second time.",
+    // The box says the not-sent sentence alone, in one sentence as each of its answers is, and not
+    // the retry sentence every other surface says after it: nothing of such a send went out, so
+    // there is no first copy for that sentence to speak of.
     interrupted: {
-      after:
-        " hours of the first try delivers it at most once, while a later one may deliver it twice.",
-      before: "This page closed before Dispatch confirmed this message, and a Retry within ",
+      comment: notSentText(SEND_KIND_WORDS.comment.what),
+      message: notSentText(SEND_KIND_WORDS.message.what),
     },
     moved: {
-      after:
-        ", so it may have been delivered there, and sending it from here is a new message that may be delivered a second time.",
-      before: "Dispatch has not confirmed this message, sent ",
+      comment: movedAnswer(SEND_KIND_WORDS.comment),
+      message: movedAnswer(SEND_KIND_WORDS.message),
     },
     unconfirmed: {
       after:
@@ -311,7 +332,11 @@ export const BOX_PICKER_NAMES = freeze({
  * (`instruction`), that no row matches (`empty`), that an opened row holds no parts
  * (`parts_none`), where the agent list behind the agent and role rows stands (`agents`), said of
  * the list and of no part of the system behind it, and what a role's row says of a role no
- * running session holds (`stopped_role`). The list's loading line and its failed read are the
+ * running session holds: while the box writes a comment of the issue, which keeps its mention for
+ * that role's next session within the hour, `stopped_role_kept`, the words
+ * `REF_PICKER_COMMENT_STOPPED_ROLE` says in an issue's other composer; while it replies to a
+ * message, asks a question or edits a comment, which tell the role nothing, `stopped_role`
+ * (`pickerWordsFor`). The list's loading line and its failed read are the
  * page's own `ANSWER_LINES.references_loading` and `references_unreadable`, which
  * `IssueComposer.tsx` hands the picker beside these.
  */
@@ -325,6 +350,7 @@ export const BOX_PICKER_LINES = freeze({
   instruction: "Type to search.",
   parts_none: { blocks: "This holds no parts.", documents: "This agent holds no documents." },
   stopped_role: "not running, so not told",
+  stopped_role_kept: "not running: a mention waits an hour for it",
 } as const);
 
 export default {
@@ -382,13 +408,6 @@ export default {
       composer_form: "Draft",
       composer_edit: "Edit comment",
       composer_mentioned: "Mentioned",
-      /** The field's description, which a screen reader reads beside its name for a reader who
-       *  cannot see the chips: what the line's keys do, on the write line and on the line that
-       *  edits a comment. */
-      composer_keys:
-        "Enter sends and Shift+Enter starts a new line; @ links an agent, a role or a person, # an issue, and [[ anything else",
-      composer_keys_edit:
-        "Enter saves and Shift+Enter starts a new line; @ links an agent, a role or a person, # an issue, and [[ anything else",
       /** The words of the state mark before an agent: its accessible name (`AgentName`'s
        *  `stateWords`), which a screen reader reads on the box's target line, and which the agent
        *  rows of the box's picker carry in their marks too, though no screen reader reads it
@@ -412,15 +431,15 @@ export default {
       /** What the box at the foot of the outline says while it is empty and writes a comment or
        *  a question on the issue itself: where the words go, as the reply's and the statement's
        *  placeholders say where theirs go. */
-      issue_placeholder: "Write on the issue…  (Enter sends)",
-      /** Each placeholder of that box in the shorter words it says at 760 px and below, where
-       *  its line is about 240 px wide and a placeholder is one line, cut by the line's edge:
-       *  each fits that width whole. */
+      issue_placeholder: "Write on the issue…",
+      /** Each placeholder of that box in the words it says at 760 px and below, where its line
+       *  is about 240 px wide and a placeholder is one line, cut by the line's edge: each fits
+       *  that width whole. */
       issue_placeholder_phone: "Write on the issue…",
       reply_placeholder_phone: "Your reply, under the row…",
       edit_placeholder_phone: "Your comment, rewritten…",
       /** What the box says while it is empty and writes a comment on a statement. */
-      statement_placeholder: "Your comment on the statement…  (Enter sends)",
+      statement_placeholder: "Your comment on the statement…",
       /** The same in the shorter words the box says at 760 px and below, which fit its line
        *  whole. */
       statement_placeholder_phone: "Comment on the statement…",

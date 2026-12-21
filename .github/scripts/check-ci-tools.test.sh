@@ -11,15 +11,14 @@
 #
 # NO CASE REACHES THE NETWORK. The check under test reads the tree alone and has no mode that
 # reads the package, because .github/scripts/mirror-ci-tools.sh reads the package on every run of
-# the ci-images job and is the only judge of a copy's state.
+# image-publish.yaml's ci-images job and is the only judge of a copy's state.
 #
-# No case runs the gate over this repository's own tree: ci.yaml's lint job does
-# (.github/workflows/ci-job-lint.yaml, "Check every tool asset of .github/ci-tools.yaml agrees
-# with its pin"), on every change, so a case here would only reach that same verdict a second
-# time in the same CI run.
+# No case runs the gate over this repository's own tree: the Bazel test
+# //.github/scripts:check_ci_tools does, on every change to a file it reads, so a case here would
+# only reach that same verdict a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -36,24 +35,21 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 # The digests the fixtures use. Made up: nothing fetches them, and what each case reads is the
 # row and the pin they match.
 TOOL=0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
-MISE=1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
+QUINT_AARCH64=1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
 JJ=2c3d4e5f607182932c3d4e5f607182932c3d4e5f607182932c3d4e5f60718293
+JJ_ARCHIVE=8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
 BUN=3d4e5f60718293a43d4e5f60718293a43d4e5f60718293a43d4e5f60718293a4
 SOLO=5f60718293a4b5c65f60718293a4b5c65f60718293a4b5c65f60718293a4b5c6
 UV=4e5f60718293a4b54e5f60718293a4b54e5f60718293a4b54e5f60718293a4b5
 UV_ARCHIVE=60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PLUGIN=718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
 REGISTRY=ghcr.io/example/fixture/ci
+WATCHMAN=93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
+WATCHMAN_ARCHIVE=a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
 TOOL_URL=https://github.com/example/tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz
-MISE_URL=https://github.com/example/mise/releases/download/v7.7.7/mise-v7.7.7-linux-x64.tar.gz
 JJ_URL=https://github.com/example/jj/releases/download/v5.5.5/jj-v5.5.5-x86_64.tar.gz
 BUN_URL=https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.9.tgz
 SOLO_URL=https://github.com/example/solo/releases/download/v2.2.2/solo-2.2.2.tar.gz
@@ -62,22 +58,29 @@ UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.
 PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 
-# pins <root> [bun version] [mise version] [mise sha256] [jj tool] [uv version] [uv sha256]
-# [docker plugin version]: the three files rule 2 holds the rows to. Each value defaults to the
-# one the green rows agree with, so the fixture names none of them and a red case names only
-# the values up to the one it changes.
+# pins <root> [bun] [ARG JJ_TOOL] [ARG UV_VERSION] [ARG UV_SHA256] [DockerPluginVersion]
+#   [ARG BAZELISK_VERSION] [ARG BAZELISK_SHA256] [ARG BAZEL_VERSION] [ARG BAZEL_SHA256]
+#   [ARG JJ_SHA256]: writes the pins the rows answer to.
+#   The four Bazel ARGs default to the version and digest of the fixture's self-pinned row, so a
+#   fixture that names that row bazelisk or bazel agrees with them. ARG JJ_SHA256 is written only
+#   where one is given, as the gate reads it only where the Dockerfile declares it.
 pins() {
-  local root=$1 bun=${2:-9.9.9} mise_version=${3:-v7.7.7} mise_sha256=${4:-$MISE} \
-    jj_tool=${5:-github:example/jj@5.5.5} uv_version=${6:-6.6.6} uv_sha256=${7:-$UV_ARCHIVE} \
-    docker_plugin=${8:-4.4.4}
+  local root=$1 bun=${2:-9.9.9} jj_tool=${3:-github:example/jj@5.5.5} uv_version=${4:-6.6.6} \
+    uv_sha256=${5:-$UV_ARCHIVE} docker_plugin=${6:-4.4.4} bazelisk_version=${7:-1.0.0} \
+    bazelisk_sha256=${8:-$TOOL} bazel_version=${9:-1.0.0} bazel_sha256=${10:-$TOOL} \
+    jj_sha256=${11:-} jj_sha256_line=
+  [ -z "$jj_sha256" ] || jj_sha256_line="ARG JJ_SHA256=$jj_sha256"
   printf '%s\n' "$bun" > "$root/.bun-version"
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<DOCKERFILE
 # syntax=docker/dockerfile:1
-ARG MISE_VERSION=$mise_version
-ARG MISE_SHA256=$mise_sha256
 ARG JJ_TOOL=$jj_tool
+$jj_sha256_line
 ARG UV_VERSION=$uv_version
 ARG UV_SHA256=$uv_sha256
+ARG BAZELISK_VERSION=$bazelisk_version
+ARG BAZELISK_SHA256=$bazelisk_sha256
+ARG BAZEL_VERSION=$bazel_version
+ARG BAZEL_SHA256=$bazel_sha256
 FROM scratch
 DOCKERFILE
   cat > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go" <<GO
@@ -88,7 +91,7 @@ const DockerPluginVersion = "$docker_plugin"
 GO
 }
 
-# fixture <name> [self-pinned row name]: a green tree with six rows, the pins they agree with,
+# fixture <name> [self-pinned row name]: a green tree with five rows, the pins they agree with,
 # and a workflow and an action that fetch a tool through the helper and name no URL
 # of their own. Echoes the fixture root. Each case names its own tree: two cases sharing a name
 # would share a tree, so a repeated name is refused here rather than surfacing as the `ln -s`
@@ -126,29 +129,15 @@ tools:
     mirror_from: $TOOL_URL
     mirror_member: ""
 
-  - name: mise
-    version: 7.7.7
-    digest: $MISE
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $MISE_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $MISE_URL
-    mirror_member: ""
-
   - name: jj
     version: 5.5.5
     digest: $JJ
     digest_of: the binary inside the release tarball
     primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
+    primary: $JJ_URL
+    primary_digest: $JJ_ARCHIVE
+    primary_digest_of: the release tarball, whole
+    primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: $JJ_URL
@@ -233,7 +222,7 @@ root=$(fixture green)
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "counts the rows, counts the entries, and says each row agrees with its pin" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it, and 0 no_second_source entries;')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 5 row(s), each agreeing with the pin that installs it, and 0 no_second_source entries;')"
 check "and sweeps .github for a short reference" \
   "$(contains "$out" 'none names a tool blob by a registry reference$')"
 
@@ -328,6 +317,27 @@ check "fails" "$(is "$status" 1)"
 check "names the row and the six words the helper serves" \
   "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
 
+echo "case: ar-remote is not a manifest source"
+root=$(fixture shape-ar-remote)
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: remote
+    version: 1.0.0
+    digest: $BUN
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ar-remote
+    max_time: 60
+YAML
+run_gate "$root"
+check "refuses ar-remote as a row source" "$(is "$status" 1)"
+check "names the rejected source" \
+  "$(contains "$out" "the remote row's second_source is ar-remote")"
+
 echo "case: rule 1 — a primary that does not hold the row's version"
 root=$(fixture shape-primary-version)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
@@ -378,31 +388,114 @@ check "names both values and both files" \
 check "and says the bun rows move in the second commit of a Bun raise, with the pin, and that no call site moves" \
   "$(contains "$out" 'Raising Bun takes two commits, unlike raising any other tool here: the new oven/bun row of .github/ci-images.yaml first, then .bun-version, the ARG BUN_VERSION default of packages/daemon/docker/worker.Dockerfile and every FROM on the row it leaves, and the three bun-\* rows of this file move in that second commit, with .bun-version. No call site moves, because a call site names a row rather than a version; that is also why a second row of this tool would have no name one could use.')"
 
-echo "case: rule 2 — the mise row and ARG MISE_VERSION disagree"
-root=$(fixture pin-mise-version)
-pins "$root" 9.9.9 v8.8.8
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "the mise row's version is 7.7.7 and packages/daemon/docker/worker.Dockerfile pins ARG MISE_VERSION=v8.8.8, which is 8.8.8 without its leading v")"
-
-echo "case: rule 2 — the mise row and ARG MISE_SHA256 disagree"
-root=$(fixture pin-mise-digest)
-pins "$root" 9.9.9 v7.7.7 "$BUN"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both digests and both files" \
-  "$(contains "$out" "the mise row's digest is $MISE and packages/daemon/docker/worker.Dockerfile pins ARG MISE_SHA256=$BUN")"
-check "and says one admits what the other refuses" \
-  "$(contains "$out" 'one of the two admits bytes the other refuses')"
-
 echo "case: rule 2 — the jj row and ARG JJ_TOOL disagree"
 root=$(fixture pin-jj)
-pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@6.6.6
+pins "$root" 9.9.9 github:example/jj@6.6.6
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
   "$(contains "$out" "the jj row's version is 5.5.5 and packages/daemon/docker/worker.Dockerfile pins ARG JJ_TOOL=github:example/jj@6.6.6, whose version is 6.6.6")"
+
+echo "case: rule 2 — the jj row's primary_digest and ARG JJ_SHA256 disagree"
+# The row's own `digest` is of the binary inside the tarball, so the literal that answers to the
+# ARG is `primary_digest`: both are the digest of the release tarball the binary comes out of.
+root=$(fixture pin-jj-digest)
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$TOOL" "$BUN"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the jj row's primary_digest is $JJ_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG JJ_SHA256=$BUN")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — the jj row's primary_digest and ARG JJ_SHA256 agree"
+root=$(fixture pin-jj-digest-agrees)
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$TOOL" "$JJ_ARCHIVE"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+# watchman_row <root> [version] [primary_digest]: appends a watchman row in the shape of the
+# manifest's, its digest of the binary inside the release zip and its primary_digest of the zip.
+# watchman_pins <root> [ARG WATCHMAN_TOOL] [ARG WATCHMAN_SHA256]: appends the two ARGs that row
+# answers to, a value of "-" leaving that ARG out. The green fixture writes neither, which is the
+# tree in which the gate reads neither ARG.
+watchman_row() {
+  local version=${2:-7.7.7}
+  local url="https://github.com/example/watchman/releases/download/v$version/watchman-v$version-linux.zip"
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: watchman
+    version: $version
+    digest: $WATCHMAN
+    digest_of: the binary inside the release zip
+    primary_source: github-release
+    primary: $url
+    primary_digest: ${3:-$WATCHMAN_ARCHIVE}
+    primary_digest_of: the release zip, whole
+    primary_member: watchman-v$version-linux/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: $url
+    mirror_member: watchman-v$version-linux/bin/watchman
+YAML
+}
+watchman_pins() {
+  local tool=${2:-github:example/watchman@7.7.7} sha256=${3:-$WATCHMAN_ARCHIVE}
+  [ "$tool" = - ] || printf 'ARG WATCHMAN_TOOL=%s\n' "$tool" >> "$1/packages/daemon/docker/worker.Dockerfile"
+  [ "$sha256" = - ] || printf 'ARG WATCHMAN_SHA256=%s\n' "$sha256" >> "$1/packages/daemon/docker/worker.Dockerfile"
+}
+
+echo "case: rule 2 — the watchman row agrees with ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256"
+root=$(fixture pin-watchman-agrees)
+watchman_row "$root"
+watchman_pins "$root"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts the watchman row with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 2 — the watchman row and ARG WATCHMAN_TOOL disagree"
+root=$(fixture pin-watchman-version)
+watchman_row "$root"
+watchman_pins "$root" github:example/watchman@7.7.8
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the watchman row's version is 7.7.7 and packages/daemon/docker/worker.Dockerfile pins ARG WATCHMAN_TOOL=github:example/watchman@7.7.8, whose version is 7.7.8.")"
+check "and says which to move" "$(contains "$out" "move this row and the watchman-aarch64 row to the ARG's version, or the ARG to the row's.$")"
+
+echo "case: rule 2 — the watchman row's primary_digest and ARG WATCHMAN_SHA256 disagree"
+# The row's own `digest` is of the binary inside the zip, so the literal that answers to the ARG
+# is `primary_digest`: both are the digest of the release zip the binary comes out of.
+root=$(fixture pin-watchman-digest)
+watchman_row "$root"
+watchman_pins "$root" github:example/watchman@7.7.7 "$WATCHMAN"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the watchman row's primary_digest is $WATCHMAN_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG WATCHMAN_SHA256=$WATCHMAN.")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — a watchman row and a Dockerfile that declares no ARG WATCHMAN_SHA256"
+# Without this refusal, deleting the ARG would leave the row its own pin, and the image and the
+# tests would install two zips the gate no longer compares.
+root=$(fixture pin-watchman-sha256-missing)
+watchman_row "$root"
+watchman_pins "$root" github:example/watchman@7.7.7 -
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the ARG it lacks and the row that answers to it" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG WATCHMAN_SHA256=<value>, and the watchman row of .github/ci-tools.yaml carries what it pins$")"
+
+echo "case: rule 2 — a watchman row and a Dockerfile that declares no ARG WATCHMAN_TOOL"
+root=$(fixture pin-watchman-tool-missing)
+watchman_row "$root"
+watchman_pins "$root" -
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the ARG it lacks and the row that answers to it" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG WATCHMAN_TOOL=<value>, and the watchman row of .github/ci-tools.yaml carries what it pins$")"
 
 # arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
 # shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
@@ -432,7 +525,7 @@ arm64_row "$root" gotestsum-aarch64 1.0.0
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts the arm64 row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
 
 echo "case: rule 2 — the gotestsum-aarch64 row is at another version than its base row"
 root=$(fixture pin-arm64-version gotestsum)
@@ -450,6 +543,96 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row and the base row it lacks" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
+
+echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
+root=$(fixture pin-bazel-agrees bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts both bazel rows with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 2 — the bazel row and .bazelversion disagree"
+root=$(fixture pin-bazel-version bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '2.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and .bazelversion pins 2.0.0")"
+
+echo "case: rule 2 — a bazel row and no .bazelversion"
+root=$(fixture pin-bazel-no-file bazel)
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the row that carries its version" \
+  "$(contains "$out" "^.bazelversion:1: this file is missing or is not readable as text, and the bazel row of .github/ci-tools.yaml carries the version it pins")"
+
+echo "case: rule 2 — a bazel row and an empty .bazelversion"
+root=$(fixture pin-bazel-empty-file bazel)
+: > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the pin file" "$(contains "$out" "^.bazelversion:1:")"
+
+echo "case: rule 2 — a .bazelversion and no bazel row"
+root=$(fixture pin-bazel-no-row)
+printf '1.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+
+echo "case: rule 2 — the bazelisk row and its two worker image ARGs agree"
+root=$(fixture pin-bazelisk-agrees bazelisk)
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — the bazelisk row and ARG BAZELISK_VERSION disagree"
+root=$(fixture pin-bazelisk-version bazelisk)
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 2.0.0
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazelisk row's version is 1.0.0 and packages/daemon/docker/worker.Dockerfile pins ARG BAZELISK_VERSION=2.0.0.")"
+check "and says which to move" "$(contains "$out" "move this row to the ARG's version, or the ARG to the row's")"
+
+echo "case: rule 2 — the bazelisk row's digest and ARG BAZELISK_SHA256 disagree"
+root=$(fixture pin-bazelisk-digest bazelisk)
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$SOLO"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the bazelisk row's digest is $TOOL and packages/daemon/docker/worker.Dockerfile pins ARG BAZELISK_SHA256=$SOLO")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — the bazel row and ARG BAZEL_VERSION disagree"
+root=$(fixture pin-bazel-arg-version bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 2.0.0
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and packages/daemon/docker/worker.Dockerfile pins ARG BAZEL_VERSION=2.0.0.")"
+
+echo "case: rule 2 — the bazel row's digest and ARG BAZEL_SHA256 disagree"
+root=$(fixture pin-bazel-arg-digest bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$SOLO"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the bazel row's digest is $TOOL and packages/daemon/docker/worker.Dockerfile pins ARG BAZEL_SHA256=$SOLO")"
+
+echo "case: rule 2 — the worker Dockerfile declares no ARG BAZEL_SHA256"
+root=$(fixture pin-bazel-arg-missing)
+sed -i '/^ARG BAZEL_SHA256=/d' "$root/packages/daemon/docker/worker.Dockerfile"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the ARG it lacks" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG BAZEL_SHA256=<value>")"
 
 echo "case: rule 2 — the bun aarch64 row answers to .bun-version, not to a base row"
 # bun-linux-aarch64 has no bun-linux row beside it, by the naming Bun's own assets use, and the
@@ -475,11 +658,11 @@ run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: rule 2 — the uv row and ARG UV_VERSION disagree"
-# The uv row answers to the same file the mise row does, and for the same reason: the image's
+# The uv row answers to the same file the jj row does, and for the same reason: the image's
 # own toolchain stage builds uv from that ARG, so a row at another version installs one uv and
 # the image builds another.
 root=$(fixture pin-uv-version)
-pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 8.8.8
+pins "$root" 9.9.9 github:example/jj@5.5.5 8.8.8
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
@@ -491,7 +674,7 @@ echo "case: rule 2 — the uv row's primary_digest and ARG UV_SHA256 disagree"
 # The row's own `digest` is of the binary inside the tarball, so the literal that answers to
 # the ARG is `primary_digest`: both are the digest of the archive that release serves.
 root=$(fixture pin-uv-digest)
-pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 6.6.6 "$BUN"
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$BUN"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both digests and both files" \
@@ -500,10 +683,8 @@ check "and says one admits what the other refuses" \
   "$(contains "$out" 'one of the two admits bytes the other refuses')"
 
 echo "case: rule 2 — the pulumi-docker row and const DockerPluginVersion disagree"
-# The live programs pin the plugin in a Go constant, and the row that fetches it carries what
-# that constant holds.
 root=$(fixture pin-docker-plugin)
-pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 5.5.5
+pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 5.5.5
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
@@ -511,8 +692,6 @@ check "names both values and both files" \
 check "and says which of the two to move" \
   "$(contains "$out" "move this row to the constant's version, or the constant to the row's.")"
 
-# helm_row <root> <version>: appends a helm row at that version, in the shape the manifest's helm
-# row takes: the tarball get.helm.sh serves as the primary, and a copy of it as the second source.
 helm_row() {
   cat >> "$1/.github/ci-tools.yaml" <<YAML
 
@@ -548,7 +727,7 @@ render_nats "$root"
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts the helm row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
 
 echo "case: rule 2 — the helm row and render-nats.sh's HELM= line disagree"
 # The render runs an installed helm only where it answers the version that line names, so a row
@@ -569,7 +748,7 @@ helm_row "$root" 3.3.3
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the row that answers to it" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file is missing or is not readable as text, and the helm row of .github/ci-tools.yaml carries the version its HELM= line pins\$")"
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh:1: this file is missing or is not readable as text, and the helm row of .github/ci-tools.yaml carries the version its HELM= line pins\$")"
 
 echo "case: rule 2 — a helm row and a render-nats.sh with no HELM= line"
 # A comment that names the pin is no pin: the line the gate reads is the assignment the script
@@ -580,9 +759,8 @@ render_nats "$root" '# HELM=helm.sh/helm/v3/cmd/helm@v3.3.3'
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the line it lacks" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh:1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
 
-# quint_row <root> <name> <version> <digest>: appends a synthetic row for the pairing check.
 quint_row() {
   local root=$1 name=$2 version=$3 digest=$4
   local url="https://github.com/example/models/releases/download/v$version/$name-$version.tar.gz"
@@ -604,14 +782,13 @@ quint_row() {
 YAML
 }
 
-# quint_fixture <name> [arm64 Quint version] [evaluator version] [Apalache pin] [base Quint version].
 quint_fixture() {
   local root
   root=$(fixture "$1")
   ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
   quint_row "$root" quint "${5-0.35.0}" "$TOOL"
   printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: %s\n' "${4-0.62.4}" >> "$root/.github/ci-tools.yaml"
-  quint_row "$root" quint-aarch64 "${2:-0.35.0}" "$MISE"
+  quint_row "$root" quint-aarch64 "${2:-0.35.0}" "$QUINT_AARCH64"
   printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: 0.62.4\n' >> "$root/.github/ci-tools.yaml"
   quint_row "$root" quint-evaluator "${3:-0.8.0}" "$JJ"
   quint_row "$root" quint-evaluator-aarch64 0.8.0 "$BUN"
@@ -661,6 +838,15 @@ check "refuses the empty pin" "$(is "$status" 1)"
 check "names the Apalache pin field" \
   "$(contains "$out" "the quint row's apalache_version must be a release version")"
 
+# The python3 the installer cases put on a PATH of their own: the interpreter python3 reports as
+# sys.executable, not the first python3 on the caller's PATH, which can be a version manager's
+# shim (mise's) that refuses to run from a PATH that holds no mise.
+python=$(python3 -I -c 'import sys; print(sys.executable)')
+[[ $python == /* && -x $python ]] || {
+  echo "python3 did not report an absolute executable path: $python" >&2
+  exit 1
+}
+
 # installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
 installer_fixture() {
   local root="$work/$1"
@@ -675,9 +861,8 @@ installer_fixture() {
 
 echo "case: the model tools installer refuses when curl and sha256sum are missing"
 root=$(installer_fixture missing-prerequisites Linux)
-for command_name in python3 tar; do
-  ln -s "$(command -v "$command_name")" "$root/bin/$command_name"
-done
+ln -s "$python" "$root/bin/python3"
+ln -s "$(command -v tar)" "$root/bin/tar"
 status=0
 out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
 check "exits 1" "$(is "$status" 1)"
@@ -731,7 +916,7 @@ check "prints the helper's diagnostic on stderr" "$(contains "$err" 'No such fil
 echo "case: the model tools installer ignores stderr from a successful pairing check"
 root=$(quint_installer_fixture installer-pairing-warning)
 {
-  printf '%s\n' '#!/usr/bin/env bash' "python=$(printf '%q' "$(command -v python3)")" \
+  printf '%s\n' '#!/usr/bin/env bash' "python=$(printf '%q' "$python")" \
     "warned=$(printf '%q' "$root/warned")"
   cat <<'BASH'
 if [[ $# == 3 && $1 == -B && $2 == - && $3 == "$CI_TOOLS_MANIFEST" ]]; then
@@ -748,7 +933,7 @@ mkdir -p "$quint_install" "$evaluator_install"
 touch "$quint_install/quint" "$evaluator_install/quint_evaluator"
 chmod +x "$quint_install/quint" "$evaluator_install/quint_evaluator"
 printf '%s\n' "$TOOL" > "$quint_install/.ci-tools-quint"
-printf '%s\n' "$MISE" > "$quint_install/.ci-tools-quint-aarch64"
+printf '%s\n' "$QUINT_AARCH64" > "$quint_install/.ci-tools-quint-aarch64"
 printf '%s\n' "$JJ" > "$evaluator_install/.ci-tools-quint-evaluator"
 printf '%s\n' "$BUN" > "$evaluator_install/.ci-tools-quint-evaluator-aarch64"
 run_installer "$root"
@@ -787,7 +972,7 @@ check "and says what such a row does" \
 echo "case: rule 1 — a second_member left at a version the row does not name"
 # The raise this rule exists for: the row's version and both of its URLs move, the member of
 # the wheel does not, and the install fetches the new wheel and looks inside it for the old
-# path. Only ci.yaml's tool-fallback job runs that install.
+# path. Only tool-fallback.yaml's tool-fallback job runs that install.
 root=$(fixture shape-second-member-version)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 
@@ -971,8 +1156,6 @@ run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: rule 1 — a primary_member with no primary_digest"
-# The member is taken out of an archive nothing held to anything, so the row's own digest
-# answers for the member and no literal answers for what it came out of.
 root=$(fixture shape-member-without-digest)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 
@@ -996,8 +1179,6 @@ check "names the member and the field the row does not carry" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the unheld row takes unheld-1.0.0/unheld out of the primary's archive and carries no primary_digest, so nothing holds the archive that member came out of.")"
 
 echo "case: rule 1 — a primary_digest with no primary_digest_of"
-# A digest that does not say what it is of is how an archive comes to be checked against a
-# binary and called equal, so the prose is part of the pin and not a comment.
 root=$(fixture shape-digest-without-of)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 
@@ -1046,8 +1227,6 @@ check "and says to write it bare, as the row's digest is written" \
   "$(contains "$out" 'Write it bare, with no sha256: prefix, as this row.s digest is written')"
 
 echo "case: rule 1 — a primary_source of ghcr-mirror"
-# A copy this repository fills is no origin of the bytes, so that word is written on the second
-# side alone, and the refusal names the side it was found on, as the helper's does.
 root=$(fixture shape-primary-source-copy)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 
@@ -1073,8 +1252,6 @@ check "and says why those two words are second sources" \
   "$(contains "$out" 'are no origin of the bytes, so ghcr-mirror and npm are written on the second side alone.')"
 
 echo "case: rule 1 — a primary_source no source of the helper reads"
-# The same sentence answers a word this repository has never heard of: one list of words, read
-# for the side it was written on.
 root=$(fixture shape-primary-source-unknown)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 
@@ -1152,9 +1329,6 @@ check "names the script, the line and the URL" \
   "$(contains "$out" '^.github/scripts/install-thing.sh:3: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
 
 echo "case: rule 3 — a URL built with a bare \$version"
-# A built address is any URL whose text holds a dollar, so a bare \$version is refused like the
-# \${MISE_VERSION} above. The rule read \${ alone until this gate was rewritten, and a job writing
-# the shorter form went through.
 root=$(fixture reach-bare-variable)
 cat > "$root/.github/workflows/uv.yaml" <<'YAML'
 name: uv
@@ -1437,10 +1611,6 @@ check "names the package and the URL" \
   "$(contains "$out" 'this file fetches an npm package under @oven at https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz')"
 
 echo "case: rule 3 — an npm tarball whose address the job builds"
-# The remedy the release-asset half ends with — write the URL verbatim as a no_second_source
-# entry's url — is advice this gate then refuses for an npm address, because an entry takes a
-# GitHub release-asset URL and nothing else. So each kind carries its own remedy, and this case
-# is what says the npm one sends no reader down that road.
 root=$(fixture reach-npm-built)
 cat > "$root/.github/workflows/bun-built.yaml" <<'YAML'
 name: Bun built
@@ -1484,9 +1654,6 @@ check "names it as a fetch no row names, though a row's primary differs from it 
   "$(contains "$out" '^.github/workflows/tool-case.yaml:8: this file fetches a release asset of example/Tool at https://github.com/example/Tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
 
 echo "case: rule 3 — the URLs the rows name, beside two of a repository no row covers"
-# The three a row names are read and admitted: a row's primary, a row's mirror_from, and the npm
-# tarball a row derives. The other two are refused, because the rule now reads a release asset of
-# every repository: one is an address nothing names, and one is an address the job assembles.
 root=$(fixture reach-named-urls)
 cat > "$root/.github/workflows/tools.yaml" <<YAML
 name: Tools
@@ -1560,10 +1727,6 @@ run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: rule 3 — a get.pulumi.com fetch under .github/actions that no row names"
-# The host is in the set because the pulumi-docker row's second source is written there, and
-# the class this half closes is the one the Pulumi CLI went through: a vendor host no rule
-# could see, fetched with one source and no row. The row's own address in the same file is
-# read and admitted, so the refusal is of the other line alone.
 root=$(fixture reach-download-host)
 cat > "$root/.github/actions/install-tool/action.yml" <<YAML
 name: Install tool
@@ -1605,9 +1768,6 @@ check "and sends the reader to the row or to a new one" \
   "$(contains "$out" 'Read the address from the row with .github/scripts/ci-tools.sh, or add a row naming this address and its second source.$')"
 
 echo "case: rule 3 — the two edges of the download-host half"
-# What this half does not reach, said as a case: a file whose name holds `.test.` is a fixture
-# a test feeds to a gate, and a host no row names is no download host at all, however much it
-# looks like one. Both pass, and the day either changes this case is what turns red.
 root=$(fixture reach-download-host-edges)
 cat > "$root/.github/scripts/stage-plugin.test.sh" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -1628,8 +1788,6 @@ run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: a no_second_source entry allows the one URL it names"
-# Both halves in one tree, so the entry is shown to be what allows the URL: the workflow alone is
-# refused, and the same workflow passes once the entry names its address.
 root=$(fixture decline-allows)
 cat > "$root/.github/workflows/solo.yaml" <<YAML
 name: Solo
@@ -1764,8 +1922,6 @@ check "names the URL nothing writes and what to do with the entry" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: no file under .github writes $SOLO_URL, so this entry declines a second source for an install that is no longer here. Delete the entry, or correct its url to the text the file that fetches those bytes writes.$")"
 
 echo "case: a no_second_source entry whose digest the file it names does not hold"
-# One source never means no checksum: the file that fetches these bytes checks nothing, so the
-# digest the entry carries holds the install to nothing.
 root=$(fixture decline-digest-unpinned)
 cat > "$root/.github/workflows/solo.yaml" <<YAML
 name: Solo
@@ -1790,9 +1946,6 @@ check "fails" "$(is "$status" 1)"
 check "names the digest and the file it does not occur in" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry's digest $SOLO does not occur in .github/workflows/solo.yaml, the file it names as the pin, so nothing checks the bytes this entry declines a second source for. One source never means no checksum.$")"
 
-# decline_by_arg <fixture> <pinned_as> <ARG line…>: a workflow that fetches SOLO_URL, an entry
-# declining it pinned by the worker Dockerfile with that pinned_as (`-` writes no pinned_as line),
-# and those lines appended to that Dockerfile.
 decline_by_arg() {
   local root=$1 pinned_as=$2 pinned_as_line=""
   shift 2
@@ -1925,8 +2078,6 @@ check "names the fixture and says it pins nothing, though it holds the digest" \
   "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this entry names .github/scripts/pin.test.sh as the file that pins these bytes, and that file fetches nothing and checks nothing, so it cannot be what pins them.')"
 
 echo "case: a no_second_source entry whose repository a row already covers"
-# A second version of the tool row's asset. Those bytes have a second source already, and the
-# call site reads it through the helper rather than declining one.
 root=$(fixture decline-covered-repository)
 cat > "$root/.github/workflows/tool.yaml" <<YAML
 name: Tool
@@ -2036,7 +2187,6 @@ check "quotes the url and says what an entry declines" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this no_second_source entry's url is https://registry.npmjs.org/solo/-/solo-2.2.2.tgz, which is not a GitHub release-asset address. An entry declines one such URL, written exactly as the file that fetches it writes it.$")"
 
 echo "case: two no_second_source entries for one URL"
-# Two entries for one URL carry two reasons, and a reader has no way to tell which one holds.
 root=$(fixture decline-two-entries)
 cat > "$root/.github/workflows/solo.yaml" <<YAML
 name: Solo
@@ -2066,7 +2216,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the line the earlier entry is on" \
-  "$(contains "$out" "^.github/ci-tools.yaml${colon}94: this URL is also declined by the no_second_source entry on line 89, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
+  "$(contains "$out" "^.github/ci-tools.yaml:80: this URL is also declined by the no_second_source entry on line 75, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
 
 echo "case: rule 4 — a short reference to a tool blob"
 root=$(fixture short-reference)
@@ -2085,8 +2235,8 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file, the line and the row" \
   "$(contains "$out" "^.github/workflows/tools.yaml:7: this file names the tool row's blob as $REGISTRY@sha256:$TOOL, a registry reference")"
-check "says which gate it would meet" \
-  "$(contains "$out" 'Rule 6 of .github/scripts/check-ci-images.sh refuses a reference of this shape')"
+check "says why that shape is wrong for a blob" \
+  "$(contains "$out" '.github/scripts/check-ci-images.sh reads a reference of this shape as an image a CI job pulls, and a tool blob.s digest names no image manifest')"
 check "and names the URL a reader of a tool blob uses" \
   "$(contains "$out" 'A tool blob is read at the full blobs/sha256: URL .github/scripts/ci-tools.sh builds from the row')"
 

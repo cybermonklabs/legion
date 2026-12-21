@@ -24,6 +24,7 @@ const (
 	headStoredAtQuery    = "select checked_at from pull_request_heads where repo = $1"
 	mergeInQuery         = "select merged from pull_request_heads where branch = $1"
 	landingQuery         = "select landed from pull_request_heads where sha = $1"
+	newestQuery          = "select head from pull_request_heads order by checked_at desc limit 1"
 )
 
 // Attributor runs the attributed reads.
@@ -56,6 +57,20 @@ func mergeIn(answers HeadAnswers) string { // allowed: registered in answeredRea
 // LandingOf names its statement nowhere.
 func LandingOf(answers HeadAnswers) string { // want `^headsreads: LandingOf does not run landingQuery, the one statement of the read LandingOf$`
 	return answers.heads["landing"]
+}
+
+// sender sends a read's statement: a call through it names no type of the package.
+type sender interface{ send() string }
+
+// newestSender sends the newest head's statement.
+type newestSender struct{}
+
+func (newestSender) send() string { return newestQuery }
+
+// NewestPullRequestHead runs its statement through an interface's method, which the rule reads
+// as every method of that name.
+func NewestPullRequestHead(s sender, answers HeadAnswers) string { // allowed: its statement is reached through newestSender.send, a method of the name it calls
+	return s.send() + answers.heads["newest"]
 }
 
 // Caller reaches a statement only through its read's own function.

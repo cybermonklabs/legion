@@ -5,16 +5,17 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,17 +24,17 @@ import (
 // edits route refuses a batch whose result drops a block an open ask points at (R5 of
 // dispatch://INFRA-1520), and the editor is the seam R5 exempts. The service reads Identity to
 // admit a socket, and connectBrowserPeer dials with an X-Dispatch-User header, so a nil one
-// would admit no peer.
-func blockAskHandlerWithDocuments(t *testing.T) (http.Handler, *store.Store, *docs.Service) {
+// would admit no peer. Each adjust changes the Deps input (newInteractionServer).
+func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
-	})
+	}, adjust...)
 	return handler, database, documentService
 }
 
@@ -519,7 +520,8 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 
 // Acceptance 7, accepted half: everything the block can carry is accepted, normalised exactly as
 // the block parses it back - a description-less option renders as a bare label, a single newline
-// survives as a line break, and surrounding whitespace is trimmed rather than refused.
+// survives as a line break, surrounding whitespace is trimmed rather than refused, and a code span
+// is code in the block, which the row reads as its text (INFRA-4345 R4).
 func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -539,7 +541,7 @@ func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-normalise")
 
 	ask := readBlockAsk(t, handler, askID)
-	if ask.Question != "Which *transport* ships `first`?\nSay which.\n\nSay why." {
+	if ask.Question != "Which *transport* ships first?\nSay which.\n\nSay why." {
 		t.Fatalf("question = %q", ask.Question)
 	}
 	if len(ask.Options) != 2 || ask.Options[0].Label != "REST" || ask.Options[0].Description != "" ||
@@ -547,6 +549,9 @@ func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 		t.Fatalf("options = %#v", ask.Options)
 	}
 	markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+	if !strings.Contains(markdown, "Which \\*transport\\* ships `first`?") {
+		t.Fatalf("the question's code span must be code in the block:\n%s", markdown)
+	}
 	if !strings.Contains(markdown, "- REST\\n") && !strings.Contains(markdown, "- REST\n") {
 		t.Fatalf("a description-less option must render as a bare label:\n%s", markdown)
 	}
@@ -615,11 +620,11 @@ func TestResolveBlockAskRefusesTheSettlementReason(t *testing.T) {
 func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, blockID string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := make([]*pmdoc.Node, 0, len(tree.Children))
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == blockID {
+			if child.ID() == blockID {
 				continue
 			}
 			kept = append(kept, child)
@@ -927,15 +932,15 @@ func askBlockListAttrs(t *testing.T, database *store.Store, artifactID string) s
 	var walk func(*pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "bullet_list" {
-			keys := make([]string, 0, len(node.Attrs))
-			for name := range node.Attrs {
-				if name == pmdoc.BlockIDAttr {
-					continue
-				}
-				keys = append(keys, fmt.Sprintf("%s=%v", name, node.Attrs[name]))
+			list, _ := node.Attrs.Core.(pmdoc.BulletListAttrs)
+			switch spread, held := list.Spread.Get(); {
+			case held:
+				attrs = fmt.Sprintf("spread=%t", spread)
+			case list.Spread.Present():
+				attrs = "spread=<nil>"
+			default:
+				attrs = ""
 			}
-			sort.Strings(keys)
-			attrs = strings.Join(keys, " ")
 			return
 		}
 		for _, child := range node.Children {
@@ -1074,7 +1079,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 		documentService = docs.New(docs.Deps{
 			Store: database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?")
@@ -1086,10 +1091,10 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 		t.Fatalf("parse the second list: %v", err)
 	}
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "decision" {
+			if child.ID() != "decision" {
 				continue
 			}
 			child.Children[0].Children = nil
@@ -1143,7 +1148,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	// the request's own would hold that reading too.
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "decision" {
+			if child.ID() != "decision" {
 				continue
 			}
 			child.Children[0].Children = nil

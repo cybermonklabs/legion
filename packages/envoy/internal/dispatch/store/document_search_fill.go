@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // DocumentSearchFillBatch is how many documents one transaction of FillDocumentSearch takes.
@@ -80,7 +82,7 @@ const fillDocumentSearchBatchQuery = `
 
 // FillDocumentSearch fills 20261101182447's document_search for the documents stored before
 // 20261101182454's trigger went live, and answers how many rows it wrote. The boot runs it
-// after the migrations and before the server serves (cmd/dispatch/main.go): search's document
+// after the migrations and before the server serves (cmd/dispatch/startup_database.go): search's document
 // arm reads document_search alone, so a process serving with the table unfilled answers a
 // search with documents missing.
 //
@@ -118,7 +120,7 @@ func (s *Store) FillDocumentSearch(ctx context.Context) (int64, error) {
 func (s *Store) fillDocumentSearchBatch(ctx context.Context) (int64, bool, error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin a document_search fill batch: %w", err)

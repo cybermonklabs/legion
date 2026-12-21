@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -113,10 +114,12 @@ func introspector(sessions ...*session) func(context.Context, string) (oauthwire
 }
 
 // platformToken is a service's platform identity token as the stub ServiceToken reads it: the
-// account it names, whether that is a Google account, and its life.
+// account it names, the name of the issuer that signed it ("" for a Google token and for the one
+// issuer of a bare BROKER_K8S_OIDC_ISSUER URL), and its life.
 type platformToken struct {
 	account        string
 	google         bool
+	issuer         string
 	issued, expiry time.Time
 }
 
@@ -131,7 +134,7 @@ func serviceTokens(tokens map[string]platformToken) func(context.Context, string
 		if token.google {
 			account = identity.Account{Kind: google.Kind, Address: token.account}
 		}
-		return identity.Caller{Account: account, IssuedAt: token.issued, Expiry: token.expiry}, nil
+		return identity.Caller{Account: account, Issuer: token.issuer, IssuedAt: token.issued, Expiry: token.expiry}, nil
 	}
 }
 
@@ -149,13 +152,16 @@ func stepDownRequest(raw string) Request {
 
 // The platform accounts this package's tests list in BROKER_NATS_SERVICES.
 const (
-	listenerAccount        = "system:serviceaccount:example-ns:example-listener"
-	webhookListenerAccount = "system:serviceaccount:example-ns:example-webhook-listener"
-	daemonAccount          = "system:serviceaccount:example-ns:example-daemon"
-	measureAccount         = "envoy-measure@example-project.iam.gserviceaccount.com"
-	edgeAccount            = "system:serviceaccount:example-ns:example-edge-listener"
-	jsreadAccount          = "system:serviceaccount:example-ns:example-jsread"
-	stepdownAccount        = "system:serviceaccount:example-ns:example-stepdown"
+	listenerAccount          = "system:serviceaccount:example-ns:example-listener"
+	webhookListenerAccount   = "system:serviceaccount:example-ns:example-webhook-listener"
+	daemonAccount            = "system:serviceaccount:example-ns:example-daemon"
+	measureAccount           = "envoy-measure@example-project.iam.gserviceaccount.com"
+	edgeAccount              = "system:serviceaccount:example-ns:example-edge-listener"
+	jsreadAccount            = "system:serviceaccount:example-ns:example-jsread"
+	proofFrontierAccount     = "system:serviceaccount:example-ns:example-proof-frontier"
+	stepdownAccount          = "system:serviceaccount:example-ns:example-stepdown"
+	ossvFindAccount          = "system:serviceaccount:ossv-find:ossv-find-builder"
+	ossvFindConsumersAccount = "system:serviceaccount:ossv-find:ossv-find-consumers"
 )
 
 var exampleServices = []config.NATSService{
@@ -166,6 +172,8 @@ var exampleServices = []config.NATSService{
 	{Kind: config.NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true},
 	{Kind: config.NATSJSRead, Account: inCluster(jsreadAccount), AllProjects: true},
 	{Kind: config.NATSStepDown, Account: inCluster(stepdownAccount), AllProjects: true},
+	{Kind: config.NATSOSSVFind, Account: inCluster(ossvFindAccount), AllProjects: true},
+	{Kind: config.NATSOSSVFindConsumers, Account: inCluster(ossvFindConsumersAccount), AllProjects: true},
 	{Kind: config.NATSDaemon, Account: inCluster("system:serviceaccount:example-ns:held-daemon")},
 }
 
@@ -174,9 +182,22 @@ func inCluster(address string) identity.Account {
 	return identity.Account{Kind: kubernetes.Kind, Address: address}
 }
 
+// sessionTokenLives are two lives of a session's token, one past the ten minutes a session's user
+// may live from its decision and one inside them, each with the expiry its user must have: ten
+// minutes after the decision, by the broker's clock, and the token's own expiry.
+var sessionTokenLives = []struct {
+	name string
+	life time.Duration
+	want func(decided time.Time, s *session) time.Time
+}{
+	{"a token living 15 minutes", 15 * time.Minute, func(decided time.Time, _ *session) time.Time { return decided.Add(10 * time.Minute) }},
+	{"a token living 5 minutes", 5 * time.Minute, func(_ time.Time, s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
+}
+
 // A session's live token and a proof over this connection's nonce are answered with a user of
 // that session's own: its delivery channel and agent stream's control subject to subscribe, its
-// reply inboxes and its frames to publish, named session/<id>, expiring with the token.
+// reply inboxes and its frames to publish, named session/<id>. The user expires ten minutes after
+// the decision, or with the token where the token lapses first.
 func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -186,25 +207,30 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 		{name: "person without approve"},
 		{name: "person approve", scope: "person approve"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			a := newSession(t, "ses_a", 15*time.Minute)
-			a.answer.Scope = row.scope
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a)}, nil, a.request(t, "nonce-of-this-connection"))
-			require.NoError(t, err)
-			want, err := natsgrant.Session("ses_a")
-			require.NoError(t, err)
-			require.Equal(t, want, decision.Grant)
-			require.Equal(t, "session/ses_a", decision.Name)
-			require.Equal(t, time.Unix(a.answer.ExpiresAt, 0), decision.Expires)
-			require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
-			require.NotContains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*")
-		})
+		for _, lived := range sessionTokenLives {
+			t.Run(row.name+", "+lived.name, func(t *testing.T) {
+				now := time.Now()
+				a := newSession(t, "ses_a", lived.life)
+				a.answer.Scope = row.scope
+				deps := Deps{Introspect: introspector(a), Now: func() time.Time { return now }}
+				decision, err := Decide(t.Context(), deps, nil, a.request(t, "nonce-of-this-connection"))
+				require.NoError(t, err)
+				want, err := natsgrant.Session("ses_a")
+				require.NoError(t, err)
+				require.Equal(t, want, decision.Grant)
+				require.Equal(t, "session/ses_a", decision.Name)
+				require.Equal(t, lived.want(now, a), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
+				require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
+				require.NotContains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*")
+			})
+		}
 	}
 }
 
 // A job's live token, named with its one project or public with its entry's private projects,
 // beside a proof over this connection's nonce, is answered as a person's session's token is: with
-// natsgrant.Session's grant of its own session, named session/<id>, expiring with the token.
+// natsgrant.Session's grant of its own session, named session/<id>, expiring ten minutes after the
+// decision, or with the token where the token lapses first.
 func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -215,16 +241,20 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 		{"a job's named token", ciphertoken.ProjectScopeNamed, []string{"ACME"}},
 		{"a job's public token", ciphertoken.ProjectScopePublic, []string{"PRIVA", "PRIVB"}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			job := newJobSession(t, "ses_job", 15*time.Minute, row.scope, row.projects...)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(job)}, nil, job.request(t, "nonce-of-this-connection"))
-			require.NoError(t, err)
-			want, err := natsgrant.Session("ses_job")
-			require.NoError(t, err)
-			require.Equal(t, want, decision.Grant)
-			require.Equal(t, "session/ses_job", decision.Name)
-			require.Equal(t, time.Unix(job.answer.ExpiresAt, 0), decision.Expires)
-		})
+		for _, lived := range sessionTokenLives {
+			t.Run(row.name+", "+lived.name, func(t *testing.T) {
+				now := time.Now()
+				job := newJobSession(t, "ses_job", lived.life, row.scope, row.projects...)
+				deps := Deps{Introspect: introspector(job), Now: func() time.Time { return now }}
+				decision, err := Decide(t.Context(), deps, nil, job.request(t, "nonce-of-this-connection"))
+				require.NoError(t, err)
+				want, err := natsgrant.Session("ses_job")
+				require.NoError(t, err)
+				require.Equal(t, want, decision.Grant)
+				require.Equal(t, "session/ses_job", decision.Name)
+				require.Equal(t, lived.want(now, job), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
+			})
+		}
 	}
 }
 
@@ -252,6 +282,85 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
 			require.NoError(t, err)
 			require.Equal(t, want, decision)
+		})
+	}
+}
+
+func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	expiry := now.Add(30 * time.Minute)
+	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE="+proofFrontierAccount, boot.Settings{})
+	require.NoError(t, err)
+	deps := Deps{
+		Now: func() time.Time { return now },
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"listed":         {account: proofFrontierAccount, issued: now, expiry: expiry},
+			"other-pod":      {account: "system:serviceaccount:other-ns:example-proof-frontier", issued: now, expiry: expiry},
+			"google":         {account: measureAccount, google: true, issued: now, expiry: expiry},
+			"expired":        {account: proofFrontierAccount, issued: now.Add(-time.Hour), expiry: now},
+			"lives-too-long": {account: proofFrontierAccount, issued: now, expiry: now.Add(2 * time.Hour)},
+		}),
+	}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
+	require.NoError(t, err)
+	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
+	require.NoError(t, err)
+	require.Equal(t, Decision{
+		Name: "proof-frontier/" + proofFrontierAccount, Grant: grant, Expires: expiry,
+	}, decision)
+
+	// The parser refuses this entry, and a programmatically assembled list must not admit it either.
+	googleEntry := services[0]
+	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
+	for _, row := range []struct {
+		name     string
+		services []config.NATSService
+		req      Request
+		label    string
+	}{
+		{"not configured", nil, serviceRequest("listed"), labelServiceNotListed},
+		{"same name in another namespace", services, serviceRequest("other-pod"), labelServiceNotListed},
+		{"Google identity", []config.NATSService{googleEntry}, serviceRequest("google"), labelServiceNotListed},
+		{"stepdown user", services, stepDownRequest("listed"), labelServiceNotListed},
+		{"unverified credential", services, serviceRequest("unverified"), labelServiceToken},
+		{"expired token", services, serviceRequest("expired"), labelTokenNotLive},
+		{"overlong token", services, serviceRequest("lives-too-long"), labelTokenTooLong},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, row.services, row.req)
+			var refusal *Refusal
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, row.label, refusal.Label)
+			require.Equal(t, Decision{}, decision)
+		})
+	}
+}
+
+func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name        string
+		allProjects bool
+		projects    []string
+	}{
+		{"no projects", false, nil},
+		{"wildcard scope", true, nil},
+		{"wildcard scope with projects", true, []string{"EXAMPLE"}},
+		{"exchange scope as a project", false, []string{"-"}},
+		{"wildcard as a project", false, []string{"*"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := config.NATSService{
+				Kind: config.NATSProofFrontier, Account: inCluster(proofFrontierAccount),
+				AllProjects: test.allProjects, Projects: test.projects,
+			}
+			grant, err := scopeGrant(entry, serviceGrant(entry))
+			require.NoError(t, err)
+			require.Equal(t, natsgrant.Permissions{}, grant)
+			refusal := guard(grant)
+			require.NotNil(t, refusal)
+			require.Equal(t, labelOpenDirection, refusal.Label)
 		})
 	}
 }
@@ -326,6 +435,49 @@ func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 	}
 }
 
+// The OSS Verify find-index runner's platform token, from the account its ossv-find entry lists,
+// is answered with natsgrant.OSSVFind, named ossv-find/<account>, and the token of the Job that
+// makes the runner's durable, from the account its ossv-find-consumers entry lists, with
+// natsgrant.OSSVFindConsumers, named ossv-find-consumers/<account>, each sent with the CONNECT
+// user service (natscred.ServiceUser) and each expiring with its token.
+func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"ossv-find-token":           {account: ossvFindAccount, issued: now, expiry: now.Add(time.Hour)},
+		"ossv-find-consumers-token": {account: ossvFindConsumersAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+	})}
+	for raw, want := range map[string]Decision{
+		"ossv-find-token":           {Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Expires: now.Add(time.Hour)},
+		"ossv-find-consumers-token": {Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Expires: now.Add(30 * time.Minute)},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
+			require.NoError(t, err)
+			require.Equal(t, want, decision)
+		})
+	}
+}
+
+// The topology service's platform token, from the account its topology entry lists, sent with the
+// CONNECT user service (natscred.ServiceUser), is answered with exactly natsgrant.Topology(),
+// named topology/<account>, expiring with its token. The entry is listed beside exampleServices'
+// own, as config.ParseNATSServices reads topology/-/*=<account>: no machine id, every project.
+func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const topologyAccount = "system:serviceaccount:envoy:topology"
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true},
+	)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"topology-token": {account: topologyAccount, issued: now, expiry: now.Add(50 * time.Minute)},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as
@@ -376,13 +528,13 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 	}
 }
 
-// The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589):
-// a listener's grant denies a publish on Dispatch's lane and on GitHub's lane, the webhook
-// listener's, the listener that receives GitHub's webhook, denies Dispatch's lane alone, and
-// Dispatch's denies GitHub's lane and the listener's resume lane. The deny is in the grant's
-// PublishDeny, which the answer's user carries (TestADenyEntryIsEncodedAndEnforced). An edge
-// listener's grant denies both lanes, as a listener's does
-// (TestTheAuthServiceAnswersTheEdgeItsGrant).
+// The lane deny reaches the services the auth service admits: a listener's grant denies a publish
+// on Dispatch's lane, on GitHub's lane and on the CI lane, the webhook listener's, the listener
+// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane
+// and the listener's resume lane, keeping the CI lane open (natsgrant.Dispatch says why). The deny
+// is in the grant's PublishDeny, which the answer's user carries
+// (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant denies all three lanes, as a
+// listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -392,7 +544,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, deny := range map[string][]string{
-		"listener-token":         {"notifications.dispatch.>", "notifications.github.>"},
+		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
 		"webhook-listener-token": {"notifications.dispatch.>"},
 		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>"},
 	} {
@@ -405,7 +557,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the auth service: a listener whose machine id is a
+// At the auth service, a listener whose machine id is a
 // fully qualified host name is listed under that id, as the listener starts with it
 // (bus.CheckListenerMachineID), and the grant the service answers it with names the durable and
 // the queue group the listener creates, each with its dots escaped into one subject token
@@ -416,7 +568,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
 		t.Run(string(kind), func(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
-			services, err := config.ParseNATSServices(text)
+			services, err := config.ParseNATSServices(text, boot.Settings{})
 			require.NoError(t, err)
 			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
@@ -437,8 +589,8 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 // machine id and expiring with its token, and that grant passes the guard every answer passes. The
 // grant publishes the role subjects of those projects and no other project's: an entry of two
 // projects publishes both, an entry of one the one. It is not the listener's grant, which
-// publishes every notification topic. It denies Dispatch's lane and GitHub's lane, as the
-// listener's grant does (check l5 of dispatch://INFRA-3589).
+// publishes every notification topic. It denies Dispatch's lane, GitHub's lane and the CI lane,
+// as the listener's grant does.
 func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -453,7 +605,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
 	} {
 		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry)
+			services, err := config.ParseNATSServices(test.entry, boot.Settings{})
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
 			require.NoError(t, err)
@@ -466,13 +618,13 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			}
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
 			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, decision.Grant.PublishDeny)
+			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
 			require.Nil(t, guard(decision.Grant))
 		})
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the auth service, for an edge listener: an edge
+// At the auth service, for an edge listener: an edge
 // listener whose machine id is a fully qualified host name is listed under that id, and the grant
 // the service answers it with spells the id as the listener does (bus.ListenerSpelling), each dot
 // as %2E: in its inbox prefix and its receipt family (natsgrant.EdgeInboxPrefix,
@@ -483,7 +635,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
 	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
-	services, err := config.ParseNATSServices(text)
+	services, err := config.ParseNATSServices(text, boot.Settings{})
 	require.NoError(t, err)
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
@@ -497,7 +649,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, grant.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, grant.PublishDeny)
 	require.Nil(t, guard(grant))
 }
 
@@ -540,7 +692,7 @@ func TestRefusals(t *testing.T) {
 	readOnly.answer.Person, readOnly.answer.Service = "", "example-reader"
 	readOnly.answer.ProjectScope, readOnly.answer.Scope = ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
 	// The broker's introspection answers a live token whose person Dispatch holds Held, with no
-	// error (oauth.Provider.Introspect); one whose not-held answer has a deadline names it in
+	// error (oauth.Provider.IntrospectAs); one whose not-held answer has a deadline names it in
 	// NotHeldUntil; and a gate that cannot tell is *oauth.HoldUncheckableError, with no answer.
 	held := newSession(t, "ses_held", 15*time.Minute)
 	held.answer.Held = true
@@ -650,25 +802,32 @@ func TestRefusals(t *testing.T) {
 // not_held_until), which an IAP deployment's Dispatch puts on every such answer: a connection
 // admitted before the deadline must not outlive it, as the airlock cuts a call it carries then. A
 // deadline after the token's expiry changes nothing, and an answer naming none expires with the
-// token. The decider's clock is the broker's: Dispatch's unavailable answer, whose deadline is its
-// own as_of, never reaches it as a not-held answer (hold.Gate.Decide answers it uncheckable).
+// token. In the first three rows the token lives 8 minutes, inside the ten minutes a session's user
+// lives at most, so the token and the deadline decide; in the last, the token and the deadline both
+// pass ten minutes, so the ten minutes decide. The decider's clock is the broker's: Dispatch's
+// unavailable answer, whose deadline is its own as_of, never reaches it as a not-held answer
+// (hold.Gate.Decide answers it uncheckable).
 func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	for name, row := range map[string]struct {
+		life         time.Duration
 		notHeldUntil int64
 		want         func(s *session) time.Time
 	}{
-		"no deadline": {0, func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
-		"a deadline before the token's expiry": {now.Add(5 * time.Minute).Unix(), func(*session) time.Time {
+		"no deadline": {8 * time.Minute, 0, func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
+		"a deadline before the token's expiry": {8 * time.Minute, now.Add(5 * time.Minute).Unix(), func(*session) time.Time {
 			return time.Unix(now.Add(5*time.Minute).Unix(), 0)
 		}},
-		"a deadline after the token's expiry": {now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
+		"a deadline after the token's expiry": {8 * time.Minute, now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
+		// An IAP deployment's answer: a deadline a day out (the last Directory answer plus 24
+		// hours) beside a token of an hour, so ten minutes from the decision decide.
+		"a deadline and a token both past ten minutes": {time.Hour, now.Add(24 * time.Hour).Unix(), func(*session) time.Time { return now.Add(10 * time.Minute) }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newSession(t, "ses_served", 15*time.Minute)
+			s := newSession(t, "ses_served", row.life)
 			s.answer.NotHeldUntil = row.notHeldUntil
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, s.request(t, "nonce"))
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, s.request(t, "nonce"))
 			require.NoError(t, err)
 			require.Equal(t, "session/ses_served", decision.Name)
 			require.Equal(t, row.want(s), decision.Expires)
@@ -758,10 +917,11 @@ func TestAProofCapturedFromOneConnectionIsRefusedOnAnother(t *testing.T) {
 }
 
 // Every answer passes the guard in admit, whatever decided it: a grant naming a system subject is
-// answered with a refusal and no user. The server takes from a callout client only the publish of
-// $SYS.REQ.USER.AUTH, so a grant naming one would hand a connection a subscribe to the
-// authorization requests. The control row is the same grant without the system subject, admitted,
-// so the refusal is the subject's.
+// answered with a refusal and no user. The server takes from a callout client only the
+// authorization subject and its replies (TestASessionCannotSubscribeTheAuthSubject), and nats-server
+// before 2.15.3 only the publish of the first, so a grant naming one would hand a connection the
+// other system subjects it names. The control row is the same grant without the system subject,
+// admitted, so the refusal is the subject's.
 func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -823,12 +983,13 @@ var (
 // client a decision admits - a session, a listed service, the hold's probe - is refused
 // hold_unknown while the row is unknown, naming nothing but that, and is decided as before while it
 // is known, held included (refusing them under held is a later task's). A decision reads the row
-// once, and only for a client it would otherwise admit: a client with no credential or an unlisted
-// one costs the broker's Postgres nothing.
+// once, and only for a client it would otherwise admit: a client with no credential, an unlisted
+// one, and the operator's account's token from an issuer its entry does not name, which is another
+// ServiceAccount and refused as unlisted, cost the broker's Postgres nothing.
 //
 // It fails when the operator is refused for the hold (the unknown row's operator line), when a
-// client other than the operator is admitted while the row is unknown, or when the operator's user
-// outlives 10 minutes.
+// client other than the operator is admitted while the row is unknown, when the operator's user
+// outlives 10 minutes, or when the operator's account is admitted from another issuer.
 func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -840,6 +1001,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		"listener-token":       {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 		"probe-token":          {account: probeAccount, issued: now, expiry: now.Add(time.Hour)},
 		"unlisted-token":       {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
+		"other-operator-token": {account: operatorAccount, issuer: "other", issued: now, expiry: now.Add(time.Hour)},
 	}
 	stub := &holdStub{}
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now },
@@ -877,7 +1039,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				req  Request
 				want Decision
 			}{
-				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: time.Unix(a.answer.ExpiresAt, 0)}},
+				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
 				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
@@ -896,12 +1058,16 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				require.Equal(t, "hold_unknown: the NATS writer hold cannot be read", refused.Reason)
 				require.ErrorIs(t, refused.Cause, errNoHoldRow, "the reporter's line does not say why")
 			}
-			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), {UserNkey: "UUSER", ServerID: "NSERVER"}} {
+			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), serviceRequest("other-operator-token"), {UserNkey: "UUSER", ServerID: "NSERVER"}} {
 				before := stub.called()
 				_, err := Decide(t.Context(), deps, holdServices, refusedFirst)
 				require.Error(t, err)
 				require.Zero(t, stub.called()-before, "a client refused before its grant read the hold row")
 			}
+			_, err := Decide(t.Context(), deps, holdServices, serviceRequest("other-operator-token"))
+			var refused *Refusal
+			require.True(t, errors.As(err, &refused), "the operator's account was admitted from an issuer its entry does not name")
+			require.Equal(t, labelServiceNotListed, refused.Label)
 		})
 	}
 }

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,11 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -34,35 +38,49 @@ const (
 )
 
 // startsStanding is Dispatch's approval of the root's spec standing for its latest version with a
-// Dispatch that sends the hash gate's fields: the approval of version 3, current for version 4.
+// Dispatch that sends the hash gate's fields: a person's approval of version 3, current for
+// version 4.
 func startsStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 4, DigestOwed: new(false),
-		CurrentSHA256: new(fixtureDigest)}
+		CurrentSHA256: new(fixtureDigest), By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
 // startsNotStanding is that approval once a version 5 is written whose digest Dispatch still owes:
 // Dispatch shows the approval, but it does not stand for the latest version (Stands).
 func startsNotStanding() dispatch.Approval {
-	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true)}
+	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true),
+		By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
 // standingDispatch is a Dispatch that shows every document's approval standing for its latest
-// version (dispatch.Approval.Stands), and reaches the nil Client it embeds for every other call:
-// the read before each start the design gate holds (designGateStandsInDispatch), for a test whose
-// gate is the record's alone. It is no gate seed's answer: it names no version.
-type standingDispatch struct{ dispatch.Client }
+// version (dispatch.Approval.Stands), serves no stored Dispatch event, so a read-back through it
+// fails t (IssueEvent), which a rig that hands the fake to a consumer sets, and reaches the nil
+// Client it embeds for every other call: the read before each start the design gate holds
+// (designGateStandsInDispatch), for a test whose gate is the record's alone. It is no gate seed's
+// answer: it names no version.
+type standingDispatch struct {
+	dispatch.Client
+	t testing.TB
+}
 
 func (standingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{State: "approved", DigestOwed: new(false)}, nil
+	return dispatch.Approval{State: "approved", DigestOwed: new(false), By: dispatch.Actor{Kind: "user", ID: "alice"}}, nil
+}
+
+func (d standingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "standingDispatch", key, id)
 }
 
 // startsDispatch is a Dispatch that answers each document's approval with answer and counts the
-// reads. Every other call reaches the nil Client it embeds: a start reads nothing else of it.
+// reads. It serves no stored Dispatch event, so a read-back through it fails t (IssueEvent), which a
+// rig that hands the fake to a consumer sets. Every other call reaches the nil Client it embeds: a
+// start reads nothing else of it.
 type startsDispatch struct {
 	dispatch.Client
 	mu     sync.Mutex
 	read   int
 	answer func(ctx context.Context, artifactID string) (dispatch.Approval, error)
+	t      testing.TB
 }
 
 func (d *startsDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -71,6 +89,10 @@ func (d *startsDispatch) Approval(ctx context.Context, artifactID string) (dispa
 	answer := d.answer
 	d.mu.Unlock()
 	return answer(ctx, artifactID)
+}
+
+func (d *startsDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "startsDispatch", key, id)
 }
 
 // reads is how many approval reads the fake has answered.
@@ -111,9 +133,10 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	r.runner = &outbox{log: jsonLogger(r.logs), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: r.client,
 		trees: r.trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: steps, notices: &holderPublisher{},
 		now: func() time.Time { return r.clock },
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
-		},
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return r.clock },
 	}
 	parent := startsRoot
 	for _, issue := range []record.Issue{
@@ -149,8 +172,11 @@ func (r *startsRig) moves(key string, at phase.Phase, role claim.Role, from phas
 	issue.Phase = at
 	putOutboxIssue(r.t, r.pool, r.records, issue)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Entry: 1, EntryFrom: from, EntryTask: "Work it.",
-			EntryRaisedAt: r.clock})
+		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role}); err != nil {
+			return err
+		}
+		_, err := recordtest.SeedEntry(ctx, tx, r.records, key, role, record.RunEntry{Entry: 1, Task: "Work it.", From: from}, r.clock)
+		return err
 	}); err != nil {
 		r.t.Fatalf("record the %s row of %s: %v", role, key, err)
 	}
@@ -239,7 +265,8 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		return r.runner.execute(r.ctx, removal)
 	}
 	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered"})
+		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
+		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
@@ -354,17 +381,15 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		t.Run(tc.name+" holds a merger's start on its backoff", func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, steps, startsGate())
-			handler := tc.handler
-			if handler == nil {
-				handler = func(http.ResponseWriter, *http.Request) {}
-			}
-			server := httptest.NewServer(handler)
+			var baseURL string
 			if tc.closed {
-				server.Close()
+				baseURL = "http://" + testport.Refused(t)
 			} else {
+				server := httptest.NewServer(tc.handler)
 				t.Cleanup(server.Close)
+				baseURL = server.URL
 			}
-			client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))
+			client := dispatch.New(baseURL, dispatch.BearerTransport("dispatch-token", nil))
 			r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 				if tc.bound > 0 {
 					bounded, cancel := context.WithTimeout(ctx, tc.bound)

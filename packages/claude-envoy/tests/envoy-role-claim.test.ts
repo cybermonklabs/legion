@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
 import type {
@@ -66,7 +67,6 @@ class IdleNats implements ChannelConnection {
 
   async *status(): AsyncGenerator<ChannelConnectionStatus> {}
 
-  /** Never closed for good. */
   closed(): Promise<Error | undefined> {
     return new Promise(() => undefined)
   }
@@ -87,7 +87,6 @@ function interest(): Interest {
   }
 }
 
-/** The listener's answer to a registration: the interest, and this session's own consumer. */
 function registered(): SubscribeResult {
   return {
     ...interest(),
@@ -334,8 +333,9 @@ test("every role claim and every release carries that same instance id, not one 
 
   try {
     const roleTopic = "notifications.role.reviewer"
-    await session.follow([roleTopic])
-    await session.unfollow([roleTopic])
+    const issueTopic = "notifications.dispatch.issue.DSP-5"
+    await session.follow([roleTopic, issueTopic])
+    await session.unfollow([roleTopic, issueTopic])
 
     // Read back from the registration rather than named here: the process mints it once, and
     // what matters is that the claim and the release say that same process (dispatch://INFRA-783),
@@ -346,8 +346,9 @@ test("every role claim and every release carries that same instance id, not one 
     expect(claims.filter((claim) => claim.clientInstanceID === instance)).toHaveLength(
       claims.length,
     )
+    // The release leaves the role's topic out: the role claim holds that topic, not the follow.
     expect(releases).toEqual([
-      { sessionID: "ses_claude", topics: [roleTopic], clientInstanceID: instance },
+      { sessionID: "ses_claude", topics: [issueTopic], clientInstanceID: instance },
     ])
   } finally {
     await session.shutdown()
@@ -388,7 +389,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
       async () => setRoles.length >= 2,
       "a heartbeat asking again after the refusal that named this session",
     )
-    // Nothing of the live holder's was thrown away while this process waited.
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_claude",
       role: "reviewer",
@@ -406,8 +406,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
       role: "reviewer",
       client_instance_id: options.clientInstanceID,
     })
-    // Every claim is the same one: the record's role, soft, naming the predecessor it was
-    // written for and this process.
     expect(setRoles).toEqual(
       setRoles.map(() => ({
         sessionID: "ses_claude",
@@ -472,6 +470,7 @@ test("every registration and both deregistrations carry the one client instance 
   interface InstanceCall {
     readonly sessionID: string
     readonly clientInstanceID?: string | undefined
+    readonly timeoutMs?: number
   }
   const subscribes: InstanceCall[] = []
   const deregistrations: InstanceCall[] = []
@@ -501,12 +500,12 @@ test("every registration and both deregistrations carry the one client instance 
     await session.shutdown()
 
     // The handoff's deregistration of the old id, then shutdown's of the new one, both this
-    // instance's: the listener keeps an entry another process made under either id.
+    // instance's: the listener keeps an entry another process made under either id. Only the
+    // shutdown's is one attempt, to leave inside the pane's kill grace.
     expect(deregistrations).toEqual([
       { sessionID: "ses_old", clientInstanceID: instance },
-      { sessionID: "ses_new", clientInstanceID: instance },
+      { sessionID: "ses_new", clientInstanceID: instance, timeoutMs: LISTENER_CALL_TIMEOUT_MS },
     ])
-    // Every registration since, the handed-off id's included, carries that same id.
     expect(subscribes.filter((input) => input.clientInstanceID === instance)).toHaveLength(
       subscribes.length,
     )

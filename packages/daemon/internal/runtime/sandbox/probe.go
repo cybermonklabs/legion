@@ -14,7 +14,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -22,6 +21,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -194,6 +194,15 @@ type ImageProbe struct {
 	// refuse (the zero Names, a kind left nil, a name no prompt can write): a probe pod handed one
 	// would fail, and the failure would be blamed on the image.
 	RoleReferences promptrefs.Names
+	// RequireResumeInCWD says the deployment runs a role on Oh My Pi (internal/daemon's
+	// imageProbe), which every deployment does today, since the architect runs on it alone. Every
+	// Oh My Pi resume in a pod of this image carries --resume-in-cwd, so the session runs in its
+	// launch directory rather than the directory it was saved in, and an Oh My Pi without the flag
+	// stops at it: the probe passes only an image whose OK line says its Oh My Pi takes the flag
+	// (bootprobe.ResumeInCWDFlag). A pod this daemon makes runs this image alone, so the
+	// requirement keeps the Oh My Pi of every pod it makes able to take the flag, which a later
+	// launch reads from the pod's record of its maker (Contracts.BelowResumeInCWD).
+	RequireResumeInCWD bool
 	// Resources are the probe container's requirements, as the daemon hands them: the probe's own
 	// fixed reservation (internal/daemon/kubernetes.go, probeReservation), its cpu and memory the
 	// request and the limit alike, so the probe pod is Guaranteed whatever the roles request. The
@@ -381,7 +390,8 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 		err := r.sandboxClient().Delete(deleting, name, metav1.DeleteOptions{
 			PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &uid},
 		})
-		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		failure := fault.Kubernetes(fault.KubeProbeDelete, err)
+		if err != nil && failure.Class != fault.Gone && !failure.RecognizedTransient() {
 			r.log.Warn("sandbox runtime: failed to delete the probe sandbox", "sandbox", name, "err", err)
 		}
 	}()
@@ -482,7 +492,7 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 		}
 	}
 	logTail, logErr := r.probeLog(ctx, name)
-	return r.judge(name, digest, finished, logTail, logErr, p.Contract)
+	return r.judge(name, digest, finished, logTail, logErr, p.Contract, p.RequireResumeInCWD)
 }
 
 // kubeletFailure is why the kubelet failed pod for reasons of its own, or "" when the pod is the
@@ -517,15 +527,12 @@ func imageRefusal(digest, format string, args ...any) bootprobe.Outcome {
 	return bootprobe.Outcome{Refusal: fmt.Errorf("worker image %s failed its probe: %s", digest, fmt.Sprintf(format, args...))}
 }
 
-// apiOutcome is an API failure's verdict: the API server refusing what was sent (400, 401, 403,
-// 422, or a 404 on a create: the namespace or the CRD is missing) refuses it again, so it is
-// definitive; anything else is the cluster's moment, retried.
-func apiOutcome(digest string, err error, doing string, creating bool) bootprobe.Outcome {
-	if apierrors.IsBadRequest(err) || apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err) || apierrors.IsInvalid(err) ||
-		(creating && apierrors.IsNotFound(err)) {
-		return imageRefusal(digest, "%s: %v", doing, err)
+// apiOutcome turns the policy's definitive refusal into an image verdict.
+func apiOutcome(digest string, failure fault.Error, doing string) bootprobe.Outcome {
+	if failure.Class == fault.Permanent {
+		return imageRefusal(digest, "%s: %v", doing, failure.Err)
 	}
-	return bootprobe.Outcome{Detail: fmt.Sprintf("%s: %v", doing, err)}
+	return bootprobe.Outcome{Detail: fmt.Sprintf("%s: %v", doing, failure.Err)}
 }
 
 // unlessStopped is a wait's failure as a transient verdict, or no verdict at all when ctx ended:
@@ -560,12 +567,13 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 		return uid, bootprobe.Outcome{}, true
 	}
 	doing := "create probe sandbox " + name
-	if !apierrors.IsAlreadyExists(err) {
-		return "", apiOutcome(digest, err, doing, true), false
+	created := fault.Kubernetes(fault.KubeProbeCreate, err)
+	if !created.RecognizedTransient() {
+		return "", apiOutcome(digest, created, doing), false
 	}
 	existing, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", apiOutcome(digest, err, "read the existing probe sandbox "+name, false), false
+		return "", apiOutcome(digest, fault.Kubernetes(fault.KubeProbeGet, err), "read the existing probe sandbox "+name), false
 	}
 	if owner, ok := existing.GetLabels()[labelProject]; owner != r.project {
 		belongs := "no Legion project"
@@ -581,8 +589,9 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 	err = r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{
 		PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &leftover},
 	})
-	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return "", apiOutcome(digest, err, "delete the leftover probe sandbox "+name, false), false
+	failure := fault.Kubernetes(fault.KubeProbeDelete, err)
+	if err != nil && failure.Class != fault.Gone && !failure.RecognizedTransient() {
+		return "", apiOutcome(digest, failure, "delete the leftover probe sandbox "+name), false
 	}
 	if err := r.await(ctx, budget, "the leftover probe sandbox "+name+" and its pod to go", func(context.Context) (bool, error) {
 		s, err := r.storedSandbox(name)
@@ -591,7 +600,7 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 		return "", unlessStopped(ctx, err, "leftover probe sandbox "+name), false
 	}
 	if uid, err = create(); err != nil {
-		return "", apiOutcome(digest, err, doing, true), false
+		return "", apiOutcome(digest, fault.Kubernetes(fault.KubeProbeCreate, err), doing), false
 	}
 	return uid, bootprobe.Outcome{}, true
 }
@@ -1248,19 +1257,22 @@ var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not de
 // providers Secret holding another seed. An image whose CLI predates a flag the probe command
 // passes stops at the flags, and its Failed pod is refused naming the flag its CLI lacks. When the
 // runtime's agent secrets name an exchange audience, the line must also say the image's Oh My Pi
-// takes --session-id (bootprobe.SessionIDFlag: bootprobe.SessionIDFlagTaken), which every new Oh
-// My Pi role of such a deployment starts with: a help that lists no such flag, a help the probe
-// could not read, and a line from a CLI of this contract that predates the mark are each refused
-// (sessionIDRefusal); with none, the mark is never judged. The passing outcome's Report carries the
-// line's model-fallback mark, which the daemon keeps; the pass's log line carries that mark and the
-// omp-version and omp-session-id marks.
-func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, logErr error, contract int) bootprobe.Outcome {
+// takes --session-id (bootprobe.SessionIDFlag: bootprobe.OmpFlagTaken), which every new Oh My Pi
+// role of a pod that carries the exchange identity starts with: a help that lists no such flag, a
+// help the probe could not read, and a line from a CLI of this contract that predates the mark are
+// each refused (sessionIDRefusal); with none, the mark is never judged. Where requireResumeInCWD
+// is set (ImageProbe.RequireResumeInCWD), the line must say the image's Oh My Pi takes
+// --resume-in-cwd (bootprobe.ResumeInCWDFlag: bootprobe.OmpFlagTaken), which every Oh My Pi resume
+// carries, each other state refused the same way (resumeInCWDRefusal). The passing outcome's
+// Report carries the line's model-fallback mark, which the daemon keeps; the pass's log line
+// carries that mark and the omp-version, omp-session-id and omp-resume-in-cwd marks.
+func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, logErr error, contract int, requireResumeInCWD bool) bootprobe.Outcome {
 	if why := kubeletFailure(pod); why != "" {
 		// Whatever the container wrote before the kubelet ended it is quoted when it could be read.
 		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, logTail)}
 	}
 	if logErr != nil {
-		return apiOutcome(digest, logErr, fmt.Sprintf("read probe pod %s's log", name), false)
+		return apiOutcome(digest, fault.Kubernetes(fault.KubeProbePodLog, logErr), fmt.Sprintf("read probe pod %s's log", name))
 	}
 	if pod.Status.Phase == corev1.PodFailed {
 		ended, exit := "", int32(0)
@@ -1327,46 +1339,74 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 				name, got, ProvidersSecretName(r.project), r.natsUser, logTail)}
 		}
 	}
-	version, flag := bootprobe.OmpVersion(logTail), bootprobe.SessionIDFlag(logTail)
-	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && flag != bootprobe.SessionIDFlagTaken {
-		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, flag), logTail)
+	version, sessionID, resumeInCWD := bootprobe.OmpVersion(logTail), bootprobe.SessionIDFlag(logTail), bootprobe.ResumeInCWDFlag(logTail)
+	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && sessionID != bootprobe.OmpFlagTaken {
+		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, sessionID), logTail)
+	}
+	if requireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
+		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
 	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", r.image, "sandbox", name, "model-fallback", report.ModelFallback,
-		"omp-version", version, "omp-session-id", flag, "log", logTail)
+		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
+}
+
+// ompFlagEvidence is what an OK line says of whether the image's Oh My Pi takes flag: the line's
+// mark for it, state (one of the bootprobe.OmpFlag states, or "" from a legion CLI that predates
+// the mark), and its omp-version mark, version ("" from a legion CLI that predates that mark). It
+// tells valid help that lists no such flag from help the probe could not read, and both from a
+// line that carries no mark, and names the version wherever the line reports one. Oh My Pi's
+// version cannot say which it is — every release of the fork's 18.18.6 line prints omp/18.18.6 —
+// so the probe reads each flag off Oh My Pi's help, and a help it could not read passes no more
+// than one that lists no flag. The caller adds why the deployment needs the flag and the remedy.
+func ompFlagEvidence(version, mark, state, flag string) string {
+	knownVersion := version != "" && version != bootprobe.OmpVersionUnread
+	omp := "its Oh My Pi, whose version the probe could not read,"
+	if knownVersion {
+		omp = "its Oh My Pi, " + version + ","
+	}
+	switch state {
+	case bootprobe.OmpFlagAbsent:
+		return omp + " does not take " + flag + " (" + mark + "=absent: its help lists no such flag)"
+	case bootprobe.OmpFlagUnread:
+		return "the probe could not read whether " + omp + " takes " + flag + " (" + mark + "=unread: the log tail says why)"
+	case "":
+		if knownVersion {
+			return fmt.Sprintf("its legion CLI predates the %s mark: its OK line reports Oh My Pi %s and nothing that shows it takes %s", mark, version, flag)
+		}
+		return fmt.Sprintf("its legion CLI predates the %s mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes %s", mark, flag)
+	default:
+		return fmt.Sprintf("its OK line for %s says %s=%s, where the daemon's probe requires %s", omp, mark, state, bootprobe.OmpFlagTaken)
+	}
 }
 
 // sessionIDRefusal is why judge refuses, under runtime.kubernetes.agent_secrets.exchange_audience,
 // probe pod name's OK line when its omp-session-id mark, flag, does not say the image's Oh My Pi
-// takes --session-id: what the line says of that Oh My Pi (flag and its omp-version mark,
-// version, each "" from a legion CLI that predates them), why the setting needs the flag, and the
-// remedy. Under the setting every new Oh My Pi role of a pod that carries the exchange identity
-// starts with `--session-id <id>`, and one it resumes by its recorded file with `--resume <id>`
-// (launch.agentArgv), and an Oh My Pi that does not define the flag stops at it (`Error: unknown
-// flag: --session-id`), so no role of any pod would start. Oh My Pi's version cannot say which it
-// is — every release of the fork's 18.18.6 line prints omp/18.18.6 — so the probe reads the flag
-// off Oh My Pi's help, and a help it could not read passes no more than one that lists no flag.
+// takes --session-id: what the line says of that Oh My Pi (ompFlagEvidence), why the setting needs
+// the flag, and the remedy. Under the setting every new Oh My Pi role of a pod that carries the
+// exchange identity starts with `--session-id <id>`, and one it resumes by its recorded file with
+// `--resume <id>` (launch.agentArgv), and an Oh My Pi that does not define the flag stops at it
+// (`Error: unknown flag: --session-id`), so no role of such a pod would start.
 func sessionIDRefusal(name, version, flag string) string {
-	omp := "its Oh My Pi, " + version + ","
-	if version == "" || version == bootprobe.OmpVersionUnread {
-		omp = "its Oh My Pi, whose version the probe could not read,"
-	}
-	var what string
-	switch flag {
-	case bootprobe.SessionIDFlagAbsent:
-		what = omp + " does not take --session-id (omp-session-id=absent: its help lists no such flag)"
-	case bootprobe.SessionIDFlagUnread:
-		what = "the probe could not read whether " + omp + " takes --session-id (omp-session-id=unread: the log tail says why)"
-	case "":
-		what = "its legion CLI predates the omp-session-id mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --session-id"
-	default:
-		what = fmt.Sprintf("its OK line for %s says omp-session-id=%s, where the daemon's probe requires %s", omp, flag, bootprobe.SessionIDFlagTaken)
-	}
-	return fmt.Sprintf("pod %s Succeeded, but %s; runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role with --session-id <id> "+
-		"and resumes one by its recorded file with --resume <id>, and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no role would start: "+
+	return fmt.Sprintf("pod %s Succeeded, but %s; runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity "+
+		"with --session-id <id> and resumes one by its recorded file with --resume <id>, "+
+		"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start: "+
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, "+
-		"or unset runtime.kubernetes.agent_secrets.exchange_audience", name, what)
+		"or unset runtime.kubernetes.agent_secrets.exchange_audience", name, ompFlagEvidence(version, "omp-session-id", flag, "--session-id"))
+}
+
+// resumeInCWDRefusal is why judge refuses, for a deployment that runs a role on Oh My Pi, probe
+// pod name's OK line when its omp-resume-in-cwd mark, flag, does not say the image's Oh My Pi
+// takes --resume-in-cwd: what the line says of that Oh My Pi (ompFlagEvidence), why the
+// deployment needs the flag, and the remedy. Every Oh My Pi resume the daemon sends carries the
+// flag (launch.agentArgv), since a resumed session otherwise runs in the directory it was saved in
+// while that directory still exists, and an Oh My Pi that does not define the flag stops at it.
+func resumeInCWDRefusal(name, version, flag string) string {
+	return fmt.Sprintf("pod %s Succeeded, but %s; this deployment runs Oh My Pi roles, and the daemon resumes each with --resume-in-cwd, "+
+		"so that the session runs in its launch directory rather than in the directory it was saved in, and an Oh My Pi without the flag stops at it (unknown flag: --resume-in-cwd), so no resumed role would start: "+
+		"use a worker image built with an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609) and a legion that reports it",
+		name, ompFlagEvidence(version, "omp-resume-in-cwd", flag, "--resume-in-cwd"))
 }
 
 // unreadableMounts is gVisor's wording when the container's mounts cannot be handed to the

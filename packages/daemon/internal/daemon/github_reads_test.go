@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -84,7 +85,7 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 	w := &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: api,
-		mergeStates: newWakeSet[string](), mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](),
+		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),
 		etags: githubrest.NewETags(etagBytes),
 	}
 	w.engineOver(record.NewStore())
@@ -92,10 +93,18 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 }
 
 // engineOver gives w the engine readRuntime gives it, writing through records, and applies the
-// facts w's reads make with it (workflowRuntime.handlers).
+// facts w's reads make with it (workflowRuntime.handlers). The engine raises the core's
+// pull_request event through the runtime's runner, as the daemon builds it (workflowCore) but with
+// the adapter over records, so an opened a read applies moves the held phase on, not only records
+// the pull request.
 func (w *workflowRuntime) engineOver(records record.Store) {
 	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-		ReadMergeState: w.queueMergeState, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log)
+		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log,
+		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
+			adapter := workflowcore.New(records, engine)
+			w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
+			return workflowcore.NewEvents(w.runner, adapter)
+		})
 	w.handlers = []intake.Handler{w.engine}
 }
 
@@ -116,7 +125,7 @@ func capturePhase(t *testing.T, pool *store.Pool) (phase.Phase, *record.PullRequ
 		if issue, err = record.NewStore().Issue(context.Background(), tx, "CAPTURE-1"); err != nil {
 			return err
 		}
-		pr, err = record.NewStore().PullRequest(context.Background(), tx, "CAPTURE-1")
+		pr, err = record.NewStore().PullRequestOnBranch(context.Background(), tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))
 		return err
 	}); err != nil {
 		t.Fatalf("read CAPTURE-1: %v", err)
@@ -128,7 +137,7 @@ func capturePhase(t *testing.T, pool *store.Pool) (phase.Phase, *record.PullRequ
 // handoff completion do, failing the test on an error.
 func readCapture(t *testing.T, w *workflowRuntime) {
 	t.Helper()
-	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 		t.Fatalf("read CAPTURE-1's pull request: %v", err)
 	}
 }
@@ -144,8 +153,8 @@ func seedCapture(t *testing.T, pool *store.Pool, from phase.Phase, status string
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
-			Phase: from, Generation: 1, Status: status, Rank: "U"}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: from, Generation: 1, Status: status, Rank: "U"}, from); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
@@ -225,7 +234,7 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 				}
 			}
 			w := readRuntime(pool, mergeableStandIn(t, tc.state).URL, quietLogger())
-			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 				t.Fatalf("read the issue's pull request: %v", err)
 			}
 			got, pr := capturePhase(t, pool)
@@ -292,7 +301,7 @@ func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 			// The column holds whole microseconds, as every timestamp the store writes does, so
 			// the moment before the read is read to the same precision before it is compared.
 			opened := time.Now().UTC().Truncate(time.Microsecond)
-			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 				t.Fatalf("read the issue's pull request: %v", err)
 			}
 			got, pr := capturePhase(t, pool)
@@ -308,7 +317,7 @@ func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 			if pr.StateReadAt.Before(opened) || pr.StateReadAt.After(time.Now().UTC()) {
 				t.Fatalf("the read is recorded as made at %v, want a moment of the read itself (after %v)", pr.StateReadAt, opened)
 			}
-			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 				t.Fatalf("read the issue's pull request again: %v", err)
 			}
 			_, again := capturePhase(t, pool)

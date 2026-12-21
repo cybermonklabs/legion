@@ -5,11 +5,6 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.sql !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-//ci:reads packages/envoy/**/*.sh !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-//ci:reads packages/envoy/**/*.py !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-//ci:reads packages/envoy/**/*.[jt]s !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-
 import (
 	"io/fs"
 	"os"
@@ -37,11 +32,11 @@ func writesRoute(statement string) bool {
 	return false
 }
 
-// routeScanSkipped says which files of the module the text scan leaves out, and why: tests write
-// rows directly on purpose, a fixture's or a red proof's; Go source is the code-rule analyzer
-// issueroute's (internal/lint/issueroute), which reads each statement as the Go code assembles it;
-// and documents and other data hold no writer.
-func routeScanSkipped(path string, entry fs.DirEntry) bool {
+// moduleTextScanSkipped says which files of the module the guards' text scans leave out, and why:
+// tests write rows directly on purpose, a fixture's or a red proof's; Go source is the code-rule
+// analyzers' (internal/lint), which read each statement as the Go code assembles it; and documents
+// and other data hold no writer.
+func moduleTextScanSkipped(path string, entry fs.DirEntry) bool {
 	if entry.IsDir() {
 		return entry.Name() == "node_modules"
 	}
@@ -53,6 +48,43 @@ func routeScanSkipped(path string, entry fs.DirEntry) bool {
 		return false
 	}
 	return true
+}
+
+// readModuleText reads every file of the module the text scans read (moduleTextScanSkipped) and
+// hands read each one's module-relative path and its text, lower-cased with its whitespace
+// collapsed. It answers how many files it read.
+func readModuleText(t *testing.T, read func(path, text string)) int {
+	t.Helper()
+	scanned := 0
+	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if moduleTextScanSkipped(path, entry) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scanned++
+		read(moduleRelative(path), sqlWhitespace.ReplaceAllString(strings.ToLower(string(text)), " "))
+		return nil
+	}); err != nil {
+		t.Fatalf("scan the module: %v", err)
+	}
+	return scanned
+}
+
+// moduleRelative is a path under moduleRoot, relative to the module.
+func moduleRelative(path string) string {
+	return strings.TrimPrefix(filepath.ToSlash(path), "../../../")
 }
 
 // TestNoMigrationOrScriptWritesTheIssueRoute enforces, outside the module's Go code, what the
@@ -70,9 +102,9 @@ func routeScanSkipped(path string, entry fs.DirEntry) bool {
 // issueroute holds the module's Go code to that. This test holds every other file of the envoy
 // module, which holds Dispatch's server, its migrations and the commands, scripts and seeds that
 // write its database: SQL, shell, Python, TypeScript and JavaScript, read as written, migrations,
-// seeds and scripts included, and no file may write the column (routeScanSkipped names what it
-// leaves out). Outside the module, the Legion daemon's issues table is its own database's and has
-// no route, and the web app's end-to-end fixtures seed a fresh database whose issues have no
+// seeds and scripts included, and no file may write the column (moduleTextScanSkipped names what
+// it leaves out). Outside the module, the Legion daemon's issues table is its own database's and
+// has no route, and the web app's end-to-end fixtures seed a fresh database whose issues have no
 // event yet. Its patterns and its skip rule are first held to what they must and must not count,
 // so a pattern or a skip rule that missed a writer fails here.
 func TestNoMigrationOrScriptWritesTheIssueRoute(t *testing.T) {
@@ -97,41 +129,20 @@ func TestNoMigrationOrScriptWritesTheIssueRoute(t *testing.T) {
 			t.Errorf("the guard counts %q as a route write", text)
 		}
 	}
-	if !routeScanSkipped("route_change_test.go", fakeFile("route_change_test.go")) ||
-		!routeScanSkipped("issue_patch.go", fakeFile("issue_patch.go")) ||
-		routeScanSkipped("20261117190118_events_owed_keys.up.sql", fakeFile("20261117190118_events_owed_keys.up.sql")) {
+	if !moduleTextScanSkipped("route_change_test.go", fakeFile("route_change_test.go")) ||
+		!moduleTextScanSkipped("issue_patch.go", fakeFile("issue_patch.go")) ||
+		moduleTextScanSkipped("20261117190118_events_owed_keys.up.sql", fakeFile("20261117190118_events_owed_keys.up.sql")) {
 		t.Error("the text scan reads a test file or a Go file, or leaves out a migration")
 	}
 	if t.Failed() {
 		return
 	}
 	var offences []string
-	scanned := 0
-	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	scanned := readModuleText(t, func(path, text string) {
+		if writesRoute(text) {
+			offences = append(offences, path)
 		}
-		if routeScanSkipped(path, entry) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		text, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		scanned++
-		if writesRoute(sqlWhitespace.ReplaceAllString(strings.ToLower(string(text)), " ")) {
-			offences = append(offences, filepath.ToSlash(path))
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("scan the module: %v", err)
-	}
+	})
 	if len(offences) > 0 {
 		t.Fatalf("only %s may write an issue's route, and these write it too:\n\t%s\n"+
 			"Append an event of the issue in the same transaction, as the PATCH appends issue.updated: "+
@@ -144,7 +155,7 @@ func TestNoMigrationOrScriptWritesTheIssueRoute(t *testing.T) {
 	t.Logf("%d files of the module read as text", scanned)
 }
 
-// fakeFile is a file entry named name, for routeScanSkipped.
+// fakeFile is a file entry named name, for moduleTextScanSkipped.
 type fakeFile string
 
 func (f fakeFile) Name() string             { return string(f) }

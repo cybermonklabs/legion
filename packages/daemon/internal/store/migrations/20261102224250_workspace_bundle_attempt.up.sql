@@ -18,6 +18,10 @@
 --
 -- The columns are nullable and nothing is backfilled: the table itself is added by the migrations
 -- of this same change, so no deployment reaching this one holds a row.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 alter table workspace_bundles
   add column attempt_pod_uid text,
   add column attempt_at      timestamptz,

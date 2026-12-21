@@ -26,8 +26,8 @@ func TestCreateWorkspaceRefusesARowItCannotRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initial provision: %v", err)
 	}
-	runSetup(t, first.Clone, "jj", "new", "--no-edit", first.Bookmark, "-m", "its object goes", "--ignore-working-copy")
-	runSetup(t, first.Clone, "jj", "bookmark", "set", first.Bookmark, "-r", first.Bookmark+"+", "--ignore-working-copy")
+	runSetup(t, first.Dir, "jj", "describe", "-m", "its object goes")
+	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	gone := commitOf(t, first.Clone, first.Bookmark)
 	runSetup(t, first.Clone, "jj", "workspace", "forget", filepath.Base(first.Dir), "-R", first.Clone)
 	if err := os.RemoveAll(first.Dir); err != nil {
@@ -249,6 +249,7 @@ func TestProvisionStartsAtALocalBookmarkTrackedBeforeItsFirstPush(t *testing.T) 
 	if err != nil {
 		t.Fatalf("initial provision: %v", err)
 	}
+	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	local := commitOf(t, first.Dir, first.Bookmark)
 	runSetup(t, first.Clone, "jj", "bookmark", "track", first.Bookmark+"@origin", "-R", first.Clone)
 	rows := runSetup(t, first.Clone, "jj", "bookmark", "list", "--all-remotes", "exact:"+first.Bookmark, "-T", bookmarkRowTemplate, "--ignore-working-copy", "-R", first.Clone)
@@ -279,8 +280,8 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 		if err != nil {
 			t.Fatalf("initial provision: %v", err)
 		}
-		commit := runSetup(t, first.Dir, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
-		commit = strings.TrimSpace(commit)
+		runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
+		at := commitOf(t, first.Dir, "@")
 		runSetup(t, req.StateDir, "jj", "workspace", "forget", strings.ToLower(req.Issue), "-R", filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets"))
 		if err := os.RemoveAll(first.Dir); err != nil {
 			t.Fatalf("remove forgotten workspace directory: %v", err)
@@ -294,11 +295,10 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 		if second != first {
 			t.Errorf("workspace = %#v, want %#v", second, first)
 		}
-		calls := run.Calls()[before:]
-		add := findCall(t, calls, "jj", "workspace", "add")
-		if got := add.Argv[7]; got != commit {
-			t.Errorf("workspace revision = %q, want bookmark commit %q", got, commit)
+		if parent := commitOf(t, second.Dir, "@-"); parent != at {
+			t.Errorf("re-provisioned @- is %s, want the existing bookmark at %s", parent, at)
 		}
+		calls := run.Calls()[before:]
 		for _, call := range calls {
 			if commandWith(call.Argv, "jj", "bookmark", "set") {
 				t.Errorf("resolving bookmark should not be moved: %#v", call.Argv)
@@ -315,6 +315,7 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 			t.Fatalf("initial provision: %v", err)
 		}
 		clone := filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets")
+		runSetup(t, workspace.Dir, "jj", "bookmark", "create", workspace.Bookmark, "-r", "@")
 		runSetup(t, workspace.Dir, "jj", "new", "-m", "later work")
 		operation := strings.TrimSpace(runSetup(t, clone, "jj", "op", "log", "--no-graph", "-T", "id.short()", "--limit", "1"))
 		runSetup(t, workspace.Dir, "jj", "bookmark", "set", workspace.Bookmark, "-r", "@")
@@ -338,6 +339,55 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 			t.Errorf("conflicted bookmark created workspace directory: %v", statErr)
 		}
 	})
+}
+
+// The workspace add names the bookmark's commit by its id, not by a ref named with it: jj reads a
+// bare word as a tag or a bookmark before it reads it as a commit id. Here a bookmark or a tag
+// named with the issue bookmark's commit is on main, and the workspace is added again: once with
+// its registration forgotten, and once with jj still registering it, where the first add fails on
+// the name and its retry adds the workspace. Either way the workspace starts on the bookmark's
+// commit.
+func TestProvisionAddsTheWorkspaceAtTheBookmarksCommitNotARefNamedWithIt(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		for _, registered := range []bool{false, true} {
+			name := ref + "/forgotten"
+			if registered {
+				name = ref + "/still registered"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				run := newLocalRunner(t)
+				req := provisionRequest(t)
+				first, err := Provision(context.Background(), run, req)
+				if err != nil {
+					t.Fatalf("initial provision: %v", err)
+				}
+				runSetup(t, first.Dir, "jj", "describe", "-m", "work")
+				runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
+				at := commitOf(t, first.Dir, first.Bookmark)
+				main := commitOf(t, first.Clone, "main")
+				runSetup(t, first.Clone, "jj", ref, "set", at, "-r", "main", "-R", first.Clone)
+				if got := commitOf(t, first.Clone, at); got != main {
+					t.Fatalf("a bare %s reads as %q, want the %s's commit %s", at, got, ref, main)
+				}
+				if !registered {
+					runSetup(t, first.Clone, "jj", "workspace", "forget", filepath.Base(first.Dir), "-R", first.Clone)
+				}
+				if err := os.RemoveAll(first.Dir); err != nil {
+					t.Fatal(err)
+				}
+
+				second, err := Provision(context.Background(), run, req)
+				if err != nil {
+					t.Fatalf("provision: %v", err)
+				}
+				if parent := commitOf(t, second.Dir, "@-"); parent != at {
+					t.Errorf("the workspace's @- is %s, want the bookmark's %s, not the %s's commit %s", parent, at, ref, main)
+				}
+			})
+		}
+	}
 }
 
 // commitOf is the commit id rev names in dir's repository, read without a snapshot.
@@ -369,7 +419,7 @@ func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 		t.Fatal(err)
 	}
 	runSetup(t, other, "git", "add", file)
-	runSetup(t, other, "git", "commit", "--quiet", "-m", "pushed from another clone")
+	runSetup(t, other, "git", "commit", "--quiet", "-m", "pushed from another clone to "+branch)
 	runSetup(t, other, "git", "push", "--quiet", "origin", branch)
 	return strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "HEAD"))
 }
@@ -419,6 +469,7 @@ func pushedThenLost(t *testing.T, file string) lostWorkspace {
 		t.Fatal(err)
 	}
 	runSetup(t, first.Dir, "jj", "describe", "-m", "pushed work")
+	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	pushed := commitOf(t, first.Dir, first.Bookmark)
 	runSetup(t, clone, "jj", "git", "push", "--remote", "origin", "--bookmark", first.Bookmark)
 	runSetup(t, clone, "jj", "workspace", "forget", strings.ToLower(req.Issue), "-R", clone)
@@ -557,8 +608,8 @@ func TestProvisionAfterTheMergedBranchIsDeletedStartsFromMain(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(second.Dir, "merged.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the new workspace holds the merged branch's file: %v", err)
 	}
-	if local := commitOf(t, second.Dir, `bookmarks(exact:"legion/WIDGETS-42")`); local == l.pushed || local == "" {
-		t.Errorf("the local legion/WIDGETS-42 is %q: want it created on the new working copy, never the merged %s", local, l.pushed)
+	if local := commitOf(t, second.Dir, `bookmarks(exact:"legion/WIDGETS-42")`); local != "" {
+		t.Errorf("the local legion/WIDGETS-42 is %q, want no bookmark while origin has no issue branch", local)
 	}
 }
 
@@ -928,8 +979,8 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 			if at, main := commitOf(t, working.Dir, "@-"), commitOf(t, l.clone, "main"); at != main {
 				t.Errorf("the workspace starts at %s, want main's %s", at, main)
 			}
-			if bookmark, at := commitOf(t, l.clone, l.first.Bookmark), commitOf(t, working.Dir, "@"); bookmark != at {
-				t.Errorf("the bookmark is on %s, want the fresh working copy %s", bookmark, at)
+			if bookmark := commitOf(t, l.clone, "present("+jjString(l.first.Bookmark)+")"); bookmark != "" {
+				t.Errorf("the issue bookmark is on %s, want no bookmark while origin has no issue branch", bookmark)
 			}
 			want := "Bookmark " + l.first.Bookmark + " was moved after its last push onto commits nobody described (" + strings.Join(moved, ", ") + "), and GitHub deleted its branch: workspace " + working.Dir + " starts at main. Those commits stay visible in the shared clone " + l.clone + " (git.abandon-unreachable-commits is false), recoverable by id"
 			if !slices.Equal(logged, []string{want}) {
@@ -951,6 +1002,49 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 			}
 			if len(logged) != 1 {
 				t.Errorf("the second provision logged again: %q", logged)
+			}
+		})
+	}
+}
+
+// The range of an undescribed move is read from the move's commit ids, not from a ref named with
+// one: jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here a
+// bookmark or a tag named with the pushed commit's id is on main, below the pushed commit. Read
+// through that ref the range would take in the pushed commit, which is described, and provisioning
+// would refuse the conflict; read from the ids it holds the undescribed child alone, which
+// provisioning sets aside, and the workspace starts at main.
+func TestProvisionReadsAnUndescribedMoveByItsIDsNotARefNamedWithOne(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			l := pushedThenLost(t, "pushed.txt")
+			var logged []string
+			l.req.Log = func(line string) { logged = append(logged, line) }
+			runSetup(t, l.clone, "jj", "new", l.first.Bookmark, "-R", l.clone)
+			if err := os.WriteFile(filepath.Join(l.clone, "undescribed.txt"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Read with a snapshot, which records the file: commitOf reads without one.
+			moved := strings.TrimSpace(runSetup(t, l.clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id", "--color=never", "-R", l.clone))
+			runSetup(t, l.clone, "jj", "bookmark", "set", l.first.Bookmark, "-r", "@", "-R", l.clone)
+			runSetup(t, l.clone, "jj", "new", "main", "-R", l.clone)
+			runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "update-ref", "-d", "refs/heads/"+l.first.Bookmark)
+			main := commitOf(t, l.clone, "main")
+			runSetup(t, l.clone, "jj", ref, "set", l.pushed, "-r", "main", "-R", l.clone)
+			if got := commitOf(t, l.clone, l.pushed); got != main {
+				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", l.pushed, got, ref, main)
+			}
+
+			working, err := Provision(context.Background(), l.run, l.req)
+			if err != nil {
+				t.Fatalf("provision: %v", err)
+			}
+			if at := commitOf(t, working.Dir, "@-"); at != main {
+				t.Errorf("the workspace starts at %s, want main's %s", at, main)
+			}
+			if setAside := "onto commits nobody described (" + moved + ")"; len(logged) != 1 || !strings.Contains(logged[0], setAside) {
+				t.Errorf("logged %q, want one line saying %q", logged, setAside)
 			}
 		})
 	}

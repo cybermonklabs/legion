@@ -1,9 +1,10 @@
-package api // want package:`declares .*refuseBlockPointers, refuseEmpty, refuseLarge, refuseOwnCheck, refuseStale, .*withinBudget, withinDepth, withinLimit\}$` package:`^\{package api \(\S+\) cites refuseOwnCheck at internal/dispatch/api/a\.go:5:4, refuseBlockPointers at internal/dispatch/api/a\.go:6:4, withinBudget at internal/dispatch/api/a\.go:6:25, `
+package api // want package:`declares .*refuseBlockPointers, refuseEmpty, refuseLarge, refuseOwnCheck, refuseShape, refuseStale, .*withinBudget, withinDepth, withinLimit\}$` package:`^\{package api \(\S+\) cites refuseOwnCheck at internal/dispatch/api/a\.go:5:4, refuseBlockPointers at internal/dispatch/api/a\.go:6:4, withinBudget at internal/dispatch/api/a\.go:6:25, `
 
 import "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 // refuseOwnCheck is api's own check. // allowed: a check of api's own
 // refuseBlockPointers, withinBudget, refuseLarge, refuseEmpty and withinLimit are docs'. // allowed: the checks of a package api imports, each kind of declaration
+// refuseShape is a type of docs. // allowed: a type's declaration
 // withinDepth is pmdoc's, which api reaches through docs. // allowed: a check of a package api reaches through another
 // refuseContentSniffing is cmd/dispatch's own. // allowed: a check of the program that judges api's non-test comments
 // refuseStale is named by the start of a declaration of docs. // allowed: a declared name that runs on past the cited one

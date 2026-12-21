@@ -1,8 +1,5 @@
 package contracts
 
-//ci:reads packages/contracts/fixtures/github-envelopes/* TestGithubTopicKindsHoldEveryTokenAfterTheRepository
-//ci:reads packages/envoy/scripts/fixtures/github/* TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload and TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold; githubFixture reads workflow-run-default-branch-schedule.json, workflow-run-default-branch-push.json, workflow-run-other-branch-dispatch.json and workflow-run-fork-pull-request.json for the TestGithubEnvelopesDefaultBranchWorkflow tests
-
 import (
 	"encoding/json"
 	"fmt"
@@ -1387,6 +1384,7 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 		Status:     "completed",
 		Conclusion: "failure",
 		ObservedAt: "2026-09-07T03:00:00Z",
+		StartedAt:  "2026-09-07T02:59:00Z",
 	}); obs != want {
 		t.Fatalf("observation = %+v, want %+v", obs, want)
 	}
@@ -1922,13 +1920,63 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 }
 
 // A run that a pull request names is published nowhere, on neither topic, whatever branch it ran
-// on: the pull request's checks settlement carries it.
+// on: the pull request's checks settlement carries it. A run of either CI-results workflow is the
+// one exception (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed).
 func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestHasNeither(t *testing.T) {
 	t.Parallel()
 	body := githubFixture(t, "workflow-run-default-branch-schedule")
 	mapValue(body["workflow_run"])["pull_requests"] = []any{map[string]any{"number": float64(7)}}
 	if items := workflowRunEnvelopes(body); len(items) != 0 {
 		t.Fatalf("a run that names a pull request published on %q, want nothing", envelopeTopics(items))
+	}
+}
+
+// A run of CIResultsPath or CIResultsPushPath is published whatever pull requests it names, as a run
+// that names none is: Dispatch hears of a CI-results run from its workflow_run event. A scheduled
+// run of ci-results.yaml on the default branch has its default-branch copy first, and a push run of
+// ci-results-push.yaml on a branch of its own is published on its workflow topic alone. Each
+// payload names the run's pull requests.
+func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fixture, path, event, branch string
+		topics                             []string
+	}{
+		{
+			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
+			path: CIResultsPath, event: "schedule", branch: "main",
+			topics: []string{
+				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
+				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
+			},
+		},
+		{
+			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
+			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
+			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := githubFixture(t, tc.fixture)
+			run := mapValue(body["workflow_run"])
+			run["path"], run["event"], run["head_branch"] = tc.path, tc.event, tc.branch
+			run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
+			items := workflowRunEnvelopes(body)
+			if got := envelopeTopics(items); !slices.Equal(got, tc.topics) {
+				t.Fatalf("topics = %q, want %q", got, tc.topics)
+			}
+			for _, item := range items {
+				if err := item.Validate(); err != nil {
+					t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
+				}
+				payload := decodePayload(t, item.Payload)
+				if payload["path"] != tc.path || payload["pr_numbers"] != "7,9" || item.DedupeKey != "github.d-run" {
+					t.Errorf("the envelope on %s has path %q, pr_numbers %q and dedupe key %q; want %s, 7,9 and github.d-run",
+						item.Topic, payload["path"], payload["pr_numbers"], item.DedupeKey, tc.path)
+				}
+			}
+		})
 	}
 }
 
@@ -2188,13 +2236,15 @@ func TestGithubPayloadAllEventTypes(t *testing.T) {
 
 // githubEventsNotNormalized are webhook events GitHub delivers that the two tables do not name, a
 // sample of GitHub's own list: a repository's or an App's webhook subscribed to them sends each.
+// The repository, installation and installation_repositories events are authority events, which
+// the listener publishes (github_authority_event.go), so they are not in the sample.
 var githubEventsNotNormalized = []string{
 	"branch_protection_rule", "code_scanning_alert", "commit_comment", "create", "delete",
 	"dependabot_alert", "deployment", "deployment_status", "discussion", "discussion_comment",
-	"fork", "gollum", "installation", "installation_repositories", "issue_dependencies", "label",
+	"fork", "gollum", "issue_dependencies", "label",
 	"member", "meta", "milestone", "package", "page_build", "ping", "project_card",
 	"projects_v2_item", "public", "pull_request_review_thread", "registry_package", "release",
-	"repository", "repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
+	"repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
 	"status", "team_add", "watch", "workflow_dispatch", "workflow_job",
 }
 
@@ -2335,6 +2385,25 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 			"action":      "checks_requested",
 			"merge_group": map[string]any{"head_sha": "2222222222222222222222222222222222222222", "head_ref": "refs/heads/gh-readonly-queue/main/pr-42-1111111111111111111111111111111111111111", "base_sha": "1111111111111111111111111111111111111111", "base_ref": "refs/heads/main"},
 			"repository":  map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+		}},
+		{name: "repository", event: "repository", body: map[string]any{
+			"action":     "privatized",
+			"repository": map[string]any{"id": float64(186853002), "name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+			"sender":     map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
+		}},
+		{name: "installation", event: "installation", body: map[string]any{
+			"action":       "deleted",
+			"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "installation_repositories", event: "installation_repositories", body: map[string]any{
+			"action":               "removed",
+			"installation":         map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories_removed": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "github_app_authorization", event: "github_app_authorization", body: map[string]any{
+			"action": "revoked",
+			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
 		}},
 	}
 	published := map[string]bool{}
@@ -3096,22 +3165,32 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	}
 }
 
+// A workflow run that names a pull request is published nowhere, unless its path is exactly one of
+// the two CI-results workflows' (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed):
+// a file of another name, or of either name in another directory, is dropped.
 func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 	t.Parallel()
-	items := GithubEnvelopes(GithubEnvelopeInput{
-		Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
-		Body: map[string]any{
-			"action":     "completed",
-			"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
-			"workflow_run": map[string]any{
-				"path":          ".github/workflows/checks.yml",
-				"head_branch":   "feature/add.payload",
-				"pull_requests": []any{map[string]any{"number": 30}},
+	for _, path := range []string{
+		".github/workflows/checks.yml",
+		".github/workflows/ci-results.yml",
+		".github/workflows/CI-Results.yaml",
+		"tools/.github/workflows/ci-results-push.yaml",
+	} {
+		items := GithubEnvelopes(GithubEnvelopeInput{
+			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
+			Body: map[string]any{
+				"action":     "completed",
+				"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
+				"workflow_run": map[string]any{
+					"path":          path,
+					"head_branch":   "feature/add.payload",
+					"pull_requests": []any{map[string]any{"number": 30}},
+				},
 			},
-		},
-	}, "@envoy")
-	if len(items) != 0 {
-		t.Fatalf("got %d envelopes, want none for a pull-request workflow run", len(items))
+		}, "@envoy")
+		if len(items) != 0 {
+			t.Errorf("%s: got %d envelopes, want none for a pull-request workflow run", path, len(items))
+		}
 	}
 }
 
@@ -4078,6 +4157,7 @@ func TestFirstSkipsLeadingBlankLines(t *testing.T) {
 // flag and stack_read, and its stack where GitHub put one in the event; with none, stack_read
 // alone, which says the listener read no stack. A merge group asked checks of, and one
 // destroyed, is one envelope on the repository's merge_group topic; other actions publish nothing.
+// A destroyed group carries GitHub's top-level reason, and one asked checks of carries none.
 func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 	t.Parallel()
 	repo := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}
@@ -4100,8 +4180,13 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 		t.Errorf("a pull request in no stack: stack_read %q, draft %q; want true and false", p["stack_read"], p["draft"])
 	}
 	group := map[string]any{"head_sha": "group", "head_ref": "refs/heads/gh-readonly-queue/main/pr-7", "base_sha": "base", "base_ref": "refs/heads/main"}
-	for _, action := range []string{"checks_requested", "destroyed"} {
-		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"action": action, "repository": repo, "merge_group": group}}, "@legion")
+	for _, tc := range []struct{ action, reason string }{{"checks_requested", ""}, {"destroyed", "dequeued"}} {
+		action := tc.action
+		body := map[string]any{"action": action, "repository": repo, "merge_group": group}
+		if tc.reason != "" {
+			body["reason"] = tc.reason
+		}
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: body}, "@legion")
 		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.acme.widgets.merge_group" {
 			t.Fatalf("a merge group %s published %+v, want one envelope on notifications.github.acme.widgets.merge_group", action, envelopes)
 		}
@@ -4111,8 +4196,62 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 				t.Errorf("a merge group %s's %s = %q, want %q", action, k, p[k], want)
 			}
 		}
+		if reason, ok := p["reason"]; tc.reason == "" && ok {
+			t.Errorf("a merge group %s carries reason %q, want none", action, reason)
+		} else if reason != tc.reason {
+			t.Errorf("a merge group %s's reason = %q, want %q", action, reason, tc.reason)
+		}
 	}
 	if envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"repository": repo, "merge_group": group}}, "@legion"); len(envelopes) != 0 {
 		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
+	}
+}
+
+// GitHub's pull_request `dequeued` names why the pull request left the merge queue in a top-level
+// reason. The fixture has the shape of a delivery apache/kafka-merge-queue-sandbox recorded
+// (webhook-payloads/pull_request_dequeued.json at 7ca3a755), whose names are example ones here;
+// TestGithubEnvelopeGoldens holds its whole envelope, reason MERGE included. Here the envelope's
+// reason is capped as every envelope text is, one of auto_merge_disabled, one of the auto-merge
+// actions GitHub also sends a reason with, carries it too, and a payload whose reason is absent,
+// null, empty or no string carries no key, not one a reader would take for a reason.
+func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
+	t.Parallel()
+	reasonOf := func(t *testing.T, body map[string]any) (string, bool) {
+		t.Helper()
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "pull_request", Body: body}, "@legion")
+		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.example-org.example-repo.pr.42" {
+			t.Fatalf("a %v pull request published %+v, want one envelope on notifications.github.example-org.example-repo.pr.42", body["action"], envelopes)
+		}
+		p := decodePayload(t, envelopes[0].Payload)
+		if p["kind"] != "pr" || p["action"] != body["action"] {
+			t.Fatalf("a %v pull request's kind %q, action %q; want pr and %v", body["action"], p["kind"], p["action"], body["action"])
+		}
+		reason, ok := p["reason"]
+		return reason, ok
+	}
+	long := strings.Repeat("界", maxEnvelopeTextRunes+1)
+	body := githubFixture(t, "pull-request-dequeued")
+	body["reason"] = long
+	if reason, _ := reasonOf(t, body); reason != strings.Repeat("界", maxEnvelopeTextRunes)+"…" {
+		t.Errorf("a reason of %d runes is published as %d runes, want the %d-rune cap and its ellipsis",
+			maxEnvelopeTextRunes+1, utf8.RuneCountInString(reason), maxEnvelopeTextRunes)
+	}
+	autoMerge := githubFixture(t, "pull-request-dequeued")
+	autoMerge["action"], autoMerge["reason"] = "auto_merge_disabled", "the reason auto-merge stopped"
+	if reason, _ := reasonOf(t, autoMerge); reason != "the reason auto-merge stopped" {
+		t.Errorf("an auto_merge_disabled's reason = %q, want the payload's", reason)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"no reason":    func(body map[string]any) { delete(body, "reason") },
+		"a null one":   func(body map[string]any) { body["reason"] = nil },
+		"an empty one": func(body map[string]any) { body["reason"] = "" },
+		"a number":     func(body map[string]any) { body["reason"] = float64(42) },
+		"an object":    func(body map[string]any) { body["reason"] = map[string]any{"code": "MERGE"} },
+	} {
+		body := githubFixture(t, "pull-request-dequeued")
+		change(body)
+		if reason, ok := reasonOf(t, body); ok {
+			t.Errorf("a dequeued with %s carries reason %q, want no key", name, reason)
+		}
 	}
 }

@@ -89,6 +89,7 @@ func awaitAny(t *testing.T, o pulumi.Output) any {
 // Service's in-cluster URL, the chart's selector labels for release name, the StatefulSet's name,
 // and with tailnet the Service's tailnet URLs for NATS and the listener.
 func TestClusteredNatsHubOutputs(t *testing.T) {
+	t.Parallel()
 	for _, tailnet := range []bool{true, false} {
 		args := clusteredArgs()
 		if !tailnet {
@@ -133,6 +134,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 // restored durable listener-envoy-hub and the listener's grants carry over the move. Without
 // tailnet there is no listener user, as gcp:NatsHub renders none without a listener.
 func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
+	t.Parallel()
 	hub := exampleArgs()
 	hub.Hostname = "envoy-hub"
 	want, err := gcp.NatsHubAuthConf(hub)
@@ -172,12 +174,15 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	})
 }
 
-// The users that run Envoy programs on the clustered hub hold the update of each bucket's stream
-// their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above a bucket's copies
-// raises it with that update, which the hub would refuse without the grant. The tailnet listener
-// and a host user open the listener's four buckets, and Dispatch's user also its redelivery
-// bucket; the explicit-permissions user and the session user hold only what they name.
+// The users that run Envoy programs owning their buckets on the clustered hub hold the update of
+// each bucket's stream their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above
+// a bucket's copies raises it with that update, which the hub would refuse without the grant. The
+// tailnet listener opens the listener's four buckets, and Dispatch's user also its redelivery
+// bucket. The host user, which a host's sessions share, holds no stream's update, so its listener
+// raises none and opens only the buckets it finds at the deployment's copies; the
+// explicit-permissions user and the session user hold only what they name.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	userLine := func(nkey string) string {
@@ -192,13 +197,17 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	raise := func(bucket string) string { return `"$JS.API.STREAM.UPDATE.KV_` + bucket + `"` }
 	listenerBuckets := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket}
 	for _, user := range []struct{ name, nkey string }{
-		{"the tailnet listener", keyListener}, {"the host user", keyA}, {"Dispatch's user", keyC},
+		{"the tailnet listener", keyListener}, {"Dispatch's user", keyC},
 	} {
 		for _, bucket := range listenerBuckets {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
 	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
+	require.Contains(t, userLine(keyA), `"$KV.`+bus.InterestBucket+`.>"`, "the host user's line is not the host's grant")
+	for _, call := range []string{"$JS.API.STREAM.CREATE.", "$JS.API.STREAM.UPDATE."} {
+		require.NotContains(t, userLine(keyA), call, "the host user, whose listener owns no stream, holds %s", call)
+	}
 	for _, nkey := range []string{keyB, keySessions} {
 		require.NotContains(t, userLine(nkey), "$JS.API.STREAM.UPDATE.KV_", "a user whose grant names no bucket raises none")
 	}
@@ -207,6 +216,7 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 // Without streamMaxBytes, each pod's volume is 10 GiB and JetStream's file store 9 GiB, ⌊0.9 ×
 // 10⌋, and nats-server runs at 1 CPU and 2Gi; the store follows an explicit volume, at least 1.
 func TestClusteredNatsHubSizingDefaults(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	require.Equal(t, 10, s.DiskSizeGb)
@@ -245,6 +255,7 @@ const infra546StreamMaxBytes = 44023414784
 // taken as given; the refusal rows below S and F (TestClusteredNatsHubResolverRefusesInvalidInputs)
 // are these rows' negative controls.
 func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
+	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
 	for _, row := range []struct {
 		name           string
@@ -286,6 +297,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 // The other defaults: the GMP collectors' namespaces admitted to the exporter, two tailnet hosts,
 // and the listener at 500m and 1Gi.
 func TestClusteredNatsHubDefaults(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	require.Equal(t, []string{"gmp-system", "gke-gmp-system"}, s.MetricsNamespaces)
@@ -317,6 +329,7 @@ func TestClusteredNatsHubDefaults(t *testing.T) {
 // ENVOY_API_ALLOW_UNAUTHENTICATED are the container's, added by clusteredHubListenerEnv
 // (TestClusteredNatsHubListenerEnvironment, the pod's).
 func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
+	t.Parallel()
 	base := []string{
 		"ENVOY_MACHINE_ID=envoy-hub",
 		"PORT=9020",
@@ -356,6 +369,7 @@ func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 // streamMaxBytes, unlike natsReplicas, is not the tailnet listener's alone: the hub takes it
 // without tailnet.
 func TestClusteredNatsHubTakesStreamMaxBytesWithoutTailnet(t *testing.T) {
+	t.Parallel()
 	args := withoutTailnet(clusteredArgs())
 	args.StreamMaxBytes = pulumi.IntRef(1 << 30)
 	s, err := gcp.ResolveClusteredNatsHub(args)
@@ -372,6 +386,7 @@ func TestClusteredNatsHubTakesStreamMaxBytesWithoutTailnet(t *testing.T) {
 // (TestClusteredNatsHubResolverRefusesInvalidInputs holds a hub pod of 200m and a listener pod of
 // 100m, which the listener's two fixed containers covered the floor for before the split).
 func TestClusteredNatsHubTakesPodsAboveTheirOwnAutopilotFloor(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.NatsCpu = pulumi.StringRef("300m")
 	listener(args).Cpu = pulumi.StringRef("250m")
@@ -386,6 +401,7 @@ func TestClusteredNatsHubTakesPodsAboveTheirOwnAutopilotFloor(t *testing.T) {
 // stay a valid label value. A 44-byte name is refused
 // (TestClusteredNatsHubResolverRefusesInvalidInputs).
 func TestClusteredNatsHubTakesThe43ByteName(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.Name = strings.Repeat("a", 43)
 	s, err := gcp.ResolveClusteredNatsHub(args)
@@ -397,6 +413,7 @@ func TestClusteredNatsHubTakesThe43ByteName(t *testing.T) {
 // A refused input stops the constructor, named as the component and its name, before it
 // registers anything.
 func TestClusteredNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.NatsReplicas = pulumi.IntRef(4)
 	m, err := runClustered(t, "example-clustered-hub", args, nil)
@@ -412,6 +429,7 @@ func TestClusteredNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 // seed there is refused first, before anything registers, as NewNatsHub refuses one in its own
 // name.
 func TestClusteredNatsHubRefusesASeedInTheComponentName(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, row := range []struct{ name, hub string }{
 		{"a whole seed", seed},

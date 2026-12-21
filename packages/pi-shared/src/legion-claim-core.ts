@@ -10,6 +10,7 @@ import {
   type RegisterInput,
 } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
+import { ROLE_CLAIM_RETRY_FIRST_DELAY_MS } from "./role-claim-retry-delay";
 
 /** What a host gives the claim boot: the registration it sends, and how it claims the Envoy role,
  * hears a regain, records the capability, logs and stops. */
@@ -99,7 +100,7 @@ export type ClaimStep =
 
 /** Tests only: the environment variable that names the file `claimStepRecord` appends each
  *  `ClaimStep` to, one JSON line each. Unset, as every deployment runs, nothing is written. */
-export const CLAIM_RECORD_FILE = "LEGION_CLAIM_RECORD_FILE";
+const CLAIM_RECORD_FILE = "LEGION_CLAIM_RECORD_FILE";
 
 /** A `recordClaimStep` that appends each step to the file `env` names under `CLAIM_RECORD_FILE`
  *  (`jsonLineRecord`), or undefined where it names none. A write it cannot make is dropped, so
@@ -327,8 +328,9 @@ function claimRoleAtFirstTurn(
   return done.promise;
 }
 
-/** The first wait before a claim the listener answered 503 is made again, and the longest. */
-const ROLE_CLAIM_RETRY_FIRST_DELAY_MS = 1_000;
+/** The longest wait before a claim the listener answered 503 is made again; the first is
+ * `ROLE_CLAIM_RETRY_FIRST_DELAY_MS` (`src/role-claim-retry-delay.ts`) unless the caller names
+ * one. */
 const ROLE_CLAIM_RETRY_MAX_DELAY_MS = 30_000;
 
 /**

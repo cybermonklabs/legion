@@ -55,3 +55,13 @@ func identSearch() int {
 	runSearch := 1 // allowed: an identifier outside a selector names no call of runSearch
 	return runSearch
 }
+
+// otherSearcher has a runSearch of its own, no entry point of the server's search.
+type otherSearcher struct{}
+
+func (otherSearcher) runSearch() int { return 0 }
+
+// otherTypeSearch selects another type's runSearch, which the rule matches by its name all the same.
+func otherTypeSearch() int {
+	return otherSearcher{}.runSearch() // want `^searchcallers: otherTypeSearch calls runSearch and searchEntryPoints does not name it`
+}

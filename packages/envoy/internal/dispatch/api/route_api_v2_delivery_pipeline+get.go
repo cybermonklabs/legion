@@ -14,7 +14,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.getDeliveryPipeline,
 		Refusals:    []apicode.Refusal{deliveryAtInvalidRefusal, deliveryUnconfiguredRefusal},
 		Query:       deliveryPipelineQuery{},
-		Shape:       routeShape{Status: http.StatusOK, Response: deliveryPipelineResponse{}},
-		OfINFRA979:  true,
+		Shape: routeShape{
+			Status: http.StatusOK, Response: deliveryPipelineResponse{},
+			NoETag: "Its computed_at is the clock (getDeliveryPipeline), as its at is where the request names none.",
+		},
+		OfINFRA979: true,
 	}
 })

@@ -1,0 +1,41 @@
+{
+  "properties": {
+    "linked_from": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "links": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceMember"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "members",
+    "truncated",
+    "links",
+    "linked_from"
+  ],
+  "type": "object"
+}

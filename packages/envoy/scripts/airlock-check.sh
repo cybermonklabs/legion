@@ -31,8 +31,9 @@
 #     therefore a small Python program (scripts/airlock/memscan.py) that starts
 #     `agent-secrets` itself and scans the descendant it started.
 #   - k15 needs no stack at all: it builds the Lean model, prints its theorem statements and
-#     their axioms, runs the comparison fuzz test for ten minutes, and runs the ten mutants it
-#     names through scripts/airlock-mutants.sh.
+#     their axioms, runs the comparison fuzz test for ten minutes with a worker for each CPU the
+#     process may use (fuzz_workers), and runs the ten mutants it names through
+#     scripts/airlock-mutants.sh.
 #
 # Where a check needs a secret the stack does not hold, this script extends the stack's own
 # memory store (the file AIRLOCK_MEMORY_SECRETS_FILE names) at run time and makes every
@@ -54,7 +55,9 @@
 # consumer files come from sjawhar/dotfiles), k6 and k7 need bun, wget, git, uv and the
 # clients scripts/airlock-clients.sh
 # installs (az, gcloud, pulumi and boto3), k9 needs git, k15 needs lake from the Lean toolchain
-# this environment names, and k47 builds two control brokers with go. DEV_BROKER_POSTGRES_URL is
+# this environment names and builds the models command (`go -C tools run ./models/cmd/models
+# cpus`, whose module dependencies go fetches), and k47 builds two control brokers with go.
+# DEV_BROKER_POSTGRES_URL is
 # passed to dev-airlock.sh as it is, so a pod with no container runtime names its test server
 # there.
 # k7 also requires four operator inputs, and refuses to start without them, naming each one
@@ -73,6 +76,8 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LEAN_DIR="$ENVOY_DIR/internal/cipher/proxyrules/lean"
 # shellcheck source=packages/envoy/scripts/airlock/k7-consumers.sh
 source "$SCRIPT_DIR/airlock/k7-consumers.sh"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$SCRIPT_DIR/lib/rig-banner.sh"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 source "$SCRIPT_DIR/lib/pg-url.sh"
@@ -299,16 +304,19 @@ await() { # <what> <seconds> <log> <pattern> <pid>
 	exit 1
 }
 
-# start_stack runs dev-airlock.sh with the options its caller names, waits for its banner, and
-# exports everything that banner names. dev-broker.sh's own export block is in the same log and
-# is read first, so where the two name one variable the airlock's wins, as the banner says.
+# start_stack runs dev-airlock.sh with the options its caller names, waits for its banner to be
+# whole, and exports everything that banner names. dev-broker.sh's own banner is in the same log and
+# is read first, so where the two name one variable the airlock's wins, as the banner says. Each is
+# read from its own block of the log alone (lib/rig-banner.sh): the log holds the stack's processes'
+# output too, and a line there that looks like an export runs nothing.
 start_stack() {
 	echo "airlock-check: starting the stack (dev-airlock.sh $*)..." >&2
 	: >"$STACK_LOG"
 	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
-	await "the stack" 900 "$STACK_LOG" '^dev-airlock: ready\.$' "$STACK_PID"
-	eval "$(sed -n 's/^  \(export [A-Z][A-Z_0-9]*=.*\)$/\1/p' "$STACK_LOG")"
+	await "the stack" 900 "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
+	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
+	rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}"
 	mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' "$STACK_LOG")
 	mapfile -t BROKER_PROXY_ADDRS < <(sed -n 's/^  broker [0-9]*:.*proxy \([^,]*\),.*/\1/p' "$STACK_LOG")
 	STACK_DB_NAME="$(sed -n 's/^dev-airlock: created isolated database \([a-z0-9_]*\).*/\1/p' "$STACK_LOG" | head -n 1)"
@@ -507,7 +515,12 @@ release_approved() { # <name> <ttl> <reason>
 			echo "airlock-check: the request for $1 is neither granted nor waiting for a person: $(cat "$WORK_DIR/request.err")" >&2
 			return 1
 		}
-		approve_record "$record" >/dev/null 2>&1 || true
+		# An approval the page answered 503 POLICY_STALE grants nothing, and is not posted again
+		# (approve_record): the release stops here rather than wait a minute for a grant.
+		if ! approve_record "$record" >/dev/null 2>&1 && grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
+			echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
+			return 1
+		fi
 		for ((i = 0; i < 60; i++)); do
 			GRANT_ID="$(agent-secrets status "$request" --json 2>/dev/null | jq -r '.grant_id // ""')"
 			[ -n "$GRANT_ID" ] && break
@@ -614,7 +627,7 @@ psql_stack() { pg_url_run "$STACK_DB_URL" psql -Atq -v ON_ERROR_STOP=1 "$@"; }
 
 # k1_python prints the interpreter python3 names, asked in this script's environment, for k1's
 # scanner to run on by that path. The scanner starts agent-secrets by name, and the one that must
-# answer is the stack's own build, first on this script's PATH once start_stack has evaluated the
+# answer is the stack's own build, first on this script's PATH once start_stack has read the
 # banner's `export PATH`. The first python3 on PATH can be a version manager's shim that starts the
 # interpreter with a PATH of its own: mise 2026.10.11's python3 shim, in a mise-activated
 # environment, put that environment's PATH in front of the entries put first, so the scanner would
@@ -942,10 +955,13 @@ check_k3() {
 	# printf %q so a TMPDIR path with a space in it stays one argument in the generated script.
 	local stands_ca
 	stands_ca="$(printf %q "$PROXY_STANDS_CA_CERT_FILE")"
+	# Each path this steps file names is printed with printf %q, as in every steps file and wrapper
+	# below, so it is one shell word for the shell that runs the file, whatever TMPDIR's own name
+	# holds.
 	cat >"$WORK_DIR/k3-steps.sh" <<EOF
 set -u
 P="\$AIRLOCK_SCOPED_TOKEN"
-out="$WORK_DIR/k3-out"
+out=$(printf %q "$WORK_DIR/k3-out")
 : >"\$out"
 say() { printf '%s\n' "\$1" >>"\$out"; }
 say "authorization=\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS -o /dev/null -w %{http_code} -H @- $AIRLOCK_S_URL/read)"
@@ -954,8 +970,8 @@ say "xother=\$(curl -sS -o /dev/null -w %{http_code} -H "X-Other: \$P" $AIRLOCK_
 say "xother_error=\$(curl -sS -H "X-Other: \$P" $AIRLOCK_S_URL/read 2>&1 | tr '\n' ' ')"
 say "query=\$(curl -sS -o /dev/null -w %{http_code} "$AIRLOCK_S_URL/read?k=\$P")"
 say "query_error=\$(curl -sS "$AIRLOCK_S_URL/read?k=\$P" 2>&1 | tr '\n' ' ')"
-say "minted=\$(curl -sS -o $WORK_DIR/k3-minted-answer -w %{http_code} -H "X-Other: $minted" $AIRLOCK_S_URL/read)"
-say "minted_error=\$(tr '\n' ' ' <$WORK_DIR/k3-minted-answer)"
+say "minted=\$(curl -sS -o $(printf %q "$WORK_DIR/k3-minted-answer") -w %{http_code} -H "X-Other: $minted" $AIRLOCK_S_URL/read)"
+say "minted_error=\$(tr '\n' ' ' <$(printf %q "$WORK_DIR/k3-minted-answer"))"
 say "getbody=\$(curl -sS -o /dev/null -w %{http_code} -X GET --data "k=\$P" $AIRLOCK_S_URL/read)"
 say "postbody=\$(curl -sS -o /dev/null -w %{http_code} -X POST --data "k=\$P" $AIRLOCK_S_URL/read)"
 say "postbody_error=\$(curl -sS -X POST --data "k=\$P" $AIRLOCK_S_URL/read 2>&1 | tr '\n' ' ')"
@@ -966,7 +982,7 @@ say "other_error=\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS -H @- $AI
 say "t=\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --cacert $stands_ca -o /dev/null -w %{http_code} -H @- $AIRLOCK_T_URL/read)"
 say "mismatch_sni=\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --connect-to t.airlock.test:443:s.airlock.test:443 -H @- $AIRLOCK_T_URL/read 2>&1 | tr '\n' ' ')"
 say "mismatch_host=\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS -H "Host: t.airlock.test" -H @- $AIRLOCK_S_URL/read 2>&1 | tr '\n' ' ')"
-say "carries=\$(curl -sS -H "X-Key: \$(cat $WORK_DIR/k3-real)" $AIRLOCK_S_URL/read 2>&1 | tr '\n' ' ')"
+say "carries=\$(curl -sS -H "X-Key: \$(cat $(printf %q "$WORK_DIR/k3-real"))" $AIRLOCK_S_URL/read 2>&1 | tr '\n' ' ')"
 EOF
 	printf '%s' "$scoped_value" >"$WORK_DIR/k3-real"
 	chmod 600 "$WORK_DIR/k3-real"
@@ -1061,7 +1077,7 @@ EOF
 	s_mark="$(records_count s)"
 	cat >"$WORK_DIR/k3-control.sh" <<EOF
 set -u
-out="$WORK_DIR/k3-control-out"
+out=$(printf %q "$WORK_DIR/k3-control-out")
 : >"\$out"
 printf 'post=%s\n' "\$(printf 'Authorization: Bearer %s' "\$AIRLOCK_DEMO_TOKEN" | curl -sS -o /dev/null -w %{http_code} -X POST -H @- $AIRLOCK_S_URL/read)" >>"\$out"
 printf 'other=%s\n' "\$(printf 'Authorization: Bearer %s' "\$AIRLOCK_DEMO_TOKEN" | curl -sS -o /dev/null -w %{http_code} -H @- $AIRLOCK_S_URL/other)" >>"\$out"
@@ -1119,13 +1135,13 @@ check_k4() {
 	stands_ca="$(printf %q "$PROXY_STANDS_CA_CERT_FILE")"
 	cat >"$WORK_DIR/k4-steps.sh" <<EOF
 set -u
-out="$WORK_DIR/k4-out"
+out=$(printf %q "$WORK_DIR/k4-out")
 : >"\$out"
 say() { printf '%s\n' "\$1" >>"\$out"; }
 say "no_proxy=\$NO_PROXY"
-printf 'Authorization: Bearer %s' "\$AIRLOCK_DEMO_TOKEN" | curl -sS -o /dev/null -w "%{certs}" -H @- $AIRLOCK_S_URL/ok >"$WORK_DIR/s-leaf.pem"
+printf 'Authorization: Bearer %s' "\$AIRLOCK_DEMO_TOKEN" | curl -sS -o /dev/null -w "%{certs}" -H @- $AIRLOCK_S_URL/ok >$(printf %q "$WORK_DIR/s-leaf.pem")
 say "s_status=\$(printf 'Authorization: Bearer %s' "\$AIRLOCK_DEMO_TOKEN" | curl -sS -o /dev/null -w %{http_code} -H @- $AIRLOCK_S_URL/ok)"
-curl -sS --cacert $stands_ca -o /dev/null -w "%{certs}" $AIRLOCK_T_URL/read >"$WORK_DIR/t-leaf.pem"
+curl -sS --cacert $stands_ca -o /dev/null -w "%{certs}" $AIRLOCK_T_URL/read >$(printf %q "$WORK_DIR/t-leaf.pem")
 say "t_body=\$(curl -sS --cacert $stands_ca -X POST --data 'the-bytes-the-command-sent' $AIRLOCK_T_URL/echo | tr '\n' ' ')"
 say "svc=\$(curl -sS --resolve stand.default.svc:$svc_port:127.0.0.1 --max-time 10 http://stand.default.svc:$svc_port/ 2>&1 | tr '\n' ' ')"
 say "svc_exit=\$?"
@@ -1133,13 +1149,13 @@ say "tsnet=\$(curl -sS --max-time 10 https://host.example-tailnet.ts.net/ 2>&1 |
 say "tsnet_exit=\$?"
 say "curl10=\$(curl -sS --max-time 10 https://10.11.12.13/ 2>&1 | tr '\n' ' ')"
 say "curl10_exit=\$?"
-say "go10=\$($STANDS_BIN probe-private 2>&1 | tr '\n' ' ')"
+say "go10=\$($(printf %q "$STANDS_BIN") probe-private 2>&1 | tr '\n' ' ')"
 node -e '
 const t = Date.now();
 fetch("https://10.11.12.13/").then(r => console.log("status", r.status, Date.now() - t))
   .catch(e => { const p = []; let c = e.cause; while (c) { p.push((c.code || "") + ":" + (c.message || "")); c = c.cause; } console.log("ms", Date.now() - t, "|", e.message, "|", p.join(" <- ")); });
-' >"$WORK_DIR/node10.txt" 2>&1
-say "node10=\$(tr '\n' ' ' <"$WORK_DIR/node10.txt")"
+' >$(printf %q "$WORK_DIR/node10.txt") 2>&1
+say "node10=\$(tr '\n' ' ' <$(printf %q "$WORK_DIR/node10.txt"))"
 say "private=\$(curl -sS --noproxy '' -K <(printf 'proxy = "%s"\n' "\$HTTPS_PROXY") http://10.11.12.13/ 2>&1 | tr '\n' ' ')"
 say "metadata=\$(curl -sS --noproxy '' -K <(printf 'proxy = "%s"\n' "\$HTTPS_PROXY") http://169.254.169.254/ 2>&1 | tr '\n' ' ')"
 say "broker_port=\$(curl -sS --noproxy '' -K <(printf 'proxy = "%s"\n' "\$HTTPS_PROXY") http://${BROKER_API_ADDRS[0]}/healthz 2>&1 | tr '\n' ' ')"
@@ -1384,11 +1400,16 @@ k6_clients() {
 # page sends a browser to the stack's issuer, which signs the approver in with no form to fill,
 # and the decision is posted back with an Origin header, which the page requires. curl's own
 # cookie jar cannot be used - both cookies are Secure and this broker is on http - so each
-# Set-Cookie is read out of the headers and sent back by hand. Every printed and every
-# profile_digest field of the form is posted back: the page token is a MAC over every record the
-# page printed, so an approval that names fewer is refused 403 PAGE_TOKEN_INVALID, and an approval
-# names the fingerprint of each profile the page printed, so one that names fewer is refused as
-# "Profile changed". Either way nothing is decided.
+# Set-Cookie is read out of the headers and sent back by hand. Every printed and
+# scope_digest field is posted back: the page MAC binds each record to its shown
+# scope. A missing field is refused 403 PAGE_TOKEN_INVALID and decides nothing.
+#
+# The answer's status is appended to decisions. A 503 that is the page's POLICY_STALE answer -
+# the broker process that served the POST is behind the committed policy revision after its one
+# catch-up load, and decided nothing more of the form - appends the record to policy-stale,
+# which fails the run naming it (policy_stale_approvals), and answers 1. The decision is posted
+# once and never again: a retry that a replica at the head answered would hide the stale replica
+# the run surfaced.
 approve_record() { # <record id>
 	local rec="$1" d="$WORK_DIR/approve"
 	mkdir -p "$d"
@@ -1405,8 +1426,8 @@ approve_record() { # <record id>
 	curl -sS -H "Cookie: $session" -o "$d/page.html" "$AGENT_SECRETS_URL/approve/$rec"
 	# values is every value of the hidden field the page names, in the page's order, read one
 	# field at a time: the form prints all of its fields on one line, and a field it prints more
-	# than once - one printed field per record, one profile_digest field per profile, each
-	# "<record> <name> <digest>" - comes back once each. field is its first value.
+	# than once - one printed field and one scope_digest per record, each
+	# "<record>=<digest>" - comes back once each. field is its first value.
 	local value
 	values() { grep -o "name=\"$1\" value=\"[^\"]*\"" "$d/page.html" | sed 's/.*value="\([^"]*\)"/\1/'; }
 	field() { values "$1" | head -n 1; }
@@ -1415,16 +1436,36 @@ approve_record() { # <record id>
 		printed+=(--data-urlencode "printed=$value")
 	done < <(values printed)
 	while IFS= read -r value; do
-		digests+=(--data-urlencode "profile_digest=$value")
-	done < <(values profile_digest)
+		digests+=(--data-urlencode "scope_digest=$value")
+	done < <(values scope_digest)
 	# The page's form token reaches curl on standard input (`--data-urlencode token@-`), in no
 	# command line.
-	printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
+	local code
+	code="$(printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
 		--data-urlencode "decision=approve" --data-urlencode "record=$(field record)" \
 		"${printed[@]+"${printed[@]}"}" --data-urlencode token@- \
 		"${digests[@]+"${digests[@]}"}" \
-		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve" >>"$d/decisions"
-	echo >>"$d/decisions"
+		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve")"
+	printf '%s\n' "$code" >>"$d/decisions"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$d/decided.html"; then
+		printf '%s\n' "$rec" >>"$d/policy-stale"
+		echo "airlock-check: the approval of record $rec answered 503 POLICY_STALE" >&2
+		return 1
+	fi
+}
+
+# policy_stale_approvals fails the run once for each approval the page answered 503 POLICY_STALE
+# (approve_record), naming its record. approve_record runs in a background approver too
+# (approve_watch), whose verdicts would not reach this shell, so it records each one in a file
+# and the run reads them here, before its report.
+policy_stale_approvals() {
+	local stale="$WORK_DIR/approve/policy-stale" rec
+	[ -f "$stale" ] || return 0
+	while IFS= read -r rec; do
+		if [ -n "$rec" ]; then
+			fail "the approval page answered the approval of record $rec 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+		fi
+	done <"$stale"
 }
 
 # approve_watch is the approver sitting at the page while a command waits: it reads the record
@@ -1476,7 +1517,7 @@ set -euo pipefail
 export AZURE_CORE_INSTANCE_DISCOVERY=false
 export PATH=$real_path
 if [ -n "\${AZURE_CONFIG_DIR:-}" ] && [ ! -f "\$AZURE_CONFIG_DIR/clouds.config" ]; then
-  "$REAL_AZ" cloud register -n airlock --skip-endpoint-discovery \\
+  $(printf %q "$REAL_AZ") cloud register -n airlock --skip-endpoint-discovery \\
     --endpoint-active-directory "$AIRLOCK_MICROSOFT_URL" \\
     --endpoint-active-directory-resource-id "$AIRLOCK_AZURE_RESOURCE_URL/" \\
     --endpoint-active-directory-graph-resource-id "$AIRLOCK_AZURE_RESOURCE_URL/" \\
@@ -1484,9 +1525,9 @@ if [ -n "\${AZURE_CONFIG_DIR:-}" ] && [ ! -f "\$AZURE_CONFIG_DIR/clouds.config" 
     --endpoint-management "$AIRLOCK_AZURE_RESOURCE_URL/" \\
     --endpoint-gallery "$AIRLOCK_AZURE_RESOURCE_URL/" \\
     --suffix-storage-endpoint core.windows.net >/dev/null
-  "$REAL_AZ" cloud set -n airlock >/dev/null
+  $(printf %q "$REAL_AZ") cloud set -n airlock >/dev/null
 fi
-exec "$REAL_AZ" "\$@"
+exec $(printf %q "$REAL_AZ") "\$@"
 EOF
 	chmod +x "$WORK_DIR/k6/bin/az"
 }
@@ -1535,7 +1576,7 @@ k6_azure() {
 	cat >"$d/az-steps.sh" <<EOF
 set -u
 az group list -o json
-az account get-access-token -o json >$d/access-\$1.json
+az account get-access-token -o json >$(printf %q "$d/access-")\$1.json
 EOF
 	local run
 	: >"$d/runs.log"
@@ -1589,7 +1630,7 @@ k6_aws() {
 	refusals_before="$(refusals_of aws)"
 	cat >"$d/aws-steps.sh" <<EOF
 set -u
-out=$d/aws-out
+out=$(printf %q "$d/aws-out")
 : >"\$out"
 export AWS_DEFAULT_REGION=us-east-1
 say() { printf '%s\n' "\$1" >>"\$out"; }
@@ -1597,9 +1638,9 @@ say "sts=\$(aws --endpoint-url $AIRLOCK_AWS_URL sts get-caller-identity 2>&1 | t
 ls_out=\$(aws --endpoint-url $AIRLOCK_AWS_URL s3 ls 2>&1); ls_exit=\$?
 say "ls=\$(printf '%s' "\$ls_out" | tail -n 1 | tr -d '\r')"
 say "ls_exit=\$ls_exit"
-say "cp=\$(aws --endpoint-url $AIRLOCK_AWS_URL s3 cp $d/100k.bin s3://airlock-bucket/k6-100k.bin 2>&1 | tail -n 1 | tr -d '\r')"
-$AIRLOCK_BOTO3_PYTHON $SCRIPT_DIR/airlock/aws-boto3.py $AIRLOCK_AWS_URL $d/boto3.json >$d/boto3.log 2>&1
-echo "boto3 exit \$?" >>$d/boto3.log
+say "cp=\$(aws --endpoint-url $AIRLOCK_AWS_URL s3 cp $(printf %q "$d/100k.bin") s3://airlock-bucket/k6-100k.bin 2>&1 | tail -n 1 | tr -d '\r')"
+$(printf %q "$AIRLOCK_BOTO3_PYTHON") $(printf %q "$SCRIPT_DIR/airlock/aws-boto3.py") $AIRLOCK_AWS_URL $(printf %q "$d/boto3.json") >$(printf %q "$d/boto3.log") 2>&1
+echo "boto3 exit \$?" >>$(printf %q "$d/boto3.log")
 EOF
 	agent-secrets AIRLOCK_AWS_KEY --ttl 30m --reason "airlock check k6: the AWS CLI and boto3 call the stand-in AWS service" -- \
 		bash "$d/aws-steps.sh" >>"$d/runs.log" 2>>"$d/cli.err"
@@ -1820,7 +1861,12 @@ check_k6() {
 # setting, with the public URL changed too because this broker must serve the release as well as
 # the proxy, and a session's proof is verified against the public URL it was signed for. Its
 # whole environment is the first stack broker's own, read out of /proc/<pid>/environ, so nothing
-# of the stack's settings is left out.
+# of the stack's settings is left out. Its profiles file is a change of the stack's, so it is at
+# the generation after the stack's (k7_consumer_add_fixtures): the broker's first load commits
+# that generation as the policy head, and from then on the stack's own brokers, at the stack's
+# generation, answer 503 POLICY_STALE to every request, decision and release. Every step after
+# k7_broker goes through this broker; the pod session's lease renewal, which the policy fence does
+# not cover, still goes through the stack's.
 #
 # The pod sets NO_PROXY=* and GIT_CONFIG_COUNT=9 with a GitHub credential helper. NO_PROXY=* is
 # left exactly as it is: the CLI must drop it, and that it does is part of what this check
@@ -1854,7 +1900,9 @@ k7_dotfiles() {
 # A release names the proxy's URL (BROKER_AIRLOCK_PROXY_URL), which the broker must hold at boot
 # while its proxy's port is known only once it has bound, so the proxy is named by a front bound
 # before the broker, pointed at the port the broker logs, as dev-airlock.sh's and dev-broker.sh's
-# fronts are.
+# fronts are. The ca stand is given the policy of this broker's file first
+# (k7_consumer_ca_policy), and the broker is ready once it logs its intermediate: one with no
+# intermediate binds its proxy port and completes no TLS handshake on it.
 k7_broker() {
 	local d="$WORK_DIR/k7" front_pid started proxy_addr
 	: >"$d/proxy-front.log"
@@ -1872,11 +1920,16 @@ k7_broker() {
 		BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 		BROKER_AIRLOCK_PROXY_URL="$K7_PROXY_URL" \
 		BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0"
+	K7_CONSUMER_WORK_DIR="$d" k7_consumer_ca_policy || {
+		echo "airlock-check: the ca stand at $PROXY_CA_URL refused the policy of k7's profiles file" >&2
+		exit 1
+	}
 	: >"$d/broker.log"
 	( with_broker_env "$BROKER_BIN" ) >"$d/broker.log" 2>&1 &
 	started=$!
 	EXTRA_BROKER_PIDS+=("$started")
 	await "k7's broker" 120 "$d/broker.log" '"message":"airlock proxy listening"' "$started"
+	await "k7's proxy intermediate" 60 "$d/broker.log" '"message":"proxy intermediate"' "$started"
 	K7_API_URL="http://$(logged_addr 'broker listening' "$d/broker.log")"
 	proxy_addr="$(logged_addr 'airlock proxy listening' "$d/broker.log")"
 	if [ "$K7_API_URL" = "http://" ] || [ -z "$proxy_addr" ]; then
@@ -1903,14 +1956,14 @@ say "https_proxy=\$(printf '%s' "\$HTTPS_PROXY" | sed 's/:[^:@]*@/:***@/')"
 
 # The slack_post poster (scripts/airlock/slack.ts): bun, the Bearer a Slack app's token goes in,
 # and auth.test.
-say "slack=\$(bun run $SCRIPT_DIR/airlock/slack.ts 2>&1 | tail -n 1 | tr -d '\r')"
+say "slack=\$(bun run $(printf %q "$SCRIPT_DIR/airlock/slack.ts") 2>&1 | tail -n 1 | tr -d '\r')"
 
 # gh api under agent-secrets for GITHUB_ADMIN_PAT, with the real GitHub CLI first on PATH for this
 # one step (k7_consumer_github_step, in the callable boundary).
 k7_consumer_github_step
 
 # pulumi preview of a program whose Tailscale provider calls tailscale:getDevices.
-say "pulumi=\$(cd $d/pulumi && export PULUMI_CONFIG_PASSPHRASE= PULUMI_BACKEND_URL=file://$d/pulumi/state TAILSCALE_API_KEY="\$TAILSCALE_API_KEY" TAILSCALE_TAILNET=example.com && pulumi stack init k7 >/dev/null 2>&1; pulumi preview --stack k7 --non-interactive 2>&1 | grep -iE 'error|refus|unauthor|401|403' | head -n 1 | tr -d '\r')"
+say "pulumi=\$(cd $(printf %q "$d/pulumi") && export PULUMI_CONFIG_PASSPHRASE= PULUMI_BACKEND_URL=$(k7_consumer_file_url "$d/pulumi/state") TAILSCALE_API_KEY="\$TAILSCALE_API_KEY" TAILSCALE_TAILNET=example.com && pulumi stack init k7 >/dev/null 2>&1; pulumi preview --stack k7 --non-interactive 2>&1 | grep -iE 'error|refus|unauthor|401|403' | head -n 1 | tr -d '\r')"
 
 # The callable boundary runs the gRPC, gcloud and Google Workspace consumers after the generated
 # setup above has established their work directory, dotfiles path and isolated configuration.
@@ -1922,10 +1975,12 @@ k7_consumer_google_steps
 # /proc/<pid>/cmdline. GIT_CONFIG_COUNT=1 makes git read that one pair alone, so the pod's own
 # GIT_CONFIG_* settings, which name a credential helper of the pod's that would answer in place
 # of this one, are left out for this step.
-rm -rf $d/repo
-git init -q $d/repo
-(cd $d/repo && git -c user.email=k7@airlock.test -c user.name=k7 commit -q --allow-empty -m k7)
-say "git=\$(cd $d/repo && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0="\$HTTPS_PROXY" git -c credential.helper=$SCRIPT_DIR/airlock/credential-helper -c http.sslCAInfo="\$GIT_SSL_CAINFO" push --dry-run https://github.com/cybermonklabs/legion HEAD:refs/heads/k7-airlock-never-pushed 2>&1 | tail -n 2 | tr '\n' ' ')"
+# git runs a credential.helper of "!<command>" through a shell of its own, so the helper's path is
+# quoted for that shell and the whole setting again for this one.
+rm -rf $(printf %q "$d/repo")
+git init -q $(printf %q "$d/repo")
+(cd $(printf %q "$d/repo") && git -c user.email=k7@airlock.test -c user.name=k7 commit -q --allow-empty -m k7)
+say "git=\$(cd $(printf %q "$d/repo") && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0="\$HTTPS_PROXY" git -c $(printf %q "credential.helper=!$(printf %q "$SCRIPT_DIR/airlock/credential-helper")") -c http.sslCAInfo="\$GIT_SSL_CAINFO" push --dry-run https://github.com/cybermonklabs/legion HEAD:refs/heads/k7-airlock-never-pushed 2>&1 | tail -n 2 | tr '\n' ' ')"
 
 # The plain clients to S, each with the fake value in the header it uses, and none with it in its
 # command line: curl reads the header on standard input. wget reads a header from no pipe, so it
@@ -1949,7 +2004,7 @@ trap 'rm -f "\$wgetrc"' EXIT
 say "wget=\$({ WGETRC="\$wgetrc" timeout 30 wget -q -S --max-redirect=0 -O /dev/null $AIRLOCK_S_URL/wget 2>&1; echo "wget-exit=\$?"; } | awk '/^  HTTP\\//{s=\$2} /^wget-exit=/{e=substr(\$0, 11)} END{if (s ~ /^3/) s = s " refused: a redirect, which a request that carries a credential does not follow"; if (s == "") s = "failed"; if (e == 124) s = s " (wget stopped after 30 s)"; print s}')"
 say "node=\$(node -e 'fetch("$AIRLOCK_S_URL/node", {headers: {authorization: "Bearer " + process.env.AIRLOCK_DEMO_TOKEN}}).then(r => console.log(r.status)).catch(e => console.log("error", e.message))')"
 say "bun=\$(bun -e 'const r = await fetch("$AIRLOCK_S_URL/bun", {headers: {authorization: "Bearer " + process.env.AIRLOCK_DEMO_TOKEN}}); console.log(r.status)' 2>&1 | tail -n 1)"
-say "urllib=\$($AIRLOCK_BOTO3_PYTHON -c 'import os, urllib.error, urllib.request
+say "urllib=\$($(printf %q "$AIRLOCK_BOTO3_PYTHON") -c 'import os, urllib.error, urllib.request
 class Refuse(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -1958,9 +2013,9 @@ try:
     print(urllib.request.build_opener(Refuse).open(request).status)
 except urllib.error.HTTPError as error:
     print(f"{error.code} refused: a redirect, which a request that carries a credential does not follow" if 300 <= error.code < 400 else error.code)' 2>&1 | tail -n 1)"
-say "requests=\$($AIRLOCK_BOTO3_PYTHON -c 'import os, requests
+say "requests=\$($(printf %q "$AIRLOCK_BOTO3_PYTHON") -c 'import os, requests
 print(requests.get("$AIRLOCK_S_URL/requests", headers={"Authorization": "Bearer " + os.environ["AIRLOCK_DEMO_TOKEN"]}).status_code)' 2>&1 | tail -n 1)"
-say "go=\$($STANDS_BIN probe-bound)"
+say "go=\$($(printf %q "$STANDS_BIN") probe-bound)"
 EOF
 }
 
@@ -1991,7 +2046,7 @@ check_k7() {
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_add_fixtures
 	k7_broker
-	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json")"
+	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json"), profile generation $(jq -c '.generation' "$WORK_DIR/k7/profiles.json") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE")"
 
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_write_pulumi
@@ -2034,7 +2089,7 @@ check_k7() {
 	# what each consumer printed of it is what is read here.
 	local refused=0 refusals=""
 	k7_refused() { # <label> <what it said>
-		if printf '%s' "$2" | grep -qiE '401|403|not_authed|invalid_auth|unauthor|unauthenticated|forbid|refus|denied|Bad credentials|permission|authentication failed|invalid username or token|CREDENTIALS_MISSING|ACCESS_TOKEN_TYPE'; then
+		if grep -qiE '401|403|not_authed|invalid_auth|unauthor|unauthenticated|forbid|refus|denied|Bad credentials|permission|authentication failed|invalid username or token|CREDENTIALS_MISSING|ACCESS_TOKEN_TYPE' <<<"$2"; then
 			refused=$((refused + 1))
 			refusals="$refusals; $1 refused it"
 		else
@@ -2074,13 +2129,13 @@ check_k7() {
 	# HTTP/2 would make the gRPC client fail ALPN with an "application protocol" error before it
 	# ever reached Cloud KMS. Its absence, with the positive "unauthenticated" and a logged call,
 	# is how the check reads that HTTP/2 was negotiated end to end.
-	judge "$(printf '%s' "${K7[kms]-}" | grep -qi 'unauthenticated' && ! printf '%s' "${K7[kms]-}" | grep -qi 'application protocol' && [ "$kms_calls" -ge 1 ] && echo 0 || echo 1)" \
+	judge "$(grep -qi 'unauthenticated' <<<"${K7[kms]-}" && ! grep -qi 'application protocol' <<<"${K7[kms]-}" && [ "$kms_calls" -ge 1 ] && echo 0 || echo 1)" \
 		"a gRPC client reaches its service through the proxy in HTTP/2, and the service refuses the fake value" \
 		"Pulumi's gcpkms secrets manager said '$(printf '%s' "${K7[kms]-}" | head -c 300)', and the proxy logged $kms_calls calls to cloudkms.googleapis.com"
 	if [ -z "$K7_GH_DIR" ]; then
 		fail "the gh consumer's own call is refused the fake value by GitHub — this step did not run: LEGION_GH_PATH is unset or names no runnable file in this pod, and it names the only real GitHub CLI here. The step's command is \`agent-secrets GITHUB_ADMIN_PAT --reason … -- sh -c 'GH_TOKEN=\$GITHUB_ADMIN_PAT exec gh …'\`, and the other gh on PATH is Legion's wrapper, which refuses a call whose GH_TOKEN is set and refuses to run at all when another gh is ahead of it, so running the step against the wrapper would prove nothing about the airlock. Set LEGION_GH_PATH to the real CLI and run this check again."
 	else
-		judge "$(printf '%s' "${K7[gh]-}" | grep -qiE '401|403|Bad credentials|unauthor' && echo 0 || echo 1)" \
+		judge "$(grep -qiE '401|403|Bad credentials|unauthor' <<<"${K7[gh]-}" && echo 0 || echo 1)" \
 			"the gh consumer's own call is refused the fake value by GitHub" \
 			"the real GitHub CLI ($LEGION_GH_PATH, first on PATH for that one step) sent the fake admin token to api.github.com through the proxy and GitHub answered: $(printf '%s' "${K7[gh]-}" | head -c 200)"
 	fi
@@ -2126,9 +2181,11 @@ check_k7() {
 #
 # The rules test of the head's profiles file and of ten changed copies, each run as the
 # deployment's pull-request check runs it (`envoy-broker profiles check <copy> --against <head's
-# file>`), the local broker on each failing copy, and the policy load's refusal of a judge tag of
-# 1800 seconds. The pull request half of k8 (a draft pull request whose required check goes red)
-# is the deployment's and is not run here.
+# file> --config <descriptor> --against-config <descriptor>`, each copy at the generation after the
+# head's and each descriptor the stack broker's own, from its settings), the local broker on each
+# failing copy, and the policy load's refusal of a judge tag of 1800 seconds. The pull request half
+# of k8 (a draft pull request whose required check goes red) is the deployment's and is not run
+# here.
 
 # k8_start_broker starts a broker on one profiles file and answers 0 when it refused to start
 # for that file, leaving why in K8_WHY. Its environment is the running stack broker's own, with
@@ -2155,22 +2212,60 @@ k8_start_broker() { # <profiles file> <label>
 # what it changes, and the list of them, one "<label> <what it should do>" a line, where the
 # second word is fail or pass: a kind with no host, a kind's new host, header and variable, a
 # kind's changed fields, a new row of a kind's allow, a new row inside its kind's allow of a
-# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. The fields
-# copy is listed as unknown: a kind's fields are the named-fields slice's, which this head does
-# not build, so the copy is not written.
+# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. Each copy
+# but the one that is not JSON is at the generation after the head's, as a change of the file must
+# be. The fields copy is listed as unknown: a kind's fields are the named-fields slice's, which this
+# head does not build, so the copy is not written.
 k8_copies() { # <head's file> <directory>
-	local head="$1" d="$2"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) = []' "$head" >"$d/no-host.json"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]' "$head" >"$d/new-host.json"
-	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]' "$head" >"$d/new-header.json"
-	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]' "$head" >"$d/new-variable.json"
-	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]' "$head" >"$d/kind-allow-row.json"
-	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]' "$head" >"$d/profile-allow-row.json"
-	jq '.kinds |= map(select(.name != "aws"))' "$head" >"$d/removed-kind.json"
-	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}' "$head" >"$d/names-secret.json"
+	local head="$1" d="$2" next=' | .generation = ((.generation // 0) + 1)'
+	jq '(.kinds[] | select(.name == "stest") | .hosts) = []'"$next" "$head" >"$d/no-host.json"
+	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]'"$next" "$head" >"$d/new-host.json"
+	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]'"$next" "$head" >"$d/new-header.json"
+	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]'"$next" "$head" >"$d/new-variable.json"
+	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]'"$next" "$head" >"$d/kind-allow-row.json"
+	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]'"$next" "$head" >"$d/profile-allow-row.json"
+	jq '.kinds |= map(select(.name != "aws"))'"$next" "$head" >"$d/removed-kind.json"
+	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}'"$next" "$head" >"$d/names-secret.json"
 	printf '{"kinds": [{"name": "a", "hosts": ["a.airlock.test"], "ways": ["swap"]},], "profiles": []}' >"$d/malformed.json"
 	printf '%s\n' "no-host fail" "new-host pass" "new-header pass" "new-variable pass" "fields unknown" \
 		"kind-allow-row pass" "profile-allow-row pass" "removed-kind leaves" "names-secret fail" "malformed fail" >"$d/copies"
+}
+
+# k8_settings_json writes the settings file `envoy-broker policy-config descriptor` reads, from the
+# environment broker_env read (BROKER_ENV): one JSON object naming each setting <listed settings>
+# lists, one a line as `envoy-broker policy-config settings` prints them, with BROKER_ENV's value
+# of it, the last entry of the name winning as it does for the broker, and "" for one BROKER_ENV
+# does not hold. A setting outside the list, a credential among them, is never written, and every
+# value goes to jq on its standard input, never in an argument.
+k8_settings_json() { # <listed settings>
+	local name entry value
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		value=""
+		for entry in "${BROKER_ENV[@]}"; do
+			[[ "$entry" == "$name="* ]] && value="${entry#"$name="}"
+		done
+		printf '%s\0%s\0' "$name" "$value"
+	done <"$1" | jq -Rs 'split("\u0000") | .[:-1] as $f | [range(0; $f | length; 2) | {key: $f[.], value: $f[. + 1]}] | from_entries'
+}
+
+# k8_descriptor writes <descriptor file>, the policy configuration's descriptor `envoy-broker
+# policy-config descriptor` makes of <settings json>, and observes its digest. A descriptor command
+# that fails, and one that writes no digest, fail the run naming why and answer 1, which check_k8
+# stops on: every copy's run compares that descriptor, and an empty one would only fail them all.
+# Its status is read here rather than left to set -e, which would end the run before any verdict,
+# and jq of an empty file exits 0, so the digest's absence is read off jq -e.
+k8_descriptor() { # <settings json> <descriptor file>
+	local status=0 said digest=""
+	said="$("$BROKER_BIN" policy-config descriptor --settings-json "$1" 2>&1 >"$2")" || status=$?
+	said="$(printf '%s' "$said" | tail -n 1)"
+	[ "$status" -ne 0 ] || digest="$(jq -er '.digest | strings' "$2" 2>/dev/null)" || digest=""
+	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: ${digest:-none}"
+	if [ -n "$digest" ]; then
+		return 0
+	fi
+	fail "the stack broker's settings give the descriptor every copy's run compares — policy-config descriptor exited $status${said:+ saying '$said'}, and its descriptor holds no digest"
+	return 1
 }
 
 # k8_names is what each copy's output must name, beside its exit status: the kind and the value a
@@ -2193,13 +2288,21 @@ k8_names() { # <label>
 k8_named() { # <label> <output>
 	local want
 	if [ "$1" = malformed ]; then
-		printf '%s' "$2" | grep -qE '(byte|offset|line|column|character) [0-9]+'
+		grep -qE '(byte|offset|line|column|character) [0-9]+' <<<"$2"
 		return
 	fi
 	while IFS= read -r want; do
 		[ -n "$want" ] || continue
 		contains "$want" "$2" || return 1
 	done < <(k8_names "$1")
+}
+
+# k8_some_answer_lacks answers 0 when one of <answers>, split at each ";" and each line, lacks
+# <text>; an empty answer, one a trailing ";" leaves among them, lacks it. grep reads the answers
+# from a process substitution, not a pipe: grep -q leaves at its first match, and a writer it
+# leaves mid-list then fails outside any pipeline that pipefail reads.
+k8_some_answer_lacks() { # <answers> <text>
+	grep -qv -- "$2" < <(printf '%s' "$1" | tr ';' '\n')
 }
 
 # k8_untagged writes a store list (k47_secrets_json's form) with the proxy tag taken off each
@@ -2249,6 +2352,18 @@ check_k8() {
 	k8_untagged "$d/secrets.json" aws >"$d/secrets-aws-untagged.json"
 	local aws_tagged
 	aws_tagged="$(jq -r '[.[] | select(.annotations.proxy == "aws") | .name] | length' "$d/secrets.json")"
+	# Each run compares the policy configuration too, as the deployment's gate does: the stack
+	# broker's own settings, each one envoy-broker policy-config settings lists, made a settings
+	# file, and that file's descriptor on both sides, since this check changes the profiles file
+	# alone. A run without the two would answer 3 (UNKNOWN) for the head's file against itself.
+	"$BROKER_BIN" policy-config settings >"$d/policy-settings.txt"
+	broker_env
+	k8_settings_json "$d/policy-settings.txt" >"$d/policy-settings.json"
+	k8_descriptor "$d/policy-settings.json" "$d/descriptor.json" || {
+		stop_stack
+		return
+	}
+	local configs=(--config "$d/descriptor.json" --against-config "$d/descriptor.json")
 
 	local label want status out failing=()
 	while read -r label want <&3; do
@@ -2256,9 +2371,9 @@ check_k8() {
 			unknown "the $label copy: a kind's fields are the named-fields slice's (s-fields), which this head does not build, so the copy was not run"
 			continue
 		fi
-		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 		status=$?
-		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:)' | head -n 4 | tr '\n' ' ')"
+		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:|generation |policy configuration)' | head -n 4 | tr '\n' ' ')"
 		case "$want" in
 		fail)
 			failing+=("$label")
@@ -2274,10 +2389,10 @@ check_k8() {
 		leaves)
 			# The store as it is: a secret still tagged proxy=aws would name no kind of the copy,
 			# so the rules test refuses the copy as the policy load would refuse that secret.
-			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && printf '%s' "$out" | grep -qiE 'airlock[-_]aws[-_]key' && echo 0 || echo 1)" \
+			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && grep -qiE 'airlock[-_]aws[-_]key' <<<"$out" && echo 0 || echo 1)" \
 				"the $label copy, while a secret carries the aws kind's proxy tag, is refused, naming that secret and proxy-kind-unknown" \
 				"$aws_tagged secret(s) in the store list carry proxy=aws; it exited $status saying '$(printf '%s' "$out" | grep -iE 'proxy-kind-unknown|leaving' | head -n 2 | tr '\n' ' ')'"
-			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" 2>&1)"
+			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" "${configs[@]}" 2>&1)"
 			status=$?
 			observe "$label, with the aws kind's secrets untagged: exit $status; $(printf '%s' "$out" | grep -F 'kind "aws"' | head -n 2 | tr '\n' ' ')"
 			judge "$([ "$status" = 0 ] && k8_named "$label" "$out" && echo 0 || echo 1)" \
@@ -2300,7 +2415,7 @@ check_k8() {
 	judge "$([ "${#failing[@]}" -gt 0 ] && [ "$refusals" = "${#failing[@]}" ] && echo 0 || echo 1)" \
 		"the local broker refuses to start on each failing copy" "$refusals of ${#failing[@]} refused, naming the file"
 
-	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 	status=$?
 	control "the head's file against itself exited $status saying: $(printf '%s' "$out" | tail -n 1)"
 	judge "$([ "$status" = 0 ] && contains "nothing changed" "$out" && echo 0 || echo 1)" \
@@ -2316,7 +2431,7 @@ check_k8() {
 	over_line="$(jq -Rc --arg s "$suffix" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "$AIRLOCK_DIR"/broker*.log 2>/dev/null | tail -n 1)"
 	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}"
 	case "$over_answers" in "" | *unsigned* | *served=true*) ok=1 ;; esac
-	printf '%s' "$over_answers" | tr ';' '\n' | grep -qv 'reason=judge-out-of-range' && ok=1
+	k8_some_answer_lacks "$over_answers" 'reason=judge-out-of-range' && ok=1
 	judge "$([ "$ok" = 0 ] && contains '"reason":"judge-out-of-range"' "$over_line" && contains "$suffix" "$over_line" && echo 0 || echo 1)" \
 		"the policy load refuses the judge tag of 1800 seconds and names the key" \
 		"rereads [$over_answers]; log line ${over_line:-none}"
@@ -2325,7 +2440,7 @@ check_k8() {
 	k8_reread "$name"
 	ok=0
 	case "$K8_ANSWERS" in "" | *unsigned* | *served=false*) ok=1 ;; esac
-	printf '%s' "$K8_ANSWERS" | tr ';' '\n' | grep -qv 'served=true' && ok=1
+	k8_some_answer_lacks "$K8_ANSWERS" 'served=true' && ok=1
 	control "the same key retagged with a judge of 900 seconds, after a reread: the brokers answered [$K8_ANSWERS]"
 	judge "$ok" "negative control: the same policy load with a judge tag of 900 seconds refuses nothing" \
 		"rereads [$K8_ANSWERS], where at 1800 they answered [$over_answers]"
@@ -2566,6 +2681,23 @@ check_k9() {
 # k15
 ###############################################################################################
 
+# fuzz_workers prints the fuzz workers k15's comparison fuzz takes: one for every CPU this process
+# may use, as the models runner gives its own fuzz stage (`models cpus` prints the count). By
+# default Go starts a worker for every CPU it counts, and it counts a box's every CPU where a cgroup
+# above the process's own grants fewer: on a box whose cgroup root granted 8 of 288 CPUs, a
+# two-minute fuzz with no count, run in a scope capped at 24 GiB, started 288 workers and reached
+# that cap, where 8 workers peaked at 2.6 GB and used less than half the CPU time. When the command
+# fails or prints no count, fuzz_workers prints why and returns 1.
+fuzz_workers() {
+	local workers status=0
+	workers="$(go -C "$ENVOY_DIR/../../tools" run ./models/cmd/models cpus 2>"$WORK_DIR/cpus.log")" || status=$?
+	if [ "$status" != 0 ] || ! [[ "$workers" =~ ^[1-9][0-9]*$ ]]; then
+		printf 'models cpus exited %s and printed %q, so no fuzz ran: %s\n' "$status" "$workers" "$(tail -n 1 "$WORK_DIR/cpus.log" 2>/dev/null)"
+		return 1
+	fi
+	printf '%s\n' "$workers"
+}
+
 check_k15() {
 	# The theorems are the ones Axioms.lean names: it holds one `#print axioms` line for each,
 	# and this check reads that list rather than writing a second copy of it, so a theorem
@@ -2607,8 +2739,9 @@ check_k15() {
 	} >"$WORK_DIR/Statements.lean"
 	(cd "$LEAN_DIR" && lake env lean "$WORK_DIR/Statements.lean") >"$WORK_DIR/statements.txt" 2>&1
 	local statements_status=$?
-	# scripts/airlock-lean-axioms.sh is the one copy of the axiom check, and ci.yaml's
-	# airlock-lean job runs the same one: it runs lake env lean Axioms.lean, keeps the axiom
+	# scripts/airlock-lean-axioms.sh is the one copy of the axiom check, and the airlock model's
+	# run (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock, and ci-results.yaml's
+	# formal-models job) runs the same one: it runs lake env lean Axioms.lean, keeps the axiom
 	# text where this block reads it back, and says on its standard error what is wrong.
 	local bad
 	bad="$(bash "$SCRIPT_DIR/airlock-lean-axioms.sh" "$LEAN_DIR" --axioms-file "$WORK_DIR/axioms.txt" 2>&1 >/dev/null)"
@@ -2637,13 +2770,22 @@ check_k15() {
 	echo "airlock-check: fuzzing the Go airlock against the model for ten minutes..." >&2
 	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/seed-corpus.log" 2>&1
 	local seed_status=$?
-	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -fuzz FuzzAirlock -fuzztime=600s -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
-	local fuzz_status=$?
+	# GOMAXPROCS goes with the workers, since each is a Go process whose scheduler and garbage
+	# collector size themselves from it (fuzz_workers says why the count is given at all).
+	local workers fuzz_status=1 fuzzed
+	if workers="$(fuzz_workers)"; then
+		(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" GOMAXPROCS="$workers" go test -fuzz FuzzAirlock -fuzztime=600s -parallel "$workers" -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
+		fuzz_status=$?
+		fuzzed="-fuzztime=600s with $workers workers exited $fuzz_status"
+	else
+		fuzzed="$workers"
+		printf '%s\n' "$workers" >"$WORK_DIR/fuzz.log"
+	fi
 	observe "the seed corpus comparison exited $seed_status: $(tail -n 2 "$WORK_DIR/seed-corpus.log" | tr '\n' ' ')"
-	observe "ten minutes of fuzzing exited $fuzz_status: $(grep -E '^(ok|FAIL|--- FAIL|fuzz:)' "$WORK_DIR/fuzz.log" | tail -n 3 | tr '\n' ' ')"
+	observe "ten minutes of fuzzing: $fuzzed: $(grep -E '^(ok|FAIL|--- FAIL|fuzz:)' "$WORK_DIR/fuzz.log" | tail -n 3 | tr '\n' ' ')"
 	judge "$([ "$seed_status" = 0 ] && [ "$fuzz_status" = 0 ] && echo 0 || echo 1)" \
 		"the comparison fuzz test passes for ten minutes" \
-		"the seed corpus exited $seed_status and -fuzztime=600s exited $fuzz_status"
+		"the seed corpus exited $seed_status and $fuzzed"
 
 	echo "airlock-check: running the mutants..." >&2
 	# The ten this check names, and no other: verification k15's five Go mutants and two model
@@ -2851,24 +2993,26 @@ k47_log_since() {
 # and its whole environment, and makes the calls <mode> names, each with the placeholder as a
 # Bearer token, each line of its output file <step>=<status> <what the answer and curl said>.
 # all is the six calls of (a) to (d); get is (a)'s GET; messages is (c); gated is (a)'s GET once
-# the driver has made the go file, after the command has made the ready file.
+# the driver has made the go file, after the command has made the ready file. Each path is printed
+# with printf %q, as in check_k3's steps file; a call's body and error files add the call's step
+# name, "$1", to that quoted prefix when the call runs.
 k47_steps() { # <label> <name> <all|get|messages|gated>
 	local label="$1" name="$2" mode="$3" d="$WORK_DIR/k47"
 	{
 		cat <<EOF
 set -u
 P="\${$name:-}"
-out="$d/out-$label"
+out=$(printf %q "$d/out-$label")
 : >"\$out"
 say() { printf '%s\n' "\$1" >>"\$out"; }
 say "admin_token=\$(if [ -z "\${ANTHROPIC_ADMIN_TOKEN:-}" ]; then echo unset; elif [ "\$ANTHROPIC_ADMIN_TOKEN" = "\$P" ]; then echo placeholder; else echo other; fi)"
 say "placeholder=\$(case "\$P" in agent-secrets-placeholder-*) echo yes ;; *) echo no ;; esac)"
 say "no_proxy=\${NO_PROXY:-}"
-env >"$d/env-$label.txt"
+env >$(printf %q "$d/env-$label.txt")
 call() {
 	local code
-	code="\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --max-time 60 --resolve api.anthropic.com:443:$AIRLOCK_ANTHROPIC_ADDRESS -o "$d/body-$label-\$1" -w '%{http_code}' -X "\$2" -H @- -H 'Content-Type: application/json' \${4:+--data "\$4"} "$AIRLOCK_ANTHROPIC_URL\$3" 2>"$d/err-$label-\$1")"
-	say "\$1=\$code \$(cat "$d/body-$label-\$1" "$d/err-$label-\$1" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
+	code="\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --max-time 60 --resolve api.anthropic.com:443:$AIRLOCK_ANTHROPIC_ADDRESS -o $(printf %q "$d/body-$label-")"\$1" -w '%{http_code}' -X "\$2" -H @- -H 'Content-Type: application/json' \${4:+--data "\$4"} "$AIRLOCK_ANTHROPIC_URL\$3" 2>$(printf %q "$d/err-$label-")"\$1")"
+	say "\$1=\$code \$(cat $(printf %q "$d/body-$label-")"\$1" $(printf %q "$d/err-$label-")"\$1" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
 }
 EOF
 		case "$mode" in
@@ -2883,8 +3027,8 @@ EOF
 		get) printf '%s\n' "call get GET /v1/organizations/workspaces" ;;
 		messages) printf '%s\n' "call messages POST /v1/messages '{\"model\":\"k47\"}'" ;;
 		gated)
-			printf '%s\n' ": >\"$d/ready-$label\"" \
-				"for i in \$(seq 1 300); do [ -e \"$d/go-$label\" ] && break; sleep 1; done" \
+			printf '%s\n' ": >$(printf %q "$d/ready-$label")" \
+				"for i in \$(seq 1 300); do [ -e $(printf %q "$d/go-$label") ] && break; sleep 1; done" \
 				"call get GET /v1/organizations/workspaces"
 			;;
 		esac
@@ -3191,4 +3335,5 @@ k15) check_k15 ;;
 k47) check_k47 ;;
 esac
 
+policy_stale_approvals
 report

@@ -1,3 +1,4 @@
+/** @stack real collaboration, uploads, marks, and the live connection dot */
 import {
   createProject,
   createProjectDocument,
@@ -93,10 +94,7 @@ test("documentCollaborationLive", async ({ browser }, testInfo) => {
   }
 });
 
-// @pr: Upload and download: a file picked on the Documents tab is uploaded at once and listed.
-test("picking a file on the Documents tab uploads it at once and lists it @pr", async ({
-  browser,
-}) => {
+test("picking a file on the Documents tab uploads it at once and lists it", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const alice = await asUser(browser, "alice");
 
@@ -129,8 +127,7 @@ test("picking a file on the Documents tab uploads it at once and lists it @pr", 
 // SLOW(>=2s): two browser contexts, two mounted editors on one live document, a comment, a
 // suggestion accepted into a named version, an ask answered from bob's Inbox, and a full-page
 // screenshot.
-// @pr: The live document on a project document: a comment, a suggestion accepted into a named version, and an ask answered from the other person's Inbox.
-test("comment, suggest, and ask anchor marks on a project document; accept edits the text; the ask flows through the Inbox @pr", async ({
+test("comment, suggest, and ask anchor marks on a project document; accept edits the text; the ask flows through the Inbox", async ({
   browser,
 }, testInfo) => {
   // CORE names bob: a document has no assignee, so its question reaches the project's default

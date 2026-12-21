@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stop of the Claude Code channel server waits for what every router it built still writes, a router a `/clear` replaced included: which Dispatch message a delivered row is, and the record that the message was taken. Before, a stop waited only for the current router's record, so a delivery a `/clear` overtook could end the process before its record landed, and the message read as never taken.
+time: 2026-12-17T04:52:52Z
+custom:
+    Issue: stop-waits-for-takes

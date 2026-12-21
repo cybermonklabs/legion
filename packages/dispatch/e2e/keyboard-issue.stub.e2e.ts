@@ -1,10 +1,11 @@
-/** The issue and project keyboard, in the rows that read only what the page draws: the roving
+/** @stack stub
+ *  The issue and project keyboard, in the rows that read only what the page draws: the roving
  *  the List does over its bands, what a collapsed band does to it, what `?` says is enabled
  *  where, and which scope the Board registers.
  *
  *  Each runs against a recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"). The rows that write a priority or a pin,
- *  and the ones that read the issue back to prove no write was made, stayed in
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that write a priority
+ *  or a pin, and the ones that read the issue back to prove no write was made, stayed in
  *  `keyboard-issue.e2e.ts`.
  */
 import { expect, type Page } from "@playwright/test";
@@ -93,7 +94,7 @@ async function letTheIssuePageLoad(page: Page, title: string): Promise<void> {
 }
 
 listTest(
-  "the project List view roves with j/k and opens the focused row with Enter and o @pr",
+  "the project List view roves with j/k and opens the focused row with Enter and o",
   async ({ page, scene }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`/projects/${scene.project}/issues`);
@@ -141,7 +142,7 @@ listTest(
 );
 
 bandsTest(
-  "j and k cross a collapsed band instead of dead-ending in it, and reach its rows once it opens @pr",
+  "j and k cross a collapsed band instead of dead-ending in it, and reach its rows once it opens",
   async ({ page, scene }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     // Grouped by status, sorted by key and with every status shown: the table's own shape for
@@ -171,7 +172,7 @@ bandsTest(
 );
 
 closedTest(
-  "a closed issue greys the shortcuts its header disables, and keeps the ones it does not @pr",
+  "a closed issue greys the shortcuts its header disables, and keeps the ones it does not",
   async ({ page, scene }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await openIssue(page, scene.issue, "Closed issue");
@@ -194,7 +195,7 @@ closedTest(
 );
 
 collapsedTest(
-  "with every band collapsed j and k do nothing and ? greys them, and opening one restores both @pr",
+  "with every band collapsed j and k do nothing and ? greys them, and opening one restores both",
   async ({ page, scene }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`/projects/${scene.project}/issues?group=status`);
@@ -225,7 +226,7 @@ collapsedTest(
 );
 
 boardTest(
-  "the Board lists its own roving keys once: the List's are not registered while it shows @pr",
+  "the Board lists its own roving keys once: the List's are not registered while it shows",
   async ({ page, scene }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`/projects/${scene.project}/issues`);

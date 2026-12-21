@@ -39,7 +39,7 @@ import (
 // Analyzer reports each write of an issue's route outside the PATCH of an issue.
 var Analyzer = &analysis.Analyzer{
 	Name:     "issueroute",
-	Doc:      "reports a statement that writes an issue's route, and a set(\"route\", ...) call outside the PATCH of an issue (internal/dispatch/api/issue_patch.go), which holds exactly one",
+	Doc:      "reports a statement of a non-test file that writes an issue's route, the PATCH of an issue's own file (internal/dispatch/api/issue_patch.go) among them, and a set(\"route\", ...) call of a non-test file outside that file, which holds exactly one",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -86,7 +86,7 @@ func run(pass *analysis.Pass) (any, error) {
 		names := false
 		for _, statement := range file.Statements() {
 			if writesRoute(statement.Text) {
-				report.Reportf(pass, statement.Expr.Pos(), "a write of an issue's route outside the PATCH of an issue: %q. %s", statement.Text, appendTheEvent)
+				report.Reportf(pass, statement.Expr.Pos(), "a write of an issue's route: %q. Only the PATCH of an issue writes it, through its one set(\"route\", ...) call. %s", statement.Text, appendTheEvent)
 			}
 			names = names || strings.Contains(statement.Text, "route")
 		}

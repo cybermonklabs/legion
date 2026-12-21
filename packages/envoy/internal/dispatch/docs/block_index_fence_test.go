@@ -19,11 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// fenceWait is how long a step of this test waits for a writer it started on a connection of its
-// own to finish once the owed row it waited behind is released.
-const fenceWait = 30 * time.Second
 
 // highestTuple is the last sequence the tuple log holds: the mark a step's own appends are read
 // back after, and the one that says a step appended nothing.
@@ -230,7 +227,7 @@ var aliceActor = []byte(`{"kind":"user","id":"alice"}`)
 // through q: the write's own transaction, or the pool for an event that is a write of its own.
 // The sequence comes off the issue's own counter, as events.Append takes it, so the issue's next
 // event does not collide with this one. It answers the event's id.
-func recordIssueEvent(ctx context.Context, q Queryer, key, kind string, actor, payload []byte) (int64, error) {
+func recordIssueEvent(ctx context.Context, q store.Queryer, key, kind string, actor, payload []byte) (int64, error) {
 	var event int64
 	if err := q.QueryRow(ctx, `
 		with bumped as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
@@ -395,7 +392,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	// The stale pass runs on to its commit, and the fence refuses it.
 	const staleVersion = 1
 	before := highestTuple(t, database)
-	_, won, write, err := refs.IndexBlocks(ctx, staleTx, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{})
+	_, won, write, err := refs.IndexBlocks(ctx, staleTx, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the stale pass: %v", err)
 	}
@@ -434,7 +431,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Fatalf("begin the control pass: %v", err)
 	}
 	defer controlTx.Rollback(ctx)
-	_, won, write, err = refs.IndexBlocks(ctx, controlTx, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{})
+	_, won, write, err = refs.IndexBlocks(ctx, controlTx, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the control pass: %v", err)
 	}
@@ -862,7 +859,7 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}
-			ledger.WroteVersion(document, version, stored)
+			ledger.WroteVersion(document, version)
 			_, write, err := service.IndexDocumentReferences(joined, document, version.Number, stored)
 			if err != nil {
 				return 0, fmt.Errorf("index version %d: %w", version.Number, err)
@@ -1024,12 +1021,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the version write the backfill races: %v", err)
 	}
-	var answer backfillAnswer
-	select {
-	case answer = <-answered:
-	case <-time.After(fenceWait):
-		t.Fatalf("%s did not finish within %s of the owed row's release", writer, fenceWait)
-	}
+	answer := testwait.Receive(t, writer+" to finish once the owed row was released", answered)
 	if answer.err != nil {
 		t.Fatalf("%s: %v", writer, answer.err)
 	}

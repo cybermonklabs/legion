@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
@@ -59,7 +60,7 @@ func (r *priorityWakeRig) open() {
 	r.clock = &waveClock{now: wakeOrigin}
 	r.rt, r.logged = newWaveRuntime(r.clock), &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(r.logged, nil))
-	sup := newSupervisor(r.t.Context(), r.st, "legion", r.t.TempDir(), log)
+	sup := newSupervisor(r.t.Context(), r.st, "legion", "LEGION", r.t.TempDir(), log)
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.st, Specs: outboxSpecs{}, Clock: r.clock, Log: log,
 		Limits:         supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 3},
@@ -71,7 +72,7 @@ func (r *priorityWakeRig) open() {
 	r.sup = sup
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
-		project: "legion", dispatchProject: "LEGION", now: r.clock.Now}
+		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}
@@ -154,7 +155,7 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	}
 	w := &workflowRuntime{}
 	w.outboxWake.Store(r.runner)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	session, role, topic := "", string(c.Token), ""
 	switch kind {
 	case intake.ListenerWakeAgent:
@@ -333,7 +334,7 @@ func TestARestartKeepsTheMessageMark(t *testing.T) {
 	message := r.seed(supervise.StateSuspended)
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := store.RecordPodWakeTx(ctx, tx, store.PodResume{Project: "legion", Issue: message.Issue,
-			Role: string(message.Role), Kind: pods.WakeRoleMessage, At: r.clock.Now()})
+			Role: string(message.Role), Claim: string(message.Token), Kind: pods.WakeRoleMessage, At: r.clock.Now()})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -382,7 +383,7 @@ func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	if err := r.runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("run the start row again: %v", err)
 	}
-	claims, err := r.st.Claims(t.Context())
+	claims, err := r.st.EveryClaimOfProject(t.Context(), "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

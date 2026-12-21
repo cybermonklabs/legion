@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -16,7 +17,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -66,11 +70,11 @@ func privateNodeAuthor() model.Actor { return model.Actor{Kind: "user", ID: "ali
 func privateNodeReader() model.Actor { return model.Actor{Kind: "user", ID: "bob"} }
 
 // privateBlockID is the private block's own id inside its document, which a search hit names as
-// the block it matched (model.SearchResult.BlockID).
+// the block it matched (displaymodel.SearchResult.BlockID).
 const privateBlockID = "private"
 
 // sharedCommentLength is how many characters of the public comment's id the private comment's id
-// starts with too: eight hex digits, a hyphen and four more, a short id text.IsIDPrefix reads.
+// starts with too: eight hex digits, a hyphen and four more, a short id mentions.IsIDPrefix reads.
 const sharedCommentLength = len("01234567-89ab")
 
 // sharedCommentPrefix is the short id the public comment's id and the private comment's start
@@ -83,10 +87,11 @@ func (f privateNodeFixture) sharedCommentPrefix() string {
 // TestNoReadAnswersANodeTheActingPersonMayNotSee: a node whose `visibility` is `author` is
 // absent from every read a second person makes, and present in each of them for its author.
 //
-// Nothing writes such a node from a production path yet - no route asks for `author` - so the
-// seed writes it through the store's own writer (graphstore.Write), which is the write this
-// ticket's read side is built against: the rule under test is the read, not the write that one
-// day asks for it.
+// The store's writer takes a node reserved for its author of no kind these reads answer - the
+// kinds cybermonklabs/legion#3178 registers, none of which every read binds the predicate of
+// (graphstore.ErrVisibilityNotAdmitted) - so the seed writes the rows such a write would store
+// straight into the store (graphseedtest.SeedAuthorOnly): the rule under test is the read, not
+// the write that asks for it.
 //
 // The bound of a node-level predicate: the keyword `document` arm of search ranks a document's
 // whole body, and the private block's text is part of its document's body, so that document
@@ -151,12 +156,13 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		t.Errorf("the author reads %d block link, want the two the chain holds", count)
 	}
 
-	// 2. Search, with an embedder configured, so the meaning body runs and its window of the
-	// private block is a candidate. The document matches for both people, because its own body
-	// holds the phrase; for the second person no result is either private node and none names
-	// the private block as the block it matched, and the author finds both.
+	// 2. Search, with an embedder configured, so the meaning body runs. The document matches for
+	// both people, because its own body holds the phrase, so its own windows are read, the private
+	// block's window among them (searchOwnWindowLegs); for the second person no result is either
+	// private node and none names the private block as the block it matched, and the author finds
+	// both. At a past time the document matches by its body too, but neither reader gets a block.
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
-	searches := map[string]model.SearchResponse{}
+	searches := map[string]displaymodel.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
 		var response *httptest.ResponseRecorder
 		if who == "bob" {
@@ -167,12 +173,12 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("search as %s: status=%d body=%s", who, response.Code, response.Body.String())
 		}
-		found := decodeBody[model.SearchResponse](t, response)
+		found := decodeBody[displaymodel.SearchResponse](t, response)
 		if found.Degraded != "" {
 			t.Fatalf("search as %s answered degraded %q: the meaning body did not run", who, found.Degraded)
 		}
 		searches[who] = found
-		if !slices.ContainsFunc(found.Results, func(result model.SearchResult) bool { return result.Kind == "document" }) {
+		if !slices.ContainsFunc(found.Results, func(result displaymodel.SearchResult) bool { return result.Kind == "document" }) {
 			t.Errorf("search as %s names no document, and the document's own body holds the phrase", who)
 		}
 	}
@@ -186,12 +192,12 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 				result.Kind, result.ID, block, result.Href)
 		}
 	}
-	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
+	if !slices.ContainsFunc(searches["alice"].Results, func(result displaymodel.SearchResult) bool {
 		return result.Kind == "document" && result.ID == held.specID && namesPrivateBlock(result, held)
 	}) {
 		t.Errorf("the author's search names no hit of the document at the private block: %+v", searches["alice"].Results)
 	}
-	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
+	if !slices.ContainsFunc(searches["alice"].Results, func(result displaymodel.SearchResult) bool {
 		return result.Kind == "comment" && result.ID == held.privateComment
 	}) {
 		t.Errorf("the author's search does not answer her private comment: %+v", searches["alice"].Results)
@@ -199,6 +205,46 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if never := searchCount(t, absent, searchTarget, "bob"); searches["bob"].Total != never {
 		t.Errorf("the second person's search counts %d matches, and %d where the private nodes were never written",
 			searches["bob"].Total, never)
+	}
+
+	// The present-time author hit above proves the fixture has a matching private block. At a cut
+	// a document has no meaning arm or own-window scoring, so its keyword hit names no block for
+	// either reader. The recorded second-person read still has to bind every visibility predicate.
+	cut := databaseCut(t, held.database)
+	fillTextVersionsPast(t, held.database, cut)
+	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
+	past := map[string]*displaymodel.SearchResult{}
+	for _, who := range []string{"bob", "alice"} {
+		var response *httptest.ResponseRecorder
+		if who == "bob" {
+			response = asReader("search at the cut", pastTarget)
+		} else {
+			response = dispatchRequest(t, held.handler, http.MethodGet, pastTarget, nil, who)
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("search at the cut as %s: status=%d body=%s", who, response.Code, response.Body.String())
+		}
+		found := decodeBody[displaymodel.SearchResponse](t, response)
+		if found.Degraded != "" {
+			t.Fatalf("search at the cut as %s answered degraded %q: the meaning body did not run", who, found.Degraded)
+		}
+		for index, result := range found.Results {
+			if result.Kind == "document" && result.ID == held.specID {
+				past[who] = &found.Results[index]
+			}
+			if who == "bob" && (result.ID == held.private || result.ID == held.privateComment || namesPrivateBlock(result, held)) {
+				t.Errorf("search at the cut as the second person answers a private node: the %s hit %s, block %q, links %s",
+					result.Kind, result.ID, *cmp.Or(result.BlockID, new("none")), result.Href)
+			}
+		}
+		if past[who] == nil {
+			t.Fatalf("search at the cut as %s names no hit of the document, and the document's own body holds the phrase: %+v", who, found.Results)
+		}
+	}
+	for _, who := range []string{"alice", "bob"} {
+		if past[who].BlockID != nil {
+			t.Errorf("search at the cut as %s names block %q of the document, want none for a historical keyword hit", who, *past[who].BlockID)
+		}
 	}
 
 	// 3. The tuples of each public neighbour, in both directions, through the route a
@@ -280,7 +326,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	} else if authored[held.last] == 0 || authored[held.private] == 0 {
 		t.Errorf("the author counts %v, want a backlink of the last block from the private one and of the private one from the chain", authored)
 	}
-	var parts []model.GraphEdge
+	var parts []refs.Edge
 	recordReader("the walk down the document", func(ctx context.Context) {
 		var err error
 		if parts, err = refs.Edges(ctx, pool, reader, refs.Query{Direction: "in", Kind: "artifact", ID: held.refKey}); err != nil {
@@ -294,24 +340,24 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	}
 	if authored, err := refs.Edges(t.Context(), pool, author, refs.Query{Direction: "in", Kind: "artifact", ID: held.refKey}); err != nil {
 		t.Fatalf("walk down the document's part_of tuples as its author: %v", err)
-	} else if !privateNodeAmong(authored, held.private) {
+	} else if !privateNodeAmong(graphEdgesOf(authored), held.private) {
 		t.Errorf("the author's walk down the document does not answer the private node")
 	}
 
 	// 6. The walk up from the public comment: its replies_to edge names the block it answers.
-	var up []model.GraphEdge
+	var up []refs.Edge
 	recordReader("the walk up from the public comment", func(ctx context.Context) {
 		var err error
 		if up, err = refs.Edges(ctx, pool, reader, refs.Query{Direction: "out", Kind: "comment", ID: held.comment}); err != nil {
 			t.Fatalf("walk up from the public comment: %v", err)
 		}
 	})
-	if privateNodeAmong(up, held.private) {
+	if privateNodeAmong(graphEdgesOf(up), held.private) {
 		t.Errorf("the walk up from the public comment answers the private node")
 	}
 	if authored, err := refs.Edges(t.Context(), pool, author, refs.Query{Direction: "out", Kind: "comment", ID: held.comment}); err != nil {
 		t.Fatalf("walk up from the public comment as the author: %v", err)
-	} else if !privateNodeAmong(authored, held.private) {
+	} else if !privateNodeAmong(graphEdgesOf(authored), held.private) {
 		t.Errorf("the author's walk up from the public comment does not answer the private node")
 	}
 
@@ -403,7 +449,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if batched.Code != http.StatusOK {
 		t.Fatalf("read the private nodes' references in one batch: status=%d body=%s", batched.Code, batched.Body.String())
 	}
-	members := decodeBody[model.ReferenceTargets](t, batched).Targets
+	members := decodeBody[displaymodel.ReferenceTargets](t, batched).Targets
 	if len(members) != 4 {
 		t.Fatalf("the batched read answers %d member for 4 references: %+v", len(members), members)
 	}
@@ -428,7 +474,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if authoredTargets.Code != http.StatusOK {
 		t.Fatalf("read the private nodes' references in one batch as their author: status=%d body=%s", authoredTargets.Code, authoredTargets.Body.String())
 	}
-	mine := decodeBody[model.ReferenceTargets](t, authoredTargets).Targets
+	mine := decodeBody[displaymodel.ReferenceTargets](t, authoredTargets).Targets
 	if len(mine) != 4 {
 		t.Fatalf("the batched read answers the author %d member for 4 references: %+v", len(mine), mine)
 	}
@@ -444,11 +490,16 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 
 	// The predicate sits in the SQL of each read and not in Go.
 	requirePredicatesInSQL(t, reads)
-	if !strings.Contains(searchQuery, refs.VisibilityMarker) {
-		t.Error("the keyword search query binds no predicate of the registry's")
-	}
-	if !strings.Contains(searchQueryMeaning, refs.VisibilityMarker) {
-		t.Error("the meaning search query binds no predicate of the registry's")
+	present := searchKinds(0).statements()
+	for name, statement := range map[string]string{
+		"the keyword statement of the present": present.keyword,
+		"the meaning statement of the present": present.meaningEvery,
+		"the wide bm25 read":                   present.bm25Read[searchBM25Wide],
+		"the narrow bm25 read":                 present.bm25Read[searchBM25Narrow],
+	} {
+		if !strings.Contains(statement, refs.VisibilityMarker) {
+			t.Errorf("%s binds no predicate of the registry's", name)
+		}
 	}
 
 	requireOneAuthorRule(t)
@@ -585,7 +636,14 @@ var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|gr
 //     statement that stopped binding it fails here, whatever else the read binds; a count of
 //     the markers against the rules a statement states would pass such a statement at 0 == 0;
 //   - every visibility rule a statement states is one the registry rendered
-//     (refs.VisibilityMarker opens each of them), so no read carries a copy of the rule.
+//     (refs.VisibilityMarker opens each of them), so no read carries a copy of the rule; the
+//     column a loader selects to answer a node's stored state and visibility reads
+//     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read; and a
+//     column a statement projects under its own name (`p.visibility as visibility`, the project's
+//     own visibility as the projects shadow of a search at a cut selects it, asof's
+//     projectsShadow) tests nothing either; and a statement that is a project access read whole
+//     (access.Marker opens it: VisibleProjectsSQL, which resolves what the caller's credential may
+//     read, a search's first read) tests projects' visibility, which no node rule states.
 func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 	t.Helper()
 	if len(reads) == 0 {
@@ -606,7 +664,12 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 				t.Errorf("%s reads the store's tables in a statement that binds no predicate of the registry's:\n%s",
 					read.name, statement.SQL)
 			}
-			if rules := strings.Count(statement.SQL, ".visibility"); markers != rules {
+			rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker) -
+				strings.Count(statement.SQL, ".visibility as visibility")
+			if strings.HasPrefix(strings.TrimSpace(statement.SQL), access.Marker) {
+				rules = 0
+			}
+			if markers != rules {
 				t.Errorf("%s states %d visibility rule and the registry rendered %d of them:\n%s",
 					read.name, rules, markers, statement.SQL)
 			}
@@ -646,12 +709,12 @@ func searchCount(t *testing.T, fixture privateNodeFixture, target, login string)
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	return decodeBody[model.SearchResponse](t, response).Total
+	return decodeBody[displaymodel.SearchResponse](t, response).Total
 }
 
 // namesPrivateBlock reports whether a search hit names the private block as the block it matched,
 // by its id in the document or by its node address.
-func namesPrivateBlock(result model.SearchResult, fixture privateNodeFixture) bool {
+func namesPrivateBlock(result displaymodel.SearchResult, fixture privateNodeFixture) bool {
 	return result.BlockID != nil && (*result.BlockID == privateBlockID || *result.BlockID == fixture.private)
 }
 
@@ -807,11 +870,10 @@ func privateNodePeer(held, absent privateNodeFixture, id string) string {
 }
 
 // dispatchReferences reads one address through GET /api/v1/references, the route a
-// `dispatch://` address is read by.
+// `dispatch://` address is read by: the edges into it (referencesAt's `to`).
 func dispatchReferences(t *testing.T, handler http.Handler, reference, login string) *httptest.ResponseRecorder {
 	t.Helper()
-	return dispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/references?to="+url.QueryEscape(reference), nil, login)
+	return referencesAt(t, handler, "to", reference, login)
 }
 
 // seedPrivateNode builds the fixture, with the private nodes or without them ever having been
@@ -820,8 +882,8 @@ func dispatchReferences(t *testing.T, handler http.Handler, reference, login str
 // person reads of the one has to be what they read of the other.
 //
 // The server runs with an embedder configured, and the document's blocks are windowed and
-// embedded, the private block's window among them, so a search runs its meaning body over a
-// window that covers the private block.
+// embedded, the private block's window among them, so a search whose keyword arm keeps the
+// document reads a window that covers the private block (searchOwnWindowLegs).
 func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -911,15 +973,11 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	seedExec(t, database, "the comment's citation of the private block", `
 		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'block', $2)
 	`, fixture.comment, fixture.private)
-	// The nodes themselves, reserved for their author. No route writes one yet, so the store's
-	// own writer writes them, exactly as a route that asked for `author` would
-	// (graphstoretest.VisibilityFor answers the visibility, and refuses this one to a credential
-	// that proves no author, graphstore.ProvesAuthor).
+	// The nodes themselves, reserved for their author. The store's writer takes a node reserved
+	// for its author of no kind these reads answer (graphstore.ErrVisibilityNotAdmitted), so the
+	// rows a route that asked for `author` would store are seeded straight into the store
+	// (graphseedtest.SeedAuthorOnly).
 	author := privateNodeAuthor()
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
-	if err != nil {
-		t.Fatalf("reserve the node for its author: %v", err)
-	}
 	// The private comment's id starts as the public comment's does (sharedCommentPrefix), so the
 	// two comments carry that short id, and goes on as a uuid drawn for it.
 	var drawn string
@@ -933,15 +991,13 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 		t.Fatalf("begin the private nodes' write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: "block", ID: fixture.private, Supertag: "block",
-		Visibility: visibility, State: graphstore.StateLive,
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+		Kind: "block", ID: fixture.private, Supertag: "block", State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}, {
-		Kind: graphstore.KindComment, ID: fixture.privateComment, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive,
+	}, graphstore.Node{
+		Kind: graphstore.KindComment, ID: fixture.privateComment, Supertag: graphstore.KindComment, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("write the private nodes: %v", err)
 	}
 	// The private comment's row, the projection of its node, written after the node as the

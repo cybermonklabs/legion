@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,14 +16,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,7 +43,6 @@ type testWriteAdvice struct {
 	DecisionBlocksAdded     *int                  `json:"decision_blocks_added"`
 	SupersededApproval      *supersededApproval   `json:"superseded_approval"`
 	MovedApprovalRequest    *movedApprovalRequest `json:"moved_approval_request"`
-	StandingReview          *standingReview       `json:"standing_review"`
 	LegionManagedStatus     *bool                 `json:"legion_managed_status"`
 	UnparsedOpeners         *struct {
 		Count    int      `json:"count"`
@@ -163,7 +166,7 @@ Which transport?
 		t.Fatalf("project decision_blocks = %d err=%v", projectCount, err)
 	}
 	issueUpload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+with.Key+"/artifacts", map[string]string{
-		"name": "decisions.md", "content": withBlocks,
+		"name": "questions.md", "content": withBlocks,
 	}, "alice")
 	issueUploadAdvice := adviceFromResponse(t, issueUpload.Code, issueUpload.Body.String())
 	if issueUploadAdvice.DecisionBlocks == nil || *issueUploadAdvice.DecisionBlocks != 2 {
@@ -273,7 +276,7 @@ func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 	asBlock := "Context\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThe syntax is `:::ask{urgency=\"med\"}`.\n"
 	parsed := createAdviceIssue(t, handler, "OPENERS", "Opening as a block", &asBlock)
 	if parsed.Advice == nil || parsed.Advice.DecisionBlocks == nil || *parsed.Advice.DecisionBlocks != 1 || parsed.Advice.UnparsedOpeners != nil {
-		t.Fatalf("advice = %#v, want one decision block and no unparsed_openers", parsed.Advice)
+		t.Fatalf("advice = %#v, want one ask block and no unparsed_openers", parsed.Advice)
 	}
 
 	projectUpload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/OPENERS/artifacts", map[string]string{
@@ -282,6 +285,89 @@ func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 	if projectAdvice := adviceFromResponse(t, projectUpload.Code, projectUpload.Body.String()); projectAdvice.UnparsedOpeners == nil || projectAdvice.UnparsedOpeners.Count != 2 {
 		t.Fatalf("project document advice = %#v, want two unparsed openers", projectAdvice)
 	}
+}
+
+func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createAdviceProject(t, handler, "RECORDS")
+	actor := adviceSessionActor("session-records")
+	record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567"
+	newPost := func(t *testing.T) func(string) *int {
+		t.Helper()
+		issue := createAdviceIssue(t, handler, "RECORDS", "Count comments", nil)
+		path := "/api/v1/issues/" + issue.Key + "/comments"
+		return func(body string) *int {
+			t.Helper()
+			response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": body, "actor": actor})
+			if response.Code != http.StatusCreated {
+				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+			}
+			var answer struct {
+				Advice map[string]json.RawMessage `json:"advice"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer.Advice == nil {
+				t.Fatal("response omitted all advice")
+			}
+			raw, found := answer.Advice["session_writes_since_human"]
+			if !found {
+				return nil
+			}
+			if string(raw) == "null" {
+				t.Fatal("cadence count is null, want an integer or an absent field")
+			}
+			var count int
+			if err := json.Unmarshal(raw, &count); err != nil {
+				t.Fatalf("decode cadence count: %v", err)
+			}
+			return &count
+		}
+	}
+
+	t.Run("record itself has no count", func(t *testing.T) {
+		post := newPost(t)
+		if got := post(record + "\nDetails."); got != nil {
+			t.Fatalf("record: count = %d, want absent", *got)
+		}
+	})
+	t.Run("eleven records then an ordinary comment", func(t *testing.T) {
+		post := newPost(t)
+		for range 11 {
+			post(record)
+		}
+		if got := post("A seed run completed."); got == nil {
+			t.Fatal("ordinary comment after records: count absent, want 1")
+		} else if *got != 1 {
+			t.Fatalf("ordinary comment after records: count = %d, want 1", *got)
+		}
+	})
+	t.Run("ordinary comments still count", func(t *testing.T) {
+		post := newPost(t)
+		for want := 1; want <= 12; want++ {
+			if got := post("Another ordinary comment."); got == nil {
+				t.Fatalf("ordinary comment: count absent, want %d", want)
+			} else if *got != want {
+				t.Fatalf("ordinary comment: count = %d, want %d", *got, want)
+			}
+		}
+		if got := post(record); got != nil {
+			t.Fatalf("record after ordinary comments: count = %d, want absent", *got)
+		}
+		if got := post("Discussion\n" + record); got == nil {
+			t.Fatal("record mentioned on a later line: count absent, want 13")
+		} else if *got != 13 {
+			t.Fatalf("record mentioned on a later line: count = %d, want 13", *got)
+		}
+		shortRecord := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 01234567"
+		if got := post(shortRecord); got == nil {
+			t.Fatal("incomplete record: count absent, want 14")
+		} else if *got != 14 {
+			t.Fatalf("incomplete record: count = %d, want 14", *got)
+		}
+	})
 }
 
 func TestWriteAdviceCountsSessionWritesSinceLastHumanEvent(t *testing.T) {
@@ -534,9 +620,7 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 }
 
 // decisionBlockInsert is a row of testdata/decision-block-inserts.json: markdown an edit inserts,
-// and the ids of the ask blocks the server adds for it, in document order. pi-envoy's AskGate
-// counts a write's new asks with the same table (packages/pi-envoy/extensions/askgate/new-asks.ts),
-// so its reading of inserted markdown is held to the server's.
+// and the ids of the ask blocks the server adds for it, in document order.
 type decisionBlockInsert struct {
 	Name     string   `json:"name"`
 	Markdown string   `json:"markdown"`
@@ -756,7 +840,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 				if test.asks == nil {
 					return
 				}
-				// The spec's own decision block stands first, and the insert lands at its end.
+				// The spec's own ask block stands first, and the insert lands at its end.
 				want := append([]string{"decision"}, test.asks...)
 				var asks []string
 				for _, block := range decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")) {
@@ -835,33 +919,20 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 	}
 }
 
-// A session's write reports all 5,001 writes even with a long issue history. The count's
-// savepoint must carry the 500 ms statement_timeout. Separately, the count must read only
-// this issue's event range, not the whole log. Read the setting before disabling it for the
-// count and its EXPLAIN, so the result depends on the work done, not on how fast Postgres ran.
+// A session's write reports its 5,001 writes as the cap, contracts.SessionWritesSinceHumanMax,
+// even with a long issue history. The count's savepoint must carry the 500 ms statement_timeout.
+// Separately, the count's plan must read events through its two indexes alone, and no more of
+// their rows than the cap's writes and the person's last event
+// (requireAdviceCountThroughItsIndexes), not the issue's events or the whole log. Read the setting
+// before disabling it for the count and its EXPLAIN, so the result depends on the work done, not
+// on how fast Postgres ran. The write's wall-clock time depends on the machine, so it is a service
+// level that only TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds holds, in benchtime's
+// timing lane.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: pastTheRun, tracer: probe,
-	})
-	createAdviceProject(t, handler, "PERF")
-	const (
-		seededEvents = 5000
-		writer       = "session-performance"
-	)
-	// An older history by a different session distinguishes a log scan from either an
-	// issue/actor index lookup or a backwards scan that stops at our issue's human event.
-	other := createAdviceIssue(t, handler, "PERF", "Unrelated history", nil)
-	seedAdviceHistory(t, database, other.Key, "session-unrelated", 2*seededEvents)
-	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
-	seedAdviceHistory(t, database, issue.Key, writer, seededEvents)
-	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
+	handler, database, served, issueKey := adviceOnALongIssueHistory(t, probe)
 
-	const statementTimeout = "500ms"
 	// sessionRequest returns after the handler and both hooks have returned.
 	var setting string
 	var plan []byte
@@ -884,30 +955,105 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 			if err := tx.QueryRow(ctx, `explain (analyze, timing off, format json) `+statement.SQL, statement.Args...).Scan(&plan); err != nil {
 				return fmt.Errorf("explain the session-write count: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, statementTimeout); err != nil {
+			if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, adviceStatementTimeout); err != nil {
 				return fmt.Errorf("restore statement_timeout for the remaining advice: %w", err)
 			}
 		}
 		return nil
 	}
 
-	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "bounded advice", "actor": adviceSessionActor(writer),
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
+		"body": "bounded advice", "actor": adviceSessionActor(adviceHistoryWriter),
 	})
 	if setting == "" {
 		t.Fatal("the advice answered without running its count of the session's writes")
 	}
-	if setting != statementTimeout {
-		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, statementTimeout)
+	if setting != adviceStatementTimeout {
+		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, adviceStatementTimeout)
 	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
-	if advice.SessionWritesSinceHuman != seededEvents+1 {
-		t.Fatalf("session write count = %d, want %d", advice.SessionWritesSinceHuman, seededEvents+1)
+	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
+		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, adviceHistoryEvents+1, contracts.SessionWritesSinceHumanMax)
 	}
 	if len(plan) == 0 {
 		t.Fatal("the advice answered without checking its session-write count's plan")
 	}
-	requireIssueScopedAdviceCount(t, plan, seededEvents+1) // The human issue creation is also in range.
+	requireAdviceCountThroughItsIndexes(t, explaintest.NewIndexKeys(database.Pool), explaintest.OnePlan(t, plan), "the count a session's write sends")
+}
+
+// TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is the service level of the row above,
+// in benchtime's timing lane (benchtime.Timing): the session's write on the issue of 5,000 events
+// answers, advice and all, in under two seconds on the machine's clock. The count keeps the
+// 500 ms statement_timeout writeAdvice sets, so a count past it costs the write its advice and
+// fails here; the time includes the hook's read of that setting. The reading is a shared runner's
+// load as much as the advice's own work, so only this twin holds it; the count's plan is the row
+// above's, which every run checks.
+func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
+	// Not parallel: it holds the write's time on the machine's clock to two seconds, which the
+	// load of the package's parallel tests could push past.
+	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
+	handler, _, served, issueKey := adviceOnALongIssueHistory(t, nil)
+	// sessionRequest returns after the handler and its hook have returned.
+	var setting string
+	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
+		if query != "session_writes_since_human" {
+			return nil
+		}
+		if err := tx.QueryRow(ctx, `show statement_timeout`).Scan(&setting); err != nil {
+			return fmt.Errorf("read the count's statement_timeout: %w", err)
+		}
+		return nil
+	}
+
+	written := time.Now()
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
+		"body": "bounded advice", "actor": adviceSessionActor(adviceHistoryWriter),
+	})
+	took := time.Since(written)
+	t.Logf("the session's write on the issue of %d events answered in %v", adviceHistoryEvents, took.Round(time.Millisecond))
+	if setting == "" {
+		t.Fatal("the advice answered without running its count of the session's writes")
+	}
+	if setting != adviceStatementTimeout {
+		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, adviceStatementTimeout)
+	}
+	advice := adviceFromResponse(t, response.Code, response.Body.String())
+	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
+		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, adviceHistoryEvents+1, contracts.SessionWritesSinceHumanMax)
+	}
+	if took >= 2*time.Second {
+		t.Errorf("the session's write on the issue of %d events answered in %v, want under 2s", adviceHistoryEvents, took.Round(time.Millisecond))
+	}
+}
+
+// The scene of the two rows above: the session that writes, the events it has written on the
+// issue, and the statement_timeout writeAdvice sets on the savepoint its count runs on.
+const (
+	adviceHistoryWriter    = "session-performance"
+	adviceHistoryEvents    = 5000
+	adviceStatementTimeout = "500ms"
+)
+
+// adviceOnALongIssueHistory is the scene of the two rows above: a server whose pool tracer traces
+// (none where tracer is nil), and an issue on which adviceHistoryWriter has written
+// adviceHistoryEvents events, beside another issue with twice as many by another session, with
+// the events table analyzed. It answers the handler, the database, the server and the issue's key.
+func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handler, *store.Store, *server, string) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		clock: clocktest.Held(), settle: pastTheRun, tracer: tracer,
+	})
+	createAdviceProject(t, handler, "PERF")
+	// An older history by a different session distinguishes a log scan from either an
+	// issue/actor index lookup or a backwards scan that stops at our issue's human event.
+	other := createAdviceIssue(t, handler, "PERF", "Unrelated history", nil)
+	seedAdviceHistory(t, database, other.Key, "session-unrelated", 2*adviceHistoryEvents)
+	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
+	seedAdviceHistory(t, database, issue.Key, adviceHistoryWriter, adviceHistoryEvents)
+	if _, err := database.Pool.Exec(testwait.Context(t), `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	return handler, database, served, issue.Key
 }
 
 // adviceCountProbe records the first statement the count hook's connection sends after the
@@ -925,28 +1071,6 @@ func (p *adviceCountProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 }
 
 func (*adviceCountProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func requireIssueScopedAdviceCount(t *testing.T, plan []byte, issueEvents int) {
-	t.Helper()
-	root := explaintest.OnePlan(t, plan)
-	var eventRows, bitmapEntries float64
-	for _, node := range explaintest.Nodes(t, root) {
-		visited := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
-		switch {
-		case node.Relation == "events":
-			eventRows += visited
-		case node.Type == "Bitmap Index Scan":
-			bitmapEntries += visited
-		}
-	}
-	// One pass can find the last human event and one can count session events. Sum the
-	// visits across scans and loops, including rows subsequently discarded by a filter.
-	// Count bitmap index entries separately so fetching their heap rows does not double count.
-	if maxRows := float64(2 * issueEvents); eventRows == 0 || eventRows > maxRows || bitmapEntries > maxRows {
-		t.Fatalf("the count visited %.0f event rows and %.0f bitmap entries, want at most %.0f of each (two passes over the issue's history):\n%s",
-			eventRows, bitmapEntries, maxRows, plan)
-	}
-}
 
 func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor string, count int) {
 	t.Helper()
@@ -980,13 +1104,13 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 // query queues on a lock that is released at cleanup or at the shared wait's give-up.
 // The server must log that the savepoint's 500 ms statement_timeout ended the query first.
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database := newFailingAdviceHandler(t, "session_writes_since_human", 0)
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database := newFailingAdviceHandlerLoggingTo(t, "session_writes_since_human", 0, logger)
 	createAdviceProject(t, handler, "FAIL")
 	spec := "# Failure isolation\n"
 	issue := createAdviceIssue(t, handler, "FAIL", "Advice failure", &spec)
 
-	logs := captureLogs(t)
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "must still commit", "actor": adviceSessionActor("session-failure"),
 	})
@@ -1031,7 +1155,7 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	})
 	advice := adviceFromResponse(t, edited.Code, edited.Body.String())
 	if advice.DecisionBlocksAdded == nil || *advice.DecisionBlocksAdded != 1 {
-		t.Fatalf("edit advice = %#v, want one added decision block: %s", advice, edited.Body.String())
+		t.Fatalf("edit advice = %#v, want one added ask block: %s", advice, edited.Body.String())
 	}
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(edited.Body.Bytes(), &body); err != nil {
@@ -1052,8 +1176,15 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 // related-item check's allowance, including an allowance already spent on entry.
 func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.Duration) (http.Handler, *store.Store) {
 	t.Helper()
+	return newFailingAdviceHandlerLoggingTo(t, query, suggestionTimeout, nil)
+}
+
+// newFailingAdviceHandlerLoggingTo is newFailingAdviceHandler on a server that writes its lines to
+// logger (testServerOptions.logger; nil is the default logger).
+func newFailingAdviceHandlerLoggingTo(t *testing.T, query string, suggestionTimeout time.Duration, logger *slog.Logger) (http.Handler, *store.Store) {
+	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: pastTheRun,
+		clock: clocktest.Held(), settle: pastTheRun, logger: logger,
 	})
 	served.suggestionTimeout = suggestionTimeout
 
@@ -1071,15 +1202,15 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 			t.Errorf("release advice lock: %v", err)
 		}
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey); err != nil {
 		t.Fatalf("hold advice lock: %v", err)
 	}
 	stopRelease := context.AfterFunc(ctx, release)
-	t.Cleanup(func() { stopRelease() })
+	testcleanup.Add(t, func() { stopRelease() })
 
 	var reached atomic.Bool
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if !reached.Load() {
 			t.Errorf("the %s advice read never reached the held lock", query)
 		}
@@ -1090,8 +1221,8 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 		}
 		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey)
 		reached.Store(true)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+		state := store.ReadSQLState(err)
+		if !state.Is(pgerrcode.QueryCanceled) || state.PgError().Message != "canceling statement due to statement timeout" {
 			t.Errorf("the %s advice read did not hit statement_timeout at the held lock: %v", query, err)
 		}
 		return err

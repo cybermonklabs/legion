@@ -28,9 +28,9 @@ import type { NotDumpableReport, ProcessReading } from "./not-dumpable-report";
 // (test/not-dumpable-report.ts); the controls run copies of the module with one line taken out.
 // The module runs only in those processes, through their `--preload`, never in this one: an import
 // would run it here. Its calls are Linux's (prctl, /proc), so every row skips elsewhere.
-// The Oh My Pi row runs the pinned binary: LEGION_TEST_OMP names it, which CI's pi-legion job sets
-// (.github/actions/install-omp). It needs no NATS server, so a run without the binary skips, except
-// on GitHub Actions, where it fails, as this package's other real-binary rows do.
+// The Oh My Pi row runs the pinned binary: LEGION_TEST_OMP names it, which ci.yaml's test-x86_64
+// leg sets (.github/actions/install-omp). It needs no NATS server, so a run without the binary
+// skips, except on GitHub Actions, where it fails, as this package's other real-binary rows do.
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const MODULE = path.join(PACKAGE_ROOT, "preload", "not-dumpable.ts");

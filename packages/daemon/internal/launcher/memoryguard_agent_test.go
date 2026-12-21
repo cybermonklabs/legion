@@ -59,9 +59,8 @@ const (
 const plannerNamespace = "pid:[4026532300]"
 
 // The pod's classifier marks as the agent one process of each role, by the session peer's rule,
-// the oldest direct child of the role's shim that runs the agent executable of the role's running
-// generation, the start's AgentExecutable with its links resolved, and nothing else. The table is
-// every kind of process the classifier classifies, each with whether it is protected and whether
+// the oldest direct child of the role's shim that runs the executable recorded for that generation.
+// The table is every kind of process the classifier classifies, each with whether it is protected and whether
 // it is the agent: the launcher, a process it holds and that process's child, the test database
 // and a backend, the tester's role-init and shim, its agent once its start wrapper has exec'd it,
 // the planner's start wrapper that has not exec'd yet, the reviewer's Claude Code bridge, its
@@ -348,7 +347,8 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 		served[i] = make(chan struct{})
 		go func() {
 			defer close(served[i])
-			listener.codeReturned(m.serve(ctx, listener.Addr().String()))
+			_, err := m.serve(ctx, listener.Addr().String())
+			listener.codeReturned(err)
 		}()
 	}
 	t.Cleanup(func() {

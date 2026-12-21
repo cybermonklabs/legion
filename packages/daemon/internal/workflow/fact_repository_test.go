@@ -41,8 +41,8 @@ func TestAGitHubFactFromAnotherRepositoryChangesNothing(t *testing.T) {
 				pool := migratedPool(t)
 				openTree(t, pool)
 				parent := "LEGION-208"
-				seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-					Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1})
+				seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+					Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
 				seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: recorded, Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
 					HeadUpdatedAt: updated.Add(-time.Hour), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
 				before := snapshot(t, pool)
@@ -63,14 +63,14 @@ func TestAPullRequestInAnotherSpellingOfTheIssuesRepositoryIsItsOwn(t *testing.T
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 	applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("opened", intake.PullRequestOpened{
 		Repo: "Acme/Widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head", UpdatedAt: time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)})
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		pr, err = record.NewStore().PullRequest(context.Background(), tx, "LEGION-209")
+		pr, err = record.NewStore().PullRequestOnBranch(context.Background(), tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
 		return err
 	})
 	if pr == nil || pr.Number != 42 || pr.Repo != "Acme/Widgets" {
@@ -100,11 +100,11 @@ func seedRenamedTree(t *testing.T, pool *pgxpool.Pool, prRepo string) {
 	t.Helper()
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head", Summary: "reviewed"})
-	seedClaimSession(t, pool, "legion-legion-legion-209-reviewer", "ses-reviewer")
+	seedClaimSession(t, pool, renamedReviewer, "ses-reviewer")
 	if prRepo == "" {
 		return
 	}
@@ -114,6 +114,10 @@ func seedRenamedTree(t *testing.T, pool *pgxpool.Pool, prRepo string) {
 
 // renamedUpdated is the clock every lifecycle fact of the rename tests carries.
 var renamedUpdated = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+
+// renamedReviewer is the claim LEGION-209's reviewer runs under (seedAt), which the daemon's record
+// of its review names (record.SubmittedReview).
+const renamedReviewer claim.Token = "legion-legion-legion-209-reviewer"
 
 // A tree recorded under the repository a transfer moved takes the GitHub facts naming the one it
 // moved to: the issue's record keeps sjawhar/legion (only the daemon's one-time rename pass writes the new name), GitHub's events name
@@ -144,8 +148,11 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 			},
 			want: func(t *testing.T, repo string, after recordSnapshot) {
 				t.Helper()
-				if pr := after.PR; pr == nil || pr.Repo != repo || pr.Number != 42 || pr.Branch != "legion/LEGION-209" || pr.State != record.PullRequestOpen {
-					t.Fatalf("LEGION-209's pull request = %+v, want #42 open on %s from its branch", pr, repo)
+				// The row is of the issue's own repository, so the record keeps it in the issue's
+				// spelling, sjawhar/legion, whichever name of the pair the open named: the record's
+				// reads of the issue's pull requests count a row of its repository by that name.
+				if pr := after.PR; pr == nil || pr.Repo != "sjawhar/legion" || pr.Number != 42 || pr.Branch != "legion/LEGION-209" || pr.State != record.PullRequestOpen {
+					t.Fatalf("LEGION-209's pull request = %+v, want #42 open on sjawhar/legion, the issue's spelling, from its branch, opened under %s", pr, repo)
 				}
 			},
 		},
@@ -172,7 +179,7 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 			prRepo: func(repo string) string { return repo },
 			fact: func(repo string) intake.Fact {
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: reviewBody("ship it", headOne)}
+					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
 			},
 			want: func(t *testing.T, _ string, after recordSnapshot) {
 				t.Helper()
@@ -291,7 +298,7 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 			name: "a review",
 			fact: func(repo string) intake.Fact {
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: reviewBody("ship it", headOne)}
+					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
 			},
 			want: func(t *testing.T, after recordSnapshot) {
 				t.Helper()
@@ -372,7 +379,7 @@ func snapshot(t *testing.T, pool *pgxpool.Pool) recordSnapshot {
 		if got.Issue, err = records.Issue(context.Background(), tx, "LEGION-209"); err != nil {
 			return err
 		}
-		if got.PR, err = records.PullRequest(context.Background(), tx, "LEGION-209"); err != nil {
+		if got.PR, err = records.PullRequestOnBranch(context.Background(), tx, "LEGION-209", claim.IssueBranch("LEGION-209")); err != nil {
 			return err
 		}
 		if got.Phases, err = records.Phases(context.Background(), tx, "LEGION-209"); err != nil {

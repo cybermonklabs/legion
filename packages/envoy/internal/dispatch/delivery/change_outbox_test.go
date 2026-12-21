@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -88,7 +87,7 @@ func goTimed(call func() error) <-chan timedCall {
 	done := make(chan timedCall, 1)
 	go func() {
 		err := call()
-		done <- timedCall{err: err, at: time.Now()}
+		done <- timedCall{err: err, at: testwait.Now()}
 	}()
 	return done
 }
@@ -104,11 +103,10 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 	}
 	defer func() { _ = probe.Rollback(context.Background()) }()
 	_, err = probe.Exec(ctx, query+` for no key update nowait`, args...)
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return false
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+	case store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	default:
 		t.Fatalf("probe the row's lock: %v", err)
@@ -119,10 +117,9 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 // requireNotDeadlocked fails the test where err is not nil, saying where it is Postgres's deadlock.
 func requireNotDeadlocked(t *testing.T, what string, err error) {
 	t.Helper()
-	var pgErr *pgconn.PgError
 	switch {
-	case errors.As(err, &pgErr) && pgErr.Code == "40P01":
-		t.Errorf("%s deadlocked (SQLSTATE 40P01): %v", what, err)
+	case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
+		t.Errorf("%s deadlocked (SQLSTATE %s): %v", what, pgerrcode.DeadlockDetected, err)
 	case err != nil:
 		t.Errorf("%s: %v", what, err)
 	}
@@ -133,6 +130,7 @@ func requireNotDeadlocked(t *testing.T, what string, err error) {
 // one drain more: together they move 3,300 rows, the log holds each change exactly once, every
 // drain moves the rows it takes in their id order, and nothing is left pending.
 func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	clearPending(t, ctx, pool)
@@ -226,6 +224,7 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 // moves A's: A's pending id is below B's, its seq above, and the reader reading from its cursor
 // sees A's change. Each change reaches the reader exactly once.
 func TestAReaderCursorNeverSkipsAChangeWhoseWriterCommitsAfterALaterOne(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	clearPending(t, ctx, pool)
 	cursor := latestChange(t, ctx, pool)
@@ -352,6 +351,7 @@ func recordDrainTransactions(t *testing.T, ctx context.Context, pool *store.Pool
 // farm's measure (k20), which a busy runner would fail here. A drain with nothing pending moves
 // nothing.
 func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	clearPending(t, ctx, pool)
 	if moved, err := DrainPending(ctx, pool); err != nil || moved != 0 {
@@ -410,6 +410,7 @@ func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
 // 260 pending changes it moves 250, then 10, then none; of 250 it moves 250 and says more may
 // remain, then finds none. Each batch is the lowest ids still pending, in id order.
 func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	clearPending(t, ctx, pool)
 	type batch struct {
@@ -515,6 +516,7 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 // (k20). Its deadlock test against a run write of the same run is
 // TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock.
 func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
@@ -525,7 +527,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	for i := range unfinished {
 		unfinished[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started}
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, unfinished, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, false); err != nil {
 		t.Fatalf("write the run's jobs unfinished: %v", err)
 	}
 	// MarkRunJobsUnfetchable refuses a run that holds job rows, so the mark is set by hand: what
@@ -544,7 +546,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	}
 
 	gate := takeChangeLock(t, ctx, pool)
-	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, jobs, true) })
+	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, true) })
 	// The jobs write waits for the change log's lock.
 	storetest.WaitForLockWaiters(t, gate, 1)
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_runs where repo = 'acme/widgets' and run_id = 811`) {
@@ -553,7 +555,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	if free := jobRowsFreeToAnother(t, ctx, pool, "acme/widgets", 811); free != 0 {
 		t.Errorf("the jobs write waits for the change log's lock while another transaction can lock %d of its %d job rows: it takes the change log's lock before its jobs' rows", free, len(jobs))
 	}
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}
@@ -599,6 +601,7 @@ func jobRowsFreeToAnother(t *testing.T, ctx context.Context, pool *store.Pool, r
 // hold from above, is logged. Taking the lock first, it would wait for the pull request's row the
 // other write holds while that write waits for the lock it holds.
 func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	seedDeployedIssues(t, ctx, pool)
@@ -628,7 +631,7 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	retitle := goTimed(func() error { return UpsertPullRequest(ctx, pool, retitled) })
 	// The pull request's write waits, behind the change log's lock or the deployed write.
 	storetest.WaitForLockWaiters(t, gate, 2)
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}
@@ -668,6 +671,7 @@ func clearSessionGroups(t *testing.T, pool *store.Pool, names ...string) {
 // statement its backend ran last, and asserted nowhere: the wall clock is the build farm's measure
 // (k20).
 func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	seedDeliverySettings(t, ctx, pool)
@@ -708,7 +712,7 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 		t.Error("the group's create reads the pull requests' sessions without the session groups' lock, which two writes' title checks need")
 	}
 	stop := storetest.SampleAdvisoryHolds(t, pool, changeLockClass, changeLockObject)
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the reads on: %v", err)
 	}
@@ -731,6 +735,7 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 // create behind the session groups' lock. Let go, all three land, none a deadlock; the time from
 // the release to the update's answer, which bounds its hold of the lock from above, is logged.
 func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	seedDeliverySettings(t, ctx, pool)
@@ -778,7 +783,7 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	})
 	// The run write and the second create both wait, behind the change log's lock or the update.
 	storetest.WaitForLockWaiters(t, gate, 3)
-	released := time.Now()
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}
@@ -815,6 +820,7 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 // updated_at alone (migration 0100), so such an update would leave a live view answering the old
 // updated_at while the read answered the new.
 func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
+	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	clearSessionGroups(t, pool, "Steady crew")

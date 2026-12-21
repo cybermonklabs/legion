@@ -26,8 +26,8 @@ var docReadToken = regexp.MustCompile(`(?m)^Document token: (\S+)$`)
 
 // docReadAskOpeners is the attributes of each ask block's opening line in what a `dispatch
 // doc-read` printed, by the block's id.
-func docReadAskOpeners(printed string) map[string]pmdoc.Attrs {
-	openers := map[string]pmdoc.Attrs{}
+func docReadAskOpeners(printed string) map[string]pmdoc.BlockValues {
+	openers := map[string]pmdoc.BlockValues{}
 	for _, line := range previousCLIAskOpener.FindAllString(printed, -1) {
 		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(line, "> \t-"))
 		if id, _ := attrs[pmdoc.BlockIDAttr].(string); opens && id != "" {
@@ -51,11 +51,12 @@ type decidedAsk struct {
 // blocks, as the release before this one does, prints the state, the answerer and the time of each
 // answered ask on its block's opening line, equal to the ask's node, the state of the resolved ask,
 // no state on the open ask, and no answer's words on any block. A build that reads answers from the
-// server, as this tree built as the previous build in the merge group's dispatch-two-builds-same
-// does, prints what this build's own read prints. This build's `dispatch doc-read` of the same spec
+// server, as this tree built as the previous build in dispatch_twobuild_same_test does, prints
+// what this build's own read prints. This build's `dispatch doc-read` of the same spec
 // prints none of the eight server-owned attributes on any block, and each answer in its trailer from
 // the asks member. Both reads print the same token.
 func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	fromTheServer := previousReadsAnswersFromTheServer(t, builds.build)
@@ -63,7 +64,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	project := uniqueProjectKey(t, "PDR")
 	current.createProject(t, project, "The previous doc-read")
 	home := t.TempDir()
-	created := currentCLI(t).runOK(t, current, builds.currentName(), home,
+	created := builds.currentCLI(t).runOK(t, current, builds.currentName(), home,
 		"issue", "--project", project, "--title", "Decided asks read", "--spec", previousCLISpec, "--force")
 	issue := key(t, project, created.stdout)
 	var read servedIssue
@@ -90,7 +91,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 		if ask.state != asks.StateAnswered {
 			continue
 		}
-		state, answeredBy, answeredAt := askNodeAnswerOf(t, ctx, builds, ask.ask)
+		state, answeredBy, answeredAt := nodeAnswerOf(t, ctx, builds, ask.ask)
 		if state != asks.StateAnswered || answeredBy == "" || answeredAt == "" {
 			t.Fatalf("the node of ask %s (block %s) holds state %q, answered_by %q and answered_at %q, want the person's answer", ask.ask, ask.block, state, answeredBy, answeredAt)
 		}
@@ -103,7 +104,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	} else {
 		requireReadFromTheKeptForm(t, previousRead.stdout, want, answered)
 	}
-	currentRead := currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
+	currentRead := builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
 	requireReadFromTheAsksMember(t, "this build's", currentRead.stdout, want, answered)
 
 	previousToken, currentToken := docReadToken.FindStringSubmatch(previousRead.stdout), docReadToken.FindStringSubmatch(currentRead.stdout)
@@ -169,6 +170,8 @@ func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []d
 		if !wanted {
 			continue
 		}
+		// This build's trailer quotes each block id as JSON, so a block id holding a line feed forges
+		// no trailer line (text-asks.ts, settledAskLines).
 		id, _ := json.Marshal(ask.block)
 		quoted, _ := json.Marshal(ask.words)
 		if line := fmt.Sprintf("Answered %s by %s at %s: %s", id, node[0], node[1], quoted); !strings.Contains(printed, line) {

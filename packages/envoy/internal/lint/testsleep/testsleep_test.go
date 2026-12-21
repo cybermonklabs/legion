@@ -41,7 +41,8 @@ func analyzer(t *testing.T, helperPackages map[string]string) *analysis.Analyzer
 // under its count is not, nor are a select case on time.After or time.Tick, testwait.Span, a
 // receive whose value is used, a call of time.After that receives nothing, a method named Sleep,
 // called or taken as a value, a call through a function value, the server's own non-test files,
-// internal/testwait itself, and cmd/dispatch-seed, a directory beside cmd/dispatch.
+// one of them in a file the build leaves out (sleeps/settle_race.go), internal/testwait itself,
+// and cmd/dispatch-seed, a directory beside cmd/dispatch.
 func TestEachSleepPastTheListIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), analyzer(t, nil),
@@ -55,7 +56,8 @@ func TestEachSleepPastTheListIsReported(t *testing.T) {
 // is reported from the file's syntax: an internal test file, a helper's non-test file and an
 // external test file, each in the passes of racedtest's own package (go vet runs one of them, the
 // test variant, and gives the external test package's pass no file the build leaves out), and
-// none in racedtest_test's pass.
+// none in racedtest_test's pass. A file the build leaves out whose package clause names another
+// package (generate_race.go, package main) is read by no pass.
 func TestASleepInAFileTheBuildLeavesOutIsReported(t *testing.T) {
 	t.Parallel()
 	const (
@@ -82,15 +84,16 @@ func TestASleepInAFileTheBuildLeavesOutIsReported(t *testing.T) {
 // sleeplist writes sleeps.txt) and the analyzer's (each sleep it reports in a file the list does
 // not name, the files the build leaves out among them) are the same, over one package that holds
 // each form of a sleep and each form the rule allows, a function value taken through a dot import
-// beside a field, a method and a key of the same name among them. Neither counts a file go builds
-// in no package of the module: one under testdata, one whose name starts with _, one of a nested
-// module.
+// beside a field, a method, a key and a label of the same name among them, and, in a file the
+// build leaves out, a call through a local that shadows the import, which both read as the
+// import. Neither counts a file go builds in no package of the module: one under testdata, one
+// whose name starts with _, one of a nested module.
 func TestTheGeneratorAndTheAnalyzerCountTheSameSleeps(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(analysistest.TestData(), "counted")
 	want := map[string]int{
 		"internal/dispatch/clocktest/clocktest.go":      4,
-		"internal/dispatch/clocktest/clocktest_race.go": 3,
+		"internal/dispatch/clocktest/clocktest_race.go": 4,
 		"internal/dispatch/clocktest/clocktest_test.go": 4,
 		"internal/dispatch/clocktest/dot_test.go":       4,
 		"internal/dispatch/clocktest/external_test.go":  3,

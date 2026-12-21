@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -51,9 +52,9 @@ var (
 
 // projectDefaultAssigneeText is what the routes that read or write a project's default assignee
 // say of it.
-const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created with no " +
-	"assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue " +
-	"nobody holds reaches"
+const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
+	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
+	"and who a question without an explicit recipient on an unassigned issue reaches"
 
 // architectureSourceText is what the routes answering architecture sources say of the row.
 const architectureSourceText = "components how many components the project holds from it"
@@ -65,9 +66,10 @@ const projectDefaultRepositoryText = "the repository, owner/name, an issue of th
 
 // projectProvenSessionsText is what the routes that read or write a project's proven-sessions
 // setting say of it.
-const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which an " +
-	"architect's write of an issue's spec or Verification document, and a role-holder publication, pass only on a " +
-	"credential that proves the writer's session"
+const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
+	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
+	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
+	"credential that proves it"
 
 // projectListV2Query is GET /api/v2/projects's query.
 type projectListV2Query struct {
@@ -123,6 +125,10 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
 			return projectV2{}, err
 		}
+		// A stored list may hold the retired `decisions` step until the decisions step rewrites
+		// it, as GET /api/v1/projects reads it (scanListedProject).
+		// kept for one release: check-narrowings
+		project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 		if withDefault {
 			project.DefaultAssignee = &assignee
 		}
@@ -177,6 +183,7 @@ type patchProjectV2Input struct {
 	DefaultAssignee *string `json:"default_assignee"`
 	// GatedSteps is the design-gate steps the deployment that serves the project gates, in the
 	// order it gates them, [] for none.
+	// kept for one release: steps-write-admits
 	GatedSteps *[]string `json:"gated_steps" enum:"decisions,criteria,spec"`
 	// DefaultRepository is the repository an issue of the project resolves to when neither the
 	// issue nor an issue above it names one: "owner/name" sets it and null clears it. It is held as
@@ -292,7 +299,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	// The default repository last: its write reads the project row back in tx, so its event
 	// carries the row as every field of this patch left it.
 	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, s.renamedRepo(repo))
+		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -646,7 +653,7 @@ type prioritiesV2Query struct {
 // include=fault_issues asks for them. It is a type of its own
 // (dispatch://INFRA-4071/spec R3).
 type prioritiesV2 struct {
-	page[model.PriorityRow]
+	page[displaymodel.PriorityRow]
 	WorkUnderNoPriority workUnderNoPriorityV2 `json:"work_under_no_priority"`
 	PriorityWorkParked  priorityWorkParkedV2  `json:"priority_work_parked"`
 	// Empty is the sentence saying why the list is empty, where no priority is live.
@@ -693,7 +700,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := prioritiesV2{
-		page:                newPage[model.PriorityRow](nil, live, query.pageQuery),
+		page:                newPage[displaymodel.PriorityRow](nil, live, query.pageQuery),
 		WorkUnderNoPriority: workUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
 		PriorityWorkParked:  priorityWorkParkedV2{Count: body.PriorityWorkParked.Count},
 		Empty:               body.Empty,

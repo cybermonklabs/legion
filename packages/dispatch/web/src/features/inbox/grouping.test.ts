@@ -2,12 +2,19 @@ import { expect, test } from "bun:test";
 
 import type { InboxRow, MyReplyThreadRow } from "../../api/types";
 import { agentRow, replyRow } from "../threads/replies-fixture";
-import { dimensionValue, filterCounts, group, inFieldFilter, sortRows } from "./grouping";
+import {
+  dimensionValue,
+  dimensionValueLabel,
+  filterCounts,
+  group,
+  inFieldFilter,
+  sortRows,
+} from "./grouping";
 import { issueAsk } from "./inbox-fixture";
 import type { InboxListRow } from "./list-row";
 
 const viewer = "alice";
-const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Later" };
+const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Snoozed" };
 /** Every test here reads the clock once, so a snooze is either ahead of it or behind it. */
 const now = Date.parse("2026-10-12T12:00:00Z");
 
@@ -66,7 +73,8 @@ test("a sort puts its field first, none last, and orders a tie newest first", ()
 });
 
 function rowKey(row: InboxListRow): string {
-  return row.kind === "ask" ? row.ask.id : row.thread.thread_id;
+  if (row.kind === "ask") return row.ask.id;
+  return row.kind === "answered" ? row.answered.id : row.thread.thread_id;
 }
 
 test("grouping bands by the chosen field, each field in its own order", () => {
@@ -77,13 +85,32 @@ test("grouping bands by the chosen field, each field in its own order", () => {
   ];
   expect(keysOf(rows, "priority")).toEqual(["P0", "P2", "none"]);
 
+  // A thread row takes the type of the item its thread starts from, so an answered question's
+  // thread bands with the questions, and a comment thread and a message thread band apart.
   const typed = [
     agentListRow("agent"),
+    thread({ thread_id: "message", kind: "message" }),
     ask({ id: "question" }),
+    thread({ thread_id: "approval-thread", kind: "ask", ask_type: "approval" }),
     ask({ id: "approval", kind: "approval" }),
-    thread({ thread_id: "reply" }),
+    thread({ thread_id: "comment", kind: "comment" }),
+    thread({ thread_id: "decision-thread", kind: "ask", ask_type: "decision" }),
+    thread({ thread_id: "question-thread", kind: "ask", ask_type: "question" }),
   ];
-  expect(keysOf(typed, "type")).toEqual(["question", "approval", "reply", "agent"]);
+  const bands = group(typed, "type", { now, titles, viewer });
+  expect(bands.map(({ key, label, rows }) => [key, label, rows.map(rowKey)])).toEqual([
+    ["question", "Questions", ["question", "question-thread"]],
+    ["decision", "Decisions", ["decision-thread"]],
+    ["approval", "Approvals", ["approval-thread", "approval"]],
+    ["comment", "Comments", ["comment"]],
+    ["message", "Messages", ["message"]],
+    ["agent", "Agent messages", ["agent"]],
+  ]);
+  expect(
+    ["question", "decision", "approval", "comment", "message", "agent"].map((type) =>
+      dimensionValueLabel("type", type)
+    )
+  ).toEqual(["Question", "Decision", "Approval", "Comment", "Message", "Agent message"]);
 
   const projects = [
     ask({
@@ -135,7 +162,7 @@ test("Waiting on bands by whose turn it is, and a thread waits on the reader", (
   expect(bands[0]?.rows.map(rowKey)).toEqual(["t1", "human"]);
 });
 
-test("None is one unheaded band, and a snoozed ask folds into Later under every grouping", () => {
+test("None is one unheaded band, and a snoozed ask folds into Snoozed under every grouping", () => {
   const rows = [
     ask({ id: "open" }),
     ask({ id: "deferred", snoozed_until: "2026-10-13T00:00:00Z" }),
@@ -145,7 +172,7 @@ test("None is one unheaded band, and a snoozed ask folds into Later under every 
     const bands = group(rows, by, { now, titles, viewer });
     const later = bands.at(-1);
     expect(later?.key).toBe("later");
-    expect(later?.label).toBe("Later");
+    expect(later?.label).toBe("Snoozed");
     expect(later?.rows.map(rowKey)).toEqual(["deferred"]);
   }
   const ungrouped = group(rows, "none", { now, titles, viewer });
@@ -177,4 +204,21 @@ test("a field's counts are taken under the other fields' filters, not its own", 
   // Only the P1 rows are counted, and both urgencies of them are, so neither reads 0.
   expect(counts.get("blocking")).toBe(1);
   expect(counts.get("low")).toBe(1);
+});
+
+test("a Type count counts an ask's thread under its ask's type, beside the open asks of that type", () => {
+  const rows = [
+    ask({ id: "open-question" }),
+    thread({ thread_id: "answered-question", kind: "ask", ask_type: "question" }),
+    thread({ thread_id: "reviewed-spec", kind: "ask", ask_type: "approval" }),
+    thread({ thread_id: "comment", kind: "comment" }),
+    agentListRow("agent"),
+  ];
+  const counts = filterCounts(rows, "type", () => true, viewer);
+  expect(Object.fromEntries(counts)).toEqual({
+    agent: 1,
+    approval: 1,
+    comment: 1,
+    question: 2,
+  });
 });

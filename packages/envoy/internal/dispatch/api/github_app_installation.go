@@ -19,7 +19,7 @@ type appInstallationResponse struct {
 
 // getAppInstallation answers whether Dispatch's GitHub App, the one GitHub sends the webhook
 // events of its repositories through, is installed on the path's repository: GitHub's
-// installation lookup under the App's JWT, its 404 being false. Any authenticated caller may ask:
+// installation lookup under the App's JWT. A 404 or a suspension is false. Any authenticated caller may ask:
 // the Legion daemon asks it for every repository it serves, since on a repository the App is not
 // installed on GitHub sends Legion none of its events and nothing redelivers them. A path that
 // names no repository GitHub allows is 400 INVALID_REPOSITORY before GitHub is asked anything
@@ -41,6 +41,8 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		writeError(w, r, apicode.GitHubAppUnconfigured, err.Error())
+	case errors.Is(err, githubapp.ErrInstallationSuspended):
+		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 	case err != nil:
 		slog.Warn("dispatch: GitHub could not be read for the App's installation on a repository",
 			append([]any{"repository", owner + "/" + name}, apirefusal.LogFields(err)...)...)

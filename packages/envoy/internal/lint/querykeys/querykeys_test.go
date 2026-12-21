@@ -1,23 +1,25 @@
 package querykeys_test
 
 import (
-	"os"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 )
 
 // A key read in
-// each of the six forms that no struct names (Get and Has on a name holding the query, an index
-// of it, an index and a Get of the r.URL.Query() call, FormValue), the plant in listIssues, a key
-// only another file's route names, a Get of a multipart body's field, a FormValue no body names,
-// an element of a ranged-over slice and of a ranged-over literal, a helper's key no route names,
-// a read through a parameter no entry pins, and a declaration whose query the rule cannot read
-// are reported; a key its route's query struct names, a key of querykeys.Exceptions, a header, a
+// each of the seven forms that no struct names (Get and Has on a name holding the query, an index
+// of it, an index and a Get of the r.URL.Query() call, FormValue, PostFormValue), the plant in
+// listIssues, a key only another file's route names, a Get of a multipart body's field, a
+// FormValue no body names, an element of a ranged-over slice and of a ranged-over literal, a
+// helper's key no route names, a read through a parameter no entry pins, and a declaration whose
+// query, handler, shape or body the rule cannot read are reported; a key its route's query struct
+// names, read with Get, FormValue or PostFormValue, a key of querykeys.Exceptions, a header, a
 // multipart body's fields read with FormValue and PostFormValue, a helper's key any route names,
 // the pinned reads and a test file's read are not.
 func TestAKeyNoParametersStructNamesIsReported(t *testing.T) {
@@ -39,9 +41,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for _, entry := range querykeys.ReadsThroughAHelper {
 		file, _, _ := strings.Cut(entry, ": ")
-		path := filepath.Join("..", "..", "dispatch", "api", file)
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("querykeys.ReadsThroughAHelper's entry %q names %s, which is no file of package api: %v", entry, path, err)
-		}
+		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of querykeys.ReadsThroughAHelper", entry), "internal/dispatch/api/"+file)
 	}
 }

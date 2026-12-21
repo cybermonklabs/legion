@@ -1,9 +1,10 @@
 /** The typeface Dispatch ships, `Dispatch Inter`, and the one page that draws in it.
  *
  *  `web/src/styles.css` declares the face under a family name of its own and names that family
- *  in one rule, `html:has([data-issue-page])`, so the whole document takes it while the new issue
+ *  in one rule, `html[data-issue-page-drawn]`, so the whole document takes it while the new issue
  *  page (`web/src/features/issue-page/IssueOutlinePage.tsx`, whose outermost element carries
- *  `data-issue-page`) is in it, and no other page names it or requests its file. The first row
+ *  `data-issue-page` and which marks the document element with `data-issue-page-drawn` while it
+ *  is drawn) is in it, and no other page names it or requests its file. The first row
  *  reads three other pages for the absence, and the second reads the new issue page for the
  *  presence: the face, the file the browser fetched for it, the stacks of the elements a menu can
  *  attach to, the notice the build lists the typeface under, and the way back to a page in the
@@ -13,7 +14,10 @@
  *  helpers from `issue-page-typeface.ts`, `typefaceAddress` and `typefaceStatuses`, compare the
  *  declared name exactly, in the page. A part of a name never counts: `Inter` is inside
  *  `Inter fallback` and `Dispatch Inter`, and the root's own stack names `Inter`, which is a face
- *  the reader's machine may hold and not one the font set declares. */
+ *  the reader's machine may hold and not one the font set declares.
+ *
+ *  @stack real its rows read the Dispatch server's content type for the font file, its
+ *  /THIRD_PARTY_NOTICES.txt, and the issue.page preference under a real sign-in */
 
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor } from "./editor";

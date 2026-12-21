@@ -1,13 +1,43 @@
+import { resolve } from "node:path";
 import type { Artifact } from "@legion/contracts";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   artifactKindConflictRule,
   fileNameExistsRule,
   uploadStoredName,
+  uploadTypeFrom,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
-import { uploadIsDocument } from "../askgate-marker";
 import { sniffPictureType } from "../dispatch-pictures";
+
+const MARKDOWN_PATH = /\.(md|markdown)$/i;
+
+/**
+ * Whether an upload's arguments make a markdown document with text: inline text, or a file the CLI
+ * sends as `text/markdown`, which its name decides as `uploadTypeFrom` reads it (trimmed as
+ * Dispatch trims it, with Go's `strings.TrimSpace`, `goTrimSpace`, from the extension that
+ * decides, uploadExtensionOf). A name whose extension is .md or .markdown makes one whatever the
+ * path (`x.markdown` sent from x.txt), a name with any other extension makes a file whatever the
+ * path (`cases.txt` sent from cases.md), and a name with no extension (`Plan v1.2`, `notes.md/`)
+ * makes one when the path the CLI sends, `path` resolved against `cwd` as the upload resolves it
+ * (`resolve`, which drops a trailing `/`, `/.` and `x/..`), ends in .md or .markdown: `notes.md/`,
+ * `notes.md/.`, `notes.md/x/..` and `.md` all do. The path is read only as resolved, so a caller
+ * gives the directory the CLI resolves it against. With no name, the path alone decides. A call
+ * with neither text nor a path makes an empty document from its name alone, which writes no
+ * text, so it is none.
+ *
+ * `dispatch artifact` declares an upload `text/markdown` exactly when this answers true
+ * (uploadedFile, stored-text.ts), so Dispatch stores as a document every upload this holds as
+ * one, and no other.
+ */
+export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: string): boolean {
+  const { content, name, path } = args;
+  if (typeof content === "string") return true;
+  if (typeof path !== "string") return false;
+  const from = typeof name === "string" ? uploadTypeFrom(name) : "path";
+  if (from !== "path") return from === "markdown";
+  return MARKDOWN_PATH.test(resolve(cwd, path));
+}
 
 /** The document an upload under `name` would write the next version of: the owner's artifact
  *  whose slug or filename that name is, as the upload itself resolves one (`$2 in (name, slug)`,
@@ -39,13 +69,9 @@ export async function uploadKindOf(
   return sniffPictureType(await head(path)) === undefined ? "file" : "image";
 }
 
-/** The slugs of the documents an issue holds beside its spec: its plan, its Verification document
- *  and its decisions document (`model.RoleDocumentSlugs`, packages/envoy/internal/dispatch/model). */
-const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set([
-  "plan-md",
-  "verification-md",
-  "decisions-md",
-]);
+/** The slugs of the documents an issue holds beside its spec: its plan and its Verification
+ *  document (`model.RoleDocumentSlugs`, packages/envoy/internal/dispatch/model). */
+const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set(["plan-md", "verification-md"]);
 
 /** Whether Dispatch takes an upload of kind `upload` under `held`'s name as `held`'s next version
  *  although the two kinds differ: a Markdown upload over an issue's artifact at a role document's
@@ -70,7 +96,7 @@ function convertsRoleArtifactToDocument(held: Artifact, upload: Artifact["kind"]
  *  dispatch doc-edit changes no file, so the rule does not name it. */
 function roleDocumentConversionRule(held: Artifact): string {
   const what = held.kind === "image" ? "picture" : "file";
-  return `An upload under the name of a ${what} the owner already holds is refused. This one is Markdown, and the ${what}'s slug, ${held.slug}, is that of one of the documents an issue holds beside its spec (its plan, Verification document or decisions document), so Dispatch takes the upload as the ${what}'s next version and makes the ${what} that document, over the bytes it holds. To write that version, send the upload again with force (--force) alone: no document stands under the name yet, so Dispatch refuses a token on this upload 409 PRECONDITION_FAILED.`;
+  return `An upload under the name of a ${what} the owner already holds is refused. This one is Markdown, and the ${what}'s slug, ${held.slug}, is that of one of the documents an issue holds beside its spec (its plan or Verification document), so Dispatch takes the upload as the ${what}'s next version and makes the ${what} that document, over the bytes it holds. To write that version, send the upload again with force (--force) alone: no document stands under the name yet, so Dispatch refuses a token on this upload 409 PRECONDITION_FAILED.`;
 }
 
 /** The refusal of an upload under a name its owner already holds: the artifact found, its kind,

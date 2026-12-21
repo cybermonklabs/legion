@@ -1,8 +1,9 @@
-/** What the machine pages draw from one fixed answer: the servers, strips and pane boxes of a
+/** @stack stub
+ *  What the machine pages draw from one fixed answer: the servers, strips and pane boxes of a
  *  seeded tmux layout, the lines the page writes when it has nothing to draw, the addresses a
  *  window pick writes, and the reads the page makes. Every row here asserts the drawing and
  *  nothing the server decides, so each runs against a recording of `GET /api/v1/agents` rather
- *  than against a harness (packages/dispatch/README.md, "The stubbed layer").
+ *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  *
  *  What is not here is what the clock decides: a pane's state and a drawing's age are read from
  *  `Date.now()` against the `last_seen` the registry reported, so a recording of either answers
@@ -236,7 +237,7 @@ const oneMachine = stubbed(async () => {
 
 test.describe("@machines-draw", () => {
   oneMachine(
-    "the machines list names the machine with its session count and how many of those are in a pane @pr",
+    "the machines list names the machine with its session count and how many of those are in a pane",
     async ({ page, scene }) => {
       await page.goto("/machines");
       await expect(page.locator('[data-testid="machines-page"]')).toBeVisible();
@@ -264,7 +265,7 @@ test.describe("@machines-draw", () => {
 });
 
 test.describe("@machines-honesty", () => {
-  test("a machine whose sessions are all outside tmux draws nothing and sends the reader to its agents @pr", async ({
+  test("a machine whose sessions are all outside tmux draws nothing and sends the reader to its agents", async ({
     page,
     scene,
   }) => {
@@ -292,7 +293,7 @@ test.describe("@machines-honesty", () => {
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();
   });
 
-  test("a machine name several sessions share with different directories is marked a logical name @pr", async ({
+  test("a machine name several sessions share with different directories is marked a logical name", async ({
     page,
     scene,
   }) => {
@@ -328,14 +329,15 @@ function recordRequests(page: Page): Recorded[] {
  *  Agents page and a session's live view. */
 const APP_PAGE_PATH = /^\/machines(\/[^/]+)?$|^\/agents$|^\/agents\/[^/]+\/live$/;
 
-/** A path a route of these pages' own would be named by. The pages read the agents list, the
- *  per-person agent state and the Inbox tally, all three of which the application shell already
- *  makes; what they must not do is ask for a route of their own. */
+/** A path a route of these pages' own would be named by. The pages read the agents list and the
+ *  per-person agent state, and a machine's page each session's count of asks too
+ *  (`GET /api/v1/me/asks/by-session`, the Agents page's read); what they must not do is ask for a
+ *  route of their own. */
 const OWN_ROUTE = /machine|tmux|pane|window/i;
 
 test.describe("@machines-readonly", () => {
   oneMachine(
-    "every control on a drawn machine page is a link to a page of the app, and every request it makes is a read @pr",
+    "every control on a drawn machine page is a link to a page of the app, and every request it makes is a read",
     async ({ page, scene }) => {
       const made = recordRequests(page);
       await openMachine(page, scene.drawHost);
@@ -397,7 +399,7 @@ test.describe("@machines-readonly", () => {
 test.describe("@machines-width", () => {
   // Untagged, and so this project's alone: it sets a laptop viewport of its own, which a phone
   // project would only have to undo.
-  test("at 1440 pixels the strip is one row, the drawing fills the width of the page, and every pane keeps its proportion @pr", async ({
+  test("at 1440 pixels the strip is one row, the drawing fills the width of the page, and every pane keeps its proportion", async ({
     page,
     scene,
   }) => {
@@ -435,7 +437,7 @@ test.describe("@machines-width", () => {
 });
 
 test.describe("@machines-accounts-for-every-session", () => {
-  test("a session in a pane the drawn layout does not name is still accounted for @pr", async ({
+  test("a session in a pane the drawn layout does not name is still accounted for", async ({
     page,
     scene,
   }) => {
@@ -462,7 +464,7 @@ test.describe("@machines-accounts-for-every-session", () => {
 });
 
 test.describe("@machines-two-servers-one-window-id", () => {
-  test("picking a window id two servers share draws the window of the server it was picked on, and leaves the other server where it was @pr", async ({
+  test("picking a window id two servers share draws the window of the server it was picked on, and leaves the other server where it was", async ({
     page,
     scene,
   }) => {
@@ -505,7 +507,7 @@ test.describe("@machines-two-servers-one-window-id", () => {
     // this machine would name a window on each of the two servers.
     await expect
       .poll(() => new URL(page.url()).searchParams.get("window"))
-      .toBe(`${PERSON_SOCKET}:4242:@1`);
+      .toBe(`${[scene.repeatedHost, PERSON_SOCKET, "4242"].map(encodeURIComponent).join(":")}:@1`);
 
     // The person's server draws its own `@1`: the one pane that window holds and no other.
     await expect(personDrawing).toHaveAttribute("data-window", "@1");
@@ -527,11 +529,12 @@ test.describe("@machines-two-servers-one-window-id", () => {
     await expect(daemonPicks.nth(1)).toHaveAttribute("data-picked", "false");
   });
 
-  test("a deep link to one server's window draws that window and leaves the other server at its first @pr", async ({
+  test("a deep link to one server's window draws that window and leaves the other server at its first", async ({
     page,
     scene,
   }) => {
-    const choice = encodeURIComponent(`${DAEMON_SOCKET}:9001:@1`);
+    const parts = [scene.repeatedHost, DAEMON_SOCKET, "9001"].map(encodeURIComponent);
+    const choice = encodeURIComponent(`${parts.join(":")}:@1`);
     await page.goto(`/machines/${encodeURIComponent(scene.repeatedHost)}?window=${choice}`);
     await expect(page.getByRole("heading", { level: 1, name: scene.repeatedHost })).toBeVisible();
 

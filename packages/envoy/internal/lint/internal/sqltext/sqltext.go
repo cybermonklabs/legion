@@ -7,7 +7,8 @@
 // from the fact its own package's pass exports. Only the module's own files are read, so a
 // package of another module gives the fold no text: its constants and variables are no part of a
 // statement's known text. Printf reads the directives of a printf format as package fmt does, for
-// the rules that read a statement a formatting function of fmt builds.
+// the rules that read a statement a formatting function of fmt builds, and TablePattern names a
+// table in the patterns the rules read a statement with.
 //
 // Analyzer holds no rule and reports nothing. The rules that read folded text require it and
 // read its Result; it stays out of lint.Analyzers, and the multichecker runs it because they
@@ -125,6 +126,14 @@ var whitespace = regexp.MustCompile(`\s+`)
 // Collapse is text as a statement's Text reads it: lower-cased, each run of whitespace one space.
 func Collapse(text string) string {
 	return whitespace.ReplaceAllString(strings.ToLower(text), " ")
+}
+
+// TablePattern is the source of a regular expression that matches table as a statement names it:
+// bare, qualified by schema public, quoted, or both, and not as the start of a longer name. What
+// may stand before it, such as a from, is each rule's own pattern to match.
+func TablePattern(table string) string {
+	name := regexp.QuoteMeta(table)
+	return `(?:"?public"?\.)?(?:"` + name + `"|` + name + `\b)`
 }
 
 // folder folds the expressions of one pass.

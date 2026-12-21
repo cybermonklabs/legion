@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -36,14 +37,15 @@ import (
 // checking but explains nothing about role resolution: the flag rides every launch because the
 // operator's current role is resolved per launch (TestInnerCommand).
 func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
+	// Not parallel: testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		testbin.AnthropicAnswer(w, "saved", "ok")
+		modelfake.WriteAnthropicText(w, "saved", "ok")
 	}))
 	defer server.Close()
 	testbin.OMPHome(t, omp, home)
@@ -160,8 +162,9 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 // with that other model. The same launch of a spec that names no model is the control, and
 // answers with the role's.
 func TestAPaneNamingItsRolesModelRunsThatModel(t *testing.T) {
+	// Not parallel: testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)

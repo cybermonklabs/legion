@@ -10,11 +10,11 @@
 // handler one row serves at both versions is a /api/v2 handler. From each handler the rule follows
 // everything it calls, through interfaces and variables as package program resolves them, and
 // every function it hands a call; the walk from a /api/v2 handler stops at the methods of a writer
-// only a /api/v1 chain builds (V1OnlyWriters). A read of the raw query in a function of api (a
-// function literal counting as the function whose body holds it) is reported where a /api/v2
-// handler reaches it, and where no handler reaches it at all, unless RawQueryReaders lists the
-// function with its reason; a read only a /api/v1 handler, a test hook's or a row of the INFRA-979
-// tree's reaches is the rule's to allow.
+// only a /api/v1 chain builds (V1OnlyWriters). A read of the raw query in a function of package
+// api's non-test files (a function literal counting as the function whose body holds it) is
+// reported where a /api/v2 handler reaches it, and where no handler reaches it at all, unless
+// RawQueryReaders lists the function with its reason; a read only a /api/v1 handler, a test
+// hook's or a row of the INFRA-979 tree's reaches is the rule's to allow.
 //
 // The rule is held to what it must see, so it cannot pass by seeing nothing: a /api/v2 handler
 // reaches Index, GET /api/v2's handler, and another handler reaches V1Reader, a /api/v1 handler that
@@ -55,7 +55,7 @@ type Census struct {
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "v2rawquery",
-		Doc:      "reports a read of the raw query (URL.Query, URL.RawQuery, Request.FormValue, Request.Form, Request.ParseForm) in a function of package api that a handler of a /api/v2 route the rules bind reaches, or that no handler reaches, outside v2rawquery.RawQueryReaders, and a stale entry of the rule's censuses",
+		Doc:      "reports a read of the raw query (URL.Query, URL.RawQuery, Request.FormValue, Request.Form, Request.ParseForm) in a function of package api's non-test files that a handler of a /api/v2 route the rules bind reaches, or that no handler reaches, outside v2rawquery.RawQueryReaders, and a stale entry of the rule's censuses",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, census) },
 	}
@@ -77,10 +77,10 @@ type Exception struct {
 // handler reaches them, each with the reason.
 var RawQueryReaders = []Exception{
 	{Function{"internal/dispatch/api/decode_v2.go", "v2Decoder.readQuery"}, "the decoder: the one reader of a /api/v2 route's query, which every handler behind it reads through v2Query"},
-	{Function{"internal/dispatch/api/decode_v2.go", "requestSession"}, "its fallback: the session a request names, decoded on a route the decoder reads and read off the raw query only on a route it does not read (a /api/v1 route, a test hook, a row of the INFRA-979 tree)"},
+	{Function{"internal/dispatch/api/decode_v2.go", "requestSessionSent"}, "its fallback: the session a request names, decoded on a route the decoder reads and read off the raw query only on a route it does not read (a /api/v1 route, a test hook, a row of the INFRA-979 tree)"},
 	{Function{"internal/dispatch/api/request_keys.go", "writeRequestFields"}, "the idempotency fingerprint, which holds the query whole, so a repeat with another query is another request (R4 lets it read the query whole)"},
 	{Function{"internal/dispatch/api/storable_text.go", "unstorableParameter"}, "every route refuses a parameter holding U+0000 or a byte that is not UTF-8 before its handler runs, whatever the route declares"},
-	{Function{"internal/dispatch/api/settings_legion.go", "legionStateURL"}, "the query of the daemon URL a Legion setting's body names, read to refuse a URL that carries one, and no request's query"},
+	{Function{"internal/dispatch/api/reference_reads.go", "referenceReadRequest"}, "the query of the single read that one read= value of the decoded query names, which it hands that read's own route unchanged, and no request's query"},
 	{Function{"internal/dispatch/api/server.go", "server.asOfGate"}, "the as_of gate: it runs a route the decoder reads before it reads the query, and reads as_of off the raw query only on a route it does not read (a route of the v1 table, a test hook, a row of the INFRA-979 tree), which keeps its /api/v1 rules"},
 	{Function{"internal/dispatch/api/live_socket.go", "server.serveLiveSocket"}, "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads"},
 }
@@ -100,7 +100,7 @@ type V1OnlyWriter struct {
 // Each writer is held to its builder: one built in another function, or a builder a /api/v2
 // handler reaches, is reported.
 var V1OnlyWriters = []V1OnlyWriter{
-	{Writer: "successorWriter", BuiltBy: Function{"internal/dispatch/api/v1_successor.go", "linkSuccessor"}, Reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries its Link (TestAV1AnswerLinksTheV2RouteThatAnswersForIt)"},
+	{Writer: "successorWriter", BuiltBy: Function{"internal/dispatch/api/v1_successor.go", "linkSuccessor"}, Reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries a successor-version Link (TestAV1AnswerLinksTheV2RouteThatAnswersForIt)"},
 }
 
 // Index is GET /api/v2's handler, which the walk from the /api/v2 handlers must reach.

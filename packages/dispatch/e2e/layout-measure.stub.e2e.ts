@@ -1,36 +1,47 @@
-/** The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
+/** @stack stub
+ *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
- *  run on every pull request with the stubbed layer (packages/dispatch/README.md, "The stubbed
- *  layer"). Each defect the layout rule names is drawn once and must be reported, by kind and by
- *  the locator a failing row prints; each case the rule allows is drawn beside the others and
- *  must report nothing; and the judgement is held to failing every breach, its required groups
+ *  run with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Each
+ *  defect the layout rule names is drawn once and must be reported, by kind
+ *  and by the locator a failing row prints; each case the rule allows is drawn beside the others
+ *  and must report nothing; and the judgement is held to failing every breach, its required groups
  *  and its floor. An instrument whose clean reading has never been seen to fail
  *  proves nothing, and these are the failures it is seen to report: each part below fails one of
  *  these rows when it is broken. */
 import { readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 import { expect, type Page, type Route } from "@playwright/test";
 
+import { webDistOf } from "./harness-processes";
 import {
+  expectDrawnInPinnedFaces,
   judgeReading,
-  type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+import { type LayoutReading, measureLayout } from "./layout-measure";
+import {
+  type DrawnBreach,
+  entries,
+  failureIdentities,
+  LONG,
+  measure,
+  missedBreaches,
+} from "./layout-measure-page";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
+import {
+  type RouteAnsweredRequests,
+  trackDocumentRequests,
+  waitForRouteSettled,
+} from "./review-routes";
 import { stubbed } from "./stub/stub-test";
 
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
-
-/** Words enough to run past any box below. */
-const LONG = "a line of words much wider than the box it is drawn in, with no place to break it";
 
 /** An 80-character path with no space, which no line of a narrow box can hold; the browser may
  *  break it at its hyphens. */
@@ -42,37 +53,6 @@ const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwi
 /** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;
 
-/** `count` spans, each one entry of a group. */
-function entries(count: number): string {
-  return Array.from({ length: count }, (_, index) => `<span>entry ${index + 1}</span>`).join(" ");
-}
-
-/** What names each failure of `judgeReading`, without its message: its type and its place, and
- *  for a breach its kind, locator and count. */
-function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
-  return failures.map((failure) =>
-    failure.type === "breach"
-      ? {
-          count: failure.count,
-          element: failure.element,
-          kind: failure.kind,
-          place: failure.place,
-          type: failure.type,
-        }
-      : { place: failure.place, type: failure.type }
-  );
-}
-
-/** Draws `body` as a page's own region at a phone's width, and reads it as a layout row reads a
- *  page. */
-async function measure(page: Page, body: string): Promise<LayoutReading> {
-  await page.setViewportSize({ height: 900, width: 360 });
-  await page.setContent(
-    `<!doctype html><html><body style="margin: 0"><main data-testid="main-content">${body}</main></body></html>`
-  );
-  return await page.evaluate(measureLayout);
-}
-
 /** A row of chips that scrolls sideways: the defect the judgement controls below list. */
 const chipStrip = {
   body: `<div data-testid="strip" style="overflow-x: auto; white-space: nowrap; width: 200px">${entries(12)}</div>`,
@@ -82,12 +62,7 @@ const chipStrip = {
 } as const;
 
 /** Each defect the rule names, the page that draws it, and the breach it must be reported as. */
-const defects: readonly {
-  readonly name: string;
-  readonly body: string;
-  readonly kind: LayoutBreach["kind"];
-  readonly locator: string;
-}[] = [
+const defects: readonly DrawnBreach[] = [
   {
     body: '<div data-testid="wide" style="height: 20px; width: 900px"></div>',
     kind: "page-scroll",
@@ -357,6 +332,42 @@ const defects: readonly {
     name: "a strip of chips that scrolls in a board's card",
   },
   {
+    // An issue map's row of cards in a box that scrolls and is not marked as the map's own box:
+    // only the mark lets a map wider than its tab scroll sideways (the same box, marked, is among
+    // the allowed cases below).
+    body:
+      '<div data-testid="unmarked-map" style="overflow-x: auto; width: 200px">' +
+      '<div style="display: flex; gap: 48px; width: max-content">' +
+      '<a href="#map-1" style="display: block; width: 256px">MAP-1 Pin the toolchain</a>' +
+      '<a href="#map-2" style="display: block; width: 256px">MAP-2 Sign the packages</a></div></div>',
+    kind: "box-scroll",
+    locator: '[data-testid="unmarked-map"]',
+    name: "an issue map's row of cards in a box not marked as the map's",
+  },
+  {
+    // An unmarked box that scrolls around a marked map wider than itself: the mark excuses the
+    // map's own box alone, never a box around it.
+    body:
+      '<div data-testid="around-map" style="overflow-x: auto; width: 200px">' +
+      '<div data-layout-scroll="map" style="overflow-x: auto; width: 400px">' +
+      '<div style="display: flex; gap: 48px; width: max-content">' +
+      '<a href="#map-1" style="display: block; width: 256px">MAP-1 Pin the toolchain</a>' +
+      '<a href="#map-2" style="display: block; width: 256px">MAP-2 Sign the packages</a></div></div></div>',
+    kind: "box-scroll",
+    locator: '[data-testid="around-map"]',
+    name: "an unmarked box that scrolls around a marked map wider than itself",
+  },
+  {
+    // A strip of chips in a card of a marked map: the map's box may scroll, the card's strip may not.
+    body:
+      '<div data-layout-scroll="map" style="overflow-x: auto; width: 300px">' +
+      '<div data-testid="map-strip" style="overflow-x: auto; width: 100px">' +
+      '<span style="display: inline-block; width: 300px">a strip of chips</span></div></div>',
+    kind: "box-scroll",
+    locator: '[data-testid="map-strip"]',
+    name: "a strip of chips that scrolls in a marked map's card",
+  },
+  {
     // A chip inside an inline span the box's ellipsis excuses: the span's text is the ellipsis's
     // to stand in for, the chip is still pushed out of its row.
     body:
@@ -429,6 +440,11 @@ const allowed = [
   // An icon's own drawing past its box: the svg cuts it, as a picture may.
   '<svg height="20" width="20"><rect height="10" width="40" x="-10" y="0"></rect></svg>',
   '<div data-layout-scroll="board" style="overflow-x: auto; width: 200px"><div style="display: flex; height: 20px; width: 800px"></div></div>',
+  // An issue map's own box, marked: a map wider than its tab scrolls sideways inside it.
+  '<div data-layout-scroll="map" style="overflow-x: auto; width: 200px">' +
+    '<div style="display: flex; gap: 48px; width: max-content">' +
+    '<a href="#map-1" style="display: block; width: 256px">MAP-1 Pin the toolchain</a>' +
+    '<a href="#map-2" style="display: block; width: 256px">MAP-2 Sign the packages</a></div></div>',
   `<div data-layout-group="labels" data-layout-open>${entries(15)}<button data-layout-more type="button">Show fewer</button></div>`,
   `<div data-layout-group="components">${entries(10)}<button data-layout-more type="button">+5</button></div>`,
   `<div style="position: relative">A label<span style="clip: rect(0, 0, 0, 0); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px">${LONG}</span></div>`,
@@ -449,21 +465,16 @@ const allowed = [
   entries(120),
 ].join("");
 
-test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
+test("the layout measure reports each defect the rule names, by kind and by locator", async ({
   page,
 }) => {
-  const missed: string[] = [];
-  for (const defect of defects) {
-    const reading = await measure(page, defect.body);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
-      missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "defects the measure did not report as their one breach").toEqual([]);
+  expect(
+    await missedBreaches(page, defects),
+    "defects the measure did not report as their one breach"
+  ).toEqual([]);
 });
 
-test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {
+test("the layout measure reports nothing of what the rule allows", async ({ page }) => {
   const reading = await measure(page, allowed);
   expect(
     reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
@@ -491,7 +502,7 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   },
   {
     property: "--font-sans",
-    selector: "html:has([data-issue-page])",
+    selector: "html[data-issue-page-drawn]",
     why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
   },
 ];
@@ -541,11 +552,11 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
 // pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
 // included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
 // reading's text in a face of its own. The row walks every rule of the sheets the rows load
-// (`web/dist/assets`), reads the computed stack of the root's text, Tailwind's `font-mono` and
-// `font-sans`, the `code` that takes `font-mono`, the editor's code and a document's words, and
-// shows that a sheet that adds an unpinned stack fails it.
-test("every font stack the app sets opens with a pinned face @pr", async ({ page }) => {
-  const assets = fileURLToPath(new URL("../web/dist/assets/", import.meta.url));
+// (this tree's dist's `assets/`), reads the computed stack of the root's text, Tailwind's
+// `font-mono` and `font-sans`, the `code` that takes `font-mono`, the editor's code and a
+// document's words, and shows that a sheet that adds an unpinned stack fails it.
+test("every font stack the app sets opens with a pinned face", async ({ page }) => {
+  const assets = join(webDistOf("a"), "assets");
   const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
   expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
   await page.setContent(
@@ -556,7 +567,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
       '<div class="dispatch-doc"><div class="proof-editor"><p data-font="document">words</p></div></div>' +
       "</body></html>"
   );
-  for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
+  for (const sheet of sheets) await page.addStyleTag({ path: join(assets, sheet) });
   await page.addStyleTag({ content: PINNED_FACE_SHEET });
   const overridden = OVERRIDDEN_STACKS.map(
     ({ selector, property }) => `${selector} { ${property}: `
@@ -587,7 +598,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
 // A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
 // the page holds in the document, so a window a state left scrolled to the right reports the one
 // page-scroll breach and the same cut at the page's left edge.
-test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page }) => {
+test("a window scrolled sideways reads as it does unscrolled", async ({ page }) => {
   const row =
     '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
     '<div data-testid="row" style="display: flex; justify-content: space-between; width: 900px">' +
@@ -599,17 +610,22 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   expect(said(unscrolled)).toEqual(expected);
   await page.evaluate(() => window.scrollTo(540, 0));
   expect(await page.evaluate(() => window.scrollX)).toBe(540);
-  expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+  expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
-// The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may
-// call): it passes once the faces load, and again after the next load, and a face the route
-// answers with a 404 fails it, as a sheet that never reached the page would. And a page can
-// replace its document after `page.goto` returns: the app reloads when a lazy chunk fails to
-// download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a trace of the
-// agents row). The layout sheet reaches the new document without another call, so the reading
-// taken there is still in the pinned faces and with no transitions.
-test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
+// A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
+// before the text it measures has drawn): it passes once the faces load, and again after the next
+// load, and a face the route answers with a 404 fails it, as a sheet that never reached the page
+// would. And a page can replace its document after `page.goto` returns: the app reloads when a
+// lazy chunk fails to download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a
+// trace of the agents row). The layout sheet reaches the new document without another call, so
+// the reading taken there is still in the pinned faces and with no transitions. A layout reading
+// requires only the faces its page draws, and loads none itself (`expectDrawnInPinnedFaces`). On
+// pages whose root is in `Inter`, as the app's is, a page of words passes it with `Inter` 400 the
+// one pinned face loaded, and still passes with the bold face answered with a 404, which fails a
+// page whose words hold bold (`Inter` 700); a 404 for the face of its words fails the page of
+// words (`Inter` 400).
+test("a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces", async ({
   page,
 }) => {
   const origin = "http://layout-fonts.test";
@@ -642,43 +658,69 @@ test("a pinned face that does not load fails a reading, and the layout sheet rea
   );
   await page.goto(`${origin}/`);
   await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
+
+  for (const [path, words] of [
+    ["/words", "words"],
+    ["/bold", "words <b>bold</b>"],
+  ]) {
+    await page.route(`${origin}${path}`, (route) =>
+      route.fulfill({
+        body: `<!doctype html><html style="font-family: Inter"><p>${words}</p></html>`,
+        contentType: "text/html",
+      })
+    );
+  }
+  await page.goto(`${origin}/words`);
+  await expectDrawnInPinnedFaces(page);
+  // The check loaded no face: the one loaded is the face the words are drawn in.
+  expect(
+    await page.evaluate(() =>
+      [...document.fonts]
+        .filter((face) => face.status === "loaded")
+        .map((face) => `${face.family.replace(/^"|"$/g, "")} ${face.weight}`)
+    )
+  ).toEqual(["Inter 400"]);
+  await page.route("**/__layout-fonts/dejavu/DejaVuSans-Bold.ttf", (route) =>
+    route.fulfill({ body: "gone", status: 404 })
+  );
+  await page.goto(`${origin}/bold`);
+  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 700 (error)");
+  await page.goto(`${origin}/words`);
+  await expectDrawnInPinnedFaces(page);
+  await page.route("**/__layout-fonts/dejavu/DejaVuSans.ttf", (route) =>
+    route.fulfill({ body: "gone", status: 404 })
+  );
+  await page.goto(`${origin}/words`);
+  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
 });
 
-/** How long the settle row holds the shown document's own Inbox read before it answers it. */
-const SHOWN_READ_HOLD_MS = 1500;
+/** The poll of the settle wait from which the settle row lets the shown document's own count
+ *  read, and then the Inbox mark, go: the wait answers on two final readings in a row
+ *  (`waitForInboxCountUnmarked`), so one that ignored the read or the mark answers in its second
+ *  poll, and one that reads it begins its third still holding. */
+const LET_GO_AT_POLL = 3;
 
-// The settle wait counts the Inbox number's reads of the document the page shows, and of no
-// document the page replaced: a replaced document's reads stay in `page.requests()` answered by
-// nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
-// 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
-// here leaves two such reads: one sent before its successor's navigation request, and one sent
-// after it and before the successor commits. The shown document's own read is held, and the wait
-// settles only once that read has its answer.
+// The settle wait of a page answered from routes holds while an element carries the Inbox
+// number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
+// page shows sent is in flight, and never for a read of a document the page replaced: such a read
+// stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
+// it would never settle. The read here is the number's count of the asks waiting on the reader
+// (`GET /api/v1/me/asks/waiting-count`). The replaced document here leaves two such reads: one
+// sent before its successor's navigation request, and one sent after it and before the successor
+// commits. The shown document's own read is held first, with no mark on the page; then, with no
+// read in flight, the page's one element carries the mark. The wait must hold through each.
 //
-// The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
-// - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
-// a median of 9-14 ms, a 90th percentile of 24-28, a 99th of 57-73 and a maximum of 93. The wait
-// restarts its 500 ms window at the end of the last poll that saw the shown read in flight. That
-// poll began before the read's answer reached the tracker, and the next one, at most 100 + d
-// later, saw no read; so the window starts after answeredAt - 100 - d, and a wait that counts the
-// read settles no earlier than answeredAt + 400 - d. A wait that did not count it would settle
-// 500 ms and at most one poll after it starts, about 600 + d ms into the 1,500 ms hold, so about
-// 900 ms before the answer. The bound of 250 stands between the two: it holds for every d up to
-// 150 ms, well past the slowest poll measured, and a wait that ignored the read would miss it by
-// about 1,150 ms. (A hold of 600 ms with a bound of 500 put the bound at the top of the first
-// range, 400 + 4d to 500 + 5d as the poll's phase falls: CI read 492, dispatch-browser-pr shard 2
-// of run 45450047809.)
-//
-// Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
-// the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-// SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it.
-test("the settle wait waits on the shown document's Inbox reads and on no replaced one's @pr", async ({
+// The bound. The wait has no window, so each half's bound is the moment the row lets the read or
+// the mark go: a wait that reads it returns after that moment, and one that ignored it would
+// return in its second poll, which reads the number final again, before it. The row lets each go
+// once the wait has begun its third poll (`LET_GO_AT_POLL`), counted where each poll begins, at
+// its read of the requests in flight, or once the wait has answered, whichever comes first.
+test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
   const html = (read: string) =>
-    `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
+    `<!doctype html><main>A page</main><script>fetch("/api/v1/me/asks/waiting-count?${read}")</script>`;
   // The first load is answered; the reload's document request is held, so the replaced document
   // is still there to send a read after its successor's navigation request.
   const successor = Promise.withResolvers<Route>();
@@ -689,11 +731,11 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
     else successor.resolve(route);
   });
   const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/inbox?*`, (route) => {
+  await page.route(`${origin}/api/v1/me/asks/waiting-count?*`, (route) => {
     reads.push(route);
   });
 
-  const inFlight = await trackDocumentRequests(page);
+  const requests = await trackDocumentRequests(page);
   await page.goto(`${origin}/`);
   await expect.poll(() => reads.length).toBe(1);
   // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
@@ -701,7 +743,7 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
   // navigation is pending.
   await page.evaluate(() => {
     window.location.reload();
-    setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
+    setTimeout(() => void fetch("/api/v1/me/asks/waiting-count?after"), 50);
   });
   const held = await successor.promise;
   await expect.poll(() => reads.length).toBe(2);
@@ -709,7 +751,7 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
   await expect.poll(() => reads.length).toBe(3);
   const [before, after, shown] = reads;
   if (before === undefined || after === undefined || shown === undefined) {
-    throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
+    throw new Error(`the page sent ${reads.length} count reads, where the row reads three`);
   }
   // The control's premise: both reads of the replaced document are still listed, answered by
   // nothing and failed by nothing, and the second was sent after the successor's own request.
@@ -720,20 +762,54 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
   }
   expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
 
-  let answeredAt = 0;
-  const answer = (async () => {
-    // Held long enough that a wait which ignored the read would settle well before it is answered.
-    await page.waitForTimeout(SHOWN_READ_HOLD_MS);
-    answeredAt = Date.now();
-    await shown.fulfill({ json: [] });
-  })();
-  await waitForRouteSettled(page, { ready: (current) => [current.getByRole("main")] }, inFlight);
-  const settledAt = Date.now();
-  await answer;
-  expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
+  const drawn = { ready: (current: Page) => [current.getByRole("main")] };
+  // The requests in flight as the wait reads them, each poll's reading counted.
+  let polls = 0;
+  let letGo: { readonly at: number; readonly reached: () => void } | undefined;
+  const counted: RouteAnsweredRequests = {
+    answers: "routes",
+    inFlight: () => {
+      polls += 1;
+      if (letGo !== undefined && polls >= letGo.at) letGo.reached();
+      return requests.inFlight();
+    },
+  };
+  /** Settles once the wait has begun its `LET_GO_AT_POLL`th poll from now, or has answered. */
+  const heldUntil = (settled: Promise<unknown>): Promise<unknown> => {
+    const reached = Promise.withResolvers<void>();
+    letGo = { at: polls + LET_GO_AT_POLL, reached: reached.resolve };
+    return Promise.race([reached.promise, settled]);
+  };
+  const order: string[] = [];
+
+  const settledOnRead = waitForRouteSettled(page, drawn, counted).then(() =>
+    order.push("settled on the read")
+  );
+  await heldUntil(settledOnRead);
+  order.push("read answered");
+  await shown.fulfill({ json: { count: 0 } });
+  await settledOnRead;
+  expect(order).toEqual(["read answered", "settled on the read"]);
+
+  // The mark, with nothing in flight: the shown read has had its answer.
+  const marked = page.getByRole("main");
+  await marked.evaluate((element) => element.setAttribute("data-inbox-count-pending", ""));
+  const settledOnMark = waitForRouteSettled(page, drawn, counted).then(() =>
+    order.push("settled on the mark")
+  );
+  await heldUntil(settledOnMark);
+  order.push("mark gone");
+  await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
+  await settledOnMark;
+  expect(order).toEqual([
+    "read answered",
+    "settled on the read",
+    "mark gone",
+    "settled on the mark",
+  ]);
 });
 
-test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
+test("a layout reading fails on a blank page, and on any breach of a drawn one", async ({
   page,
 }) => {
   const place = { route: "control", width: 360 } as const;
@@ -752,9 +828,9 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
       `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
     );
   });
-  expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
+  expect(
+    failureIdentities(judgeReading(place, await page.evaluate(measureLayout, { column: false })))
+  ).toEqual([{ place, type: "too-few-elements" }]);
 
   const drawn = await measure(page, entries(120));
   expect(judgeReading(place, drawn)).toEqual([]);
@@ -766,7 +842,7 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
   ]);
 });
 
-test("a layout reading counts the breaches of one element as one failure @pr", async ({ page }) => {
+test("a layout reading counts the breaches of one element as one failure", async ({ page }) => {
   const place = { route: "counted", width: 360 } as const;
   // Two cut blocks in one named region, whose nearest name is the region's.
   const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
@@ -781,7 +857,7 @@ test("a layout reading counts the breaches of one element as one failure @pr", a
   expect(failures[0]?.message).toContain("(2 of them)");
 });
 
-test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator @pr", async ({
+test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator", async ({
   page,
 }) => {
   const place = { route: "grouped", width: 360 } as const;
@@ -834,7 +910,7 @@ function closedGroups(count: number): string {
   ).join("");
 }
 
-test("openCappedGroups opens every closed group, one press each, and stops at its bound @pr", async ({
+test("openCappedGroups opens every closed group, one press each, and stops at its bound", async ({
   page,
 }) => {
   await measure(page, closedGroups(3));

@@ -9,6 +9,7 @@ import {
   daemonApiRecords,
   entryFixtures,
 } from "./daemon-api-records";
+import { DISPATCH_HANDOFF_BODY_MAX } from "./dispatch-tools";
 import { EnvelopeSchema } from "./envelope";
 import * as legionApi from "./legion-api";
 import {
@@ -25,8 +26,14 @@ import {
   LegionCompactResponse,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
+  LegionControllerNoticeRequest,
+  LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
   LegionControllerSecretResponse,
+  LegionDefectReportRequest,
+  LegionDefectReportResponse,
+  LegionDefectWithdrawRequest,
+  LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
   LegionEscalateRequest,
@@ -47,6 +54,7 @@ import {
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
+  LegionOperatorPodReleaseConfirmationRequest,
   LegionOperatorProjectP0BoundRequest,
   LegionOperatorProjectPauseRequest,
   LegionOwedRequest,
@@ -57,6 +65,8 @@ import {
   LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
+  LegionPodReleaseConfirmationRequest,
+  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundRequest,
@@ -69,17 +79,24 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionRepositoryVisibilityResponse,
+  LegionReviewAssignRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
+  LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
+  LegionWaitNewsResponse,
+  LegionWaitResponse,
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
   legionStateMessage,
 } from "./legion-api";
-import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES } from "./legion-roles";
+import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
 test("a look's report names its check and carries no step's record or commit", () => {
@@ -91,7 +108,7 @@ test("a look's report names its check and carries no step's record or commit", (
     wakeAt: "2026-10-19T09:00:00Z",
   };
   expect(LegionHandoffCompleteRequest.parse(report)).toEqual(report);
-  for (const fields of [{ commit: "c0ffee" }, { handoffId: "handoff" }, { handoffVersion: 1 }]) {
+  for (const fields of [{ commit: "c0ffee" }, { report: '{"head":"c0ffee"}' }]) {
     expect(LegionHandoffCompleteRequest.safeParse({ ...report, ...fields }).success).toBeFalse();
   }
 });
@@ -116,6 +133,96 @@ test("a look's report gives its look id, and only a report naming its check give
   expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
     "lookId is carried only by a report naming checkOpenedAt",
   ]);
+});
+
+// The one-call completion: a step's completion carries its handoff report as the text of one JSON
+// object of at most DISPATCH_HANDOFF_BODY_MAX bytes, which the daemon writes as the handoff record
+// itself, and names no record of its own (HANDOFF_REPORT_INVALID; the record fields are gone).
+test("a completion carries its handoff report as the text of one JSON object within the cap, and names no record", () => {
+  const head = "a".repeat(40);
+  const completion = {
+    grantId: "grant",
+    summary: "Done.",
+    verdict: "",
+    commit: head,
+    report: JSON.stringify({ head, note: "The next role reads this." }),
+  };
+  expect(LegionHandoffCompleteRequest.parse(completion)).toEqual(completion);
+  for (const fields of [{ handoffId: "6f1d2c3b" }, { handoffVersion: 2 }]) {
+    expect(
+      LegionHandoffCompleteRequest.safeParse({ ...completion, ...fields }).success
+    ).toBeFalse();
+  }
+  for (const report of ["", "[1]", '"text"', "null", "{not json", "{} {}"]) {
+    expect(LegionHandoffCompleteRequest.safeParse({ ...completion, report }).success).toBeFalse();
+  }
+  // The cap counts UTF-8 bytes, so a filler of two-byte characters reaches it exactly, and one
+  // more byte passes it, which a count of characters would not see.
+  const filler = "é".repeat((DISPATCH_HANDOFF_BODY_MAX - '{"a":""}'.length) / 2);
+  expect(
+    LegionHandoffCompleteRequest.safeParse({ ...completion, report: `{"a":"${filler}"}` }).success
+  ).toBeTrue();
+  expect(
+    LegionHandoffCompleteRequest.safeParse({ ...completion, report: `{"a":"${filler}x"}` }).success
+  ).toBeFalse();
+});
+
+// The review footer goes: the reviewer submits its review through the daemon's route, which
+// posts it as the review App and records whose it is and the head it read.
+test("a review submission names its event, a body for every event but approve, its inline comments and the pull request it is of", () => {
+  const approve = { grantId: "grant", event: "approve", body: "" } as const;
+  expect(LegionReviewSubmitRequest.parse(approve)).toEqual(approve);
+  const changes = {
+    grantId: "grant",
+    event: "request_changes" as const,
+    body: "The test misses the empty case.",
+    head: "b".repeat(40),
+    comments: [
+      { path: "src/a.ts", line: 3, side: "RIGHT" as const, body: "This branch never runs." },
+      { path: "src/b.ts", line: 1, body: "Name the case." },
+    ],
+    pullRequest: { repo: "acme/widgets", number: 1247 },
+  };
+  expect(LegionReviewSubmitRequest.parse(changes)).toEqual(changes);
+  const refused = [
+    { ...approve, event: "dismiss" },
+    { ...changes, body: " \t\n" },
+    { ...changes, event: "comment", body: "" },
+    { ...changes, comments: [{ path: "src/a.ts", line: 0, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, side: "MIDDLE", body: "x" }] },
+    { ...changes, comments: [{ line: 3, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, body: "x", position: 4 }] },
+    { ...changes, pullRequest: { repo: "acme/widgets" } },
+    { ...changes, pullRequest: { repo: "acme/widgets", number: 0 } },
+    { ...approve, footer: "<!-- legion: {} -->" },
+  ];
+  for (const body of refused) {
+    expect(LegionReviewSubmitRequest.safeParse(body).success, JSON.stringify(body)).toBeFalse();
+  }
+  const answer = { reviewId: 3021984, head: "b".repeat(40) };
+  expect(LegionReviewSubmitResponse.parse(answer)).toEqual(answer);
+});
+
+// The issue's record shows each review submitted through that route, newest first, with whose it
+// is and the head it read: what an architect reads in place of a footer.
+test("an issue's record keeps the reviews submitted through the daemon", () => {
+  const record = fixture("issue-record.json") as Record<string, unknown>;
+  const submittedReviews = [
+    {
+      repo: "acme/widgets",
+      number: 1247,
+      reviewId: 3021984,
+      event: "approve",
+      head: "b".repeat(40),
+      claim: "legion-legion-legion-208-reviewer",
+      session: "",
+      entry: 0,
+      submittedAt: "2026-12-14T03:00:00Z",
+    },
+  ];
+  expect(LegionIssueRecordResponse.parse({ ...record, submittedReviews })).toMatchObject({
+    submittedReviews,
+  });
 });
 
 const fixtureDir = path.join(import.meta.dir, "..", "fixtures", "daemon-api");
@@ -190,12 +297,14 @@ const stateWithRepositoriesAt152 = LegionStateResponse.extend({ repositories: re
 const CLAIM_SECRET = fixtureSecret("claim");
 
 /** Every fixture the Go golden test writes, with the schema that must accept it. A new fixture
- * with no entry here fails the first test rather than going unchecked. */
+ * with no entry here fails its row of the drift gate rather than going unchecked. */
 const schemas: Record<string, z.ZodType> = {
   // Written by internal/daemon's TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds: the
   // state route's body for a caller at this contract, over the daemon's own state source of a
   // seeded database.
   "state.json": LegionStateResponse,
+  // The daemon's task seed projects the tasks of a five-task issue and a one-task issue.
+  "state-tasks.json": LegionStateResponse,
   // The four states below are that composition's too, each over a seed of its own and with the
   // route's marks taken off what it served: a project at Stage 3, an operator's spawn on an issue the
   // workflow keeps no record of, the populated record ten seconds into a pause, which carries
@@ -217,6 +326,18 @@ const schemas: Record<string, z.ZodType> = {
   // One issue's record (`GET /legion/v1/issues/{key}/record`), which answers the very value the
   // state holds under `issues.<key>`: the issue schema the state response already carries.
   "issue-record.json": LegionIssueRecordResponse,
+  "issue-task-record.json": LegionIssueRecordResponse,
+  "task-dirs.json": z.object({
+    cases: z.array(
+      z.object({
+        name: z.string(),
+        workspace: z.string(),
+        branch: z.string(),
+        dir: z.string().optional(),
+        refused: z.boolean().optional(),
+      })
+    ),
+  }),
   // The typed health body (`api.Health`, `GET /healthz`): that the daemon is serving, and the
   // project it serves, which the controller's boot check reads.
   "health.json": LegionHealthResponse,
@@ -240,15 +361,24 @@ const schemas: Record<string, z.ZodType> = {
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
+  "wait.json": LegionWaitResponse,
+  "wait-news.json": LegionWaitNewsResponse,
+  "repository-visibility.json": LegionRepositoryVisibilityResponse,
   "register-controller.json": LegionControllerRegisterResponse,
+  "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
   "operator-claim.json": LegionOperatorClaimResponse,
   "operator-forget-session.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
+  // One page of the operator's list (contract entry 20261205113131 operator-claims-page), with the
+  // `next` cursor of a page after which more claims follow.
+  "operator-claims-page.json": LegionOperatorClaimsResponse,
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
+  // The review-submission entry's answer: GitHub's id of the review and the head it was posted at.
+  "review-submit.json": LegionReviewSubmitResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
@@ -266,6 +396,7 @@ const schemas: Record<string, z.ZodType> = {
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
+  "review-assign.json": LegionEmptyResponse,
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
   "task-stop.json": LegionEmptyResponse,
@@ -295,6 +426,15 @@ const schemas: Record<string, z.ZodType> = {
   // a replay with one record of each outcome and one left, and the ids a discard closed.
   "intake-replay.json": LegionIntakeReplayResponse,
   "intake-discard.json": LegionIntakeDiscardResponse,
+  // The defect routes (the defect-calls entry), each written by internal/api's golden of what the
+  // route answers: a report the daemon recorded, and the withdrawal of one.
+  "defect-report.json": LegionDefectReportResponse,
+  "defect-withdraw.json": LegionDefectWithdrawResponse,
+  // The controller's confirmation of the release of an issue pod that no path can read (the
+  // workspace-release-confirmation entry), written by internal/api's
+  // TestPodReleaseConfirmationRouteGolden from what the route answers: the issue's records, the one
+  // observation of the pod with its two notices queued and the controller's confirmation.
+  "pod-release-confirmation.json": LegionPodReleaseRecordsResponse,
   // Nor this one: the numbers of the numbered entries of `internal/api/version.go`, from the
   // serving floor to L, its greatest, ascending. No later change adds to it: a contract change is
   // an entry with one fixture under `contracts/`, so the number a build speaks is L plus its count
@@ -415,6 +555,25 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_STALE_ENTRY"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a completion read against a run a later owed start supersedes and
+  // the words that refusal tells the worker to act on (`RunSupersededInstruction` in
+  // `internal/core/workflow/words.go`), written by `internal/api`'s
+  // TestRunSupersededInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "run-superseded.json": z.strictObject({
+    code: z.literal("HANDOFF_RUN_SUPERSEDED"),
+    instruction: z.string().min(1),
+  }),
+  // Nor this one: the code of a completion that is not of its task's own current run at the place
+  // the task stands at and the words that refusal tells the worker to act on
+  // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
+  // `internal/api`'s TestNotCurrentStepInstructionGolden so that
+  // `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's description for
+  // that code to the daemon's own text, word for word.
+  "not-current-step.json": z.strictObject({
+    code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
@@ -524,12 +683,16 @@ function droppedFromState(state: unknown): string | undefined {
 // and the parse still succeeds. Every key of a Go-written file has a line in its schema exactly
 // when the parse equals the file by value, so that equality is the gate. By value and not by
 // text: a stripping object rebuilds a value's keys in its shape's order, so a key-order
-// comparison of the state goldens would be red before any drift.
-test("every Go-written fixture parses to a value equal to the file", () => {
-  const names = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
-  expect(names.length).toBeGreaterThan(0);
+// comparison of the state goldens would be red before any drift. Each fixture is a row of its
+// own, so a drift reports every fixture it reaches, not only the first the directory lists.
+const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
-  for (const name of names) {
+test("every Go-written fixture parses to a value equal to the file", () => {
+  expect(goWrittenFixtures.length).toBeGreaterThan(0);
+});
+
+for (const name of goWrittenFixtures) {
+  test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
     const file = fixture(name);
@@ -538,19 +701,61 @@ test("every Go-written fixture parses to a value equal to the file", () => {
     const dropped = firstDroppedKey(file, parsed?.data);
     expect(dropped, `${name}: the Go field ${dropped} has no line in its schema`).toBeUndefined();
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
-  }
+  });
+}
+
+test("the state fixture preserves each served task", () => {
+  const state = fixture("state-tasks.json");
+  expect(droppedFromState(state)).toBeUndefined();
+  const issue = LegionStateResponse.parse(state).issues["LEGION-208"];
+  expect(issue?.tasks?.map((task) => task.id)).toEqual(["a", "b", "c", "d", "e"]);
+});
+
+// The operator's list answers a keyset page with `next`, the token of the page's last claim, while
+// more claims follow, and answers its last page, and every answer that is no page, with none
+// (contract entry 20261205113131 operator-claims-page). A schema that drops or renames the key
+// fails the first half; one that keeps a cursor on the final answer fails the second.
+test("LegionOperatorClaimsResponse keeps a page's next cursor", () => {
+  const page = fixtureBody("operator-claims-page.json");
+  expect(page.next).toBe("legion-legion-legion-209-implementer");
+  expect(LegionOperatorClaimsResponse.parse(page).next).toBe(
+    "legion-legion-legion-209-implementer"
+  );
+  const final = fixtureBody("operator-claims.json");
+  expect("next" in final).toBeFalse();
+  expect(LegionOperatorClaimsResponse.parse(final).next).toBeUndefined();
 });
 
 // The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,
 // built before the deployment defined the role (the daemon's populatedOutbox), and LEGION-208 with
-// none: the key parses with its roles, and the issue no such start waits on carries no key.
-test("a served issue keeps the roles whose start waits for its pod", () => {
+// none: each start parses as its role and the token of the claim it starts, and the issue no such
+// start waits on carries no key.
+test("a served issue keeps each start that waits for its pod, by its role and its claim", () => {
   const state = fixture("state.json");
   expect(droppedFromState(state)).toBeUndefined();
   const issues = LegionStateResponse.parse(state).issues;
-  expect(issues["LEGION-220"]?.startWaitsForPod).toEqual(["checker"]);
+  expect(issues["LEGION-220"]?.startWaitsForPod).toEqual([
+    { role: "checker", token: roleToken("legion", "LEGION-220", "checker") },
+  ]);
   expect(issues["LEGION-208"]).toBeDefined();
   expect(issues["LEGION-208"]?.startWaitsForPod).toBeUndefined();
+});
+
+// A daemon below the start-wait token's entry, such as the release before it after a rollback,
+// serves each start of an issue's `startWaitsForPod` as its role alone, each role once
+// (`withoutStartWaitTokens` on that daemon's side). The state schema takes those bare roles as they
+// stand, so a plugin of this release still reads the whole state of that daemon.
+test("a served issue whose starts are bare roles still parses", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const waiting = state.issues["LEGION-220"];
+  if (!Array.isArray(waiting?.startWaitsForPod)) {
+    throw new Error("state fixture lacks LEGION-220's startWaitsForPod");
+  }
+  waiting.startWaitsForPod = ["checker"];
+  expect(droppedFromState(state)).toBeUndefined();
+  expect(LegionStateResponse.parse(state).issues["LEGION-220"]?.startWaitsForPod).toEqual([
+    "checker",
+  ]);
 });
 
 // The drift gate on the bus's side: the payload of every envelope of a message golden parses to a
@@ -657,9 +862,11 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   ...Object.fromEntries(Object.entries(ANSWER_SCHEMAS).map(([id, schema]) => [id, [schema]])),
   health: [LegionHealthResponse],
   "register-controller": [LegionControllerRegisterResponse],
+  "controller-notice": [LegionControllerNoticeResponse],
   "release-records": [LegionReleaseRecordsResponse],
   grant: [LegionGrantResponse],
   "handoff-complete": [LegionHandoffCompleteResponse],
+  "review-submit": [LegionReviewSubmitResponse],
   "empty-object": [LegionEmptyResponse],
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
@@ -672,7 +879,12 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "intake-discard": [LegionIntakeDiscardResponse],
   "p0-bound": [LegionP0BoundResponse],
   "pod-update": [LegionPodUpdateResponse],
+  "defect-report": [LegionDefectReportResponse],
+  "defect-withdraw": [LegionDefectWithdrawResponse],
+  "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
+  wait: [LegionWaitResponse],
+  "wait-news": [LegionWaitNewsResponse],
 };
 
 /** The reason the refusal's `reasons` is named by no schema of this module. */
@@ -1344,6 +1556,7 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
     "implementing",
     "testing",
     "reviewing",
+    "step",
     "accepting",
     "retro",
     "merging",
@@ -1361,23 +1574,37 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
 });
 
 // A step of a role of the deployment runs as the phase `step`, and the issue names the role that
-// works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue at `step`
-// may hold no claim of that role yet; a held issue keeps the failed claim of that role as its
-// worker.
+// works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue whose pod
+// was built before that role names it in `startWaitsForPod` (the deployment-role-steps entry) and
+// holds no claim of it; a held issue keeps the failed claim of that role as its worker.
 test("the state golden carries an issue at step and the role of the deployment that works it", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   const atStep = state.issues["LEGION-240"];
   expect([atStep?.phase, atStep?.stepRole]).toEqual(["step", "checker"]);
+  expect(atStep?.startWaitsForPod).toEqual([
+    { role: "checker", token: roleToken("legion", "LEGION-240", "checker") },
+  ]);
   expect(Object.keys(atStep?.workers ?? {})).toEqual([]);
   const held = state.issues["LEGION-241"];
   expect([held?.phase, held?.heldFrom, held?.stepRole]).toEqual(["held", "step", "checker"]);
   expect(Object.keys(held?.workers ?? {})).toEqual(["checker"]);
 });
 
+// A move back may go to `step` and name the step it returns to by its place, 1 for the task's first
+// (`api.PhaseBackwardRequest.ReturnTo`), as a failed completion does.
+test("a move back may go to step and name the place it returns to", () => {
+  const move = { grantId: "grant-208", to: "step", reason: "the check failed", returnTo: 2 };
+  expect(LegionPhaseBackwardRequest.safeParse(move).error?.issues ?? []).toEqual([]);
+  const { returnTo: _, ...unnamed } = move;
+  expect(LegionPhaseBackwardRequest.safeParse(unnamed).success).toBeTrue();
+  expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
+});
+
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, and contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`.
+// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
+// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
+// waits in verifying, after `task_stopped`.
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
@@ -1392,6 +1619,7 @@ test("the held words are the daemon's, with awaiting_children before design_gate
     "accepted_ancestor",
     "children_before_retro",
     "task_stopped",
+    "close_waits",
     "at_work",
     "unclassified",
   ]);
@@ -1578,9 +1806,10 @@ test("the state golden carries the experiments each issue was drawn for", () => 
 // issue neither has reached carries none of the four, so each is optional, and a daemon before
 // this contract sends none of them, whose state must still parse.
 //
-// LEGION-210's pull request is open on the repository it left, which the issue's `repo` and the
-// pull request's own name together: that is how a reader of one record reads that the issue has
-// open work on a repository it no longer works.
+// LEGION-210's pull request is open on the repository it left, and the state serves it in no view
+// (dispatch://INFRA-5910/comment/234a0d3e-de71-4456-bafe-c042a6191e4d): it is in neither the
+// issue's set nor its merge, so the issue carries neither `pullRequest` nor `pullRequests`, and the
+// issue's next task names it.
 test("the state golden carries an issue's repository correction and the change still to be applied", () => {
   const state = fixture("state.json") as {
     issues: Record<string, Record<string, unknown>>;
@@ -1599,11 +1828,9 @@ test("the state golden carries an issue's repository correction and the change s
     repoBefore: "acme/widgets",
     repoCorrectedAt: "2126-09-22T07:40:00Z",
   });
-  expect({
-    repo: (corrected.pullRequest as Record<string, unknown>).repo,
-    number: (corrected.pullRequest as Record<string, unknown>).number,
-    state: (corrected.pullRequest as Record<string, unknown>).state,
-  }).toEqual({ repo: "acme/widgets", number: 1243, state: "open" });
+  expect(
+    Object.keys(corrected).filter((key) => key === "pullRequest" || key === "pullRequests")
+  ).toEqual([]);
   expect({
     repo: waiting.repo,
     repoChangePending: waiting.repoChangePending,
@@ -1840,29 +2067,6 @@ test("wakeAt refuses a time with no seconds, as the daemon's decode does", () =>
   }
 });
 
-// A file-backed phase's completion names the Dispatch handoff record the worker wrote: the
-// planner, tester and reviewer report it alone, the implementer with the commit it pushed. A record
-// is named by a non-empty id and a positive version.
-test("a phase completion names its handoff record", () => {
-  const planner = {
-    grantId: "grant-208",
-    summary: "Planned.",
-    verdict: "",
-    handoffId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
-    handoffVersion: 1,
-  };
-  expect(LegionHandoffCompleteRequest.safeParse(planner).success).toBeTrue();
-  expect(
-    LegionHandoffCompleteRequest.safeParse({ ...planner, commit: "abc123" }).success
-  ).toBeTrue();
-  expect(LegionHandoffCompleteRequest.safeParse({ ...planner, handoffId: "" }).success).toBeFalse();
-  for (const handoffVersion of [0, -1, 1.5]) {
-    expect(
-      LegionHandoffCompleteRequest.safeParse({ ...planner, handoffVersion }).success
-    ).toBeFalse();
-  }
-});
-
 // The completion that ends the retro rates the plan the issue ran: `planRating`, a whole number from
 // 1 to 5, and `planReason`, why, in one to 2,000 characters counted as the daemon counts them
 // (Unicode code points) and not all blank, the two together. A completion that carries neither
@@ -1953,15 +2157,19 @@ test("a failed step's completion names the step its task returns to", () => {
 // the version is taken, with the role whose agent works it; a task that does not run carries none.
 // No plugin code reads a field of the answer, so the reader takes each as optional and refuses
 // only a value of the wrong type; the `legion` tool hands the agent what this schema keeps, so
-// `running` must be kept whole.
-test("register_plan answers each task of the plan it took with its steps and the act it runs", () => {
+// `running` must be kept whole. The contract entry 20261204223640 (several-tasks): each task
+// carries `needs`, the tasks it needs by id, and the plan `added`, the tasks the version added by
+// id, each an empty list for none and never null, and both are kept whole for the same reason.
+test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
   expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
     plan: {
       version: 4,
+      added: ["a"],
       tasks: [
         {
           id: "a",
           steps: ["implementer", "reviewer"],
+          needs: [],
           running: [{ kind: "step", place: 1, role: "implementer" }],
         },
       ],
@@ -1969,6 +2177,19 @@ test("register_plan answers each task of the plan it took with its steps and the
   });
   const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
+  const several = {
+    plan: {
+      version: 2,
+      added: ["b"],
+      tasks: [
+        { id: "a", steps: ["implementer"], needs: [] },
+        { id: "b", steps: ["implementer", "reviewer"], needs: ["a"] },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(several)).toEqual(several);
+  const addsNone = { plan: { version: 3, added: [], tasks: several.plan.tasks } };
+  expect(LegionPlanRegisterResponse.parse(addsNone)).toEqual(addsNone);
   const atRetro = {
     plan: {
       version: 2,
@@ -1988,9 +2209,18 @@ test("register_plan answers each task of the plan it took with its steps and the
     { id: "a", steps: [], running: [{ kind: "step", place: -1, role: "implementer" }] },
     { id: "a", steps: [], running: [{ kind: "", place: 1, role: "implementer" }] },
     { id: "a", steps: [], running: { kind: "step", place: 1, role: "implementer" } },
+    { id: "a", steps: [], needs: null },
+    { id: "a", steps: [], needs: [""] },
+    { id: "a", steps: [], needs: "a" },
   ]) {
     expect(
       LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success
+    ).toBeFalse();
+  }
+  for (const added of [null, [""], "a"]) {
+    expect(
+      LegionPlanRegisterResponse.safeParse({ plan: { version: 1, added, tasks: none.plan.tasks } })
+        .success
     ).toBeFalse();
   }
   expect(
@@ -2021,9 +2251,9 @@ test("a state with a stopped task and a parent held for its children parses", ()
 
 // Contract 219 gives each of those two holds its own word in `admission.held`:
 // `children_before_retro`, a parent held before its retro, whose `heldBy` names each issue beneath
-// it still in the workflow, and `task_stopped`, a stopped task that keeps no slot, with no
-// `heldBy`. A state whose held rows carry them parses, each row kept as served; a word outside
-// `LEGION_HELD_REASONS` is refused.
+// it still in the workflow and not in `verifying`, and `task_stopped`, a stopped task that keeps no
+// slot, with no `heldBy`. A state whose held rows carry them parses, each row kept as served; a
+// word outside `LEGION_HELD_REASONS` is refused.
 test("a state whose held rows name a parent held before its retro and a stopped task parses", () => {
   const state = fixture("state.json") as {
     admission: { held: { issue: string; reason: string; heldBy?: string[] }[] };
@@ -2279,9 +2509,17 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   expect(parsed.issues["LEGION-207"]?.lingerUntil).toBe("2126-09-22T10:10:12Z");
   expect(parsed.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
   // The pending task is the five facts and the text is not one of them, here or anywhere in the
-  // body: the operator routes are the only surface that serves it.
+  // body: the operator routes are the only surface that serves it. Each issue's `pullRequests` are
+  // read past: a pull request of the set names the id of the task whose branch it is on (entry
+  // 20261204221307 (pull-requests)), and carries no pending task.
   expect(Object.keys(parsedWorking?.pendingTask ?? {}).sort()).toEqual(["phase", "queuedAt"]);
-  expect(JSON.stringify(parsed)).not.toContain('"task"');
+  // Each issue's `tasks` are read past too: a served task's waitsFor.task is a plan task ID, not
+  // the text of a claim's pending task.
+  expect(
+    JSON.stringify(parsed, (key, value: unknown) =>
+      key === "tasks" || key === "pullRequests" ? undefined : value
+    )
+  ).not.toContain('"task"');
 
   // A cause outside the seven words, a linger that is no instant and an empty key in the chain
   // are each refused rather than read.
@@ -2472,9 +2710,13 @@ test("every request the plugin sends parses and names its required fields", () =
         summary: "completed",
         verdict: "",
         commit: "abc123",
-        handoffId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
-        handoffVersion: 2,
+        report: '{"head":"abc123"}',
       },
+    ],
+    [
+      "review submit",
+      LegionReviewSubmitRequest,
+      { grantId: "grant-208", event: "approve", body: "" },
     ],
     [
       "issue status",
@@ -2530,6 +2772,11 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["pod update", LegionPodUpdateRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
+      "controller notice",
+      LegionControllerNoticeRequest,
+      { grantId: "controller-grant-1", key: "legion-outbox:41" },
+    ],
+    [
       "claim recovery of a deployment role",
       LegionClaimRequest,
       { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
@@ -2558,7 +2805,16 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "escalate",
       LegionEscalateRequest,
-      { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" },
+      {
+        grantId: "grant-208",
+        requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+        reason: "needs controller triage",
+      },
+    ],
+    [
+      "stall stopped",
+      LegionStallStoppedRequest,
+      { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
@@ -2567,6 +2823,17 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
     ],
     ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
+    [
+      "review assignment",
+      LegionReviewAssignRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        repo: "acme/widgets",
+        pullRequest: 42,
+        head: "51de000000000000000000000000000000000042",
+      },
+    ],
     [
       "register plan",
       LegionPlanRegisterRequest,
@@ -2578,6 +2845,23 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     ["stop task", LegionTaskStopRequest, { grantId: "grant-208", issue: "LEGION-209", task: "a" }],
+    // The defect routes (the defect-calls entry): a report of a defect of the change, at
+    // the head it was seen at, and the owning architect's withdrawal of one by its id.
+    [
+      "defect report",
+      LegionDefectReportRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        defect: "The merged widget drops its last row.",
+        head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+      },
+    ],
+    [
+      "defect withdrawal",
+      LegionDefectWithdrawRequest,
+      { grantId: "grant-208", issue: "LEGION-208", defect: "41", reason: "the fixture's own row" },
+    ],
     // The claim wire's own bodies (contracts 21 and 46), read from the goldens the Go side
     // writes rather than invented here.
     ["ready", LegionReadyRequest, ready],
@@ -2604,6 +2888,26 @@ test("every request the plugin sends parses and names its required fields", () =
         since: "2026-11-01T12:00:00Z",
       },
     ],
+    // The controller's confirmation of the release of an issue pod that no path can read (the
+    // workspace-release-confirmation entry), and the operator's, which is the CLI's body, held
+    // here as the mirror of the Go shape.
+    [
+      "pod release confirmation",
+      LegionPodReleaseConfirmationRequest,
+      {
+        grantId: "controller-grant-1",
+        issue: "LEGION-208",
+        podUid: "pod-a",
+        reason: "The person answered the ask and lets the workspace go.",
+        confirmedBy: "a person",
+        source: "dispatch://ACME-1115/ask/7",
+      },
+    ],
+    [
+      "operator pod release confirmation",
+      LegionOperatorPodReleaseConfirmationRequest,
+      { issue: "LEGION-208", podUid: "pod-a", reason: "The operator lets the workspace go." },
+    ],
   ];
 
   for (const [name, schema, request] of requests) {
@@ -2618,10 +2922,201 @@ test("every request the plugin sends parses and names its required fields", () =
   }
 });
 
-test("an escalation rejects empty required fields", () => {
-  const request = { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" };
-  for (const field of ["grantId", "issue", "reason"] as const) {
+test("an escalation rejects empty required fields and a request id that is no UUID", () => {
+  const request = {
+    grantId: "grant-208",
+    requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+    reason: "needs controller triage",
+  };
+  for (const field of ["grantId", "requestId", "reason"] as const) {
     expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+  expect(
+    LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
+  ).toBeFalse();
+  expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
+});
+
+// The review-assignment entry: an architect assigns its tree's reviewer one pull request of the
+// issue's repository at a full head. A head that is no full commit ID, no pull request, an empty
+// field and a field the route does not read are each refused.
+test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pullRequest: 42,
+    head: "51de000000000000000000000000000000000042",
+  };
+  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  for (const field of ["grantId", "issue", "repo", "head"] as const) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
+  }
+  for (const pullRequest of [0, -1, 4.2]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, pullRequest }).success).toBeFalse();
+  }
+  expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
+});
+
+// The defect routes (the defect-calls entry): a report names the issue, the defect's text and
+// the head it was seen at, and may name the check it is about; a withdrawal names the issue, the
+// defect's id and why. Each refuses a body that leaves out a field it requires, or sends it
+// empty, and a report that leaves out its check is the report it was.
+test("a defect report and a withdrawal refuse each field they require, and a report may leave out its check", () => {
+  const report = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "The merged widget drops its last row.",
+    head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+  };
+  const withdrawal = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "41",
+    reason: "the fixture's own row",
+  };
+  expect(LegionDefectReportRequest.parse(report)).toEqual(report);
+  expect(LegionDefectReportRequest.parse({ ...report, check: "c-after" })).toEqual({
+    ...report,
+    check: "c-after",
+  });
+  expect(LegionDefectReportRequest.safeParse({ ...report, check: "" }).success).toBeFalse();
+  expect(LegionDefectWithdrawRequest.parse(withdrawal)).toEqual(withdrawal);
+  expect(
+    LegionDefectWithdrawRequest.safeParse({ ...withdrawal, check: "c-after" }).success
+  ).toBeFalse();
+  const cases: ReadonlyArray<readonly [z.ZodType, Record<string, string>, readonly string[]]> = [
+    [LegionDefectReportRequest, report, ["grantId", "issue", "defect", "head"]],
+    [LegionDefectWithdrawRequest, withdrawal, ["grantId", "issue", "defect", "reason"]],
+  ];
+  for (const [schema, request, required] of cases) {
+    for (const field of required) {
+      const missing = Object.fromEntries(Object.entries(request).filter(([key]) => key !== field));
+      expect(schema.safeParse(missing).success, `${field} left out`).toBeFalse();
+      expect(schema.safeParse({ ...request, [field]: "" }).success, `${field} empty`).toBeFalse();
+    }
+  }
+});
+
+// No plugin code reads a defect answer: the `legion` tool hands it to its agent whole, so every
+// field is optional (`LEGION_ANSWER_READS`) and `state` is a word, not an enumeration, which the
+// daemon's table therefore declares none of: a word a later daemon adds is read rather than
+// refused. A field that is present is still held to its type.
+test("a defect answer is read with every field optional and its state as a word", () => {
+  const recorded = { defect: "41", state: "recorded", nextChange: 4 };
+  for (const state of ["recorded", "same", "joined", "a_later_word"]) {
+    expect(LegionDefectReportResponse.parse({ ...recorded, state })).toEqual({
+      ...recorded,
+      state,
+    });
+  }
+  expect(LegionDefectReportResponse.parse({})).toEqual({});
+  for (const wrong of [
+    { defect: 41 },
+    { defect: "" },
+    { state: "" },
+    { state: 7 },
+    { nextChange: 0 },
+    { nextChange: 1.5 },
+    { nextChange: "4" },
+  ]) {
+    expect(
+      LegionDefectReportResponse.safeParse({ ...recorded, ...wrong }).success,
+      JSON.stringify(wrong)
+    ).toBeFalse();
+  }
+  const withdrawn = { defect: "41", state: "withdrawn" };
+  expect(LegionDefectWithdrawResponse.parse(withdrawn)).toEqual(withdrawn);
+  expect(LegionDefectWithdrawResponse.parse({})).toEqual({});
+  expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, state: "" }).success).toBeFalse();
+  expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, defect: 41 }).success).toBeFalse();
+});
+
+// The confirmation of the release of an issue pod that no path can read (the
+// workspace-release-confirmation entry): the controller's request names every field, none empty,
+// since the daemon records the person and the reference to that person's word with it; the
+// operator's may leave the person and the reference out, and sends neither empty. Both refuse a key
+// they do not name.
+test("a pod release confirmation names the exact pod, the person and the reference, and the operator's may leave the person out", () => {
+  const controller = {
+    grantId: "controller-grant-1",
+    issue: "LEGION-208",
+    podUid: "pod-a",
+    reason: "The person answered the ask and lets the workspace go.",
+    confirmedBy: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+  expect(LegionPodReleaseConfirmationRequest.parse(controller)).toEqual(controller);
+  for (const field of Object.keys(controller)) {
+    const missing = Object.fromEntries(Object.entries(controller).filter(([key]) => key !== field));
+    expect(
+      LegionPodReleaseConfirmationRequest.safeParse(missing).success,
+      `${field} left out`
+    ).toBeFalse();
+    expect(
+      LegionPodReleaseConfirmationRequest.safeParse({ ...controller, [field]: "" }).success,
+      `${field} empty`
+    ).toBeFalse();
+  }
+  expect(
+    LegionPodReleaseConfirmationRequest.safeParse({ ...controller, pod: "pod-a" }).success
+  ).toBeFalse();
+  const operator = {
+    issue: "LEGION-208",
+    podUid: "pod-a",
+    reason: "The operator lets the workspace go.",
+  };
+  expect(LegionOperatorPodReleaseConfirmationRequest.parse(operator)).toEqual(operator);
+  expect(
+    LegionOperatorPodReleaseConfirmationRequest.parse({ ...operator, confirmedBy: "a person" })
+  ).toEqual({ ...operator, confirmedBy: "a person" });
+  for (const wrong of [{ confirmedBy: "" }, { source: "" }, { grantId: "controller-grant-1" }]) {
+    expect(
+      LegionOperatorPodReleaseConfirmationRequest.safeParse({ ...operator, ...wrong }).success,
+      JSON.stringify(wrong)
+    ).toBeFalse();
+  }
+});
+
+// No plugin code reads the records a confirmation answers: the `legion` tool hands them to its
+// agent whole, so every field is optional (`LEGION_ANSWER_READS`) and each word is a string, so a
+// word a later daemon adds is read rather than refused. A field that is present is still held to
+// its type.
+test("the pod release records are read with every field optional and each word as a string", () => {
+  const records = fixture("pod-release-confirmation.json") as {
+    observations: Record<string, unknown>[];
+    confirmations: Record<string, unknown>[];
+  };
+  expect(LegionPodReleaseRecordsResponse.parse(records)).toEqual(records);
+  expect(LegionPodReleaseRecordsResponse.parse({})).toEqual({});
+  expect(
+    LegionPodReleaseRecordsResponse.parse({ observations: [{}], confirmations: [{}] })
+  ).toEqual({
+    observations: [{}],
+    confirmations: [{}],
+  });
+  const later = {
+    observations: [{ operation: "a_later_act", architectNotice: { outcome: "a later outcome" } }],
+    confirmations: [{ caller: { kind: "a_later_caller" }, usedAct: "a_later_act" }],
+  };
+  expect(LegionPodReleaseRecordsResponse.parse(later)).toEqual(later);
+  for (const wrong of [
+    { observations: [{ podUid: "" }] },
+    { observations: [{ observedAt: "not a time" }] },
+    { observations: [{ lastReadAt: "not a time" }] },
+    { observations: [{ lastEvidence: "one line" }] },
+    { observations: [{ architectNotice: { outboxId: 0 } }] },
+    { confirmations: [{ id: "3" }] },
+    { confirmations: [{ confirmedBy: "" }] },
+    { confirmations: [{ startedRow: -1 }] },
+  ]) {
+    expect(
+      LegionPodReleaseRecordsResponse.safeParse(wrong).success,
+      JSON.stringify(wrong)
+    ).toBeFalse();
   }
 });
 
@@ -2663,6 +3158,22 @@ const CLOSE_WAIT = {
   unread: { cause: "no_read", since: "2026-11-27T06:00:00Z" },
 };
 
+test("an issue's checks carry each of its open production checks", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const issue = state.issues["LEGION-207"];
+  if (issue === undefined || typeof issue.check !== "object" || issue.check === null) {
+    throw new Error("state fixture lacks LEGION-207's check");
+  }
+  const { check } = issue;
+  const older = { ...check, pullRequest: 1238, openedAt: "2026-09-22T07:40:12Z" };
+  issue.productionChecks = [older, check];
+  const parsed = LegionStateResponse.parse(state).issues["LEGION-207"];
+  expect(parsed?.productionChecks).toEqual([older, check]);
+  expect(parsed?.check).toEqual(check);
+  issue.productionChecks = [{ ...older, role: "" }, check];
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
+});
+
 // An issue whose work merged waits in `verifying` for what its close waits on, which the state
 // serves as `closeWait` (the verifying entry). No plugin code reads it (`LEGION_ANSWER_READS`),
 // so every member is optional, and none of its words is an enumeration: a state, an answer, a
@@ -2676,10 +3187,17 @@ test("an issue in verifying carries what its close waits on, every member option
     throw new Error("state fixture lacks LEGION-208");
   }
   waiting.phase = "verifying";
-  waiting.closeWait = structuredClone(CLOSE_WAIT);
+  const closeWait = {
+    ...CLOSE_WAIT,
+    productionChecks: [
+      { ...CLOSE_WAIT.production, openedAt: "2026-11-25T08:00:00Z" },
+      { generation: 3, merge: "second-merge", state: "open", openedAt: "2026-11-25T09:00:00Z" },
+    ],
+  };
+  waiting.closeWait = structuredClone(closeWait);
   const parsed = LegionStateResponse.parse(state);
   expect(parsed.issues["LEGION-208"]?.phase).toBe("verifying");
-  expect(parsed.issues["LEGION-208"]?.closeWait).toEqual(CLOSE_WAIT);
+  expect(parsed.issues["LEGION-208"]?.closeWait).toEqual(closeWait);
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   waiting.closeWait = {};
@@ -2713,6 +3231,7 @@ test("an issue in verifying carries what its close waits on, every member option
     { nextChanges: -1 },
     { nextChanges: 1.5 },
     { production: { ...CLOSE_WAIT.production, generation: "3" } },
+    { productionChecks: [{ openedAt: "not a timestamp" }] },
     { beneath: [{ ...CLOSE_WAIT.beneath[0], key: "not an issue key" }] },
     { defects: [{ ...CLOSE_WAIT.defects[0], text: 7 }] },
     { unapproved: { ...CLOSE_WAIT.unapproved, checks: "c-removed" } },
@@ -2759,6 +3278,82 @@ test("an issue whose branch row was refused for good carries the refusal, every 
   }
   delete refused.branchRefused;
   expect(parses()).toBeTrue();
+});
+
+/** The `pullRequests` of an issue as `LegionStateResponse` parses them. */
+type SetPullRequests = NonNullable<
+  z.output<typeof LegionStateResponse>["issues"][string]["pullRequests"]
+>;
+
+/** Two pull requests of an issue's set as the daemon serves them under `pullRequests` (entry
+ * 20261204221307 (pull-requests)): the task's own on its branch, and one the issue links in
+ * another repository. */
+const PULL_REQUESTS = [
+  {
+    repo: "acme/gadgets",
+    number: 7,
+    head: "0".repeat(40),
+    state: "open",
+    mergeState: "clean",
+    reviewDecision: "approved",
+    linked: true,
+  },
+  {
+    repo: "acme/widgets",
+    number: 1247,
+    head: "1".repeat(40),
+    state: "merged",
+    task: "a",
+    linked: false,
+  },
+] satisfies SetPullRequests;
+
+// Entry 20261204221307 (pull-requests): each issue carries each pull request of its set under
+// `pullRequests`, each the pull request view with its task and whether the issue links it, and
+// `pullRequest` is the task's own, else the newest open one of them. That parses, a pull request
+// of the set outside the three words of `state` is refused, and so is a `linked` that is no
+// boolean.
+test("an issue's pullRequests carry each pull request of its set", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const issue = state.issues["LEGION-208"];
+  if (issue === undefined) {
+    throw new Error("state fixture lacks LEGION-208");
+  }
+  issue.pullRequests = structuredClone(PULL_REQUESTS);
+  issue.pullRequest = structuredClone(PULL_REQUESTS[0]);
+  delete (issue.pullRequest as Record<string, unknown>).linked;
+  const parsed = LegionStateResponse.safeParse(state);
+  expect(parsed.error?.issues ?? []).toEqual([]);
+  expect(parsed.data?.issues["LEGION-208"]?.pullRequests).toEqual(PULL_REQUESTS);
+
+  for (const wrong of [{ state: "draft" }, { linked: "yes" }, { task: "" }]) {
+    issue.pullRequests = [{ ...PULL_REQUESTS[0], ...wrong }];
+    expect(LegionStateResponse.safeParse(state).success, JSON.stringify(wrong)).toBeFalse();
+  }
+  delete issue.pullRequests;
+  expect(LegionStateResponse.safeParse(state).success).toBeTrue();
+});
+
+// Entry 20261204221307 (pull-requests): an issue in verifying whose close a pull request of its set
+// holds carries it under `closeWait.pullRequests`, with its repository, number, why it holds the
+// close and since when. That parses whole, and a `number` that is no whole number is refused.
+test("an issue's closeWait names each pull request that holds its close", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const issue = state.issues["LEGION-208"];
+  if (issue === undefined) {
+    throw new Error("state fixture lacks LEGION-208");
+  }
+  const held = [
+    { repo: "acme/gadgets", number: 7, hold: "unread", since: "2026-12-05T09:00:00Z" },
+    { repo: "acme/gadgets", number: 8, hold: "open", since: "2026-12-05T09:00:00Z" },
+  ];
+  issue.closeWait = { nextChanges: 0, pullRequests: structuredClone(held) };
+  const parsed = LegionStateResponse.safeParse(state);
+  expect(parsed.error?.issues ?? []).toEqual([]);
+  expect(parsed.data?.issues["LEGION-208"]?.closeWait?.pullRequests).toEqual(held);
+
+  issue.closeWait = { nextChanges: 0, pullRequests: [{ ...held[0], number: "7" }] };
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
 });
 
 // The controller's status write names the Dispatch `last_seq` of the reading it was decided on, a
@@ -3740,7 +4335,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eight entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand eleven entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -3753,8 +4348,15 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
   // golden's issues at step and its claims of a role of the deployment as a caller below that entry
-  // reads them (`belowDeploymentRoles`); and the slots-reading entry's, which takes off
-  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.
+  // reads them (`belowDeploymentRoles`); the start-wait token's, entry 20261203092931's
+  // (`startWaitTokenContract`), which serves each issue's `startWaitsForPod` as the roles of its
+  // starts (`withoutStartWaitTokens`), a list the start-waits-for-pod entry's band already leaves off
+  // below this caller; the slots-reading entry's, which takes off `admission.slots`, `rank`,
+  // `rootRank`, and each slot's `state` and `since`; the pull-requests entry's
+  // (dispatch://INFRA-5910), entry 20261204221307's, which serves each issue without its
+  // `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own, else the
+  // newest open one, as it is; and the launch-profile entry's, entry 20261205232616's, which
+  // serves each claim view without its `launchProfile` (`withoutLaunchProfile`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3796,11 +4398,19 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       delete issue.gatedSteps;
     }
   }
-  const withoutCauseTimes = (view: unknown): unknown => {
+  // The caller is served each claim view without the two cause times contract 256 added (the
+  // daemon's `withoutCauseTimes`) and without the `launchProfile` the launch-profile entry added
+  // (the daemon's `withoutLaunchProfile`).
+  const narrowedClaimView = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
     }
-    const { lastDeathAt: _deathAt, lastStartFailureAt: _startFailureAt, ...kept } = view;
+    const {
+      lastDeathAt: _deathAt,
+      lastStartFailureAt: _startFailureAt,
+      launchProfile: _launchProfile,
+      ...kept
+    } = view;
     return kept;
   };
   const narrowedIssues = Object.fromEntries(
@@ -3808,8 +4418,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
       // entry without the four it added, a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the start-waits-for-pod
-      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`).
+      // `claimLeft` (the daemon's `withoutClaimLeft`), a caller below the start-waits-for-pod
+      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
+      // below production-checks without its two lists, a caller below the pull-requests entry
+      // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
+      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3820,7 +4433,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
+        productionChecks: _productionChecks,
         startWaitsForPod: _startWaitsForPod,
+        tasks: _tasks,
+        pullRequests: _pullRequests,
+        phaseEntryRole: _phaseEntryRole,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
@@ -3828,6 +4445,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       if (isJsonObject(line)) {
         const { priority: _placed, ...placed } = line;
         narrowed.waitingLine = placed;
+        if (placed.rootKey === key && typeof placed.ownRank === "string") {
+          narrowed.waitingLine = { ...placed, rootRank: placed.ownRank };
+        }
       }
       if (kept.assignments !== undefined) {
         narrowed.assignments = (kept.assignments as Record<string, unknown>[]).map(
@@ -3835,14 +4455,20 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         );
       }
       if (kept.architect !== undefined) {
-        narrowed.architect = withoutCauseTimes(kept.architect);
+        narrowed.architect = narrowedClaimView(kept.architect);
       }
+      // A caller below entry no-round-count is served `rounds`, 0, on every worker (the daemon's
+      // `withRounds`).
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
-            isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: withoutCauseTimes(worker.claim) }
+            isJsonObject(worker)
+              ? {
+                  ...worker,
+                  ...(worker.claim !== undefined ? { claim: narrowedClaimView(worker.claim) } : {}),
+                  rounds: 0,
+                }
               : worker,
           ])
         );
@@ -3864,8 +4490,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   const {
     p0Holders: _p0Holders,
     p0Bound: _p0Bound,
+    rank: _rank,
     ...admission
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
+  // A caller below entry no-round-count is served `review_round_cap`, 3, in the settings (the
+  // daemon's `withReviewRoundCap`).
   expect(narrowedRest).toEqual(
     belowDeploymentRoles({
       ...rest,
@@ -3873,6 +4502,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       issues: narrowedIssues,
       capabilities: withoutCachesSource,
       admission,
+      settings: { ...(rest.settings as Record<string, unknown>), review_round_cap: 3 },
     })
   );
 
@@ -3886,6 +4516,47 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     "owners",
     "refused",
   ]);
+});
+
+test("the state reader preserves current and unread delivery rank decisions", () => {
+  expect(LegionStateResponse.parse(fixture("state.json")).admission?.rank).toEqual({
+    setting: "priority_first",
+    order: ["LEGION-212", "LEGION-211", "LEGION-216"],
+    readAt: "2126-09-22T09:17:30Z",
+    unread: null,
+  });
+  // No rank row is stored under that seed and no decision dates the wait, so the daemon serves
+  // the zero time rather than its own clock: two reads of the same records answer the same.
+  expect(LegionStateResponse.parse(fixture("state-operator-claim.json")).admission?.rank).toEqual({
+    order: [],
+    readAt: null,
+    unread: {
+      reason: "No delivery rank decision has been read since the daemon started.",
+      since: "0001-01-01T00:00:00Z",
+    },
+  });
+});
+
+// `admission.slots.belowFirstWaiting` is the current decision's: the state whose line a current
+// decision orders carries it, and the state with no current decision carries no such key, its
+// line saying the count waits for Dispatch's decision (the delivery-rank entry, 20261204042728).
+test("the state reader reads belowFirstWaiting under a current decision and its absence without one", () => {
+  expect(
+    LegionStateResponse.parse(fixture("state.json")).admission?.slots?.belowFirstWaiting
+  ).toEqual({
+    count: 6,
+    first: "LEGION-211",
+  });
+  const served = fixtureBody("state-operator-claim.json").admission;
+  if (!isJsonObject(served) || !isJsonObject(served.slots)) {
+    throw new Error("state-operator-claim.json lacks its slots reading");
+  }
+  expect("belowFirstWaiting" in served.slots).toBeFalse();
+  const slots = LegionStateResponse.parse(fixture("state-operator-claim.json")).admission?.slots;
+  expect(slots?.belowFirstWaiting).toBeUndefined();
+  expect(slots?.line).toEndWith(
+    "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+  );
 });
 
 /** `state` as the state route serves it to a caller below the roles of a deployment (the
@@ -4110,7 +4781,7 @@ test("the state golden names the claims nothing will wake, and the list may be l
 test("the state golden names the held lifecycle rows, and the list may be left out", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   expect(state.heldOutboxRows).toEqual([
-    { id: 3, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 2 },
+    { id: 4, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 3 },
   ]);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).heldOutboxRows).toEqual([]);
 
@@ -4366,13 +5037,13 @@ test("the state goldens carry the pause that stands and the last pause, and both
     ],
     held: [
       {
-        id: 3,
+        id: 4,
         kind: "supervise",
         issue: "LEGION-208",
         claim: "legion-legion-legion-208-architect",
         waitedSeconds: 160,
       },
-      { id: 4, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
+      { id: 5, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
     ],
   });
   expect(paused.lastPause).toBeUndefined();
@@ -4609,21 +5280,21 @@ test("a replay or a discard names one form of selection, and a discard names its
 });
 
 // The daemon's resolved legion.yaml (contract 35): the golden carries the file's
-// `review_round_cap` and `worker_boot_timeout_seconds` and its GitHub Apps' ids and
-// installations with no key, a Stage 3 state carries the defaults, the two typed keys are
-// positive integers and the rest rides loosely. No plugin code reads the block, so a body
-// without it is read rather than refused. `max_fix_attempts` rode here until contract 59
-// removed the key.
+// `worker_boot_timeout_seconds` and its GitHub Apps' ids and installations with no key, a
+// Stage 3 state carries the defaults, the typed key is a positive integer and the rest rides
+// loosely. No plugin code reads the block, so a body without it is read rather than refused.
+// `max_fix_attempts` rode here until contract 59 removed the key, and `review_round_cap` until
+// contract no-round-count removed it.
 test("the state golden carries the daemon's settings with no credential", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
-  expect(state.settings?.review_round_cap).toBe(4);
+  expect(state.settings?.review_round_cap).toBeUndefined();
   expect(state.settings?.max_fix_attempts).toBeUndefined();
   expect(state.settings?.worker_boot_timeout_seconds).toBe(180);
   const apps = state.settings?.github_apps as { implement: Record<string, unknown> };
   expect(Object.keys(apps.implement).sort()).toEqual(["app_id", "installations"]);
 
   const stage3 = LegionStateResponse.parse(fixture("state-stage3.json"));
-  expect(stage3.settings?.review_round_cap).toBe(3);
+  expect(stage3.settings?.review_round_cap).toBeUndefined();
   expect(stage3.settings?.max_fix_attempts).toBeUndefined();
   expect(stage3.settings?.worker_boot_timeout_seconds).toBe(120);
 
@@ -4632,11 +5303,11 @@ test("the state golden carries the daemon's settings with no credential", () => 
   expect(LegionStateResponse.safeParse(dropped).success).toBeTrue();
 
   const zero = fixture("state.json") as { settings: Record<string, unknown> };
-  zero.settings.review_round_cap = 0;
+  zero.settings.worker_boot_timeout_seconds = 0;
   expect(LegionStateResponse.safeParse(zero).success).toBeFalse();
 
   const typed = fixture("state.json") as { settings: Record<string, unknown> };
-  typed.settings.review_round_cap = "5";
+  typed.settings.worker_boot_timeout_seconds = "5";
   expect(LegionStateResponse.safeParse(typed).success).toBeFalse();
 
   const text = readFileSync(path.join(fixtureDir, "state.json"), "utf8");
@@ -4834,7 +5505,16 @@ test("a claim, a registration and an operator's claim take a role of the deploym
     }).success
   ).toBeTrue();
   const stop = LegionStateResponse.shape.paused.unwrap().shape.waitsOn.element;
-  expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeTrue();
+  expect(
+    stop.safeParse({
+      claim: "legion-legion-legion-241-checker",
+      issue: "LEGION-241",
+      role: "checker",
+    }).success
+  ).toBeTrue();
+  // `claim` is required: a stop served without it is refused, so the summary never reads an absent
+  // token (api/pause.go's PauseStopView.Claim has no omitempty).
+  expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeFalse();
 
   expect(
     LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role: "controller" })
@@ -5062,14 +5742,10 @@ test("a claim's registration and the controller's name the session they replace,
   }
 });
 
-// Contract entry 20261127193422: the controller's registration names the project's watched
-// workflows, each with its owner, repository, workflow file and events, from which the
-// controller's plugin builds one default-branch topic per event. The golden carries one workflow
-// watching two events. A daemon before the entry, and a project that watches none, write no key,
-// which reads as none; an entry without one of its four fields, or with no event, is refused,
-// since the plugin builds each topic from all four. The secret's answer carries the same list and
-// always writes it.
-test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer without it as none", () => {
+// Current registrations omit the workflow list and secret answers carry [], while the declared
+// schemas still accept lists from a daemon that supplies them. Registration entries are unused
+// by the plugin, so a missing part must not refuse the registration.
+test("controller workflow schemas read current empty answers and retained entry shapes", () => {
   const golden = fixture("register-controller.json") as Record<string, unknown>;
   const entry = {
     owner: "acme",
@@ -5077,26 +5753,103 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer wit
     workflow: "nightly.yaml",
     events: ["schedule", "workflow_dispatch"],
   };
-  expect(LegionControllerRegisterResponse.parse(golden).watchedWorkflows).toEqual([entry]);
-
-  const { watchedWorkflows: _watched, ...before } = golden;
-  expect(LegionControllerRegisterResponse.parse(before).watchedWorkflows).toBeUndefined();
+  expect(golden).not.toHaveProperty("watchedWorkflows");
+  expect(LegionControllerRegisterResponse.parse(golden).watchedWorkflows).toBeUndefined();
+  expect(
+    LegionControllerRegisterResponse.parse({ ...golden, watchedWorkflows: [entry] })
+      .watchedWorkflows
+  ).toEqual([entry]);
 
   for (const field of ["owner", "repo", "workflow", "events"] as const) {
     const { [field]: _dropped, ...partial } = entry;
     expect(
-      LegionControllerRegisterResponse.safeParse({ ...golden, watchedWorkflows: [partial] }).success
-    ).toBeFalse();
+      LegionControllerRegisterResponse.parse({ ...golden, watchedWorkflows: [partial] })
+        .watchedWorkflows
+    ).toEqual([partial]);
   }
-  expect(
-    LegionControllerRegisterResponse.safeParse({
-      ...golden,
-      watchedWorkflows: [{ ...entry, events: [] }],
-    }).success
-  ).toBeFalse();
 
   const secret = fixture("controller-secret.json") as Record<string, unknown>;
-  expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([entry]);
+  expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([]);
+  expect(
+    LegionControllerSecretResponse.parse({ ...secret, watchedWorkflows: [entry] }).watchedWorkflows
+  ).toEqual([entry]);
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
+});
+// Contract entry 20261205222410: the secret's answer carries the controller's repository role
+// file, as the golden does. An answer without it, which a project with
+// no such file and a daemon before the entry write, reads as no file.
+test("LegionControllerSecretResponse reads repositoryRole, and an answer without it as none", () => {
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  const read = LegionControllerSecretResponse.parse(secret);
+  expect(typeof read.repositoryRole).toBe("string");
+  expect(read.repositoryRole).not.toBe("");
+  const { repositoryRole: _role, ...before } = secret;
+  expect(LegionControllerSecretResponse.parse(before).repositoryRole).toBeUndefined();
+});
+// Contract entry 20261205222410: the secret's answer carries the skill files of the controller's
+// default repository beside its role file, as the golden does, and so may the registration of the
+// daemon's own controller. Each file names its path and its base64 content, and may say it is
+// executable; one without a path is refused, since the plugin writes each file at its path. An
+// answer without the key, which a repository with no skill and a daemon before the entry write,
+// reads as none.
+test("both controller answers read repositorySkills, and an answer without it as none", () => {
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  const skills = LegionControllerSecretResponse.parse(secret).repositorySkills;
+  expect(skills?.length).toBeGreaterThan(0);
+  expect(skills?.some((file) => file.executable === true)).toBeTrue();
+  const { repositorySkills: _skills, ...before } = secret;
+  expect(LegionControllerSecretResponse.parse(before).repositorySkills).toBeUndefined();
+
+  const registration = fixture("register-controller.json") as Record<string, unknown>;
+  expect(LegionControllerRegisterResponse.parse(registration).repositorySkills).toBeUndefined();
+  expect(
+    LegionControllerRegisterResponse.parse({ ...registration, repositorySkills: skills })
+      .repositorySkills
+  ).toEqual(skills);
+  const [first] = skills ?? [];
+  const { path: _path, ...pathless } = first ?? { path: "", content: "" };
+  expect(
+    LegionControllerRegisterResponse.safeParse({ ...registration, repositorySkills: [pathless] })
+      .success
+  ).toBeFalse();
+});
+// The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
+// an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
+// no `task` is the request of the release before, and an empty string is refused.
+test("sign_off, retry_or_escalate and request_backward_move take an optional non-empty task", () => {
+  const cases = [
+    [
+      "phase backward",
+      LegionPhaseBackwardRequest,
+      { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
+    ],
+    [
+      "phase retry",
+      LegionPhaseRetryRequest,
+      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
+    ],
+    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+  ] as const;
+  for (const [name, schema, base] of cases) {
+    expect(schema.safeParse(base).success, `${name} without task`).toBeTrue();
+    expect(schema.parse({ ...base, task: "a" }), `${name} with task`).toMatchObject({ task: "a" });
+    expect(schema.safeParse({ ...base, task: "" }).success, `${name} empty task`).toBeFalse();
+    expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
+  }
+});
+
+test("claim actions take an optional non-empty planTask naming the task of the role's step", () => {
+  const base = { grantId: "grant-208", issue: "LEGION-209", role: "implementer" };
+  for (const claim of [undefined, "legion-legion-legion-209-implementer-2"]) {
+    const request = { ...base, ...(claim === undefined ? {} : { claim }) };
+    expect(LegionClaimRequest.parse(request)).toEqual(request);
+    expect(LegionClaimRequest.parse({ ...request, planTask: "b" })).toEqual({
+      ...request,
+      planTask: "b",
+    });
+    for (const planTask of ["", 7]) {
+      expect(LegionClaimRequest.safeParse({ ...request, planTask }).success).toBeFalse();
+    }
+  }
 });

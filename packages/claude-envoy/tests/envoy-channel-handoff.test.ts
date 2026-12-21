@@ -1,7 +1,8 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   type ChannelNotifier,
   executeEnvoyTool,
@@ -40,6 +41,9 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 test("follows the session id its Claude process hands off: new subject first, the old one dropped before re-registering, then role transfer", async () => {
   const stateDirectory = scratchState()
@@ -96,8 +100,6 @@ test("follows the session id its Claude process hands off: new subject first, th
     )
     expect(handoffCalls.slice(0, 6)).toEqual([
       "unregister ses_old",
-      // The old id's relay closes, and the new id's opens before its first registration: that
-      // relay subject is the only subscription a handoff moves.
       "nats.unsubscribe notifications.envoy.deliver.ses_old",
       "nats.subscribe notifications.envoy.deliver.ses_new",
       reregister,
@@ -107,7 +109,6 @@ test("follows the session id its Claude process hands off: new subject first, th
     // The listener merges registered topics into the entry and never drops one, so no
     // registration under the new id may carry the old id's direct subject.
     expect(newRegistrationTopics.flat()).not.toContain("notifications.agent.ses_old")
-    // Whatever followed is a later tick doing nothing but re-registering.
     expect(handoffCalls.slice(6).filter((call) => call !== reregister)).toEqual([])
     expect(identity.id).toBe("ses_new")
     expect(
@@ -287,13 +288,11 @@ test("registers the session's title, and a handoff re-registers under the new id
       async () => titles.some((title) => title.startsWith("ses_new ")),
       "a registration of ses_new",
     )
-    // A few heartbeats re-register under the new id.
     await waitFor(
       async () => titles.filter((title) => title.startsWith("ses_new ")).length >= 3,
       "three registrations of ses_new",
     )
     expect(new Set(titles)).toEqual(new Set(["ses_old legion ses_old", "ses_new legion ses_new"]))
-    // The dispatch command's title is written once per id, not on every heartbeat.
     expect(stamped).toEqual(["ses_old legion ses_old", "ses_new legion ses_new"])
   } finally {
     await session.shutdown()
@@ -401,6 +400,7 @@ test("two channel servers under different Claude processes rebind independently"
 })
 
 test("a heartbeat tick that outlives the interval is never overlapped by the next one", async () => {
+  jest.useFakeTimers()
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const events: string[] = []
@@ -410,7 +410,6 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
     subscribe: async () => {
       registrations += 1
       events.push(`start ${registrations}`)
-      // Startup registers once; the first heartbeat tick then stalls until released.
       if (registrations === 2) await release.promise
       events.push(`end ${registrations}`)
       return noInterest()
@@ -421,18 +420,24 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
   )
 
   try {
-    await waitFor(async () => registrations === 2, "the first heartbeat tick to begin")
-    // Real time on purpose: the server's own setInterval is what must not fire
-    // a second registration while this one is stalled, so give it several
-    // intervals to try.
-    await Bun.sleep(100)
+    await turnsUntil("the first heartbeat tick to begin", () => registrations === 2, {
+      each: () => jest.advanceTimersByTime(1),
+    })
+    // The fake clock moves across several heartbeat intervals while this tick is stalled: the
+    // server's interval must not overlap it with a second registration.
+    jest.advanceTimersByTime(100)
+    await turn()
     expect(events).toEqual(["start 1", "end 1", "start 2"])
 
     release.resolve()
-    await waitFor(async () => registrations === 3, "the heartbeat to resume after the slow tick")
+    await turnsUntil("the heartbeat to resume after the slow tick", () => registrations === 3, {
+      each: () => jest.advanceTimersByTime(25),
+    })
     expect(events.slice(0, 5)).toEqual(["start 1", "end 1", "start 2", "end 2", "start 3"])
   } finally {
+    release.resolve()
     await session.shutdown()
+    jest.useRealTimers()
   }
 })
 
@@ -470,6 +475,38 @@ test("a subscription made while a handoff deregisters the old id registers under
   } finally {
     unregistering.resolve()
     await session.shutdown()
+  }
+})
+
+test("the DELETE of the id a /clear handoff leaves keeps its retry, unlike the shutdown's", async () => {
+  // The shutdown's DELETE is one attempt (`timeoutMs`), to leave inside the pane's kill grace. A
+  // handoff's DELETE has no such bound, so it keeps the call's retry: a trade still unanswered
+  // holds its first attempt back rather than send it without the credential.
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 780)
+  await writeSessionHandoff(handoff, "ses_old")
+  const deletes: { readonly sessionID: string; readonly timeoutMs: number | undefined }[] = []
+  const client = recordingClient([], {
+    unregisterSession: async ({ sessionID, timeoutMs }) => {
+      deletes.push({ sessionID, timeoutMs })
+    },
+    getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: 780 }),
+  )
+  try {
+    await writeSessionHandoff(handoff, "ses_new")
+    await waitFor(
+      async () => deletes.some((one) => one.sessionID === "ses_old"),
+      "the handoff to deregister ses_old",
+    )
+    expect(deletes.filter((one) => one.sessionID === "ses_old")).toEqual([
+      { sessionID: "ses_old", timeoutMs: undefined },
+    ])
+  } finally {
+    await session.shutdown(async () => false)
   }
 })
 
@@ -619,9 +656,6 @@ test("a handoff stuck on a stalled NATS flush gives up, so shutdown still deregi
   try {
     nats.stallFlush = true
     await writeSessionHandoff(handoff, "ses_new")
-    // The handoff's first step is the flush that confirms the new id's relay subscription; it
-    // never settles, so the attempt gives up after `handoffFlushTimeoutMs` and the heartbeat
-    // reports it.
     await waitFor(
       async () => written.some((line) => line.includes("flushing NATS timed out")),
       "the handoff to give up on the stalled flush",
@@ -650,7 +684,6 @@ test("a handoff that fails before the id switch leaves the new subject out of re
       if (input.sessionID === "ses_old") oldRegistrationTopics.push(input.topics)
       return noInterest()
     },
-    // Every handoff attempt fails before the id switch.
     unregisterSession: async ({ sessionID }) => {
       if (sessionID !== "ses_old") return
       refusedDeregistrations += 1
@@ -797,8 +830,6 @@ test("a heartbeat that confirms this session as holder refreshes the role record
   const session = await startChannelSession(options)
 
   try {
-    // Aged past the sweep's limit after startup restored it, as a record nothing had rewritten
-    // since a claim thirty days ago would be.
     const past = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
     await utimes(roleFile, past, past)
     await waitFor(
@@ -858,8 +889,6 @@ test("a heartbeat the chain holds while shutdown begins writes no role once it i
     holdRegistration = true
     await waitFor(async () => registrationHeld, "a heartbeat held inside its registration")
     holdRegistration = false
-    // Shutdown begins while the body is held in `register()`, and the body is let go only once
-    // the forwarder has closed: what it does after `register()` is what this row reads.
     shutdownBegun = true
     const shuttingDown = session.shutdown()
     await waitFor(async () => session.topics().length === 0, "the forwarder to close")
@@ -899,7 +928,6 @@ test("a record already past the sweep's age survives a startup whose claim was r
   const session = await startChannelSession(options)
 
   try {
-    // Both the record and the role have to survive that startup.
     await waitFor(
       async () =>
         holder === "ses_claude" &&

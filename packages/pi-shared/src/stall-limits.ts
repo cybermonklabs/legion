@@ -16,10 +16,10 @@ import type { LegionRole } from "@legion/contracts";
 
 export interface StallLimits {
   /** How long after a settle that earned a reminder the plugin waits before delivering it, once
-   * the first reminder of the run has gone out as the `session_stop` continuation. */
+   * the first reminder of the run has gone out as the `session_stop` continuation, and how long a
+   * turn that ended with the session's own background work still running waits for its next
+   * reminder. */
   readonly reminderMs: number;
-  /** How long a WAITING reply buys before the reminder comes again. */
-  readonly waitingMs: number;
   /** How long after a resume the plugin waits before it asks the daemon whether the claim owes
    * work, and reminds the worker if it does. */
   readonly resumeMs: number;
@@ -50,9 +50,6 @@ export const DEFAULT_STALL_LIMITS: StallLimits = {
   // 5 minutes is one model turn per stalled worker, and it leaves the 60 s idle window a Stage 3
   // e2e measured to the single `session_stop` continuation reminder.
   reminderMs: 300_000,
-  // 15 minutes is longer than a CI run here, so a worker that said what it waits on is not woken
-  // in the middle of the wait.
-  waitingMs: 900_000,
   // 2 minutes is longer than the daemon's re-send of an interrupted task after `ready`, so a
   // resumed worker the daemon is about to prompt again is prompted before it is reminded.
   resumeMs: 120_000,
@@ -100,9 +97,8 @@ export function defaultCallBoundMs(role: string | undefined): number {
 }
 
 /** One variable's value: the default when it is unset, and the default with one `warn` naming the
- * variable when it is not an integer of `least` or more. The refusal cooldown's own two variables
- * are read through it too (`src/fallback-cooldown.ts`), as is the claim boot's first-turn bound
- * (`src/claim-first-turn-bound.ts`), so one wording warns about any of them. */
+ * variable when it is not an integer of `least` or more. The claim boot's first-turn bound is read
+ * through it too (`src/claim-first-turn-bound.ts`), so one wording warns about any of them. */
 export function integerSetting(
   env: Record<string, string | undefined>,
   log: StallLimitsLog,
@@ -140,13 +136,6 @@ export function stallLimits(
       log,
       "LEGION_STALL_REMINDER_MS",
       DEFAULT_STALL_LIMITS.reminderMs,
-      0
-    ),
-    waitingMs: integerSetting(
-      env,
-      log,
-      "LEGION_STALL_WAITING_MS",
-      DEFAULT_STALL_LIMITS.waitingMs,
       0
     ),
     resumeMs: integerSetting(env, log, "LEGION_STALL_RESUME_MS", DEFAULT_STALL_LIMITS.resumeMs, 0),

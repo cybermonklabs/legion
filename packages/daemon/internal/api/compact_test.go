@@ -1,11 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -35,9 +34,18 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: backend, Log: log,
+		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
 	}).Handler
 	return h
+}
+
+// byRole is backend as Options.Backend reads it: a role's harness whatever the claim's issue. Nil
+// stays nil, the Oh My Pi of every role.
+func byRole(backend func(claim.Role) runtime.Backend) func(context.Context, string, claim.Role) (runtime.Backend, error) {
+	if backend == nil {
+		return nil
+	}
+	return func(_ context.Context, _ string, role claim.Role) (runtime.Backend, error) { return backend(role), nil }
 }
 
 // compactDoor is one of the two ways a compaction is asked for: `legion claims compact`, which
@@ -90,8 +98,9 @@ func connected(h *harness, token claim.Token) *fake.Conn {
 	return conn
 }
 
-// settled waits for the send the compaction's end started, so what the connection was asked is
-// all of what it was asked.
+// settled waits on the claim's machine (Machine.Wait) for what it started on goroutines of its
+// own: the send a compaction's end started, so what the connection was asked is all of what it was
+// asked, and the broker revocation a claim's exit or suspension started (session_hold_test.go).
 func settled(h *harness, token claim.Token) {
 	m, _ := h.supervisor.Machine(token)
 	m.Wait()
@@ -150,15 +159,8 @@ func TestACompactionKeepsTheSessionAndSendsTheOwedTaskAgain(t *testing.T) {
 }
 
 // The compaction carries the instructions Oh My Pi writes its handoff document to
-// (shimwire.Handoff). They keep word for word the reviewer's entry, since a reviewer whose
-// summary dropped it writes no entry. Only the last sentence of a task is the
-// daemon's (reviewround.Sentences): a task's own text can quote `Review entry: 2.` above it, and a
-// task can end with `Review entry: none.`, which does not change the entry of the round. So the
-// instructions name the entry in exactly one sentence, and that sentence and the one before it are
-// the rule: take the last sentence of each task, then keep the newest of those that names a
-// number. After a true entry 3, then a task that quotes `Review entry: 2.` and ends `Review entry:
-// none.`, that rule keeps `Review entry: 3.`. The bound it is asked within is the operation's own
-// ten minutes, not the RPC timeout.
+// (shimwire.Handoff), and the bound it is asked within is the operation's own ten minutes, not the
+// RPC timeout.
 func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
 	h := compactHarness(t, nil)
 	token := readyImplementer(t, h)
@@ -175,24 +177,6 @@ func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
 	}
 	if !strings.Contains(asked[0].CustomInstructions, "Write the summary as text.") {
 		t.Errorf("the compaction's instructions are %q, want them to ask for a text summary", asked[0].CustomInstructions)
-	}
-	// The sentences of the instructions, in order, and the ones among them that name the entry.
-	sentences := strings.SplitAfter(asked[0].CustomInstructions, ". ")
-	var naming []int
-	for i := range sentences {
-		sentences[i] = strings.TrimSpace(sentences[i])
-		if strings.Contains(sentences[i], reviewround.EntryLabel) {
-			naming = append(naming, i)
-		}
-	}
-	rule := []string{
-		"Find the last sentence of each task you were given.",
-		"Of these sentences, keep word for word the newest that starts \"" + reviewround.EntryLabel + ":\" and names a number.",
-	}
-	if len(naming) != 1 || naming[0] == 0 || !slices.Equal(sentences[naming[0]-1:naming[0]+1], rule) {
-		t.Errorf("the compaction's instructions are %q, want them to name %q in exactly one sentence, which with the one before it is %q: "+
-			"after a true entry 3, then a task that quotes \"%s: 2.\" and ends \"%s: none.\", the sentence kept is \"%s: 3.\"",
-			asked[0].CustomInstructions, reviewround.EntryLabel, rule, reviewround.EntryLabel, reviewround.EntryLabel, reviewround.EntryLabel)
 	}
 	if asked[0].Bound != runtime.CompactTimeout {
 		t.Errorf("the compaction was bounded at %s, want the operation's own %s", asked[0].Bound, runtime.CompactTimeout)
@@ -605,12 +589,10 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 	}
 }
 
-// A controller held for OpenAI's cyber-policy refusal is the one stopped controller its keeper
-// does not start again (supervise.Claim.KeeperRetries), so the refusal names the operator's retry
-// of that claim rather than the keeper, which would leave the operator waiting on a retry that
-// never comes. The controller retired by the stop above is the control: the same refusal names
-// the keeper for it.
-func TestACompactionOfAControllerHeldForCyberPolicyNamesTheOperatorsRetry(t *testing.T) {
+// A controller that failed under OpenAI's cyber-policy refusal is no exception: an earlier daemon
+// held it and its keeper retried it no more, but no hold is left, so the keeper starts it again as
+// any failed controller, and the refusal names the keeper, as the stopped controller's above does.
+func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
 	h := compactHarness(t, nil)
 	token := claim.ControllerToken(testProject)
 	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
@@ -618,16 +600,16 @@ func TestACompactionOfAControllerHeldForCyberPolicyNamesTheOperatorsRetry(t *tes
 		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
 	}, ""); err != nil {
-		t.Fatalf("create the held controller: %v", err)
+		t.Fatalf("create the failed controller: %v", err)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
 
 	refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
-		string(token)+" is failed, so it runs no Oh My Pi session to compact; the operator's `"+
-			supervise.RetryCommand(token)+"` starts it again instead")
-	if strings.Contains(recorder.Body.String(), "keeper") {
-		t.Errorf("the refusal is %s, want it to name no keeper: the keeper retries a held controller no more", recorder.Body)
+		string(token)+" is failed, so it runs no Oh My Pi session to compact; "+
+			controllerKeeperName+" starts it again instead")
+	if strings.Contains(recorder.Body.String(), "legion claims retry") {
+		t.Errorf("the refusal is %s, want it to name no operator's retry: the keeper retries this controller", recorder.Body)
 	}
 }
 
@@ -645,7 +627,8 @@ func TestACompactionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
 }
 
 // A role the deployment runs on Claude Code has no Oh My Pi session to compact, and the daemon
-// knows which role runs on which harness from its own configuration (Options.Backend).
+// reads which harness a claim runs on as its launch does (Options.Backend): the role the plan of
+// the claim's issue defines runs on Oh My Pi, and every other role on what `worker_backends` names.
 func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -671,7 +654,8 @@ func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 }
 
 // `controller` is no role the controller's own tool may name, as it is none for a fresh session:
-// the roles are the six a claim can be on, and the project's controller is none of them.
+// the roles a claim can be on are Legion's six and each role of the deployment, and the project's
+// controller is none of them.
 func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 	h := compactHarness(t, nil)
 	grant := controllerGrant(t, h)
@@ -680,7 +664,7 @@ func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
 			"the project's controller is none of them, and the controller does not compact its own session")
 }
 

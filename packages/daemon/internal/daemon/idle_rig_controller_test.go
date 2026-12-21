@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The controller notices of an outage (dispatch://INFRA-1585, R2 (a) to (c)): the idle rig, its
@@ -45,14 +46,15 @@ import (
 // session's consumer reads that topic from the stream's end.
 
 // idleRigControllerListenerEnv is the listener's session windows for the controller cases: a
-// session is live for ten seconds after its last registration and gone ten seconds after that,
+// session is live for ten seconds after its last registration and gone two seconds after that,
 // and both reapers run every second, so a session that stops registering has its role claim freed
-// about 21 s later. The rig's implementer is the issue's pod, which registers again every
+// about 13 s later. The rig's implementer is the issue's pod, which registers again every
 // idleRigRegistrationRefresh (ExitsAsReleasedInProduction), inside the live window, so only the
-// controller stand-in goes away.
+// controller stand-in goes away. The cases wait for that claim to be freed, so the horizon sits
+// just past the live window.
 var idleRigControllerListenerEnv = []string{
 	"ENVOY_SESSION_LIVE_WINDOW=10s",
-	"ENVOY_SESSION_GONE_HORIZON=20s",
+	"ENVOY_SESSION_GONE_HORIZON=12s",
 	"ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s",
 	"ENVOY_SESSION_REAP_INTERVAL=1s",
 }
@@ -64,7 +66,7 @@ const (
 	idleRigControllerHeartbeat = 2 * time.Second
 	// idleRigControllerNoticeWait bounds a controller notice reaching the controller once its
 	// session holds the role: the outbox's sweep finds a row the rig's own engine wrote within
-	// outboxLease (30 s), and a row that has waited retries at most RetryBackoffMost (64 s) later,
+	// outboxLease (30 s), and a row that has waited retries at most 64 s later (fault.Backoff),
 	// so three minutes is twice the longest wait the daemon's own clock gives it.
 	idleRigControllerNoticeWait = 3 * time.Minute
 	// idleRigControllerSettle is how long the count is read again after the first copy arrived:
@@ -192,7 +194,7 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 // outbox runs from its next sweep.
 func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 	r.t.Helper()
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(context.Background(), r.pool, "supervise", "controller-rig-held-"+issue.key,
 		intake.ClaimFailed{Issue: issue.key, Role: issue.role, Reason: "the controller rig's failure"}, engine)
 	if err != nil || result.Refusal != nil {

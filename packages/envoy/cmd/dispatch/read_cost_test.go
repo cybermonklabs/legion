@@ -26,6 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// costBudget is the most a read's p99 may rise above the same read at the base before a read cost
+// tool fails it (readCostMeasure). The write cost readers hold their request paths to ratios
+// instead (write_cost_test.go, writeCostEditRatio and the ratios beside it).
+const costBudget = 100 * time.Millisecond
+
 // The four corpora, as c-read-cost states them: a document of 8,001 blocks nested eight deep, a
 // node with 5,000 inbound tuples, a chain of 200 blocks from a document down to a leaf, and a
 // person with 50,000 rows of unrelated history. A read that is unchanged on one shape can be
@@ -686,22 +691,22 @@ func readCostMeasure(t *testing.T, state string, head, base *costArm, shapes map
 			here := held[read.name][shape.name+" @ "+head.name]
 			if read.headOnly {
 				t.Logf("%s over %q, %s: p99 %.1f ms. "+
-					"The commit before this child serves no such read - GET /api/v1/people/{login}/nodes "+
+					"%s serves no such read - GET /api/v1/people/{login}/nodes "+
 					"is this child's own route - so this reading is held to no rise: there is no reading "+
 					"at the older arm to rise from.",
-					read.name, shape.name, headName, costMilliseconds(here.p99()))
+					read.name, shape.name, headName, costMilliseconds(here.p99()), base.name)
 				continue
 			}
 			before := held[read.name][shape.name+" @ "+base.name]
 			rise := here.p99() - before.p99()
-			t.Logf("%s over %q, %s: p99 %.1f ms against %.1f ms at the commit before this child, a rise of %.1f ms against the %s budget",
+			t.Logf("%s over %q, %s: p99 %.1f ms against %.1f ms at %s, a rise of %.1f ms against the %s budget",
 				read.name, shape.name, headName, costMilliseconds(here.p99()),
-				costMilliseconds(before.p99()), costMilliseconds(rise), costBudget)
+				costMilliseconds(before.p99()), base.name, costMilliseconds(rise), costBudget)
 			if rise > costBudget {
-				t.Errorf("%s over %q, %s: p99 %.1f ms against %.1f ms at the commit before this child, a rise of %.1f ms, over the %s budget (this child's readings %s; the commit before's %s)",
+				t.Errorf("%s over %q, %s: p99 %.1f ms against %.1f ms at %s, a rise of %.1f ms, over the %s budget (this child's readings %s; %s's %s)",
 					read.name, shape.name, headName, costMilliseconds(here.p99()),
-					costMilliseconds(before.p99()), costMilliseconds(rise), costBudget,
-					here.printed(), before.printed())
+					costMilliseconds(before.p99()), base.name, costMilliseconds(rise), costBudget,
+					here.printed(), base.name, before.printed())
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -234,12 +235,6 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 	if err != nil || canonical.Hostname() == "" {
 		return fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", set[0])
 	}
-	// taken is an origin whose host no later address may have: whose names it in a refusal, and
-	// why says why.
-	type taken struct {
-		origin     *url.URL
-		whose, why string
-	}
 	const ownHost = "each address of Dispatch's must be on a host name of its own"
 	held := []taken{{canonical, "DISPATCH_SERVER_URL's", ownHost}}
 	// The proof origins after the first, which is serverURL's and held already; each is one
@@ -258,12 +253,31 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 			if former {
 				others = slices.Concat(held, proofs)
 			}
-			for _, other := range others {
-				if weborigin.SameHostName(origin, other.origin) {
-					return fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", list.name, index+1, len(list.entries), origin.Hostname(), other.whose, other.why)
-				}
+			if err := refuseTakenHost(list.name, index, len(list.entries), origin, others); err != nil {
+				return err
 			}
 			held = append(held, taken{origin, fmt.Sprintf("%s entry %d's", list.name, index+1), ownHost})
+		}
+	}
+	return nil
+}
+
+// taken is an address of Dispatch's whose host name an entry of a setting may not have: whose
+// names it in a refusal, and why says why.
+type taken struct {
+	origin     *url.URL
+	whose, why string
+}
+
+// refuseTakenHost refuses origin, entry index (from 0) of the count entries of the setting name,
+// when its host name is that of one of held, compared by name alone at any port
+// (weborigin.SameHostName), naming the address it shares and why that refuses it; nil when none
+// does. checkServedOrigins and checkConversationFrameOrigins both refuse through it, so Dispatch
+// compares its own host names one way.
+func refuseTakenHost(name string, index, count int, origin *url.URL, held []taken) error {
+	for _, other := range held {
+		if weborigin.SameHostName(origin, other.origin) {
+			return fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", name, index+1, count, origin.Hostname(), other.whose, other.why)
 		}
 	}
 	return nil
@@ -290,21 +304,24 @@ func signInRule(boot bootConfig) identity.SignInRule {
 // identity, dev sign-in, or a cookie server with no DISPATCH_SIGNIN_* setting, which signs nobody
 // in). It reads nothing: the issuer's discovery document is read when first needed
 // (oidc.CodeFlow.Run, which main starts at boot, or the first request), so a sign-in issuer that
-// is down at boot delays sign-ins and nothing else.
-func signInFlow(boot bootConfig) *oidc.CodeFlow {
-	return signInFlowOn(boot, clock.Real())
+// is down at boot delays sign-ins and nothing else. A test of its own pool's answers passes its
+// wait arm (oidc.WithWaitArm) in options; main passes none.
+func signInFlow(boot bootConfig, options ...oidc.LazyOption) *oidc.CodeFlow {
+	return signInFlowOn(boot, clock.Real(), options...)
 }
 
 // signInFlowOn is signInFlow with each refresh request's and revocation's bound, oidc.TokenTimeout,
 // armed on c (oidc.NewCodeFlowOn). signInFlow uses clock.Real. A test that passes a clocktest.Fake
-// must move it to time out a request the pool holds.
-func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
+// must move it to time out a request the pool holds. A wait arm in options (oidc.WithWaitArm)
+// replaces every IO bound of the flow with the test's give-up: the discovery read, the key read,
+// the code exchange, and each refresh and revocation in c's place.
+func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *oidc.CodeFlow {
 	if boot.SignInIssuer == "" {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
 	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
-		oidcDiscoveryRetry(boot)...)
+		append(oidcDiscoveryRetry(boot), options...)...)
 }
 
 // openPeople is the people store main serves boot with over pool, and the keys session cookies are
@@ -312,24 +329,24 @@ func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
 // opens one sealed under any of them, and revokes a token stored in plain text at signIn's pool,
 // nil when boot configures none. A revocation the undiscovered issuer cannot take fails that one
 // token, which stays for the next boot.
-func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*store.PgPeopleStore, auth.SigningKeys, error) {
+func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*peoplestore.PgPeopleStore, auth.SigningKeys, error) {
 	signingKey, err := sessionSigningKey(boot, dataDir)
 	if err != nil {
 		return nil, auth.SigningKeys{}, err
 	}
-	var revoker store.RefreshTokenRevoker
+	var revoker peoplestore.RefreshTokenRevoker
 	if signIn != nil {
 		revoker = signIn
 	}
-	return store.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
+	return peoplestore.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
 }
 
 // retirePlainRefreshTokens is the boot's retirement of the refresh tokens people holds in plain
-// text (store.PgPeopleStore.RetirePlainRefreshTokens), bounded by timeout on clk (bootTask): a pool
+// text (peoplestore.PgPeopleStore.RetirePlainRefreshTokens), bounded by timeout on clk (bootTask): a pool
 // that does not answer, or has not been discovered, fails each token not yet revoked, and the start
 // goes on. It logs the counts, never a token; each token the pool did not revoke has its own ERROR
 // line, and stays for the next boot.
-func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, clk bootClock, timeout time.Duration) {
+func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleStore, clk bootClock, timeout time.Duration) {
 	bootTask(ctx, clk, timeout, "dispatch: retire the refresh tokens stored in plain text", "dispatch: retired the refresh tokens stored in plain text",
 		func(ctx context.Context) ([]any, error) {
 			retired, failed, err := people.RetirePlainRefreshTokens(ctx)
@@ -347,7 +364,9 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 // would otherwise go on naming its person for its thirty days, signed by the deployment's own
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
-// deployment configured, and not from signIn.
+// deployment configured, and not from signIn. The cookie identity reads browser principals from
+// people where it keeps them (auth.PrincipalStore: peoplestore.PgPeopleStore does), so a verified
+// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal).
 func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
 	if boot.IdentityHeader != "" {
 		return identity.HeaderIdentity{People: people}
@@ -363,6 +382,9 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 		return identity.NoBrowserIdentity{}
 	}
 	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
+	if principals, ok := people.(auth.PrincipalStore); ok {
+		cookieIdentity.Principals = principals
+	}
 	if signIn != nil {
 		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
 	}

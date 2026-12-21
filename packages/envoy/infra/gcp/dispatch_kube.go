@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -196,6 +198,30 @@ func sleepPreStop(seconds int) *corev1.LifecycleArgs {
 	}}
 }
 
+// Keep the app's apply wait and its startup probes on the same settings. The proxy is a native
+// sidecar: its startup probe must pass before envoy-dispatch starts. The app allows 30 minutes
+// because it migrates the database before listening.
+const (
+	dispatchProxyStartupPeriodSeconds  = 1
+	dispatchProxyStartupTimeoutSeconds = 5
+	dispatchProxyStartupFailures       = 60
+	dispatchAppStartupPeriodSeconds    = 10
+	dispatchAppStartupFailures         = 180
+	providerDeploymentAwaitSeconds     = 10 * 60
+)
+
+// dispatchAppAwaitSeconds is the app Deployment's Create and Update timeout. It covers the old
+// pod's grace, then proxy startup, then app startup, with the provider's default ten minutes left
+// for scheduling, image pulls, readiness and any minReadySeconds. In a roll above one replica the
+// same margin also covers the pods after the first, which run no migration; the budget does not
+// grow with the replica count. Use the longer of the proxy probe's period and timeout: 60
+// attempts can each take 5 seconds, despite its 1-second period. Defaults: 35 + 300 + 1800 + 600
+// = 2735 seconds.
+func dispatchAppAwaitSeconds(graceSeconds int) int {
+	return graceSeconds + max(dispatchProxyStartupPeriodSeconds, dispatchProxyStartupTimeoutSeconds)*dispatchProxyStartupFailures +
+		dispatchAppStartupPeriodSeconds*dispatchAppStartupFailures + providerDeploymentAwaitSeconds
+}
+
 func resources(cpu, memory string) *corev1.ResourceRequirementsArgs {
 	return sizedResources(cpu, memory, "")
 }
@@ -307,23 +333,44 @@ func envVars(env []string) corev1.EnvVarArray {
 	return values
 }
 
-// The pod volumes of the two secrets the app's pod mounts through the CSI driver beside the NATS
-// seed, whose volume is natsSeedFile: the Azure embedder's key and the endpoint answerer's bearer
-// token. Each is the volume of its mountedSecrets entry, which names both the SecretProviderClass
-// newDispatchKubernetes registers for it and the pod volume that mounts that class (csiVolume).
+// The pod volumes of the secrets the app's pod mounts through the CSI driver beside the NATS seed,
+// whose volume is natsSeedFile: the Azure embedder's key, the endpoint answerer's bearer token and
+// the Legion state reader tokens. Each is the volume of its mountedSecrets entry, which names both
+// the SecretProviderClass newDispatchKubernetes registers for it and the pod volume that mounts
+// that class (csiVolume).
 const (
-	dispatchAzureKeyVolume  = "azure-embed-key"
-	dispatchChatTokenVolume = "chat-token"
+	dispatchAzureKeyVolume          = "azure-embed-key"
+	dispatchChatTokenVolume         = "chat-token"
+	dispatchLegionStateTokensVolume = "legion-state-tokens"
 )
 
-// dispatchMountedSecret is one Secret Manager secret the pods mount through the Secret Manager
-// add-on's CSI driver: input is the input whose resource path names it, which the seed refusal and
-// the existingCluster lookup's refusal name, secret reads that input from the component's args,
-// volume is the pod volume that mounts it (csiVolume), backed by SecretProviderClass
-// <hostname>-<volume> (secretClassName), and file is the one file that class mounts it as.
+// dispatchLegionStateTokenDir is where the app's pod mounts the Legion state reader tokens, the
+// directory DISPATCH_LEGION_STATE_TOKEN_DIR names: one file per project key.
+const dispatchLegionStateTokenDir = "/var/run/secrets/legion-state-tokens"
+
+// dispatchMountedSecret is one volume of Secret Manager secrets the pods mount through the Secret
+// Manager add-on's CSI driver: input is the input whose resource paths name them, which the seed
+// refusal and the existingCluster lookup's refusal name, volume is the pod volume that mounts them
+// (csiVolume), backed by SecretProviderClass <hostname>-<volume> (secretClassName), and files
+// reads each file that class mounts, and the secret it holds, from the component's args.
 type dispatchMountedSecret struct {
-	input, volume, file string
-	secret              func(*DispatchArgs) pulumi.StringInput
+	input, volume string
+	files         func(*DispatchArgs) []dispatchSecretFile
+}
+
+// dispatchSecretFile is one file of a mounted volume: its name, and the Secret Manager secret's
+// resource path whose latest version it holds.
+type dispatchSecretFile struct {
+	file   string
+	secret pulumi.StringInput
+}
+
+// oneFile is a volume's files function for a volume of one file, file, holding the secret input
+// reads.
+func oneFile(file string, input func(*DispatchArgs) pulumi.StringInput) func(*DispatchArgs) []dispatchSecretFile {
+	return func(a *DispatchArgs) []dispatchSecretFile {
+		return []dispatchSecretFile{{file: file, secret: input(a)}}
+	}
 }
 
 // csiVolume is the pod volume that mounts m: volume m.volume, read-only through the add-on's CSI
@@ -352,25 +399,36 @@ func (secrets dispatchMountedSecrets) byVolume(volume string) (dispatchMountedSe
 // mountedSecrets lists the Secret Manager secrets the pods mount through the CSI driver, in the
 // order newDispatchKubernetes registers their SecretProviderClasses, one for each: natsSeedSecret
 // without natsAudience, which both pods mount; azureEmbedKeySecret with the Azure embedder's key
-// form; and chatTokenSecret with the endpoint answerer, both of which the app's pod mounts. It is
-// the one list of them: newDispatchKubernetes registers a class for each secret it lists and none
-// for any other, a pod mounts a secret's volume exactly while it lists that secret (byVolume),
-// and lookupDispatchCluster refuses a cluster with the add-on off exactly while it lists one,
-// naming the NATS seed without natsAudience, as the refusal always did, whatever else it lists,
-// and with natsAudience each input it lists, in its order.
+// form; chatTokenSecret with the endpoint answerer; and legionStateTokens, one file per project,
+// where it names any, the last three of which the app's pod mounts. It is the one list of them:
+// newDispatchKubernetes registers a class for each entry it lists and none for any other, a pod
+// mounts an entry's volume exactly while it lists that entry (byVolume), and lookupDispatchCluster
+// refuses a cluster with the add-on off exactly while it lists one, naming the NATS seed without
+// natsAudience, as the refusal always did, whatever else it lists, and with natsAudience each
+// input it lists, in its order.
 func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
 	var mounted dispatchMountedSecrets
 	if s.natsAudience == "" {
-		mounted = append(mounted, dispatchMountedSecret{input: "natsSeedSecret", volume: natsSeedFile, file: natsSeedFile,
-			secret: func(a *DispatchArgs) pulumi.StringInput { return a.NatsSeedSecret }})
+		mounted = append(mounted, dispatchMountedSecret{input: "natsSeedSecret", volume: natsSeedFile,
+			files: oneFile(natsSeedFile, func(a *DispatchArgs) pulumi.StringInput { return a.NatsSeedSecret })})
 	}
 	if s.azure.key {
-		mounted = append(mounted, dispatchMountedSecret{input: "azureEmbedKeySecret", volume: dispatchAzureKeyVolume, file: "key",
-			secret: func(a *DispatchArgs) pulumi.StringInput { return a.AzureEmbedKeySecret }})
+		mounted = append(mounted, dispatchMountedSecret{input: "azureEmbedKeySecret", volume: dispatchAzureKeyVolume,
+			files: oneFile("key", func(a *DispatchArgs) pulumi.StringInput { return a.AzureEmbedKeySecret })})
 	}
 	if s.answerer.place == dispatchAnswererEndpoint {
-		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume, file: "token",
-			secret: func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret }})
+		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume,
+			files: oneFile("token", func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret })})
+	}
+	if len(s.legionStateTokens) > 0 {
+		mounted = append(mounted, dispatchMountedSecret{input: "legionStateTokens", volume: dispatchLegionStateTokensVolume,
+			files: func(a *DispatchArgs) []dispatchSecretFile {
+				files := make([]dispatchSecretFile, len(a.LegionStateTokens))
+				for i, token := range a.LegionStateTokens {
+					files[i] = dispatchSecretFile{file: token.Project, secret: token.Secret}
+				}
+				return files
+			}})
 	}
 	return mounted
 }
@@ -434,7 +492,20 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	dispatchSecretName := s.hostname + "-dispatch"
-	databaseURL := pulumi.Sprintf("postgres://dispatch:%s@127.0.0.1:5432/dispatch?sslmode=disable", database.password.Result)
+	// DATABASE_URL names the login databaseUser and the database databaseName, each dispatch when
+	// its input is unset, through the proxy on loopback. The password is databasePassword, which
+	// only beside existingDatabaseInstance is taken, or else the generated one. url.UserPassword
+	// escapes what a URL's userinfo reserves and leaves a letter or a digit as it is, so the
+	// generated password, all letters and digits, renders as it always did, and a deployment that
+	// sets none of the three keeps the exact Secret data it has. The names are Postgres identifiers
+	// (dispatchDatabaseIdentifier), which need no escaping.
+	password := database.password.Result
+	if args.DatabasePassword != nil {
+		password = refuseDispatchSeedInSecret(args.DatabasePassword, dispatch, "databasePassword")
+	}
+	databaseURL := password.ApplyT(func(password string) string {
+		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
+	}).(pulumi.StringOutput)
 	// DISPATCH_SIGNING_KEY is the key set auth.ParseSigningKeys reads: the generations' results
 	// in the list's order, one space between them. One generation joins to that result alone,
 	// unchanged, so a deployment already running one key keeps the exact Secret data it has and
@@ -451,7 +522,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// The sign-in client secret is one key of this Secret only where sign-in is on: without the
 	// sign-in inputs signInClientSecret is nil, which refuseDispatchSeedInSecret cannot take, and
 	// the app reads no such variable anyway.
-	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL, "DISPATCH_AGENT_TOKEN": database.agentToken.Result, "DISPATCH_SIGNING_KEY": signingKey}
+	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL, "DISPATCH_SIGNING_KEY": signingKey}
+	if s.sharedAgentToken {
+		dispatchData["DISPATCH_AGENT_TOKEN"] = database.agentToken
+	}
 	if s.signInOn {
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
@@ -489,21 +563,31 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	uids := dispatchAccountUIDs{app: appUID, listener: nats.listenerUID}
 
-	// One SecretProviderClass for each secret mountedSecrets lists, in its order, and none for any
-	// other, the classes differing in nothing else: the CSI driver reads the Secret Manager secret
-	// the consumer's Input names, at its latest version, and mounts it as the one file file names,
+	// One SecretProviderClass for each entry mountedSecrets lists, in its order, and none for any
+	// other, the classes differing in nothing else: the CSI driver reads each Secret Manager secret
+	// the consumer's Input names, at its latest version, and mounts it as the file its entry names,
 	// in the pod volume that names the class (csiVolume). input is that Input's own schema
 	// name, which the seed refusal names (refuseDispatchSeed): a seed there fails the output, so no
 	// child is registered with it. The rendered YAML is what the goldens hold, so writing it once
 	// changes nothing about what is applied.
 	for _, mounted := range secrets {
-		path := refuseDispatchSeed(mounted.secret(args), dispatch, mounted.input).ApplyT(func(resource string) string {
-			return strings.TrimSuffix(resource, "/") + "/versions/latest"
+		var lines []any
+		for _, file := range mounted.files(args) {
+			lines = append(lines, refuseDispatchSeed(file.secret, dispatch, mounted.input).ApplyT(func(resource string) string {
+				return "- resourceName: " + strings.TrimSuffix(resource, "/") + "/versions/latest\n  path: " + file.file + "\n"
+			}).(pulumi.StringOutput))
+		}
+		secretsYAML := pulumi.All(lines...).ApplyT(func(rendered []any) string {
+			var joined strings.Builder
+			for _, line := range rendered {
+				joined.WriteString(line.(string))
+			}
+			return joined.String()
 		}).(pulumi.StringOutput)
 		className := s.secretClassName(mounted.volume)
 		if _, err := apiextensions.NewCustomResource(ctx, className, &apiextensions.CustomResourceArgs{
 			ApiVersion: pulumi.String("secrets-store.csi.x-k8s.io/v1"), Kind: pulumi.String("SecretProviderClass"), Metadata: metadata(className),
-			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": path.ApplyT(func(path string) string { return "- resourceName: " + path + "\n  path: " + mounted.file + "\n" }).(pulumi.StringOutput)}}},
+			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": secretsYAML}}},
 		}, child...); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -762,17 +846,23 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// container's teardown and a late tick on a loaded node, and not a listener that runs over.
 	// This pod and the clustered hub's listener pod run the same binary at the same budget, and
 	// what holds the two graces equal is
-	// TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace, which reads both.
-	if _, err := deployment(listenerName, s.listenerReplicas, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, corev1.PodSpecArgs{
+	// TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace, which reads both. With the seed,
+	// seed-stat runs first (seedStatContainer), on the listener's image, so the pod's log shows the
+	// seed file's attributes as the listener finds them through the CSI driver.
+	natsMount := natsCredentialMount(nats.volume)
+	listenerContainer := corev1.ContainerArgs{
+		Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsMount},
+		Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
+	}
+	listenerPod := corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
-		Containers: corev1.ContainerArray{
-			corev1.ContainerArgs{
-				Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsCredentialMount(nats.volume)},
-				Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
-			},
-		},
-		Volumes: corev1.VolumeArray{nats.volume},
-	}, true, frontDoor, listenerGrants); err != nil {
+		Containers: corev1.ContainerArray{listenerContainer},
+		Volumes:    corev1.VolumeArray{nats.volume},
+	}
+	if nats.seeded {
+		listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
+	}
+	if _, err := deployment(listenerName, s.listenerReplicas, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, listenerPod, true, frontDoor, listenerGrants); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
@@ -801,16 +891,30 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// door's tailscale container drains the Tailscale Service and logs its node out instead
 	// (tailnetPreStop).
 	appPreStop := sleepPreStop(s.preStopSeconds)
-	// The app's container alone carries the broker relay and the GitHub App: the listener and the
-	// front door take neither.
-	appEnv := corev1.EnvVarArray{
-		valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL"), secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"), secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
+	// The app's container alone carries the broker relay, the GitHub App and the merge-group
+	// cancel's App: the listener and the front door take none of them.
+	appEnv := corev1.EnvVarArray{valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL")}
+	if s.sharedAgentToken {
+		appEnv = append(appEnv, secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"))
 	}
+	appEnv = append(appEnv, secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"))
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
 	if len(args.MergeWindowRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_REPOS", strings.Join(args.MergeWindowRepos, ",")))
+	}
+	if len(args.MergeWindowQueueCaps) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
+	}
+	if len(args.MergeBotModes) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_MODES", dispatchMergeBotModes(args.MergeBotModes)))
+	}
+	if len(args.MergeBotGroupSizes) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
+	}
+	if len(args.MergeBotStacks) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchMergeBotStacks(args.MergeBotStacks)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -827,12 +931,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// DISPATCH_SERVED_ORIGINS and then DISPATCH_FORMER_ORIGINS follow it, each only with a list to
 	// render; DISPATCH_OUTSIDE_ORIGIN follows them only with outsideOrigin, and
 	// DISPATCH_SIGNIN_PASSKEY follows that only with signInPasskey, which needs outsideOrigin; then
-	// DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode. So a deployment
-	// that sets none of these inputs renders byte for byte what it always rendered.
+	// DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode, and
+	// DISPATCH_CONVERSATION_FRAME_ORIGINS, only with conversationFrameOrigins, in every mode that
+	// takes it. So a deployment that sets none of these inputs renders byte for byte what it always
+	// rendered.
 	// DISPATCH_PARENT_STATUS_RULE=on comes next, only with parentStatusRule, in every mode: it is
 	// no sign-in setting, and after the origins it moves none of the variables above it.
-	// DISPATCH_LEGION_STATUS_SCOPE=on comes after it, or in its place without parentStatusRule,
-	// only with legionStatusScope and in every mode, for the same reasons.
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
@@ -864,29 +968,27 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.trustedProxyRanges) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_TRUSTED_PROXY_RANGES", strings.Join(s.trustedProxyRanges, ",")))
 	}
+	if len(s.conversationFrameOrigins) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_CONVERSATION_FRAME_ORIGINS", strings.Join(s.conversationFrameOrigins, ",")))
+	}
 	if s.parentStatusRule {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE", "on"))
 	}
-	if s.legionStatusScope {
-		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATUS_SCOPE", "on"))
+	if s.issueCreateScope {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
-	// The proxy renders only in the SOCKS5 mode, and each JetStream number only when it is set,
-	// in the proxy's place in the list, so a deployment that sets neither renders byte for byte
-	// what it always rendered, which gcp/testdata/dispatch-*.golden hold. The listener's own copies
-	// of the two numbers come from core's Env (dispatchListenerEnv).
+	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
+	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
 	if s.natsReplicas > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
 	}
-	if s.streamMaxBytes > 0 {
-		appEnv = append(appEnv, valueEnv("ENVOY_STREAM_MAX_BYTES", strconv.Itoa(s.streamMaxBytes)))
-	}
-	// The consumer-name setting, after the JetStream numbers and only when it is set, for the same
-	// reason; the listener's copy comes from core's Env (dispatchListenerEnv).
+	// The consumer-name setting follows the replica count, only when it is set.
+	// The listener's copy comes from core's Env (dispatchListenerEnv).
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
@@ -903,7 +1005,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// frontDoor), so a new app pod can reach an old listener pod while both roll. A send for a
 	// role: route is never made on it.
 	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile), secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
-	appMounts := corev1.VolumeMountArray{natsCredentialMount(nats.volume)}
+	appMounts := corev1.VolumeMountArray{natsMount}
 	tokenMount, tokenVolume := dispatchAccountTokenVolume(listenerURL)
 	appMounts = append(appMounts, tokenMount)
 	appVolumes := corev1.VolumeArray{nats.volume}
@@ -921,12 +1023,17 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(s.agentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String("agent-secrets-account-token")}},
 		}}})
 	}
+	brokerEnv, brokerMounts, brokerVolumes := s.broker.pod()
+	appEnv = append(appEnv, brokerEnv...)
+	appMounts = append(appMounts, brokerMounts...)
+	appVolumes = append(appVolumes, brokerVolumes...)
 	if s.oidcAudience != "" {
 		// Dispatch verifies a caller's projected ServiceAccount token itself, which is how the
 		// secrets broker's judge reads Dispatch. The issuer is this cluster's own unless
-		// oidcIssuer names another, so a token minted in this cluster needs the audience alone;
-		// it is an Output there, rendered once the cluster's project, location and name resolve.
-		// Dispatch refuses half the pair at boot (oidc.ConfigFromEnv), so both render together.
+		// oidcIssuer names another, or names each cluster Dispatch trusts, so a token minted in
+		// this cluster needs the audience alone; it is an Output there, rendered once the
+		// cluster's project, location and name resolve. Dispatch refuses half the pair at boot
+		// (oidc.PairFromEnv), so both render together.
 		issuer := cloud.issuer
 		if s.oidcIssuer != "" {
 			issuer = pulumi.String(s.oidcIssuer).ToStringOutput()
@@ -946,6 +1053,23 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if s.verdictAppID != "" {
 			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 		}
+	}
+	if s.githubLinkClientSecretName != "" {
+		// The client secret is supplied by an external sync, never read by the component.
+		// settings_github.go in packages/envoy/cmd/dispatch fixes the one registered callback
+		// at the canonical DISPATCH_SERVER_URL origin, regardless of where a link starts.
+		appEnv = append(appEnv,
+			secretEnv("DISPATCH_GITHUB_LINK_CLIENT_SECRET", s.githubLinkClientSecretName, s.githubLinkClientSecretKey),
+			valueEnv("DISPATCH_GITHUB_LINK_CALLBACK_URL", s.serverURL()+"/auth/github/callback"))
+	}
+	if cancel := s.mergeGroupCancel; cancel.appClientID != "" {
+		if len(cancel.workflows) > 0 {
+			appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_GROUP_CANCELS", strings.Join(cancel.workflows, ",")))
+		}
+		// The cancel App's key is one key of another Kubernetes Secret this component never
+		// creates, so the Deployment does not wait on it either.
+		appEnv = append(appEnv, valueEnv("DISPATCH_CANCEL_APP_CLIENT_ID", cancel.appClientID), valueEnv("DISPATCH_CANCEL_APP_ID", cancel.appID),
+			secretEnv("DISPATCH_CANCEL_APP_PEM_B64", cancel.keySecretName, cancel.keySecretKey))
 	}
 	if s.azure.embedder {
 		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment when given,
@@ -996,11 +1120,28 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// That form's bearer token, whose class and volume are named from its entry in secrets,
 		// which mountedSecrets lists with the endpoint answerer alone, so its variable follows the
 		// answerer's own. DISPATCH_CHAT_TOKEN_FILE names the mounted file, which Dispatch re-reads
-		// on every call, so a rotation needs no restart.
+		// on every call; the CSI driver writes it when a pod starts and the cluster turns on no
+		// Secret Manager rotation, so a rotation reaches Dispatch only when its pods restart.
 		appEnv = append(appEnv, valueEnv("DISPATCH_CHAT_TOKEN_FILE", "/var/run/secrets/chat-token/token"))
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
 		appVolumes = append(appVolumes, token.csiVolume(s))
 		appGrants = append(appGrants, database.chatTokenAccessor)
+	}
+	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
+		// The Legion state intake's read-only bearers, one file per project key in the directory
+		// DISPATCH_LEGION_STATE_TOKEN_DIR names, whose class and volume are named from its entry in
+		// secrets (daemon API contract entry 20261130025255), each bound to its entry's stateUrl in
+		// DISPATCH_LEGION_STATE_TOKEN_URLS, the only URL Dispatch presents it to. The CSI driver
+		// writes the files when a pod starts and the cluster turns on no Secret Manager rotation, so
+		// a rotation reaches Dispatch only when its pods restart. The pods wait for every token's
+		// grant.
+		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATE_TOKEN_DIR", dispatchLegionStateTokenDir),
+			valueEnv("DISPATCH_LEGION_STATE_TOKEN_URLS", s.legionStateTokenURLs))
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(tokens.volume), MountPath: pulumi.String(dispatchLegionStateTokenDir), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, tokens.csiVolume(s))
+		for _, accessor := range database.legionStateTokenAccessors {
+			appGrants = append(appGrants, accessor)
+		}
 	}
 	if s.azure.keyless {
 		// The shared sign-in, rendered whenever either feature is on Azure: the embedder in its
@@ -1032,12 +1173,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,
 	// so a hung proxy is restarted rather than leaving the pod unready for ever. The kubelet probes
-	// from the pod's own node, which the app's NetworkPolicy does not fence. envoy-dispatch
-	// migrates the database before it listens, and nothing bounds a migration's run time, so its
-	// startup probe allows 30 minutes (180 tries 10 s apart) before liveness takes over.
+	// from the pod's own node, which the app's NetworkPolicy does not fence. The proxy gets 60
+	// startup attempts; envoy-dispatch gets 30 minutes to migrate before liveness takes over.
+	// The app Deployment's Create and Update timeouts cover both windows and the old pod's grace
+	// (dispatchAppAwaitSeconds).
 	proxyStartup := &corev1.ProbeArgs{
 		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/startup"), Port: pulumi.Int(9801)},
-		PeriodSeconds: pulumi.Int(1), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(60),
+		PeriodSeconds: pulumi.Int(dispatchProxyStartupPeriodSeconds), TimeoutSeconds: pulumi.Int(dispatchProxyStartupTimeoutSeconds), FailureThreshold: pulumi.Int(dispatchProxyStartupFailures),
 	}
 	proxyLiveness := &corev1.ProbeArgs{
 		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/liveness"), Port: pulumi.Int(9801)},
@@ -1045,28 +1187,35 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appReady := readyProbe(8766, 10, 3, 3)
 	appReady.InitialDelaySeconds = pulumi.Int(5)
+	appContainer := corev1.ContainerArgs{
+		Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy), Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-dispatch")}, Resources: sizedResources(s.appResources.appCPU, s.appResources.appMemory, s.appResources.appEphemeralStorage), Env: appEnv, VolumeMounts: appMounts, Lifecycle: appPreStop,
+		StartupProbe: answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures), LivenessProbe: answersProbe(8766, 10, 3), ReadinessProbe: appReady,
+	}
+	// With the seed, seed-stat runs first (seedStatContainer), on envoy-dispatch's image, so the
+	// pod's log shows the seed file's attributes as the app finds them through the CSI driver; it
+	// ends before the proxy sidecar starts, and the one-off `versions` pod (README.md) takes the
+	// proxy alone.
+	var appInit corev1.ContainerArray
+	if nats.seeded {
+		appInit = append(appInit, seedStatContainer(appContainer, natsMount))
+	}
+	appInit = append(appInit, corev1.ContainerArgs{
+		Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
+		Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), database.connectionName},
+		Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
+		StartupProbe: proxyStartup, LivenessProbe: proxyLiveness,
+	})
 	appPod := corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(s.hostname), TerminationGracePeriodSeconds: pulumi.Int(s.graceSeconds), EnableServiceLinks: pulumi.Bool(false),
-		InitContainers: corev1.ContainerArray{
-			corev1.ContainerArgs{
-				Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
-				Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), database.connectionName},
-				Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
-				StartupProbe: proxyStartup, LivenessProbe: proxyLiveness,
-			},
-		},
-		Containers: corev1.ContainerArray{
-			corev1.ContainerArgs{
-				Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy), Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-dispatch")}, Resources: sizedResources(s.appResources.appCPU, s.appResources.appMemory, s.appResources.appEphemeralStorage), Env: appEnv, VolumeMounts: appMounts, Lifecycle: appPreStop,
-				StartupProbe: answersProbe(8766, 10, 180), LivenessProbe: answersProbe(8766, 10, 3), ReadinessProbe: appReady,
-			},
-		},
-		Volumes: appVolumes,
+		InitContainers: appInit,
+		Containers:     corev1.ContainerArray{appContainer},
+		Volumes:        appVolumes,
 	}
 	// envoy-dispatch reads the dispatch Secret and ENVOY_TOKEN from the listener's, so a change to
 	// either rolls the app.
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
-	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants)); err != nil {
+	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds)) * time.Second).String()
+	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait})); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	// With networkEndpointGroupName, GKE makes a standalone network endpoint group of that name for

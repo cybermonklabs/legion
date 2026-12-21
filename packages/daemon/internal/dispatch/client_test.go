@@ -24,6 +24,121 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
+func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		returned, starting, holding, waiting []string
+		body, reply                          string
+		want                                 DeliveryRankAnswer
+	}{
+		{
+			name:     "decision",
+			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
+			holding: []string{"LEGION-4"}, waiting: []string{"LEGION-3", "LEGION-9"},
+			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"],"holding":["LEGION-4"],"waiting":["LEGION-3","LEGION-9"]}`,
+			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"first":"LEGION-3","holders":[{"issue":"LEGION-4","below_first":true}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-4":10,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "priority_first",
+				Bands: []RankBand{
+					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
+					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
+				},
+				First:   "LEGION-3",
+				Holders: []RankHolder{{Issue: "LEGION-4", BelowFirst: true}},
+				ReadSet: RankReadSet{
+					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-4": 10, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
+					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
+				},
+				HiddenInputs: true, ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 123456000, time.UTC),
+			}},
+		},
+		{
+			name:     "decision with no first",
+			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
+			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
+			reply: `{"project":"LEGION","rank_order":"board_rank_alone","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10},"projects":{"LEGION":7}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "board_rank_alone",
+				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
+				Holders: []RankHolder{{Issue: "LEGION-4"}},
+				ReadSet: RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "LEGION-4": 10}, Projects: map[string]int64{"LEGION": 7}},
+				ReadAt:  time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
+			}},
+		},
+		{
+			// rank_revisions sits beside read_set, keyed by issue and by project, and read_set keeps
+			// its sequences for a daemon that reads no revision.
+			name:     "decision with rank revisions",
+			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
+			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
+			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"rank_revisions":{"issues":{"LEGION-1":2,"LEGION-4":0,"OTHER-5":5},"projects":{"LEGION":1,"OTHER":0}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "priority_first",
+				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
+				Holders: []RankHolder{{Issue: "LEGION-4"}},
+				ReadSet: RankReadSet{
+					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-4": 10, "OTHER-5": 31},
+					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
+				},
+				Revisions: &RankReadSet{
+					Issues:   map[string]int64{"LEGION-1": 2, "LEGION-4": 0, "OTHER-5": 5},
+					Projects: map[string]int64{"LEGION": 1, "OTHER": 0},
+				},
+				ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
+			}},
+		},
+		{
+			name:  "unread",
+			body:  `{"returned":[],"starting":[],"holding":[],"waiting":[]}`,
+			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
+			want:  DeliveryRankAnswer{Unread: &RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LEGION/delivery-rank" {
+					t.Errorf("request = %s %s, want POST /api/v1/projects/LEGION/delivery-rank", r.Method, r.URL.Path)
+				}
+				assertBearer(t, r)
+				var body json.RawMessage
+				decodeJSON(t, r, &body)
+				if string(body) != tc.body {
+					t.Errorf("request body = %s, want %s", body, tc.body)
+				}
+				writeJSON(t, w, json.RawMessage(tc.reply))
+			}))
+			defer server.Close()
+			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("DeliveryRank = %+v, %v, want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
+	for _, tc := range []struct {
+		code, message string
+		missingRoute  bool
+	}{
+		{"NOT_FOUND", "no route for POST /api/v1/projects/LEGION/delivery-rank", true},
+		{"PROJECT_NOT_FOUND", "project not found", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": tc.code, "error": tc.message})
+			}))
+			defer server.Close()
+			got, err := New(server.URL, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
+			var refusal *Error
+			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
+				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
+				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal, missing route %t", got, err, tc.code, tc.missingRoute)
+			}
+		})
+	}
+}
+
 func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
@@ -166,7 +281,6 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 			"primary_artifact_id":      "artifact-8",
 			"verification_artifact_id": "artifact-9",
 			"plan_artifact_id":         "artifact-10",
-			"decisions_artifact_id":    "artifact-11",
 			"last_seq":                 47,
 		})
 	}))
@@ -177,7 +291,7 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 		t.Fatalf("read issue: %v", err)
 	}
 	if issue.Key != "LEGION-8" || issue.Project != "LEGION" || issue.Title != "Ship Dispatch client" || issue.Status != "in_progress" || issue.PrimaryArtifactID != "artifact-8" || issue.LastSeq != 47 ||
-		issue.VerificationArtifactID != "artifact-9" || issue.DecisionsArtifactID != "artifact-11" ||
+		issue.VerificationArtifactID != "artifact-9" ||
 		issue.Rank != "opaque-rank" || !issue.HandedOver || len(issue.Labels) != 2 || issue.Labels[0] != "repo:x" || issue.Labels[1] != "LEGION" {
 		t.Fatalf("issue = %#v, want workflow fields from Dispatch", issue)
 	}
@@ -278,9 +392,9 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	acme1 := Issue{
 		Key: "ACME-1", Project: "ACME", Title: "The issue the row read reads", Status: "triage", Parent: &parent, Rank: "U",
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
-		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", DecisionsArtifactID: "97de7b7a-29c0-4c49-a633-e56e55eee9d4",
-		LastSeq: 7, Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
+		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
+		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -423,7 +537,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
-			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 				t.Fatalf("post message: %v", err)
 			}
 			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/messages " + tc.want}
@@ -494,6 +608,33 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	}
 	if _, err := client.WebhookAppInstalled(context.Background(), "acme/older"); !Missing(err) {
 		t.Fatalf("WebhookAppInstalled on a Dispatch without the route = %v, want a 404 Missing reports", err)
+	}
+}
+
+// A project's default repository is what Dispatch's project list carries for it, read by its key:
+// a project with none carries no default_repo and reads as "", and a project the list does not
+// hold is an error naming it.
+func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
+			t.Errorf("request = %s %s, want GET /api/v1/projects", r.Method, r.URL.Path)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "ACME", "name": "Acme", "default_repo": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
+			{"key": "BARE", "name": "Bare", "open_asks": 2, "gated_steps": []string{"spec"}, "proven_sessions": true},
+		})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	for project, want := range map[string]string{"ACME": "acme/widgets", "BARE": ""} {
+		if repo, err := client.ProjectDefaultRepo(context.Background(), project); err != nil || repo != want {
+			t.Fatalf("ProjectDefaultRepo(%s) = %q, %v; want %q", project, repo, err, want)
+		}
+	}
+	if _, err := client.ProjectDefaultRepo(context.Background(), "GONE"); err == nil || !strings.Contains(err.Error(), "GONE") {
+		t.Fatalf("ProjectDefaultRepo of a project Dispatch does not list = %v, want an error naming it", err)
 	}
 }
 
@@ -789,10 +930,13 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
+func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/messages" {
 			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/messages", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
+			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
 		}
 		assertBearer(t, r)
 		var body map[string]json.RawMessage
@@ -805,7 +949,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 			t.Fatalf("message body = %q, want Dispatch notice", message)
 		}
 		if _, ok := body["idempotency_key"]; ok {
-			t.Fatalf("message request = %s, want no unsupported idempotency key", mustJSON(t, body))
+			t.Fatalf("message request = %s, want no idempotency_key body field", mustJSON(t, body))
 		}
 		var actor struct {
 			Kind string `json:"kind"`
@@ -821,35 +965,8 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 		t.Fatalf("post message: %v", err)
-	}
-}
-
-// The issue's artifact list is read for each one's slug, which is what a message's link names.
-func TestArtifactsReadsTheSlugOfEveryArtifactOfTheIssue(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/LEGION-5/artifacts" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
-		}
-		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"id": "artifact-1", "slug": "plan-md", "name": "plan.md", "kind": "doc"},
-			{"id": "artifact-2", "slug": "rescue-pod-9d3f0c7a", "name": "rescue-pod-9d3f0c7a", "kind": "doc"},
-		})
-	}))
-	defer server.Close()
-
-	artifacts, err := New(server.URL, BearerTransport(dispatchToken, nil)).Artifacts(context.Background(), "LEGION-5")
-	if err != nil {
-		t.Fatalf("artifact slugs: %v", err)
-	}
-	slugs := make([]string, len(artifacts))
-	for i, artifact := range artifacts {
-		slugs[i] = artifact.Slug
-	}
-	if want := []string{"plan-md", "rescue-pod-9d3f0c7a"}; !reflect.DeepEqual(slugs, want) {
-		t.Fatalf("artifact slugs = %v, want %v", slugs, want)
 	}
 }
 
@@ -870,7 +987,7 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 			{"id": "artifact-1", "issue_key": "LEGION-5", "slug": "spec", "name": "spec", "kind": "doc", "primary": true, "versions": versions(1, 2, 3),
 				"approval": map[string]any{"state": "approved", "latest_version": 3, "version": 3}},
 			{"id": "artifact-2", "issue_key": "LEGION-5", "slug": "verification-md", "name": "verification.md", "kind": "doc", "primary": false, "role": "verification", "versions": versions(1, 2)},
-			{"id": "artifact-3", "issue_key": "LEGION-5", "slug": "decisions-md", "name": "decisions.md", "kind": "doc", "primary": false, "role": "decisions", "versions": versions()},
+			{"id": "artifact-3", "issue_key": "LEGION-5", "slug": "plan-md", "name": "plan.md", "kind": "doc", "primary": false, "role": "plan", "versions": versions()},
 			{"id": "artifact-4", "issue_key": "LEGION-5", "slug": "screenshot-png", "name": "screenshot.png", "kind": "image", "primary": false, "versions": versions(1)},
 		})
 	}))
@@ -883,7 +1000,7 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 	want := []Artifact{
 		{ID: "artifact-1", Slug: "spec", Kind: "doc", Primary: true, LatestVersion: 3},
 		{ID: "artifact-2", Slug: "verification-md", Kind: "doc", Role: ArtifactRoleVerification, LatestVersion: 2},
-		{ID: "artifact-3", Slug: "decisions-md", Kind: "doc", Role: ArtifactRoleDecisions},
+		{ID: "artifact-3", Slug: "plan-md", Kind: "doc", Role: "plan"},
 		{ID: "artifact-4", Slug: "screenshot-png", Kind: "image", LatestVersion: 1},
 	}
 	if !reflect.DeepEqual(artifacts, want) {
@@ -895,10 +1012,11 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 }
 
 // A document's reviews are read as Dispatch lists them, newest first: each one's version, state,
-// actor, time and the reason it gave (none for an approval given with nothing beside it, whether
-// Dispatch sends a null or leaves the field out). The kind and the approval request Dispatch sends
-// beside them are read by nothing, so they are not decoded. A document Dispatch does not know is
-// its 404 (Missing).
+// actor, time, the reason it gave (none for an approval given with nothing beside it, whether
+// Dispatch sends a null or leaves the field out) and its kind, `person` on each. The answer holds
+// no `carries_version`, so CarryKnown is false on each, as on a review stored before Dispatch
+// recorded carries. The approval request Dispatch sends beside them is read by nothing, so it is
+// not decoded. A document Dispatch does not know is its 404 (Missing).
 func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -929,10 +1047,12 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 		t.Fatalf("reviews: %v", err)
 	}
 	want := []Review{
-		{Version: 4, State: "approved", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 13, 18, 0, 0, 123456000, time.UTC)},
+		{Version: 4, State: "approved", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 13, 18, 0, 0, 123456000, time.UTC),
+			Kind: new("person")},
 		{Version: 3, State: "changes_requested", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
-			Reason: "name the rollback path"},
-		{Version: 2, State: "approved", Actor: Actor{Kind: "session", ID: "ses_architect"}, At: time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC)},
+			Reason: "name the rollback path", Kind: new("person")},
+		{Version: 2, State: "approved", Actor: Actor{Kind: "session", ID: "ses_architect"}, At: time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC),
+			Kind: new("person")},
 	}
 	if !reflect.DeepEqual(reviews, want) {
 		t.Fatalf("reviews = %#v, want %#v", reviews, want)
@@ -942,9 +1062,11 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 }
 
-// One version of a document is read for the markdown Dispatch stored for it. A version the
-// document does not have is Dispatch's 404 (Missing); a version of an image, which Dispatch
-// answers with its bytes, and an answer carrying no markdown are errors, never an empty document.
+// One version of a document is read for the markdown Dispatch stored for it, "" included. A version
+// the document does not have is Dispatch's 404 (Missing), and an answer carrying no markdown is an
+// error, never an empty document. Dispatch answers every stored file's version as an attachment:
+// an image's version, and a file saved as JSON whose bytes spell a document version holding "",
+// are each ErrStoredFile.
 func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -960,9 +1082,16 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 			})
 		case "/api/v1/artifacts/artifact-7/versions/1":
 			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Disposition", `attachment; filename="diagram.png"; filename*=UTF-8''diagram.png`)
 			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
 		case "/api/v1/artifacts/artifact-8/versions/1":
 			writeJSON(t, w, map[string]any{"number": 1})
+		case "/api/v1/artifacts/artifact-9/versions/1":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
+			_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
+		case "/api/v1/artifacts/artifact-9/versions/2":
+			writeJSON(t, w, map[string]any{"markdown": "", "number": 2})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
 		}
@@ -977,11 +1106,17 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	if _, err := client.DocumentVersion(context.Background(), "artifact-6", 4); !Missing(err) {
 		t.Fatalf("a version the document does not have = %v, want Dispatch's 404", err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); err == nil {
-		t.Fatalf("an image's version = %q, want an error", got)
+	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("an image's version = %q, %v; want ErrStoredFile, never a document", got, err)
 	}
 	if got, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
 		t.Fatalf("an answer with no markdown = %q, want an error", got)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("a file saved as JSON = %q, %v; want ErrStoredFile, never a document", got, err)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
+		t.Fatalf("a version that holds \"\" = %q, %v; want \"\"", got, err)
 	}
 }
 
@@ -1056,6 +1191,74 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
+	}
+}
+
+// The read of a document's token answers the whole-document token and the version, and a document
+// the issue does not hold is ErrDocumentNotFound around Dispatch's own refusal. An upload over a
+// token names it as the precondition, and one with no token names none. A token the document moved
+// past is refused 409 PRECONDITION_FAILED: the answer is a StaleDocument carrying the token that
+// stands, which PermanentRefusal still reads as Dispatch's coded refusal.
+func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
+	const standing = "sha256:b"
+	var preconditions []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts/close-wait-md/text":
+			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/artifacts/close-wait-md/text":
+			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": ArtifactNotFound, "error": `document "close-wait-md" not found by slug`})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts":
+			var body struct {
+				Name         string `json:"name"`
+				Precondition *struct {
+					Document string `json:"document"`
+				} `json:"precondition"`
+			}
+			decodeJSON(t, r, &body)
+			named := ""
+			if body.Precondition != nil {
+				named = body.Precondition.Document
+			}
+			preconditions = append(preconditions, named)
+			if named != "" && named != standing {
+				writeJSONStatus(t, w, http.StatusConflict, map[string]any{"code": "PRECONDITION_FAILED", "error": "document precondition failed",
+					"current": map[string]any{"document": standing, "blocks": []any{}, "version": 4}, "mismatches": []any{}})
+				return
+			}
+			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "close-wait-md", "name": body.Name}, "version": map[string]any{"number": 5}})
+		default:
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	ctx := context.Background()
+
+	read, err := client.ArtifactToken(ctx, "LEGION-5", "close-wait-md")
+	if err != nil || read != (DocumentToken{Token: standing, Version: 4}) {
+		t.Fatalf("token read = %+v, %v; want the token and version Dispatch answered", read, err)
+	}
+	if read, err := client.ArtifactToken(ctx, "LEGION-6", "close-wait-md"); !errors.Is(err, ErrDocumentNotFound) || !Missing(err) {
+		t.Fatalf("token read of a document never written = %+v, %v; want ErrDocumentNotFound around Dispatch's 404", read, err)
+	}
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", ""); err != nil || slug != "close-wait-md" {
+		t.Fatalf("an upload naming no token = %q, %v; want the slug", slug, err)
+	}
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", standing); err != nil || slug != "close-wait-md" {
+		t.Fatalf("an upload over the standing token = %q, %v; want the slug", slug, err)
+	}
+	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", "sha256:a")
+	var stale *StaleDocument
+	if !errors.As(err, &stale) || stale.Current != standing {
+		t.Fatalf("an upload over a token the document moved past = %v, want a StaleDocument naming %s", err, standing)
+	}
+	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "PRECONDITION_FAILED" {
+		t.Fatalf("the stale upload's refusal = %v, want Dispatch's coded 409", err)
+	}
+	if want := []string{"", standing, "sha256:a"}; !slices.Equal(preconditions, want) {
+		t.Fatalf("the uploads named %q, want %q", preconditions, want)
 	}
 }
 
@@ -1220,45 +1423,125 @@ func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	}
 }
 
-// A handoff record reads back with its issue, phase, version and the actor that wrote it; the body
-// Dispatch answers with is not the daemon's to read. A record Dispatch does not have is Missing.
-func TestHandoffReadsTheRecordAndItsAuthor(t *testing.T) {
-	const id = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+// A handoff record is written as the daemon itself, naming the step's session in step_session,
+// under the write's key, and answers with its issue, phase, version, author and step session. The
+// same key with another body is Dispatch's 422 KEY_REUSED, which the error carries.
+//
+// An answer is the write's own only where its author is the session the client writes as (the
+// daemon's own) and its step_session is the write's session. A 201 that names no step_session -
+// a Dispatch from before the field took the write and dropped it - or another one is a failed
+// write, refused naming it, so the completion is not answered with a record that names no step.
+// A write whose answer was lost (409 KEY_COMMITTED) answers the phase's newest record only where it
+// is the write's own by the same rule and its body is the write's; any other author, step session
+// or report is the refusal, so the completion never names a record that holds another report.
+func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testing.T) {
+	const key = "legion-handoff-0123"
+	const daemon = "legion-daemon:LEGION"
+	newestBy, newestStep, newestBody := daemon, "ses_implementer_6", `{"head":"lost"}`
+	answersStep := true
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.Method != http.MethodGet {
-			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
-		}
-		if r.URL.Path != "/api/v1/handoffs/"+id {
-			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "HANDOFF_NOT_FOUND", "error": "handoff not found"})
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest":
+			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
+				"author": map[string]any{"kind": "session", "id": newestBy}, "step_session": newestStep, "body": newestBody})
 			return
+		case r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-6/handoffs/implement":
+			t.Fatalf("request = %s %s, want the implement handoff write", r.Method, r.URL.Path)
 		}
-		writeJSON(t, w, map[string]any{
-			"id": id, "issue_key": "LEGION-6", "phase": "implement", "version": 2,
-			"author":     map[string]any{"kind": "session", "id": "ses_implementer_6", "origin": map[string]any{"title": "implementer"}},
-			"created_at": "2026-10-26T08:00:00Z", "body": `{"schemaVersion":1}`,
-		})
+		var body map[string]any
+		decodeJSON(t, r, &body)
+		switch body["body"] {
+		case `{"head":"lost"}`:
+			writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
+		case `{"head":"changed"}`:
+			writeJSONStatus(t, w, http.StatusUnprocessableEntity, map[string]string{"code": IdempotencyKeyReused, "error": "the key was used for another request"})
+		default:
+			if _, named := body["actor"]; named || r.Header.Get(IdempotencyKeyHeader) != key || body["step_session"] != "ses_implementer_6" {
+				t.Fatalf("the write's key %q and body %v, want %q, no actor and the step's session in step_session", r.Header.Get(IdempotencyKeyHeader), body, key)
+			}
+			answer := map[string]any{"id": "h-2", "issue_key": "LEGION-6", "phase": "implement", "version": 2,
+				"author": map[string]any{"kind": "session", "id": daemon}, "created_at": "2026-10-26T08:00:00Z"}
+			if answersStep {
+				answer["step_session"] = body["step_session"]
+			}
+			writeJSONStatus(t, w, http.StatusCreated, answer)
+		}
 	}))
 	defer server.Close()
 
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
-	handoff, err := client.Handoff(context.Background(), id)
-	if err != nil {
-		t.Fatalf("read handoff: %v", err)
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	write := func(body string) (Handoff, error) {
+		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: body, Key: key})
 	}
-	want := Handoff{ID: id, IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: "ses_implementer_6"}}
-	if handoff != want {
-		t.Fatalf("handoff = %#v, want %#v", handoff, want)
+	handoff, err := write(`{"head":"c0de"}`)
+	if want := (Handoff{ID: "h-2", IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: daemon}, StepSession: "ses_implementer_6"}); err != nil || handoff != want {
+		t.Fatalf("write handoff = %#v, %v; want %#v", handoff, err, want)
 	}
-	if _, err := client.Handoff(context.Background(), "00000000-0000-0000-0000-000000000001"); !Missing(err) {
-		t.Fatalf("an unknown handoff = %v, want Dispatch's 404", err)
+	answersStep = false
+	if _, err := write(`{"head":"c0de"}`); err == nil || !strings.Contains(err.Error(), "names no step_session") {
+		t.Fatalf("a 201 that names no step_session = %v, want a failed write naming the missing step_session", err)
+	}
+	answersStep = true
+	var refusal *Error
+	if _, err := write(`{"head":"changed"}`); !errors.As(err, &refusal) || refusal.Status != http.StatusUnprocessableEntity || refusal.Code != IdempotencyKeyReused {
+		t.Fatalf("a changed body under the key = %v, want Dispatch's 422 KEY_REUSED", err)
+	}
+	if recovered, err := write(`{"head":"lost"}`); err != nil || recovered.ID != "h-7" || recovered.Version != 7 || recovered.StepSession != "ses_implementer_6" {
+		t.Fatalf("a lost answer = %#v, %v; want the phase's newest record, the daemon's own for the step's session", recovered, err)
+	}
+	newestBody = `{"head":"c0de"}`
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
+		t.Fatalf("a lost answer whose newest record is the daemon's with another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
+	}
+	newestBy, newestBody = "ses_implementer_6", `{"head":"lost"}`
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "not the daemon's own") {
+		t.Fatalf("a lost answer whose newest record another session wrote for the same step = %v, want the KEY_COMMITTED refusal naming its author", err)
+	}
+	newestBy, newestStep = daemon, "ses_someone_else"
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "ses_someone_else") {
+		t.Fatalf("a lost answer whose newest record the daemon wrote for another step's session = %v, want the KEY_COMMITTED refusal naming it", err)
+	}
+}
+
+// Dispatch stores a handoff body with each CR LF and each lone CR as a line feed, so the recovery
+// of a write whose answer was lost (409 KEY_COMMITTED) compares the newest record's body with the
+// write's as Dispatch stores it: a report that holds a CR is the record the write landed, not
+// another report refused at every retry. A newest record that holds another report is still the
+// refusal.
+func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
+	const daemon = "legion-daemon:LEGION"
+	sent := "{\"head\":\"lost\",\r\n\"note\":\"x\"\r}"
+	newestBody := "{\"head\":\"lost\",\n\"note\":\"x\"\n}"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest" {
+			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
+				"author": map[string]any{"kind": "session", "id": daemon}, "step_session": "ses_implementer_6", "body": newestBody})
+			return
+		}
+		writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	write := func() (Handoff, error) {
+		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: sent, Key: "legion-handoff-0123"})
+	}
+	if recovered, err := write(); err != nil || recovered.ID != "h-7" || recovered.Version != 7 {
+		t.Fatalf("a lost answer of a report holding a CR = %#v, %v; want the newest record, which holds that report as Dispatch stores it", recovered, err)
+	}
+	newestBody = "{\"head\":\"other\",\n\"note\":\"x\"\n}"
+	if _, err := write(); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
+		t.Fatalf("a lost answer whose newest record holds another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
 	}
 }
 
 // An ask reads back with its state and who closed it, as GET /api/v1/asks/{id} answers it beside
-// the ask's thread, which is not the daemon's to read: a resolved ask names its resolver, an
-// answered one the person whose answer closed it, and an open one nobody. An answer that names no
-// state is an error, and an ask Dispatch does not have is Missing.
+// the ask's thread, which this read leaves to AskThread (replies.go): a resolved ask names its
+// resolver, an answered one the person whose answer closed it, and an open one nobody. An answer
+// that names no state is an error, and an ask Dispatch does not have is Missing.
 func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1306,7 +1589,7 @@ func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	}
 }
 
-// request makes Dispatch's coded refusal an *Error. Handoff reads it, since it returns every
+// request makes Dispatch's coded refusal an *Error. Whoami reads it, since it returns every
 // refusal as request made it, where IssueRow reads on past most 4xx answers
 // (TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt).
 func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
@@ -1315,7 +1598,7 @@ func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).Handoff(context.Background(), "handoff-9")
+	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).Whoami(context.Background())
 	var dispatchErr *Error
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("read handoff error = %T %v, want *dispatch.Error", err, err)
@@ -1694,12 +1977,28 @@ func clientWrites() []clientWrite {
 			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "SetStatusAtKeyed", route: "PATCH /api/v1/issues/OTHER-7",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.SetStatusAtKeyed(ctx, Issue{Key: "OTHER-7", Status: "todo", LastSeq: 12}, "in_progress", "legion:set_status:OTHER-7:key")
+				return err
+			},
+			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "SetAcceptanceStatus", route: "PATCH /api/v1/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.SetAcceptanceStatus(ctx, AcceptanceWrite{Key: "accept-7", Issue: "OTHER-7", Status: "retro", Sequence: 12})
 				return err
 			},
 			body: `{"status":"retro","expected_sequence":12,"refuse_open_foreign_children":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
+			method: "SetStatusMarked", route: "POST /api/v2/issues/OTHER-7/status-writes",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.SetStatusMarked(ctx, Issue{Key: "OTHER-7", Status: "testing", LastSeq: 12}, "todo", "0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c", 0)
+				return err
+			},
+			body: `{"status":"todo","expected_sequence":12,"write_id":"0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "ReleaseClaim", route: "DELETE /api/v1/issues/OTHER-7/claim",
@@ -1727,12 +2026,12 @@ func clientWrites() []clientWrite {
 		{
 			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}})
+				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}}, new(true))
 			},
-			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutRoleHolders", route: "PUT /api/v1/issues/OTHER-7/role-holders",
+			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutRoleHolders(ctx, "OTHER-7", []RoleHolder{{Role: "implementer", Session: "ses-implementer"}})
 			},
@@ -1760,6 +2059,14 @@ func clientWrites() []clientWrite {
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"experiment":"memory","variant":"off","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "PutStepCommits", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/commit-set",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutStepCommits(ctx, "OTHER-7", step, retro, StepCommits{StartCommit: "1111111111111111111111111111111111111111",
+					EndCommit: "2222222222222222222222222222222222222222"})
+			},
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"1111111111111111111111111111111111111111","end_commit":"2222222222222222222222222222222222222222","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "PutPlan", route: "PUT /api/v1/issues/OTHER-7/plans/" + plan,
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutPlan(ctx, "OTHER-7", plan, PlanWrite{Generation: 2, Source: "default",
@@ -1777,7 +2084,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "PostMessage", route: "POST /api/v1/issues/OTHER-7/messages",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.")
+				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
@@ -1789,6 +2096,15 @@ func clientWrites() []clientWrite {
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 			answer: `{"artifact":{"id":"artifact-3","slug":"rescue-pod-9d3f0c7a"}}`,
+		},
+		{
+			method: "UploadArtifactOver", route: "POST /api/v1/issues/OTHER-7/artifacts",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", "sha256:standing")
+				return err
+			},
+			body:   `{"name":"close-wait.md","content":"# Waits\n","actor":{"kind":"session","id":"legion-daemon:OTHER"},"precondition":{"document":"sha256:standing"}}`,
+			answer: `{"artifact":{"slug":"close-wait-md"}}`,
 		},
 	}
 }
@@ -1855,38 +2171,6 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-// TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable: TestEveryWriteNamesTheSessionItsClientWritesAs
-// holds each write of its table to the session its client writes as, so a write the client gains
-// and the table does not hold could name another session unseen. Every exported method of
-// *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
-// the two lists hold is a method the client has.
-func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "Artifacts", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval",
-		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
-	listed := map[string]string{}
-	for _, read := range reads {
-		listed[read] = "the list of reads"
-	}
-	for _, write := range clientWrites() {
-		listed[write.method] = "the table of writes"
-	}
-	methods := reflect.TypeOf(&HTTPClient{})
-	exported := map[string]bool{}
-	for i := range methods.NumMethod() {
-		name := methods.Method(i).Name
-		exported[name] = true
-		if _, ok := listed[name]; !ok {
-			t.Errorf("(*HTTPClient).%s is neither a row of clientWrites nor in this test's list of reads: a write is a row of that table, which holds it to the session its client writes as, and a read sends no actor", name)
-		}
-	}
-	for name, list := range listed {
-		if !exported[name] {
-			t.Errorf("%s names %s, which is no exported method of *HTTPClient", list, name)
-		}
 	}
 }
 

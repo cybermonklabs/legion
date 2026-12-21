@@ -52,10 +52,11 @@ type Kubernetes struct {
 	// image probe run in gVisor whatever it says.
 	Sandbox SandboxConfig
 	// Resources are the reservations of the two pods the daemon builds: every issue pod's, whose
-	// one container runs all six workflow roles (runtime.kubernetes.resources.issue), and the
-	// controller's, whose pod a daemon under `controller: daemon` launches
-	// (runtime.kubernetes.resources.controller). After load both are filled field by field: the
-	// file's value where it sets one, the daemon's default (DefaultResources) otherwise. CPU and
+	// one container runs Legion's six workflow roles and each role of the deployment
+	// (runtime.kubernetes.resources.issue), and the controller's, whose pod a daemon under
+	// `controller: daemon` launches (runtime.kubernetes.resources.controller). After load both are
+	// filled field by field: the file's value where it sets one, the daemon's default
+	// (DefaultResources) otherwise. CPU and
 	// Memory are the container's limits; CPURequest and MemoryRequest its requests, each equal to
 	// its limit unless the file sets a lower one. With every request equal to its limit, as the
 	// defaults are, every Legion pod is Guaranteed and bursts past nothing; a request below its limit
@@ -809,9 +810,9 @@ func isUnspecifiedHost(host string) bool {
 
 // readAdvertiseHost is `advertise_host`: an IP address or a DNS-1123 name, the host part alone of
 // every pod's `--connect tcp://<host>:<port>`. The daemon adds the worker stream's port itself
-// (shimAddress, internal/daemon/daemon.go), and the shim parses that address as a URL, so anything
-// else (a scheme, a port, brackets, a path, a user, a query, a space or an underscore) would build
-// an address no pod's shim dials.
+// (shimAddress, internal/daemon/daemon_supervision.go), and the shim parses that address as a URL,
+// so anything else (a scheme, a port, brackets, a path, a user, a query, a space or an underscore)
+// would build an address no pod's shim dials.
 func readAdvertiseHost(value *yaml.Node, key string) (*string, error) {
 	read, err := readNonEmptyString(value, key)
 	if err != nil || read == nil {
@@ -853,10 +854,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, errors.New("unknown key runtime.kubernetes.role_profiles: an issue pod's reservation is runtime.kubernetes.resources.issue, its cpu and memory limits with optional lower cpu_request and memory_request, and a field absent there takes the daemon's default")
 	}
 	if fields["gateway"] != nil {
-		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes.md, Operator configuration)")
+		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)")
 	}
 	if namesKey(value, "skills_repository") {
-		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes.md, Configuration); delete the key")
+		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key")
 	}
 	block := &Kubernetes{IssueVolume: defaultIssueVolume}
 	if block.Namespace, err = requiredString(fields["namespace"], kubernetesKey+".namespace", ""); err != nil {
@@ -2736,8 +2737,13 @@ func readReservation(fields map[string]*yaml.Node, field string) (Reservation, e
 
 // checkKubernetesKeys refuses a file whose keys outside the block leave a pod unable to run, or
 // set something no pod uses. Every URL a pod dials must be one it can reach, so none of them may
-// fall back to a loopback default; the host's Oh My Pi has no counterpart in a pod.
+// fall back to a loopback default; the host's Oh My Pi has no counterpart in a pod. The Envoy
+// bearer's file is required here unless the block's agent_secrets sets exchange_audience: then
+// each pod the exchange reaches carries an identity its sessions trade for broker tokens of their
+// own, and the daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
 func checkKubernetesKeys(file fileConfig) error {
+	secrets := file.Kubernetes.AgentSecrets
+	exchange := secrets != nil && secrets.ExchangeAudience != ""
 	for _, rule := range []struct {
 		key    string
 		absent bool
@@ -2746,7 +2752,8 @@ func checkKubernetesKeys(file fileConfig) error {
 		{"daemon_url", file.DaemonURL == nil, "a pod cannot reach the daemon's loopback address"},
 		{"envoy_url", file.EnvoyURL == nil, "a pod cannot reach the loopback listener it defaults to"},
 		{"nats_urls", len(file.NatsURLs) == 0, "every pod's Envoy client connects to NATS"},
-		{"envoy_token_file", file.EnvoyTokenFile == nil, "every pod receives the Envoy bearer"},
+		{"envoy_token_file", file.EnvoyTokenFile == nil && !exchange, "every pod receives the Envoy bearer unless " +
+			agentSecretsKey + ".exchange_audience is set, under which each pod's sessions trade their own broker token and the daemon presents its own"},
 		{"operator_token_file", file.OperatorTokenFile == nil, "legion claims presents this token, as legion controller start does under controller: operator"},
 		{"dispatch_url", file.DispatchURL == nil, "the workflow is what launches every pod"},
 		{"github_apps", file.GitHubApps == nil, "every pod's workspace is cloned with the implement App's token"},
@@ -2769,6 +2776,18 @@ func checkKubernetesKeys(file fileConfig) error {
 		}
 	}
 	return nil
+}
+
+// ListenerPresentsBrokerToken reports whether the daemon's own calls to the Envoy listener present
+// its broker token, `Authorization: DPoP` beside a proof of each request's URL, rather than the
+// bearer envoy_token_file holds: under runtime: kubernetes with no envoy_token_file, which the
+// loader takes only where agent_secrets sets exchange_audience (checkKubernetesKeys). The token is
+// the daemon's own pod identity traded at the secrets broker, as its Dispatch credential is under
+// dispatch_token_broker. Everywhere else the daemon sends the bearer, or no credential where it
+// has none.
+func (c Config) ListenerPresentsBrokerToken() bool {
+	k := c.Runtime.Kubernetes
+	return c.EnvoyTokenFile == "" && k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""
 }
 
 // checkPodReachable refuses an address pods are handed that no pod can reach. Every pod's shim

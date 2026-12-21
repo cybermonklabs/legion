@@ -9,7 +9,7 @@ import (
 
 // A release clears the holds it applied in a hook its transaction runs once it has committed, and
 // that hook can run late: on the commit watcher's goroutine, when the store could say only later
-// that the release committed (store.OnCommit). By then a newer event may have refreshed a held
+// that the release committed (pg.OnCommit). By then a newer event may have refreshed a held
 // key's summary, or a later Reconcile may have held the key again. Neither is what the release
 // applied, so each stays held for a release of its own.
 
@@ -41,6 +41,7 @@ func stillHeld(admission *Admission) map[string]intake.DispatchIssue {
 }
 
 func TestAReleaseClearsOnlyTheHoldsItApplied(t *testing.T) {
+	t.Parallel()
 	admission, releasing := lateRelease(t)
 	admission.refreshHeldSummary(intake.DispatchIssue{Key: "LEGION-1", Status: "backlog", Seq: 7})
 
@@ -56,6 +57,7 @@ func TestAReleaseClearsOnlyTheHoldsItApplied(t *testing.T) {
 
 // The rehold writes the summary the release applied, so only the hold itself tells the two apart.
 func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
+	t.Parallel()
 	admission, releasing := lateRelease(t)
 	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5}}, 20)
 

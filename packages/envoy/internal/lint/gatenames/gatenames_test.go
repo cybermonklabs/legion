@@ -130,11 +130,14 @@ func rows(t *testing.T, dir string) []row {
 // A citation in a comment line of api that names a check no package of its judging pass's build
 // declares is reported at its line. Of api's non-test files, judged in cmd/dispatch's pass: the
 // plant refusePlantedMissingGate, a check only a test file of api declares, and a citation in a
-// file the build leaves out. Of its test files, judged in api's test pass: a check declared
-// nowhere, a check of cmd/dispatch, which api's test build does not reach, and a citation in a
-// test file the build leaves out. A check of api's own, each kind of declaration of a package api
-// imports (a function, a method, a field, a variable, a constant), one of a package it reaches
-// through another, cmd/dispatch's own check in a non-test file, a test file's check in a test
+// file the build leaves out. Of its test files of package api, judged in api's test pass: a check
+// declared nowhere, a check of cmd/dispatch, which api's test build does not reach, and a citation
+// in a test file the build leaves out. Of its test files of package api_test, judged in api_test's
+// pass: a check declared nowhere, a check of cmd/dispatch, and a citation in such a file the build
+// leaves out. A check of api's own, each kind of declaration of a package api imports (a function,
+// a method, a field, a variable, a constant, a type), one of a package it reaches through another,
+// cmd/dispatch's own check in a non-test file, a test file's check in a test file, api_test's own
+// check in its file and in its file the build leaves out, a check of api's test build in api_test's
 // file, a declared name that runs on past the cited one, a word that is no such name, a comment
 // after code and a block comment are not.
 func TestACitationOfACheckDeclaredNowhereIsReported(t *testing.T) {

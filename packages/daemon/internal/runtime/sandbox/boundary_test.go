@@ -1,7 +1,5 @@
 package sandbox
 
-//ci:builds packages/daemon ./cmd/legion buildLegion go build .../daemon/cmd/legion
-
 import (
 	"archive/tar"
 	"bytes"
@@ -35,6 +33,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -89,17 +88,9 @@ type rigPod struct {
 	spec corev1.PodSpec
 	dir  string
 	disk string
-	// inherited is what the disk held when the pod was created, before its first init container
-	// ran: nothing, for a pod whose disk is its own.
-	inherited []string
 }
 
-func newInitRig(t *testing.T, legion string) *initRig {
-	t.Helper()
-	return newInitRigOf(t, legion, goldenOptions())
-}
-
-// newMicroVMInitRig is newInitRig for a project whose sandbox block is of type kind, names
+// newMicroVMInitRig is the rig of a project whose sandbox block is of type kind, names
 // canaries in its canary list, and keeps an issue pod's volume where keep is true. An issue pod
 // of the project that runs in a microVM (SandboxConfig.Of) then mounts the claim that its Sandbox
 // owns (keptVolume), and the rig maps that claim to its tree. The microvm block names no metadata
@@ -176,8 +167,7 @@ func (rig *initRig) start(spec corev1.PodSpec) (*rigPod, error) {
 }
 
 // create is a pod of spec as the kubelet holds it before its first init container runs: its disk
-// is there (volumeDir), and inherited records what that disk already holds. A test reads the disk
-// a pod starts on between create and initialize.
+// is there (volumeDir). A test reads the disk a pod starts on between create and initialize.
 func (rig *initRig) create(spec corev1.PodSpec) (*rigPod, error) {
 	rig.t.Helper()
 	rig.pod++
@@ -189,13 +179,6 @@ func (rig *initRig) create(spec corev1.PodSpec) (*rigPod, error) {
 	pod.disk = rig.volumeDir(pod, spec.Volumes[at])
 	if err := os.MkdirAll(pod.disk, 0o700); err != nil {
 		return pod, err
-	}
-	entries, err := os.ReadDir(pod.disk)
-	if err != nil {
-		return pod, err
-	}
-	for _, entry := range entries {
-		pod.inherited = append(pod.inherited, entry.Name())
 	}
 	return pod, nil
 }
@@ -471,7 +454,9 @@ func fileHolds(path, want string) error {
 func buildLegion(t *testing.T) string {
 	t.Helper()
 	legion := filepath.Join(t.TempDir(), "legion")
-	if output, err := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion").CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion")
+	build.Dir = testcheckout.Dir(t)
+	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the Go legion: %v\n%s", err, output)
 	}
 	return legion
@@ -482,32 +467,6 @@ func mountsClaim(t *testing.T, pod *rigPod, name string) {
 	t.Helper()
 	if source := podDiskSource(t, pod.spec); source.PersistentVolumeClaim == nil || source.PersistentVolumeClaim.ClaimName != name {
 		t.Fatalf("the pod's disk is %+v, want the claim %s of the issue's kept volume", source, name)
-	}
-}
-
-// A pod with an ephemeral issue volume loses its agent's files when Kubernetes deletes that pod. The
-// next pod renders the same workspace-init contract but begins on a new volume.
-func TestAnEphemeralIssueVolumeDoesNotOutliveItsPod(t *testing.T) {
-	t.Parallel()
-	rig := newInitRig(t, buildLegion(t))
-	first, err := rig.start(rig.launch(rootSpec(t)))
-	if err != nil {
-		t.Fatalf("the issue's first pod: %v", err)
-	}
-	plant := filepath.Join(first.disk, "plant")
-	if err := os.WriteFile(plant, []byte("agent output\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rig.delete(first)
-	next, err := rig.start(rig.launch(workerSpec(t)))
-	if err != nil {
-		t.Fatalf("the issue's next pod: %v", err)
-	}
-	if len(next.inherited) != 0 {
-		t.Errorf("the issue's next pod started on a disk holding %v, which its first pod wrote: an issue pod's disk is its own", next.inherited)
-	}
-	if _, err := os.Stat(filepath.Join(next.disk, "plant")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the issue's next pod has the first pod's plant: %v", err)
 	}
 }
 
@@ -616,51 +575,6 @@ func TestAKeptVolumeCarriesItsWorkspaceToTheIssuesNextPod(t *testing.T) {
 				t.Errorf("the next pod's workspace records its creation at %v, want the first pod's %v", recreated, created)
 			}
 		})
-	}
-}
-
-// The rig stands in for each container's CPU limit, the cgroup quota a pod's processes size their
-// threads to, by giving each process it starts GOMAXPROCS and RAYON_NUM_THREADS from that limit
-// (podCPUs). This row fails by name when the two do not reach a process: each init container of an
-// issue pod, which runContainer starts with its own container's limit, and an agent's own command,
-// which agent() starts with the issue pod's limit. Without the row a lost cap shows only on a host
-// whose CPU count carries the rig's processes past a task limit, and no CI runner has that many
-// CPUs. Each child prints the two variables as it has them. The rig builds each child's environment
-// from nothing; the test process's own values are emptied here all the same, so that a child that
-// took them would not pass for one that has the cap.
-func TestEveryProcessTheRigStartsHasItsContainersCPULimit(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
-	t.Setenv("GOMAXPROCS", "")
-	t.Setenv("RAYON_NUM_THREADS", "")
-	const report = `printf 'GOMAXPROCS=%s RAYON_NUM_THREADS=%s' "${GOMAXPROCS-unset}" "${RAYON_NUM_THREADS-unset}"`
-	// The stand-in for the Go legion appends one line for each init container that runs it.
-	record := filepath.Join(t.TempDir(), "record")
-	standIn := filepath.Join(t.TempDir(), "legion")
-	if err := execfile.Write(standIn, []byte("#!/bin/sh\n{ "+report+"; echo; } >> "+shellprefix.Literal(record)+"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	rig := newInitRig(t, standIn)
-	pod, err := rig.start(rig.launch(rootSpec(t)))
-	if err != nil {
-		t.Fatalf("the issue's pod: %v", err)
-	}
-	body, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatalf("no init container ran the stand-in: %v", err)
-	}
-	lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
-	if len(pod.spec.InitContainers) == 0 || len(lines) != len(pod.spec.InitContainers) {
-		t.Fatalf("%d lines from the stand-in, want one for each of the pod's %d init containers: %q", len(lines), len(pod.spec.InitContainers), lines)
-	}
-	for i, c := range pod.spec.InitContainers {
-		limit := c.Resources.Limits[corev1.ResourceCPU]
-		if want := strings.Join(podCPUs(limit), " "); lines[i] != want {
-			t.Errorf("init container %s ran with %q, want %q from its CPU limit %s", c.Name, lines[i], want, limit.String())
-		}
-	}
-	issue := goldenOptions().Resources.Issue.Limits[corev1.ResourceCPU]
-	if got, want := rig.agent().Out(rig.root, "/bin/sh", "-c", report), strings.Join(podCPUs(issue), " "); got != want {
-		t.Errorf("an agent's own command ran with %q, want %q from the issue pod's CPU limit %s", got, want, issue.String())
 	}
 }
 

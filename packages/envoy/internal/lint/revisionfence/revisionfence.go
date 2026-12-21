@@ -17,7 +17,8 @@
 // of document_block_versions in it is held part by part (writesTheRevision): an insert writes a
 // revision where its column list names version, or it has no list the rule can read; an update's
 // set, and an insert's `on conflict ... do update set`, write one in each assignment to version of
-// anything but the literal null, and where a set or a parenthesized target list cannot be read. A
+// anything but the literal null, in each parenthesized target list that names version whatever it
+// assigns, and where the set, an assignment or a parenthesized target list cannot be read. A
 // statement that sets version to null owes the document an index and asserts nothing, and one that
 // sets other columns alone asserts nothing either, so either may live anywhere. The fence's
 // statement is RevisionFenceStatement's declaration, an expression that names it, and a statement
@@ -44,11 +45,12 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each statement that writes a revision into document_block_versions outside the
-// revision fence, a fence that queues no such statement, and a revision test in the item block pass.
+// Analyzer reports each statement of a non-test file that writes a revision into
+// document_block_versions outside the revision fence, a fence that queues no such statement, and a
+// revision test in the item block pass.
 var Analyzer = &analysis.Analyzer{
 	Name:     "revisionfence",
-	Doc:      "reports a statement of internal/dispatch or cmd that writes a revision into the version column of document_block_versions and is not refs.RevisionFenceStatement, a BlockIndexing.queueStand that queues none, and a revision test in refs.IndexOwedItemBlocks",
+	Doc:      "reports a statement of a non-test file of internal/dispatch or cmd that writes a revision into the version column of document_block_versions and is not refs.RevisionFenceStatement, a BlockIndexing.queueStand that queues none, and a revision test in refs.IndexOwedItemBlocks",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }

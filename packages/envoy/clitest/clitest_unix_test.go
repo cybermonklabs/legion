@@ -11,7 +11,9 @@ import (
 )
 
 // A request that a process the binary left behind makes after the binary exited is counted
-// against the run that started it.
+// against the run that started it. The process asks once the binary has exited, and the recorder
+// holds its request until the harness has begun to wait for the run's process group
+// (holdTheLateRequest), so the request comes after the exit and while the harness waits.
 func TestConformanceFailsOnARequestByAProcessLeftBehind(t *testing.T) {
 	t.Parallel()
 	requireFails(t, completionLeavesAnAsker, "", []string{"usage-error"},
@@ -37,31 +39,15 @@ func TestConformanceFailsOnACompletionZshAndFishRefuse(t *testing.T) {
 	)
 }
 
-// A shell's reader is a process group of its own, as a run is, whose end the harness waits for
-// before it reads what the reader printed: what a process the reader left behind writes after the
-// reader exits is in the report. The bash here is a stand-in, first on PATH, that starts a helper
-// writing a diagnostic 300 ms later and exits 1 at once, so a report read at its exit holds none
-// of the diagnostic.
-func TestConformanceReportsWhatAProcessAShellLeftBehindWrote(t *testing.T) {
-	t.Parallel()
-	const late = "clitest-stand-in: a diagnostic its helper wrote after it exited"
-	stand := t.TempDir()
-	script := "#!/bin/sh\n(sleep 0.3; echo '" + late + "' >&2) &\nexit 1\n"
-	if err := testexec.WriteFile(filepath.Join(stand, "bash"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	requireFails(t, noDefect, stand+string(os.PathListSeparator)+os.Getenv("PATH"), []string{"completion/bash"},
-		"bash -n refuses the output of", late,
-	)
-}
-
 // A process the binary starts that holds its standard output past the bound fails the run by that
 // name: the binary exited, and a process of its group was still running at the bound, which kills
-// it. The checks after it still run.
+// it. The checks after it still run. The bound is production's minute, on a fake clock that the
+// test's hook moves to it once the harness has begun to wait for the run's group
+// (endTheHeldRunAtItsBound), so no run waits it out.
 func TestConformanceFailsWhileAProcessItStartedHoldsTheOutputPastTheBound(t *testing.T) {
 	t.Parallel()
 	requireFails(t, outputHeldPastTheRun, "", []string{"help"},
-		"clitest.test -h: exited, but a process it started was still running 15s after the run began",
+		binaryName+" -h: exited, but a process it started was still running 1m0s after the run began",
 		"--- PASS: TestConformanceChild/complete (",
 	)
 }

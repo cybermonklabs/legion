@@ -38,10 +38,6 @@ import {
   type LegionBoardFacts,
   type LegionBoardResponse,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_MAX_AGE_CLOSE,
-  LIVE_SOCKET_MAX_AGE_MS,
-  LIVE_SOCKET_MAX_SUBSCRIPTIONS,
-  LIVE_SOCKET_MIN_AGE_MS,
   LIVE_SOCKET_WEB_BUILD_PARAM,
   type LiveAgentFrame,
   type LiveClientFrame,
@@ -97,7 +93,7 @@ const SERVER_FRAME_KEYS = {
   agent: allOf<keyof LiveAgentFrame>()(["type", "sub", "event", "data"]),
   ended: allOf<keyof LiveEnded>()(["type", "sub", "reason"]),
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
-  heartbeat: allOf<keyof LiveHeartbeat>()(["type"]),
+  heartbeat: allOf<keyof LiveHeartbeat>()(["type", "round_trip_ms"]),
 } satisfies Record<LiveServerFrame["type"], readonly string[]>;
 const CLIENT_FRAME_KEYS = {
   subscribe: allOf<keyof LiveSubscribe>()(["type", "sub", "view", "resume"]),
@@ -370,10 +366,8 @@ test("an error frame names its code and its message", () => {
   });
 });
 
-test("a heartbeat frame carries its type and nothing else", () => {
-  expect(keysOf(heartbeat)).toEqual(sorted(SERVER_FRAME_KEYS.heartbeat));
+test("a heartbeat without a round-trip sample remains readable", () => {
   expect(heartbeat).toEqual({ type: "heartbeat" });
-  expect(Object.keys(SERVER_FRAME_KEYS)).toContain(heartbeat.type);
 });
 
 test("a freshness frame carries the freshness object a delivery body carries, and the stale sources", () => {
@@ -407,8 +401,7 @@ test("an agent frame names its event, and its responder verdict is the one Dispa
   expect(keysOf(agent)).toEqual(sorted(SERVER_FRAME_KEYS.agent));
   expect(agent.type).toBe("agent");
   expect(AGENT_EVENTS).toContain(agent.event as LiveAgentFrame["event"]);
-  // A replay's or a frame's data is the session's own JSON, which Dispatch relays unread; the
-  // responder verdict is the one agent frame whose data Dispatch writes itself.
+  // Replay and live output data come from the session. Dispatch writes the responder verdict.
   expect(agent.event).toBe("responder");
   expect(keysOf(agent.data)).toEqual(sorted(RESPONDER_KEYS));
   expect(agent.data).toEqual({ v: AGENT_STREAM_PROTOCOL, responding: true });
@@ -456,16 +449,6 @@ test("the page's frames carry every key of their types, and the socket reads eac
   expect(keysOf(subscribeAgent)).toEqual(subscribeKeys.filter((key) => key !== "resume"));
   expect(keysOf(subscribeAgent.view)).toEqual(sorted(agentViewKeys));
   expect(keysOf(unsubscribe)).toEqual(sorted(CLIENT_FRAME_KEYS.unsubscribe));
-});
-
-// The values themselves, not a range: the server, the page and the e2e probe read these, and a
-// change to any of them is a change to the wire both sides must ship together.
-test("a socket ends at an age between thirty minutes and an hour, closing 4001, and holds 64 subscriptions", () => {
-  expect(LIVE_SOCKET_MIN_AGE_MS).toBe(30 * 60 * 1000);
-  expect(LIVE_SOCKET_MAX_AGE_MS).toBe(60 * 60 * 1000);
-  // An application code, apart from 4000, the page's own close of a silent socket.
-  expect(LIVE_SOCKET_MAX_AGE_CLOSE).toBe(4001);
-  expect(LIVE_SOCKET_MAX_SUBSCRIPTIONS).toBe(64);
 });
 
 // A page names its build on every request and on its live socket, and Dispatch ends the socket of

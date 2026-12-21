@@ -7,21 +7,21 @@ import {
   wordsFormatting,
   wordsPieceUnder,
 } from "@legion/contracts/dispatch-mentions";
-import { documentFromJSON } from "@legion/proof-editor/document-json";
-import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import type {
-  Attrs,
-  DOMOutputSpec,
   DOMSerializer,
   Mark,
-  Node as ProseMirrorNode,
+  ProseMirrorNode,
+  RenderSpecWithAttrs,
   Schema,
-} from "prosemirror-model";
+} from "@legion/proof-editor/display";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
+import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
+import type { TextExtent } from "./code-ranges";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
@@ -35,6 +35,7 @@ import {
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
+import { drawnTree, type TaskCommentScope } from "./task-comments";
 import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
@@ -54,21 +55,6 @@ import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 export type { RawHtml, SoftBreaks };
 
 /**
- * `DOMSerializer.renderSpec` with the attribute object prosemirror-model's own serializer passes
- * it. Upstream's signature is `renderSpec(doc, structure, xmlNS = null, blockArraysIn)`, and
- * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
- * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
- * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
- * passed through this one named type rather than at each call (sjawhar/legion#2519).
- */
-export type RenderSpecWithAttrs = (
-  doc: Document,
-  structure: DOMOutputSpec,
-  xmlNS: string | null,
-  blockArraysIn: Attrs
-) => { dom: HTMLElement; contentDOM?: HTMLElement };
-
-/**
  * The one headless Proof engine every Markdown-bearing surface parses with - `MarkdownBody` for a
  * whole body, `MarkdownPreview` for the clamped line of one - so a question, a comment, a hover
  * card and a search hit all read their source the way the document editor does. Its
@@ -77,11 +63,9 @@ export type RenderSpecWithAttrs = (
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
-  /** `DOMSerializer.renderSpec`, which opens one node where the serializer would write it whole,
-   *  for the painter that fills an element a batch at a time (`MarkdownBody`,
-   *  `paintBlockInSlices`). It is a static of that class, and this module names the class as a
-   *  type alone: everything written against prosemirror-model's own classes is built in the
-   *  chunk the engine loads with, so the first route parses none of them
+  /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
+   *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
+   *  from the engine chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
   /** The schema this engine parses with, which the parse worker is built from too: what turns
@@ -553,8 +537,7 @@ export function renderWithEngine(
 
 /** `.dispatch-markdown` in styles.css overrides Tailwind Typography's fixed palette, heading
  * scale and font size, so a rendered body takes the surrounding text's size and colour. */
-export const markdownClassName =
-  "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
+export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
  *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its
@@ -675,13 +658,16 @@ function candidateTarget(
 }
 
 /** The references `markdown` cites, each by its `dispatch://` reference (`candidateTarget`), read
- *  by the one reader with the question map a caller holds: what `ReferenceNaming.cited` is. */
+ *  by the one reader with the question map a caller holds: what `ReferenceNaming.cited` is.
+ *  `extent` says whether `markdown` is a whole stored text, read past the byte order mark it may
+ *  start with (`TextExtent.wholeText`). */
 export function citedReferences(
   markdown: string,
-  questions: Readonly<Record<string, string>> | undefined
+  questions: Readonly<Record<string, string>> | undefined,
+  extent: TextExtent = {}
 ): ReadonlySet<string> {
   const cited = new Set<string>();
-  const reading = readTextReferences(markdown, { questions });
+  const reading = readTextReferences(markdown, { questions }, extent);
   for (const found of reading.references) {
     const target = candidateTarget(found, undefined);
     if (target !== undefined) {
@@ -844,8 +830,15 @@ export function listItemNumber(order: unknown, index: number, within = ""): stri
  *  `order` and the item's place in it, written before the first words the item holds, wherever
  *  they stand, so `1. Stand the harness up.` keeps its `1.` and `1. - a` reads `1. a`, never a
  *  line of `1.` alone. A link's words name no reference of their own, as a rendered body links
- *  none there, and a link a hard break cuts is read once, as the one link it is (`linkWordsAt`). */
-function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedText[] {
+ *  none there, and a link a hard break cuts is read once, as the one link it is (`linkWordsAt`).
+ *  A task form's comment reads as nothing in the tree `drawnTree` answers for this scope.
+ *  Every other HTML value reads as written. */
+function plainLines(
+  doc: ProseMirrorNode,
+  naming: ReferenceNaming,
+  taskComments: TaskCommentScope
+): ProjectedText[] {
+  const drawn = drawnTree(doc, taskComments);
   const lines: ProjectedText[] = [];
   let words = "";
   let references: LineReferences = { addresses: [], named: [] };
@@ -889,7 +882,7 @@ function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedTex
       questions ||= named.questions;
     }
   };
-  doc.descendants((node, position, parent, index) => {
+  drawn.descendants((node, position, parent, index) => {
     const link = linkMarkOf(node);
     if (reading !== undefined && link?.eq(reading.link) === true) {
       if (!reading.drawn) {
@@ -939,13 +932,17 @@ function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedTex
     }
     return true;
   });
-  breakLine(doc.content.size);
+  breakLine(drawn.content.size);
   return lines;
 }
 
 /** The words a parsed document renders, on one line: its lines (`plainLines`) a space apart. */
-function plainWords(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedText {
-  const lines = plainLines(doc, naming);
+function plainWords(
+  doc: ProseMirrorNode,
+  naming: ReferenceNaming,
+  taskComments: TaskCommentScope
+): ProjectedText {
+  const lines = plainLines(doc, naming, taskComments);
   return {
     addresses: lines.flatMap((line) => line.addresses),
     named: lines.flatMap((line) => line.named),
@@ -959,9 +956,13 @@ function plainWords(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedTex
  *  an image or a break holds no words, since the projection draws neither, so the next line is
  *  read; a line of HTML holds its literal characters, as the projection draws them, so a block
  *  of HTML reads as its first line. */
-function firstLineOf(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedText {
+function firstLineOf(
+  doc: ProseMirrorNode,
+  naming: ReferenceNaming,
+  taskComments: TaskCommentScope
+): ProjectedText {
   return (
-    plainLines(doc, naming).find((line) => line.words.trim() !== "") ?? {
+    plainLines(doc, naming, taskComments).find((line) => line.words.trim() !== "") ?? {
       addresses: [],
       named: [],
       questions: false,
@@ -1026,6 +1027,10 @@ export interface MarkdownHeadline {
  * says only whether the projected words were cut to `max`, and `addresses` holds only the line's
  * own.
  *
+ * `taskComments` says which `<!-- -->` nodes of `tree` are the task form's comment, which the
+ * line reads as nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the
+ * producer's cut scope for a tree or text cut out of one.
+ *
  * `undefined` where neither is given, until the engine has answered (one pre-paint commit once
  * it is loaded on the page, and for a parsed body until the worker's answer lands), and for a
  * tree the schema refuses or an engine that cannot load: the surfaces that show a headline
@@ -1034,6 +1039,7 @@ export interface MarkdownHeadline {
 export function useMarkdownHeadline(
   tree: DisplayTree | undefined,
   max: number,
+  taskComments: TaskCommentScope,
   markdown?: string,
   naming: ReferenceNaming = NO_REFERENCE_NAMING,
   firstLine = false
@@ -1042,7 +1048,9 @@ export function useMarkdownHeadline(
   useLayoutEffect(() => {
     const fit = (document: ProseMirrorNode | undefined): void => {
       const next =
-        document === undefined ? undefined : headlineOf(document, max, naming, firstLine);
+        document === undefined
+          ? undefined
+          : headlineOf(document, max, naming, firstLine, taskComments);
       // A projection again over facts that change nothing of the line - a name read for a
       // reference it does not hold, a lookup made anew - keeps the headline in hand, so its
       // caller draws nothing again.
@@ -1066,7 +1074,7 @@ export function useMarkdownHeadline(
         fit(pending ? undefined : parsed);
       }
     );
-  }, [firstLine, markdown, max, naming, tree]);
+  }, [firstLine, markdown, max, naming, taskComments, tree]);
   return headline;
 }
 
@@ -1098,9 +1106,12 @@ function headlineOf(
   document: ProseMirrorNode,
   max: number,
   naming: ReferenceNaming,
-  firstLine: boolean
+  firstLine: boolean,
+  taskComments: TaskCommentScope
 ): MarkdownHeadline {
-  const projected = firstLine ? firstLineOf(document, naming) : plainWords(document, naming);
+  const projected = firstLine
+    ? firstLineOf(document, naming, taskComments)
+    : plainWords(document, naming, taskComments);
   const characters = Array.from(projected.words.replace(/\s+/g, " ").trim());
   const cut = characters.length > max;
   return {

@@ -25,17 +25,28 @@ export type ProviderTurnOutcome =
   | { kind: "provider-error" };
 
 /** Anthropic's refusal text: `Refusal`, or `Refusal (<category>)`, either one optionally followed
- * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3307-3312` at the pinned tag).
+ * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3342-3350` at the pinned tag).
  * The category is bounded as the Google reasons below are, and for the same reason. */
 const ANTHROPIC_REFUSAL = /^Refusal(?: \(([^)]{0,200})\))?(?::|$)/;
 
 /** What OpenAI's own filter leaves: the chat completion's `finish_reason`
- * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag) and the
+ * (`packages/ai/src/providers/openai-completions.ts:3052-3053` at the pinned tag) and the
  * responses API's incomplete reason. */
 const OPENAI_FILTER_TEXTS = [
   "Provider finish_reason: content_filter",
   "incomplete: content_filter",
 ];
+
+/** OpenAI's refusal of content it flags for cybersecurity risk: the `cyber_policy` code, and the
+ * sentences OpenAI's message carries without that code. The host's own `isCyberPolicyRefusal`
+ * reads the code only where it stands as a code (`code=cyber_policy`, a body's `"code":
+ * "cyber_policy"`; `CYBER_POLICY_PATTERN`, `packages/ai/src/error/flags.ts:265-272` at the pinned
+ * tag). This reads the bare word as well, so the error an older build gave a call it skipped or
+ * held after such a refusal (`OpenAI refused this operation's content (cyber_policy); …`) reads as
+ * the refusal it follows. A reply a model-call guard held is read by its mark before any text
+ * (`classifyProviderTurn`), so a guard's reason that names the code is no refusal. */
+const OPENAI_CYBER_POLICY =
+  /\bcyber_policy\b|trusted access for cyber|\bflagged for possible cybersecurity risk\b/i;
 
 /** Gemini finish reasons that are a content filter; every `IMAGE_*` reason is one too. A finish
  * reason outside this set (`OTHER`, `MALFORMED_FUNCTION_CALL`, `LANGUAGE`, …) ends the turn as an
@@ -73,16 +84,23 @@ const BEDROCK_FILTER_TEXTS = [
 ];
 
 /** What the host puts in front of the provider's own error text when it names why it walked the
- * fallback chain: ``const reason = `Request failed: ${failedMessage.errorMessage ?? "provider
- * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3241`
- * at the pinned tag). It is taken off before the texts above are read, so one list of patterns
- * reads both a message's own error text and that reason. */
+ * fallback chain: ``this.#lastFailureReason = `Request failed: ${failed.errorMessage ?? "provider
+ * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3840`
+ * at the pinned tag, and `:3141` with `message` for `failed`). It is taken off before the texts
+ * above are read, so one list of patterns reads both a message's own error text and that reason. */
 const REQUEST_FAILED = /^Request failed: /;
 
-/** How the provider ended the turn that this message settled. */
+/** How the provider ended the turn that this message settled. A reply a model-call guard of the
+ * host held is a provider error whatever its text names: the host sent no request for it, so no
+ * provider judged it, and its error is the guard's reason, which can name a refusal (the cooldown
+ * guard's names the failure its route cools for). The host marks such a reply
+ * (`AssistantMessage.heldByModelCallGuard`, `packages/ai/src/types.ts:1605-1613` at the pinned
+ * tag) and reads that mark, not the text (`isHeldModelCall`, `packages/ai/src/error/flags.ts`). */
 export function classifyProviderTurn(message: unknown): ProviderTurnOutcome {
   if (typeof message !== "object" || message === null) return { kind: "clean" };
   if (!("stopReason" in message) || message.stopReason !== "error") return { kind: "clean" };
+  if ("heldByModelCallGuard" in message && message.heldByModelCallGuard === true)
+    return { kind: "provider-error" };
   const fromDetails = filterFromStopDetails(message);
   return fromDetails ?? classifyProviderError(errorText(message));
 }
@@ -101,8 +119,9 @@ export function lastAssistantMessage(event: AgentEndEvent): AgentEndMessage | un
  * message (`lastAssistantMessage`), and `clean` for a run with no assistant message at all.
  *
  * The `agent_end` handler of `packages/pi-legion/extensions/legion.ts` is the one caller: a
- * settled turn read here is what moves the session down its model chain or puts the chain's wait
- * back to the base (`packages/pi-legion/src/model-fallback.ts`).
+ * settled turn a content filter ended is what the plugin records with Oh My Pi as a failure of
+ * the model that served it, OpenAI's `cyber_policy` refusal apart
+ * (`packages/pi-legion/src/model-fallback.ts`, `recordable`).
  */
 export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
   return classifyProviderTurn(lastAssistantMessage(event));
@@ -113,10 +132,9 @@ export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
  * names, and a provider error for every other text, as `classifyProviderTurn` reads it. No text
  * answers `clean`: a text is an error's.
  *
- * This is the entry point for a caller that holds a text and no message, which is what the
- * host's `retry_fallback_applied` hands one (`packages/pi-legion/src/model-fallback.ts`). A
- * content filter answers the same outcome either way, its category included, so a refusal reads
- * the same whichever of the two a caller has.
+ * This is the entry point for a caller that holds a text and no message, such as the reason of
+ * the host's `retry_fallback_applied`. A content filter answers the same outcome either way, its
+ * category included, so a refusal reads the same whichever of the two a caller has.
  */
 export function classifyProviderError(text: string): ProviderTurnOutcome {
   return filterFromText(text.replace(REQUEST_FAILED, "").trim()) ?? { kind: "provider-error" };
@@ -147,7 +165,11 @@ function errorText(message: object): string {
   return message.errorMessage.trim();
 }
 
-/** The filter one provider's error text names, or undefined when the text is some other failure. */
+/** The filter one provider's error text names, or undefined when the text is some other failure.
+ * Each provider's own structured text is read before OpenAI's cyber_policy phrases, since a
+ * provider can append its own detail to that text (Google's blocked text does), and only the reason
+ * the provider names classes its filter: a Google or Amazon Bedrock filter whose detail happens to
+ * name cyber_policy stays that provider's filter. */
 function filterFromText(text: string): ProviderTurnOutcome | undefined {
   const anthropic = ANTHROPIC_REFUSAL.exec(text);
   if (anthropic !== null) {
@@ -160,8 +182,10 @@ function filterFromText(text: string): ProviderTurnOutcome | undefined {
     return { kind: "content-filter" };
   const google = googleFilter(text);
   if (google !== undefined) return google;
+  if (GOOGLE_FINISH_REASON.test(text)) return undefined;
   if (BEDROCK_FILTER_TEXTS.some((phrase) => text.includes(phrase)))
     return { kind: "content-filter" };
+  if (OPENAI_CYBER_POLICY.test(text)) return { kind: "content-filter", category: "cyber_policy" };
   return undefined;
 }
 

@@ -10,6 +10,8 @@ import {
 } from "@legion/envoy-client/transport"
 import { captureEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server } from "bun"
 import {
@@ -26,7 +28,6 @@ isolatePaneEnvironment()
 
 const makeDirectory = temporaryDirectories("claude-envoy-slack")
 
-/** The session the tools act for, following `followed`; `stopping` once its shutdown began. */
 function sessionWith(followed: string[], stopping = false): ChannelSession {
   return {
     delivery: {
@@ -37,9 +38,9 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
     follow: async (topics) => {
       const fresh = topics.filter((topic) => !followed.includes(topic))
       followed.push(...fresh)
-      return fresh
+      return { added: fresh, warnings: [] }
     },
-    unfollow: async () => [],
+    unfollow: async () => ({ removed: [] }),
     rememberRole: async () => undefined,
     stopping: () => stopping,
     onRoleRegained: () => undefined,
@@ -112,7 +113,6 @@ test("sends Envoy messages through the shared transport", async () => {
   })
 })
 
-/** Every value a JSON Schema node lists: an enum, a const, or the members of a union. */
 function listedValues(node: unknown): unknown[] {
   if (typeof node !== "object" || node === null) return []
   if ("enum" in node && Array.isArray(node.enum)) return [...node.enum]
@@ -167,7 +167,6 @@ test("envoy_send's schema offers exactly the expects_reply values the call takes
     clientInstanceID: INSTANCE,
   }
 
-  // One call with each listed value. A refusal throws here and fails the test.
   for (const value of offered) {
     await executeEnvoyTool(runtime, "envoy_send", {
       session_id: "ses_receiver",
@@ -292,7 +291,6 @@ test("a kept publish says until when it is kept", async () => {
   const keptUntil = Date.UTC(2026, 10, 15, 10, 30)
   const until = "2026-11-15T10:30:00.000Z"
   const lastSeen = Date.UTC(2026, 10, 15, 9, 20)
-  // What the listener answers for each role, read from the topic a publish names.
   const answers: Record<string, Record<string, unknown>> = {
     "notifications.role.legion-architect": { kept_reason: "unclaimed", kept_until: keptUntil },
     "notifications.role.reviewer": {
@@ -348,8 +346,6 @@ test("a kept publish says until when it is kept", async () => {
   })
   expect(published[0]).toMatchObject({ source_session: "ses_claude" })
 
-  // A holder that is unresponsive: named with its state, with the warning that such a holder is
-  // not dead and that the sender starts no replacement for it.
   const unresponsive = await publish("notifications.role.reviewer")
   expect(unresponsive).toEqual({
     message: `published evt-kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`,
@@ -550,8 +546,6 @@ test("a send that is not confirmed names its key, and a resend under that key se
 })
 
 test("replies in a Slack thread with slack_post, with the token the broker grants", async () => {
-  // The broker's client on PATH, standing in for the exec form once LEGION_SLACK_BOT_TOKEN is
-  // granted, and a fake Slack Web API at SLACK_POST_API_URL.
   const restore = captureEnvironment(["PATH", "SLACK_POST_API_URL"])
   let slack: Server<undefined> | undefined
   try {
@@ -562,14 +556,24 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
     )
     chmodSync(join(dir, "agent-secrets"), 0o755)
     const posts: unknown[] = []
+    // The stand-in stays on 127.0.0.1 rather than an address of its own (`loopbackHost`): the Slack
+    // post takes plain http only from 127.0.0.1, localhost or [::1] (`allowedAPIURL` in
+    // envoy-client's slack-post.ts). So a client of another test can still reach its port: it
+    // answers a request without the bearer the row's broker grants as Slack answers one, and records
+    // only the rest, and it refuses by name a POST body that is no JSON object (`readStandinBody`).
     slack = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
-        posts.push({
-          authorization: request.headers.get("authorization"),
-          body: await request.json(),
-        })
+        if (request.headers.get("authorization") !== "Bearer xoxb-granted") {
+          console.error(
+            `the Slack stand-in refused ${request.method} ${new URL(request.url).pathname}: it carries no granted bearer`,
+          )
+          return Response.json({ ok: false, error: "not_authed" })
+        }
+        const { body, refusal } = await readStandinBody(request)
+        if (refusal !== undefined) return refusal
+        posts.push({ authorization: request.headers.get("authorization"), body })
         return Response.json({ ok: true, channel: "C00000000", ts: "1700000000.000200" })
       },
     })
@@ -612,14 +616,17 @@ test("a dispatch_* call is an unknown tool even with Dispatch configured, and re
   let server: Server<undefined> | undefined
   try {
     const requests: string[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`): `requests` must stay empty.
     server = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: (request) => {
         requests.push(`${request.method} ${new URL(request.url).pathname}`)
         return Response.json({ error: "unexpected" }, { status: 500 })
       },
     })
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_URL"] = server.url.origin
     process.env["DISPATCH_TOKEN"] = fixtureSecret("dsp")
     const runtime: ChannelToolRuntime = {
       identity,
@@ -733,7 +740,6 @@ function envelope(topic: string): Record<string, unknown> {
   }
 }
 
-/** A runtime whose listener answers every send and publish with `answer`. */
 function runtimeAnswering(answer: Record<string, unknown>): ChannelToolRuntime {
   return {
     identity,
@@ -801,7 +807,6 @@ for (const published of [
       message: "broadcast",
     })
 
-    // Strict, so a count the listener did not send is no key of the result at all.
     expect(result).toStrictEqual({
       message: published.text,
       event_id: "evt-text",

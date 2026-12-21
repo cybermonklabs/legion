@@ -1,11 +1,12 @@
-/** What the **Referenced by** panel draws over one fixed answer: a block of another document
+/** @stack stub
+ *  What the **Referenced by** panel draws over one fixed answer: a block of another document
  *  citing a block, two paragraphs of one document citing an issue, and a comment citing two
  *  blocks of the document on screen - each as a row linked to the block it cites.
  *
  *  Every row here reads what the page draws, so each runs against a recording rather than
- *  against a harness (packages/dispatch/README.md, "The stubbed layer"). The rows that edit a
- *  document or a comment and then read the link again - the pinned link, the upload, and the
- *  three that wait on a live event - stayed in `block-references.e2e.ts`.
+ *  against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that
+ *  edit a document or a comment and then read the link again - the pinned link, the upload, and
+ *  the three that wait on a live event - stayed in `block-references.e2e.ts`.
  */
 import { expect } from "@playwright/test";
 
@@ -25,12 +26,12 @@ const test = stubbed(async () => {
   expect(plan.artifact.slug).toBe("plan-md");
   const cited = await blockId(plan.artifact.id, "Ship the block graph first.");
   const paragraph = `Decided: dispatch://${issue.key}/artifact/plan-md#b-${cited} holds.`;
-  const decisions = await createIssueArtifact(issue.key, {
+  const notes = await createIssueArtifact(issue.key, {
     content: `Context.\n\n${paragraph}\n`,
-    name: "decisions.md",
+    name: "notes.md",
   });
-  expect(decisions.artifact.slug).toBe("decisions-md");
-  const citing = await blockId(decisions.artifact.id, paragraph);
+  expect(notes.artifact.slug).toBe("notes-md");
+  const citing = await blockId(notes.artifact.id, paragraph);
   return { citing, issue: issue.key, paragraph };
 });
 
@@ -80,7 +81,7 @@ function wordsAround(paragraph: string): [string, string] {
   return [before.trim(), after.trim()];
 }
 
-test("a block of another document citing a block shows as that document's row, linked to the citing block @pr", async ({
+test("a block of another document citing a block shows as that document's row, linked to the citing block", async ({
   page,
   scene,
 }) => {
@@ -89,7 +90,7 @@ test("a block of another document citing a block shows as that document's row, l
   // One row: the citing paragraph, shown as the document holding it and linked to that block.
   await expect(references.getByRole("link", { name: `Artifact · ${scene.issue}` })).toHaveAttribute(
     "href",
-    `/issues/${scene.issue}/artifacts/decisions-md#b-${scene.citing}`
+    `/issues/${scene.issue}/artifacts/notes-md#b-${scene.citing}`
   );
   // The excerpt is the citing paragraph, drawn by the renderer: its own words around the one
   // reference it holds, which is a reference to the cited block rather than its address.
@@ -104,7 +105,7 @@ test("a block of another document citing a block shows as that document's row, l
 });
 
 twiceTest(
-  "two paragraphs of one document version citing an issue are two rows under that document, each linked to its block @pr",
+  "two paragraphs of one document version citing an issue are two rows under that document, each linked to its block",
   async ({ page, scene }) => {
     const { first, firstId, second, secondId, source } = scene;
     await page.goto(`/issues/${scene.target}`);
@@ -142,7 +143,7 @@ twiceTest(
 );
 
 commentTest(
-  "a comment citing two blocks of the shown document is two rows, each linked to the block it cites @pr",
+  "a comment citing two blocks of the shown document is two rows, each linked to the block it cites",
   async ({ page, scene }) => {
     await page.goto(`/issues/${scene.issue}/artifacts/plan-md`);
     const references = page.getByRole("region", { name: "Referenced by" });

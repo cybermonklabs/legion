@@ -29,6 +29,9 @@ type BlockTypeSchema struct {
 	Content BlockContentRule `json:"content"`
 	// Render names who draws the block. Only the host does.
 	Render string `json:"render"`
+	// WaitsOnPerson marks a block of this type that waits on a person's answer: it is an ask, which
+	// the server opens, settles and carries as one.
+	WaitsOnPerson bool `json:"waits_on_person,omitempty"`
 	// Attributes is the block's attributes, in the order this file declares them: the order the server
 	// writes them in a typed block's markdown, and the order every client reads them back in. A JSON
 	// object holds no order of its own, so the decoder keeps the keys in the order the source text
@@ -130,7 +133,25 @@ const (
 // BlockAttributeKind is the kind of value a typed block attribute holds. A `block[]` attribute
 // points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
 // dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
-// ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one.
+// ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
+// attribute holds a whole number of minutes. Its written form is a base-10 integer, ASCII digits
+// alone (90): leading zeros read as the number they spell, and a unit, a fraction, a sign and a
+// space are refused. Every read of a stored document also takes ASCII digits followed by exactly
+// one `m` (90m) as that many minutes, and takes any whole count a document holds as that count. An
+// API or markdown write keeps a value it leaves unchanged and may remove one. Where the build
+// creates the attribute, a write sets or changes a value only to a whole number of minutes from 1
+// to MINUTES_ATTRIBUTE_MAX (@legion/contracts' dispatch-api-limits.ts), refuses the `m` form, as
+// any unit, and writes the plain integer. Where the build reads the attribute but does not create
+// it yet, as it reads a plan task's `size` before the block schema version that creates it, an API
+// or markdown write sets and changes a value in the grammar of the version-16 build that stored the
+// `m` form, whole hours, whole minutes or both (45m, 2h, 1h30m), and as the plain count (90), which
+// that build refuses, any whole count, and the server writes each value as its count followed by
+// one `m`, the form that build reads. The document's room takes a browser's Yjs update unchecked,
+// so a page of an earlier build may set or change a value too, and the server stores each as its
+// count followed by one `m`. A stored document may hold the `m` form. JSON and Yjs store the
+// number, and each API read of a block's attributes gives it as a JSON number. An `issue` attribute
+// names exactly one issue as canonical `dispatch://<KEY>`, without a path, pin, query or fragment.
+// It may name another issue; writing it creates no execution assignment.
 type BlockAttributeKind string
 
 const (
@@ -142,4 +163,6 @@ const (
 	BlockAttributeActor      BlockAttributeKind = "actor"
 	BlockAttributeTimestamp  BlockAttributeKind = "timestamp"
 	BlockAttributeAsk        BlockAttributeKind = "ask"
+	BlockAttributeMinutes    BlockAttributeKind = "minutes"
+	BlockAttributeIssue      BlockAttributeKind = "issue"
 )

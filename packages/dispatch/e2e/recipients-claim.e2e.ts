@@ -1,3 +1,4 @@
+/** @stack real claims and routes the server computes, with live card updates */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
 import { setLiveSessions } from "./agents";
@@ -12,6 +13,7 @@ import {
   putIssueState,
   releaseClaim,
 } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { inboxRow } from "./inbox-pane";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -27,8 +29,7 @@ const routed = "e2e-reach-routed";
 // only on its next probe, and the default ladder probes once a second after the first second.
 const ROSTER = { intervals: [50, 50, 100, 200, 500], timeout: 15_000 };
 
-// @pr: A claim the server settles: the ask card names the claimant and the route, and a release drops the claimant with no reload.
-test("the ask card lists the issue's claimant and route, and drops the claimant on release without a reload @pr", async ({
+test("the ask card lists the issue's claimant and route, and drops the claimant on release without a reload", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -54,9 +55,10 @@ test("the ask card lists the issue's claimant and route, and drops the claimant 
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    // The routing list is in the popover the chevron beside the asker's name opens; the card
+    // itself carries no line of it.
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 3");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     await expect(
       recipients.getByRole("list", { name: "Followers" }).locator(`[title='${asker.id}']`)
     ).toHaveCount(1);
@@ -137,9 +139,8 @@ test("a follower that holds the claim is listed once, and unfollowing it says th
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     await expect(recipients.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect(recipients.getByRole("list", { name: "Via claim or route" })).toHaveCount(0);
 
@@ -202,10 +203,9 @@ test("a role route held by the claimant is counted once, under the claim that na
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     // The asker and the claimant: the route reaches the claimant, already counted.
     await expect(recipients).toContainText("Reaches 2");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     await expect(viaIssue.getByRole("listitem")).toHaveCount(1);
     const holderRow = viaIssue.getByRole("listitem");
@@ -282,9 +282,8 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
 
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1 + route (unknown)");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     const routeRow = recipients
       .getByRole("list", { name: "Via claim or route" })
       .getByRole("listitem")
@@ -338,12 +337,11 @@ test("a route change in a status write moves the open card's route row without a
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
-    await expect(recipients).toContainText("Reaches 2");
     // From 1280 px this card is the reading column's: the question the Inbox selected when the
-    // page opened, with the list's short rows beside it. The toggle is in the column, so the
-    // reader's hand is on no row at all.
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
+    // page opened, with the list's short rows beside it. The list is in the popover the chevron
+    // beside the asker's name opens, in the column, so the reader's hand is on no row at all.
+    const recipients = await openAskRecipients(card);
+    await expect(recipients).toContainText("Reaches 2");
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     const routeRow = (session: string) =>
       viaIssue.getByRole("listitem").filter({ has: page.locator(`[title='${session}']`) });
@@ -373,6 +371,7 @@ test("a route change in a status write moves the open card's route row without a
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(card).toContainText("Withdrawn when alice closed the issue");
     await expect(recipients).toHaveCount(0);
+    await expect(card.locator('[data-control="panel-trigger"]')).toHaveCount(0);
     await expect(card).toBeVisible();
     await expect(page.getByTestId("ask-unsent-answer")).toContainText(typed);
     await expect(inboxRow(page, ask.id)).toHaveCount(0);
@@ -451,9 +450,8 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
 
     // The card mounts from the body that names no claimant, and shows the claim anyway.
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     const claimRow = recipients
       .getByRole("list", { name: "Via claim or route" })
       .getByRole("listitem")

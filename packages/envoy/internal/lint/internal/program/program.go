@@ -1,17 +1,16 @@
 // Package program summarises the programs of the module for the code rules that are about the
 // Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
-// route reaches, the raw query a /api/v2 handler reads, the decision-block and spec-writer checks
-// a route reaches, the projected tables a store write covers, and the fixture writers the server
+// route reaches, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
+// the projected tables a store write covers, and the fixture writers the server
 // imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
 // method and function literal of the module's packages in the root's closure, read from their
 // non-test files. The closure of a main package is every package its non-test files import,
 // directly or through another; the closure of a package's test variant or external test package
 // holds besides every package its test files import, test helpers among them, so a rule judged
-// there reads those helpers' functions too (keyedwrite.Stops names horizontest's dialed.QueryRow
-// for it). Each call is resolved to what the type checker says it names, an interface method call
-// to the method of every type of the closure that implements it, and a call through a variable or
-// a field to every function the closure stores in it; and each function body is read in path
-// order.
+// there reads those helpers' functions too. Each call is resolved to what the type checker says
+// it names, an interface method call to the method of every type of the closure that implements
+// it, and a call through a variable or a field to every function the closure stores in it; and
+// each function body is read in path order.
 //
 // A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
 // package of the module exports a Summary of its own non-test files and of every package the
@@ -19,9 +18,9 @@
 // each package carries its whole closure forward. A summary keeps a function only where it holds
 // an effect a rule reads, calls a function a summary keeps, calls an interface method or a
 // function value, or serves a route, so it grows with what the rules read rather than with the
-// package; it keeps besides the checks a rule names (api's blockBoundError and refuseSpecWriter,
-// itemblocks.Check), so a rule can tell one gone, and the declared function whose body holds a
-// literal it keeps, which names the literal. A file whose name ends _test.go adds nothing to a
+// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
+// a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
+// names the literal. A file whose name ends _test.go adds nothing to a
 // summary, since the rules about the program judge non-test files alone, and a package of another
 // module has none.
 //
@@ -236,6 +235,23 @@ type Function struct {
 	// QueryRow, SendBatch, CopyFrom, Begin, BeginTx or BeginFunc of a named type that is no
 	// interface, whose first parameter is a context.Context.
 	Pools []Pool
+	// Interfaces is each statement sent through an interface that may hold a bare pool
+	// (mayHoldPool): a call of a method Exec, Query or QueryRow of such an interface whose second
+	// parameter is a string, a pool's own statement methods being Pools'.
+	Interfaces []InterfaceStatement
+	// Assigned is each parameter, by its index, a declared function's body assigns or takes the
+	// address of anywhere, its function literals' bodies included: a statement sent on it, or SQL
+	// read from it, there may not be what the caller passed.
+	Assigned []int
+	// Uses is how a declared function's body uses each of its parameters of a function type, but
+	// a variadic one: the parameter by its index, the calls of it and the calls it is handed on
+	// to, and whether those are its every use.
+	Uses []ParameterUse
+	// Carries is each parameter, by its index, whose value may be the SQL of a statement the
+	// function sends: a pool's or an interface's statement whose SQL is the parameter, or a call
+	// that hands it on as an argument whose value its callee carries, or to an interface method of
+	// the module or a variable or field, whose callees only a root knows.
+	Carries []int
 	// RawQueries is each read of the raw query: the URL's Query method or RawQuery field, or the
 	// http.Request's FormValue, Form and ParseForm.
 	RawQueries []Selector
@@ -258,8 +274,6 @@ type Function struct {
 	// DecisionChecks is each call of api's blockBoundError over a call of itemblocks.Check, the
 	// shared check of a body's decision block.
 	DecisionChecks []Pos
-	// SpecChecks is each call of api's refuseSpecWriter, the check of a spec's writer.
-	SpecChecks []Pos
 }
 
 // Value is what a call names or a value is: a function (Func), or an interface method
@@ -284,8 +298,18 @@ type Call struct {
 	// Expr is the call's function as the source writes it, where Names names no function or
 	// method (a call through a variable or a field, a literal called in place).
 	Expr string
-	// Passed is each function passed as an argument, which the call may run.
-	Passed []Value
+	// Passed is each function passed as an argument, which the call may run, and PassedAt the
+	// index of the argument that passes each.
+	Passed   []Value
+	PassedAt []int
+	// Handed is each variable or field of a function type passed as an argument, Strings[v-1]
+	// its key for each v, and HandedAt the index of the argument that passes each: the call is
+	// handed every function the closure stores in it.
+	Handed   []int
+	HandedAt []int
+	// Field is, for a call of a method through a struct field (s.detached.Go(…)), the field,
+	// Strings[Field-1] its key; 0 for any other call.
+	Field int
 	// Flags mark a call of a go or a defer statement, a call the path walk does not read, and a
 	// call whose arguments Args reads.
 	Flags Flags
@@ -294,11 +318,54 @@ type Call struct {
 	// into the function's Calls.
 	After []int
 	// Args is each string argument whose text a statement may be read from: on a call of a
-	// function that runs a pool statement whose SQL is one of its parameters, or that is passed
+	// function that may send a statement whose SQL is one of its parameters, or that is passed
 	// one, of a method of an interface of the module, or through a variable or field. Such a call
-	// is marked ReadArgs, and Arity is the number of arguments it passes; 0 on every other.
-	Args  []Arg
+	// is marked ReadArgs.
+	Args []Arg
+	// Arity is the number of arguments the call passes.
 	Arity int
+	// Inside is each argument, named by a variable or a field, of a type that runs a statement
+	// inside a transaction (runsInside); Holds each argument that is one of the calling
+	// function's own parameters, of an interface that may hold a bare pool (mayHoldPool), that
+	// the function never assigns.
+	Inside []int
+	Holds  []Held
+}
+
+// Held is an argument of a call, by its index, that is the calling function's parameter Param.
+type Held struct {
+	Arg, Param int
+}
+
+// InterfaceStatement is one statement sent through an interface that may hold a bare pool.
+type InterfaceStatement struct {
+	At Pos
+	// Method is the method as the interface names it, Strings[Method]:
+	// "<interface as types.TypeString writes it>.<method>".
+	Method int
+	// Receiver is the function's own parameter the statement is sent on, one it never assigns;
+	// -1 where the statement is sent on any other value.
+	Receiver int
+	// SQL is the statement's SQL, its second argument.
+	SQL SQL
+}
+
+// ParameterUse is how a declared function's body uses its parameter Param.
+type ParameterUse struct {
+	Param int
+	// Calls are the calls of the parameter, by their indices in the function's Calls; Hands each
+	// call that is handed the parameter as an argument.
+	Calls []int
+	Hands []Hand
+	// Followed is whether those are the parameter's every use in the body: one stored, returned,
+	// or read in a function literal is none of them.
+	Followed bool
+}
+
+// Hand is a call of a function's Calls, by its index, and the argument, by its index, that hands
+// it the parameter.
+type Hand struct {
+	Call, Arg int
 }
 
 // Flags are the marks of a call.
@@ -317,11 +384,13 @@ const (
 )
 
 // Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its
-// whitespace collapsed; Known is false for an argument the fold cannot read.
+// whitespace collapsed; Known is false for an argument the fold cannot read. Param is the calling
+// function's parameter the argument is, one the function never assigns, and -1 for any other.
 type Arg struct {
 	Index int
 	Text  string
 	Known bool
+	Param int
 }
 
 // StatementKind marks what a statement does.
@@ -359,9 +428,9 @@ type Pool struct {
 	SQL *SQL
 }
 
-// SQL is the statement a pool call runs: one of its function's parameters (Param, counted from
-// 0, of a declared function), or its text as package sqltext folds it, lower-cased with its
-// whitespace collapsed; Known is false where the fold cannot read it.
+// SQL is the statement a call runs: one of its function's parameters that the function never
+// assigns (Param, counted from 0, of a declared function), or its text as package sqltext folds
+// it, lower-cased with its whitespace collapsed; Known is false where the fold cannot read it.
 type SQL struct {
 	Param int
 	Text  string

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -192,16 +193,16 @@ func TestNewAnswererBuildsEachPlaceAndLogsTheOneLine(t *testing.T) {
 		t.Run(place, func(t *testing.T) {
 			cfg := resolveWith(t, env).Answerer
 			logged := capturedLog(t)
-			answerer, err := newAnswerer(cfg)
+			answerer, err := newAnswerer(cfg, modelpace.New(modelpace.Config{}))
 			if err != nil {
 				t.Fatalf("newAnswerer: %v", err)
 			}
 			if answerer == nil {
-				t.Fatal("newAnswerer built no answerer, want the client the settings name")
+				t.Fatal("newAnswerer built no answerer, want the model the settings name")
 			}
-			// The identity is read where a reader of a boot reads it: the one logged line. It
-			// is the client's own (going.HTTPClient.Identity), which is why nothing between
-			// here and that client carries it.
+			// The identity is read where a reader of a boot reads it: the one logged line,
+			// which names the place, the endpoint's host and the model, and nothing a
+			// credential is made of.
 			identity := place + ":chat.example/" + cfg.Model
 			want := `level=INFO msg="dispatch: answers questions with a configured text model" place=` + place + " identity=" + identity + "\n"
 			line := logged.String()
@@ -217,7 +218,7 @@ func TestNewAnswererBuildsEachPlaceAndLogsTheOneLine(t *testing.T) {
 	}
 
 	logged := capturedLog(t)
-	answerer, err := newAnswerer(resolveWith(t, nil).Answerer)
+	answerer, err := newAnswerer(resolveWith(t, nil).Answerer, modelpace.New(modelpace.Config{}))
 	if err != nil || answerer != nil {
 		t.Fatalf("no DISPATCH_ANSWERER: newAnswerer = %v, %v, want no answerer and no error", answerer, err)
 	}

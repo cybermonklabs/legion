@@ -14,7 +14,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.getDeliveryMeasures,
 		Refusals:    []apicode.Refusal{deliveryWindowInvalidRefusal, deliveryUnconfiguredRefusal},
 		Query:       deliveryWindowQuery{},
-		Shape:       routeShape{Status: http.StatusOK, Response: deliveryMeasuresResponse{}},
-		OfINFRA979:  true,
+		Shape: routeShape{
+			Status: http.StatusOK, Response: deliveryMeasuresResponse{},
+			NoETag: "Its computed_at is the clock (getDeliveryMeasures), as its window's to is where the request " +
+				"names none (parseDeliveryWindow).",
+		},
+		OfINFRA979: true,
 	}
 })

@@ -60,7 +60,7 @@ func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {
 func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
-	must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+	seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
 	id, err := records.EnqueueID(ctx, tx, podWaitStart(t, "checker", "Check the change.", at))
 	must(t, err)
 	triedOnce(t, records, tx, id, at, podWaitText, &at)
@@ -130,7 +130,7 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 // row is queued first and began to wait at second. The checker's, queued after it at the store's
 // now(), began to wait at first, and its second try, which waits too, keeps that moment. The
 // tester's, whose last error reads as the same wait but whose try did not end in one, is listed
-// nowhere, as StartsWaitingForPod lists it nowhere. So the critic comes before the checker, which
+// nowhere. So the critic comes before the checker, which
 // is the order of their rows alone: by name and by date the checker is first. The controls are the
 // read dating each wait by its row's created_at in place of its awaits_pod_since, and the read
 // listing the roles from the newest row to the oldest.
@@ -141,7 +141,7 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 	first := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	second := first.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+		seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
 		ids := map[claim.Role]int64{}
 		for _, role := range []claim.Role{"critic", "checker", claim.RoleTester} {
 			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, role, "Do the step.", first))
@@ -164,6 +164,79 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 			if got[i].Role != start.Role || !got[i].Since.Equal(start.Since) {
 				t.Errorf("start %d of %s that waits for its pod is the %s's, waiting since %s; want the %s's, since %s: the order of their rows, each dated when its first try that waits ended",
 					i+1, podWaitIssue, got[i].Role, got[i].Since, start.Role, start.Since)
+			}
+		}
+	})
+}
+
+// StartsWaitingForPodSince names each waiting start by the claim its row acts on (record.SuperviseRequest.ClaimOf),
+// not by the worker of the role's step, and merges the starts that resolve to one (role, claim): an
+// unnamed implementer start, a start naming the implementer's own token, and a start naming a second
+// agent (`implementer-2`) are two waiting starts — the implementer's own claim, from the unnamed and
+// the own-named rows merged at the oldest row's place (the unnamed row, enqueued first) with the
+// earliest wait, and the second agent's — even when the current open implementer run belongs to
+// the second agent. The unnamed row's wait is the later of the two, so the merge takes the earlier
+// date from the newer own-named row. The controls are the merge, without which the own-named row
+// is a third entry; the earlier-date update, without which the merged start keeps the unnamed
+// row's later wait; and the claim rule: an unnamed queued start still uses the role's own claim,
+// not the second agent's claim on the current run.
+func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	later := at.Add(time.Minute)
+	second, err := claim.AgentToken("legion", podWaitIssue, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := claim.NewToken("legion", podWaitIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		seeded := seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
+		// The current implementer run belongs to the second agent; queued unnamed starts still
+		// act on the role's own claim, independently of that run.
+		open, err := records.OpenRuns(ctx, tx, []string{seeded.Key})
+		must(t, err)
+		current, found := runOfRole(open, seeded.Key, claim.RoleImplementer)
+		if !found {
+			t.Fatal("the seed holds no open implementer run")
+		}
+		end(t, tx, current.Ref)
+		_, err = records.StartRun(ctx, tx, current.Ref.Task(),
+			current.Ref.Place().TaskPlace(), runStart(current.Ref.Place(), second, at))
+		must(t, err)
+		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", at))
+		must(t, err)
+		row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Generation: 1, Task: "Do the second agent's step.", Claim: second}, at)
+		must(t, err)
+		named, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		ownRow, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Generation: 1, Task: "Do the role's own step again.", Claim: own}, at)
+		must(t, err)
+		ownNamed, err := records.EnqueueID(ctx, tx, ownRow)
+		must(t, err)
+		triedOnce(t, records, tx, unnamed, later, podWaitText, &later)
+		triedOnce(t, records, tx, named, at, podWaitText, &at)
+		triedOnce(t, records, tx, ownNamed, at, podWaitText, &at)
+
+		waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
+		must(t, err)
+		want := []WaitingStart{
+			{Role: claim.RoleImplementer, Token: own, Slot: claim.Agent(claim.RoleImplementer), Since: at},
+			{Role: claim.RoleImplementer, Token: second, Slot: "implementer-2", Since: at},
+		}
+		got := waiting[podWaitIssue]
+		if len(got) != len(want) {
+			t.Fatalf("the starts of %s that wait for their pod are %v, want %v: one for each claim a row acts on, the unnamed and own-named rows merged", podWaitIssue, got, want)
+		}
+		for i, start := range want {
+			if got[i].Role != start.Role || got[i].Token != start.Token || got[i].Slot != start.Slot || !got[i].Since.Equal(start.Since) {
+				t.Errorf("waiting start %d of %s is %v, want %v", i+1, podWaitIssue, got[i], start)
 			}
 		}
 	})

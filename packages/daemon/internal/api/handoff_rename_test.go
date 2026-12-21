@@ -60,8 +60,8 @@ var transferStates = []struct {
 // here from what the daemon's own is built from — the repositories it serves and the configured
 // pairs, read one repository at a time (servesOneOf, which stands for the answer internal/daemon's
 // repositories.serving reads) — where the harnesses above hand none and a recorded repository
-// is served under its own name. GitHub is read at api, and the harness's Dispatch holds the
-// handoff records a completion names (writeHandoff).
+// is served under its own name. GitHub is read at api, and the harness's Dispatch keeps the
+// handoff records the daemon writes for a completion's report.
 func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames, served []string) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -130,8 +130,8 @@ func (g *transferGitHub) requests() []string {
 }
 
 // An implementer completing implementing on a tree recorded before its repository's transfer is
-// the handoff the production refusal came from. The route reads the open pull request on the
-// issue's branch (implementationPullRequest, through githubrest.OpenPullRequestOn), and that read
+// the handoff the production refusal came from. The route reads the open pull requests on the
+// issue's branch (implementationPullRequest, through githubrest.OpenPullRequestsOn), and that read
 // is a `head=<owner>:<branch>` list whose owner GitHub translates across no transfer: the path
 // redirects, the filter does not. So the owner the filter names has to be the owner GitHub holds
 // the repository under now, which is what the resolution answers from the record's own name.
@@ -149,10 +149,10 @@ func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfThe
 			h, facts := newTransferHandoffHarness(t, github.url, tc.renames, tc.served)
 			seedIssueOn(t, h, "LEGION-208", phase.Implementing, "sjawhar/legion")
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-			written := implementer.writeHandoff("implement", 2)
+			written := implementer.report("implement", 2)
 
 			recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
-				Commit: headSHA, HandoffID: written, HandoffVersion: 2})
+				Commit: headSHA, Report: written})
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("the implementer's completion of a tree recorded as sjawhar/legion = %d %s; want 200 off %s",

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -12,8 +12,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isShellCommandReport } from "@legion/contracts";
+import {
+  completedShellOutput,
+  isShellCommandReport,
+  SHELL_COMMAND_REPORT_TEXT,
+  SHELL_OUTPUT_MAX,
+  shellCommandFrom,
+} from "@legion/contracts/agent-stream";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { processEnded } from "@legion/test-fixtures/process-end";
@@ -21,10 +29,8 @@ import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import { procmgr } from "@oh-my-pi/pi-utils";
 import {
   runShellCommand,
-  SHELL_OUTPUT_MAX,
   type ShellCommandResult,
   shellCommandBusyReport,
-  shellCommandFrom,
   shellCommandMessage,
   shellCommandMovedReport,
   shellCommandReport,
@@ -62,9 +68,9 @@ interface HeldStep {
  * is in: the command, its streams and its kill still run for real
  * (`@legion/test-fixtures/fake-clock`), and no clock moves unless the row moves it. Each of `steps`
  * is taken in order, once, before the next turn after its `holds` does: the row's own moves, made
- * while the module has not answered yet. The wait's one bound is the row's deadline, read before
- * the clock is held. A command answered before every step was taken fails here, naming the first
- * step not taken, with its answer; a wait that fails stops the command and fails at once.
+ * while the module has not answered yet. The wait's one bound is the row's deadline, read in real
+ * time. A command answered before every step was taken fails here, naming the first step not taken,
+ * with its answer; a wait that fails stops the command and fails at once.
  */
 async function answerOnHeldClock(options: {
   readonly command: string;
@@ -72,7 +78,6 @@ async function answerOnHeldClock(options: {
   readonly limitMs: number;
   readonly steps: readonly HeldStep[];
 }): Promise<ShellCommandResult> {
-  const boundMs = Math.floor(timeLeft());
   const seen: { answer?: ShellCommandResult; taken: number } = { taken: 0 };
   let stop = (): void => {};
   jest.useFakeTimers();
@@ -88,8 +93,7 @@ async function answerOnHeldClock(options: {
   });
   const next = (): HeldStep | undefined => options.steps[seen.taken];
   try {
-    await turnsUntil(() => seen.answer !== undefined, "the command's answer", {
-      boundMs,
+    await turnsUntil("the command's answer", () => seen.answer !== undefined, {
       state: () => `waiting for ${next()?.what ?? "the answer after every step"}`,
       each: () => {
         const step = next();
@@ -118,6 +122,16 @@ async function answerOnHeldClock(options: {
   return answer;
 }
 
+/**
+ * The limit of a command whose row is not about the limit: the time left before the row's
+ * deadline (`timeLeft`). Only that deadline then stops a command that never answers, and a shell
+ * this machine starts late is answered late rather than stopped. A row about the limit holds it on
+ * Bun's fake clock instead (`answerOnHeldClock`).
+ */
+function deadlineLimitMs(): number {
+  return Math.floor(timeLeft());
+}
+
 /** Whether the command has written `name` in `directory`, a mark of its own. */
 function wroteIn(directory: string, name: string): () => boolean {
   return () => existsSync(join(directory, name));
@@ -126,27 +140,6 @@ function wroteIn(directory: string, name: string): () => boolean {
 /** The tail of a command that runs until it is killed and answers each `ping` the row writes in
  *  its directory with a `pong`: a row reads that answer as the command still running then. */
 const ANSWERS_PINGS = "while :; do if [ -f ping ]; then rm -f ping; : > pong; fi; sleep 0.01; done";
-
-describe("the command a person's message says to run", () => {
-  test("is the rest of a line whose first character is the mark, trimmed as the CLI trims it", () => {
-    expect(shellCommandFrom("!printf hi")).toBe("printf hi");
-    expect(shellCommandFrom("!!printf hi")).toBe("!printf hi");
-    expect(shellCommandFrom("!   printf hi  ")).toBe("printf hi");
-    expect(shellCommandFrom("!cd /tmp\nls")).toBe("cd /tmp\nls");
-  });
-
-  test("is nothing for a message that is no command, a bare mark included", () => {
-    expect(shellCommandFrom("printf hi")).toBeUndefined();
-    expect(shellCommandFrom(" !printf hi")).toBeUndefined();
-    expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
-    expect(shellCommandFrom("")).toBeUndefined();
-    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
-    // starts no empty shell.
-    expect(shellCommandFrom("!")).toBeUndefined();
-    expect(shellCommandFrom("!   ")).toBeUndefined();
-    expect(shellCommandFrom("!\n")).toBeUndefined();
-  });
-});
 
 describe("running a person's command", () => {
   // The host builds its shell configuration once and keeps it until it refreshes it
@@ -167,7 +160,10 @@ describe("running a person's command", () => {
   test("answers with what it printed, and names no status for one that exited 0", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("printf hi", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("printf hi", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result).toEqual({ cut: false, output: "hi", status: undefined, keptBytes: 2 });
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -177,7 +173,10 @@ describe("running a person's command", () => {
   test("runs in the directory it was given", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("pwd -P", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("pwd -P", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toBe(directory);
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -190,7 +189,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand('printf %s "$TYPED_SHELL_TEST_VARIABLE"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe("from the session");
     } finally {
@@ -213,7 +212,7 @@ describe("running a person's command", () => {
       expect(procmgr.getShellConfig().shell).toBe(named);
       const result = await runShellCommand('printf %s "$SHELL"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe(named);
     } finally {
@@ -232,7 +231,7 @@ describe("running a person's command", () => {
   test("starts no login shell, so a profile answers nothing in the command's place", async () => {
     const directory = scratch();
     const home = scratch();
-    const profile = `printf 'banner\\n'\ncd ${home}\nTYPED_SHELL_TEST_PROFILE=read\n`;
+    const profile = `printf 'banner\\n'\ncd ${shellQuote(home)}\nTYPED_SHELL_TEST_PROFILE=read\n`;
     await Bun.write(join(home, ".profile"), profile);
     await Bun.write(join(home, ".zprofile"), profile);
     const before = process.env.HOME;
@@ -242,7 +241,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand('pwd -P; printf %s "$TYPED_SHELL_TEST_PROFILE"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe(realpathSync(directory));
     } finally {
@@ -268,17 +267,20 @@ describe("running a person's command", () => {
     const directory = scratch();
     const home = scratch();
     const startup = join(home, "startup.sh");
-    await Bun.write(startup, `printf 'banner\\n'\ncd ${home}\n`);
+    await Bun.write(startup, `printf 'banner\\n'\ncd ${shellQuote(home)}\n`);
     const beforeBashEnv = process.env.BASH_ENV;
     const beforeEnv = process.env.ENV;
     process.env.BASH_ENV = startup;
     process.env.ENV = startup;
     try {
-      const result = await runShellCommand("pwd -P", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("pwd -P", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toBe(realpathSync(directory));
       const names = await runShellCommand('printf "[%s][%s]" "$BASH_ENV" "$ENV"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(names.output).toBe("[][]");
     } finally {
@@ -301,9 +303,14 @@ describe("running a person's command", () => {
   // can show. Where `-f` sits is the whole of it: in `zsh -c <command> -f` the `-f` is the
   // shell's own `$0` and not a flag, and `~/.zshenv` is read all the same. The last argument is
   // the command with the host's shell prefix before it, so the row reads the first two
-  // arguments rather than the whole list.
+  // arguments rather than the whole list. The runner is no `bun test` and has no row deadline of
+  // its own, so its command's limit is the row's time left as the runner is written
+  // (`deadlineLimitMs`).
   test("passes `-f` to a zsh, whose `.zshenv` no environment closes", async () => {
-    const directory = scratch();
+    // The runner below is a module Bun loads, so its path holds no '?' or '\' (`bunModuleRoot`).
+    const directory = mkdtempSync(
+      join(bunModuleRoot({ from: import.meta.dir }), "typed-shell-test-")
+    );
     const shell = join(directory, "zsh");
     await Bun.write(
       shell,
@@ -318,7 +325,7 @@ describe("running a person's command", () => {
         `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "typed-shell.ts"))};`,
         'const result = await runShellCommand("printf hi", {',
         `  cwd: ${JSON.stringify(directory)},`,
-        "  limitMs: 10_000,",
+        `  limitMs: ${deadlineLimitMs()},`,
         "});",
         `await Bun.write(${JSON.stringify(printed)}, result.output);`,
         "process.exit(0);",
@@ -350,7 +357,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand(
         'if [ -z "$GIT_DIR" ]; then printf unset; else printf %s "$GIT_DIR"; fi',
-        { cwd: directory, limitMs: 10_000 }
+        { cwd: directory, limitMs: deadlineLimitMs() }
       );
       expect(result.output).toBe("unset");
       expect(procmgr.getShellConfig().env.GIT_DIR).toBeUndefined();
@@ -367,7 +374,10 @@ describe("running a person's command", () => {
     const directory = scratch();
     process.env.PI_SHELL_PREFIX = "printf before:;";
     try {
-      const result = await runShellCommand("printf after", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("printf after", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toBe("before:after");
     } finally {
       delete process.env.PI_SHELL_PREFIX;
@@ -381,13 +391,13 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand(
         'printf \'%s|%s|%s|%s|%s\' "$GIT_EDITOR" "$GPG_TTY" "$OMPCODE" "$CLAUDECODE" "$CI"',
-        { cwd: directory, limitMs: 10_000 }
+        { cwd: directory, limitMs: deadlineLimitMs() }
       );
       expect(result.output).toBe("true|not a tty|1|1|true");
       // The fifth is `SHELL`, which the host sets to the shell it started.
       const shell = await runShellCommand('printf %s "$SHELL"', {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(statSync(shell.output).isFile()).toBe(true);
     } finally {
@@ -405,7 +415,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand(
         'if [ -z "$CI" ]; then printf unset; else printf %s "$CI"; fi',
-        { cwd: directory, limitMs: 10_000 }
+        { cwd: directory, limitMs: deadlineLimitMs() }
       );
       expect(result.output).toBe("unset");
     } finally {
@@ -418,7 +428,10 @@ describe("running a person's command", () => {
   test("names the exit status of a command that failed", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("exit 3", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("exit 3", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.status).toBe("The command ended with exit status 3.");
       expect(result.output).toBe("");
     } finally {
@@ -426,10 +439,29 @@ describe("running a person's command", () => {
     }
   });
 
+  test("puts multiline spawn errors on one line in the completed report", async () => {
+    const spawn = spyOn(Bun, "spawn").mockImplementationOnce(() => {
+      throw new Error("shell not found\r\nCheck settings.\nTry another shell");
+    });
+    try {
+      const result = await runShellCommand("pwd", { cwd: process.cwd(), limitMs: 10_000 });
+      const report = shellCommandReport("!pwd", result);
+      const output =
+        "The command printed nothing.\n\nThe command could not start: shell not found Check settings. Try another shell.";
+      expect(report).toBe(`!pwd\n\n${output}`);
+      expect(completedShellOutput(report, "!pwd")).toBe(output);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
   test("keeps what the shell itself printed on its error stream", async () => {
     const directory = scratch();
     try {
-      const result = await runShellCommand("!printf hi", { cwd: directory, limitMs: 10_000 });
+      const result = await runShellCommand("!printf hi", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
+      });
       expect(result.output).toContain("!printf");
       expect(result.status).toBe("The command ended with exit status 127.");
     } finally {
@@ -481,7 +513,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand("printf 'a%.0s' $(seq 1 20000)", {
         cwd: directory,
-        limitMs: 20_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.cut).toBe(true);
       expect(result.output).toHaveLength(SHELL_OUTPUT_MAX);
@@ -556,7 +588,7 @@ describe("running a person's command", () => {
     try {
       const result = await runShellCommand("printf 'a\\0b\\rc\\td\\ne\\07f'", {
         cwd: directory,
-        limitMs: 10_000,
+        limitMs: deadlineLimitMs(),
       });
       expect(result.output).toBe("abc\td\nef");
       expect(result.output).not.toContain("\u0000");
@@ -663,7 +695,10 @@ describe("running a person's command", () => {
     { how: "is killed by SIGKILL", end: 'process.kill(process.pid, "SIGKILL");', code: null },
   ]) {
     test(`leaves nothing running when the process that started the command ${how} first`, async () => {
-      const directory = scratch();
+      // The runner below is a module Bun loads, so its path holds no '?' or '\' (`bunModuleRoot`).
+      const directory = mkdtempSync(
+        join(bunModuleRoot({ from: import.meta.dir }), "typed-shell-test-")
+      );
       const pidFile = join(directory, "pid");
       const runner = join(directory, "runner.ts");
       await Bun.write(
@@ -711,7 +746,62 @@ describe("the texts a command becomes", () => {
   };
 
   test("carry the person's line and what the command printed, fenced", () => {
-    expect(shellCommandReport(line, ran)).toBe("!printf hi\n\n```\nhi\n```");
+    const report = shellCommandReport(line, ran);
+    expect(report).toBe("!printf hi\n\n```\nhi\n```");
+    expect(completedShellOutput(report, line)).toBe("```\nhi\n```");
+  });
+
+  const nothingPrinted = "The command printed nothing.";
+  const fencedHi = "```\nhi\n```";
+  const cutAtLimit = "The output was cut at 8000 characters.";
+  const withheldNotice =
+    "The agent was not handed this output: this session is no longer the one open here.";
+  const reportCases: [form: string, changes: Partial<ShellCommandResult>, expected: string][] = [
+    ["empty", { output: "" }, nothingPrinted],
+    ["ordinary fence", {}, fencedHi],
+    [
+      "nested backticks",
+      { output: "```sh\nprintf hi\n```\n````\nouter\n````" },
+      "`````\n```sh\nprintf hi\n```\n````\nouter\n````\n`````",
+    ],
+    ["cut", { cut: true }, `${fencedHi}\n\n${cutAtLimit}`],
+    [
+      "exit status",
+      { output: "", status: SHELL_COMMAND_REPORT_TEXT.exitStatus(3) },
+      `${nothingPrinted}\n\nThe command ended with exit status 3.`,
+    ],
+    [
+      "signal",
+      { status: SHELL_COMMAND_REPORT_TEXT.signal("SIGTERM") },
+      `${fencedHi}\n\nThe command was killed by SIGTERM.`,
+    ],
+    [
+      "stopped",
+      { status: SHELL_COMMAND_REPORT_TEXT.stopped },
+      `${fencedHi}\n\nThe command was stopped.`,
+    ],
+    [
+      "timeout",
+      { status: SHELL_COMMAND_REPORT_TEXT.timeout(120_000) },
+      `${fencedHi}\n\nThe command was stopped after 120000 ms.`,
+    ],
+    [
+      "cut plus status",
+      { cut: true, status: SHELL_COMMAND_REPORT_TEXT.timeout(120_000) },
+      `${fencedHi}\n\n${cutAtLimit}\n\nThe command was stopped after 120000 ms.`,
+    ],
+    [
+      "spawn failure",
+      { output: "", status: SHELL_COMMAND_REPORT_TEXT.spawnFailure("shell not found") },
+      `${nothingPrinted}\n\nThe command could not start: shell not found.`,
+    ],
+  ];
+  test.each(reportCases)("reads the writer's %s report", (_form, changes, expected) => {
+    const sent = "! printf hi\t";
+    const report = shellCommandReport(sent, { ...ran, ...changes });
+    expect(completedShellOutput(report, sent)).toBe(expected);
+    const withheld = shellCommandWithheldReport(report);
+    expect(completedShellOutput(withheld, sent)).toBe(`${expected}\n\n${withheldNotice}`);
   });
 
   // Every surface this text reaches reads it as Markdown, so output nobody fenced is read as
@@ -793,8 +883,9 @@ describe("the texts a command becomes", () => {
       const withheld = shellCommandWithheldReport(
         shellCommandReport(sent, { ...ran, output: "one.txt" })
       );
-      expect(withheld).toStartWith(`${sent}\n\n\`\`\`\none.txt\n\`\`\`\n\n`);
-      expect(isShellCommandReport(withheld, sent)).toBe(true);
+      expect(completedShellOutput(withheld, sent)).toBe(
+        "```\none.txt\n```\n\nThe agent was not handed this output: this session is no longer the one open here."
+      );
     }
   });
 
@@ -820,6 +911,9 @@ describe("the texts a command becomes", () => {
       expect(isShellCommandReport(busy, sent)).toBe(true);
       expect(isShellCommandReport(shutdown, sent)).toBe(true);
       expect(isShellCommandReport(moved, sent)).toBe(true);
+      expect(completedShellOutput(busy, sent)).toBeUndefined();
+      expect(completedShellOutput(shutdown, sent)).toBeUndefined();
+      expect(completedShellOutput(moved, sent)).toBeUndefined();
     }
     // What ran is still the trimmed command, which is what the CLI's own bang handler runs.
     expect(shellCommandFrom("! ls")).toBe("ls");

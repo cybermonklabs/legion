@@ -44,15 +44,15 @@ export function CollapsedColumn({
       tabIndex={-1}
     >
       <div
-        className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
         <Pill>{column.issues.length}</Pill>
         <span
           className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
           style={{ writingMode: "vertical-rl" }}
+          // A Board of rails alone paints no card: a rail's label is its first screen then.
+          {...{ elementtiming: "board-empty" }}
         >
           {label}
         </span>

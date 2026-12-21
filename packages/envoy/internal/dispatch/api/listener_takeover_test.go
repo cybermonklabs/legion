@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +64,7 @@ func startTakeOverListener(t *testing.T) *takeOverListener {
 	t.Helper()
 	listener := &takeOverListener{requests: map[takeOverRoute]int{}}
 	listener.server = httptest.NewServer(http.HandlerFunc(listener.serve))
-	t.Cleanup(listener.server.Close)
+	testcleanup.Add(t, listener.server.Close)
 	return listener
 }
 

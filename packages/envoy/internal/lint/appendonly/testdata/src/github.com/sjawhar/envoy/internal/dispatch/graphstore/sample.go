@@ -1,6 +1,9 @@
 package graphstore
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+)
 
 // Removals the rule reads through Go's own values: a constant's removal, a local variable's, a
 // formatted statement's and a ranged name's, each built from a table name the analyzer can see. A
@@ -24,12 +27,17 @@ func run(kind string) {
 	_ = removal + " where seq = 0"                                  // allowed: the constant's removal is found where it is written
 }
 
-// formats builds statements with fmt's other verbs and forms.
+// formats builds statements with fmt's other verbs, forms and formatting functions.
 func formats() error {
 	_ = fmt.Sprintf("delete from %q", tuples)                             // want `^appendonly: delete from "graph_tuples": `
 	_ = fmt.Sprintf("%[2]s %[1]s where kind = $1", tuples, "delete from") // want `^appendonly: delete from graph_tuples: `
+	_ = fmt.Sprintf("/* %[9]s */ delete from %s where kind = $1", tuples) // want `^appendonly: delete from graph_tuples: `
 	_ = fmt.Sprintf("delete from %d", 3)                                  // allowed: a number names no table
 	_ = "delete from " + string(tuples)                                   // want `^appendonly: delete from graph_tuples: `
+	fmt.Fprintf(io.Discard, "delete from %s where kind = $1", tuples)     // want `^appendonly: delete from graph_tuples: `
+	_ = fmt.Appendf(nil, "truncate %s", tuples)                           // want `^appendonly: truncate graph_tuples: `
+	fmt.Printf("drop table %s", tuples)                                   // want `^appendonly: drop table graph_tuples: `
+	_ = fmt.Errorf("delete from %v", tuples)                              // want `^appendonly: delete from graph_tuples: `
 	return fmt.Errorf("truncate %v", schemaTable())                       // allowed: a call's result the analyzer cannot see
 }
 

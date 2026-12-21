@@ -383,6 +383,7 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     delivers: false,
     files: [
       "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
+      "packages/dispatch/web/src/features/agent-view/FittedTextarea.tsx",
       "packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx",
     ],
     reach: "[data-agent-message]",
@@ -492,15 +493,26 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "Reason",
     write: "approval-reason",
   },
-  // The Agents page's broadcast box: one message to each selected agent, which tells nobody the
-  // body names, and which belongs to no issue.
+  // The broadcast box of the Agents page and the Inbox's compose dialog (one `BroadcastComposer`):
+  // one message to each selected agent, which tells nobody the body names, and which belongs to
+  // no issue.
   {
     box: "broadcast",
     covered: true,
     delivers: false,
-    files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
+    files: ["packages/dispatch/web/src/features/agents/BroadcastComposer.tsx"],
     reach: "Broadcast message",
     write: "broadcast",
+  },
+  // With an issue picked in the Inbox, the same field posts one comment, with the selected
+  // recipients written as mentions in its body.
+  {
+    box: "broadcast",
+    covered: true,
+    delivers: true,
+    files: ["packages/dispatch/web/src/features/agents/BroadcastComposer.tsx"],
+    reach: "Broadcast message",
+    write: "comment",
   },
   {
     box: "architecture-reason",

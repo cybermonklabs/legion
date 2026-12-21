@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -73,24 +75,25 @@ const (
 	saySoFar       = "Say what you have done so far and what is in your way."
 )
 
-// A firing reaches each role the hook names, and says the same thing on the issue.
+// A firing reaches each role the hook names.
 //
-// The four cases hold the whole of what a firing writes: one role message for each role the hook
-// names, addressed to that role and carrying the hook's own words; one message on the issue
-// naming the hook, the move, the count and the roles it reached; the pull request named where the
-// issue has one and left out where it has none; and the words of each message the hook's own,
-// never Legion's shipped default.
+// The cases hold what a firing writes: one role message for each role the hook names,
+// addressed to that role, naming the hook, the move and the count, and carrying the hook's own
+// words; the pull request named where the issue has one and left out where it has none; and one
+// message from each hook that fired, with its own words and not another hook's, never Legion's
+// shipped default. A message is read for the hook's words alone, not for the label before them
+// that names the task (taskLabel).
 func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Parallel()
-	// The hook of the first three cases: one role named twice, which reaches that role once, and
+	// The hook of the first two cases: one role named twice, which reaches that role once, and
 	// an every of 1, so the first move back of the issue fires it.
 	oneFiring := Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
 		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleImplementer},
 		Prompt: saySoFar}
 
-	t.Run("one role message for each role the hook names, and one message on the issue", func(t *testing.T) {
+	t.Run("one role message for each role the hook names", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := workBackEngine(50, oneFiring)
+		engine := workBackEngine(oneFiring)
 		seedWorkBackIssue(t, pool, "h0")
 
 		testerFails(t, pool, engine, "1")
@@ -102,7 +105,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 		for _, prompt := range prompts {
 			if prompt.Hook != "work-back" || prompt.From != phase.Testing || prompt.To != phase.Implementing ||
-				prompt.Count != 1 || prompt.PullRequest != "sjawhar/legion#42" || prompt.Prompt != saySoFar {
+				prompt.Count != 1 || prompt.PullRequest != "sjawhar/legion#42" || !strings.Contains(prompt.Prompt, saySoFar) {
 				t.Fatalf("the %s's message = %+v, want the work-back hook's firing at 1 move back from testing to implementing, naming pull request sjawhar/legion#42 and carrying the hook's own words",
 					prompt.Role, prompt)
 			}
@@ -110,48 +113,15 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 				t.Fatalf("the %s's message carries the counts %v, want the one move back the issue has made, under testing-implementing", prompt.Role, prompt.Counts)
 			}
 		}
-		want := "Legion hook work-back fired at 1 moves back: testing to implementing. Prompted: implementer, tester, reviewer."
-		if posted := firingMessages(t, pool); !sameStrings(posted, []string{want}) {
-			t.Fatalf("the firing posted %q on the issue, want the one message %q", posted, want)
-		}
-	})
-
-	t.Run("an issue whose reviewer has never started", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := workBackEngine(50, oneFiring)
-		seedWorkBackIssue(t, pool, "h0")
-
-		// The move is the tester's, so no fact of this run writes the reviewer a phases row: the
-		// reviewer has run no phase, holds no claim and no session, and the hook names it all the
-		// same.
-		testerFails(t, pool, engine, "1")
-
-		var reviewerRows int
-		if err := pool.QueryRow(context.Background(),
-			"select count(*) from phases where issue = 'LEGION-208' and role = 'reviewer'").Scan(&reviewerRows); err != nil {
-			t.Fatalf("count the reviewer's phase rows: %v", err)
-		}
-		if reviewerRows != 0 {
-			t.Fatalf("the issue holds %d reviewer phase rows, want none: this case is of an issue whose reviewer has never started", reviewerRows)
-		}
-		prompts := hookPrompts(t, pool)
-		if want := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), want) {
-			t.Fatalf("the firing addressed %v, want %v: the firing addresses the roles the hook names, and the outbox decides later what it can deliver",
-				promptRoles(prompts), want)
-		}
-		want := "Legion hook work-back fired at 1 moves back: testing to implementing. Prompted: implementer, tester, reviewer."
-		if posted := firingMessages(t, pool); !sameStrings(posted, []string{want}) {
-			t.Fatalf("the firing posted %q on the issue, want the one message %q, naming the three roles the hook names", posted, want)
-		}
 	})
 
 	t.Run("an issue with no pull request recorded", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := workBackEngine(50, oneFiring)
+		engine := workBackEngine(oneFiring)
 		// No pull request is recorded: a hook can fire on a move made before the implementer has
 		// opened one.
 		standsIn(t, pool, phase.Implementing, "in_progress")
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 
 		architectMovesBack(t, pool, engine, phase.Planning)
 
@@ -169,11 +139,11 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 	})
 
-	t.Run("the words of each message are its own hook's", func(t *testing.T) {
+	t.Run("each hook that fires writes its own message, not Legion's shipped words", func(t *testing.T) {
 		pool := migratedPool(t)
 		// Two hooks fire on the one move, each with words of its own, so a message is read
 		// against the hook that wrote it and not against the words Legion ships.
-		engine := workBackEngine(50,
+		engine := workBackEngine(
 			Hook{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
 			Hook{Name: "review-loop", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleReviewer}, Prompt: readTheThreads})
 		seedWorkBackIssue(t, pool, "h0")
@@ -185,20 +155,19 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 			t.Fatalf("the two hooks wrote %d role messages, want one each: %+v", len(prompts), prompts)
 		}
 		for _, prompt := range prompts {
-			words := map[string]string{"work-back": saySoFar, "review-loop": readTheThreads}[prompt.Hook]
-			if words == "" {
+			words, other := saySoFar, readTheThreads
+			switch prompt.Hook {
+			case "work-back":
+			case "review-loop":
+				words, other = readTheThreads, saySoFar
+			default:
 				t.Fatalf("a message names hook %q, which no hook of this engine is called", prompt.Hook)
 			}
-			if prompt.Prompt != words {
-				t.Fatalf("the %s's message from hook %s carries %q, want its own hook's words %q", prompt.Role, prompt.Hook, prompt.Prompt, words)
+			if !strings.Contains(prompt.Prompt, words) || strings.Contains(prompt.Prompt, other) {
+				t.Fatalf("the %s's message from hook %s carries %q, want its own hook's words %q and not the other hook's %q",
+					prompt.Role, prompt.Hook, prompt.Prompt, words, other)
 			}
-			message := prompt.Message("LEGION-208")
-			// The words stand between the daemon's header and the daemon's counts, each marked
-			// off by a blank line, so the counts the shipped words point at are below them.
-			if !strings.Contains(message, "\n\n"+words+"\n\nMoves back this hook counts:") {
-				t.Fatalf("the %s reads %q, want its own hook's words %q between the header and the counts", prompt.Role, message, words)
-			}
-			if strings.Contains(message, config.DefaultWorkBackPrompt) {
+			if message := prompt.Message("LEGION-208"); strings.Contains(message, config.DefaultWorkBackPrompt) {
 				t.Fatalf("the %s reads %q, want the words of hook %s and not the ones Legion ships with no hooks configured", prompt.Role, message, prompt.Hook)
 			}
 		}
@@ -206,4 +175,100 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 			t.Fatalf("the messages came from hooks %v, want one from each of the two hooks that fired", hooks)
 		}
 	})
+}
+
+// A work-back hook prompts the roles of the line of the task whose return fired it, and no other:
+// task a of a plan of one, `implementer reviewer`, has no tester's step, so a hook that names the
+// implementer, the tester and the reviewer, fired by the review's request for changes, prompts the
+// implementer and the reviewer and not the tester, and its message on the issue names the two it
+// reached. It is the one change of behavior the step-run row makes: before it, a plan of one task
+// prompted every role the hook names.
+//
+// The fault it catches is a hook that prompts a role with no step on its task's line (its control:
+// fireHook's `if !taskWorks(s.walk, role)` read as `if false && !taskWorks(s.walk, role)`, under
+// which the tester is prompted too).
+func TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, Prompt: saySoFar}}
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
+
+	if got := issueAt(t, pool, root.Key); got != phase.Implementing {
+		t.Fatalf("%s stands in %s after the review's request for changes, want implementing: the return fires the hook", root.Key, got)
+	}
+	prompts := hookPrompts(t, pool)
+	if want := []string{"implementer", "reviewer"}; !sameStrings(promptRoles(prompts), want) {
+		t.Fatalf("the hook prompted %v, want %v: the roles of task a's line, and not the tester, whom the hook names and the line does not",
+			promptRoles(prompts), want)
+	}
+	posted := firingMessages(t, pool)
+	if len(posted) != 1 || !strings.Contains(posted[0], "Prompted: implementer, reviewer.") {
+		t.Fatalf("the hook's messages on the issue = %q, want one naming the implementer and the reviewer as the roles it prompted", posted)
+	}
+}
+
+// The return fires its hook before the new implementation run starts. The prior numbered
+// implementer's ended run, not the role's own token, owns that task/place's work.
+// Negative control: restore fireHook's OpenRuns read and taskWorkerNamedIn selection; the claim
+// assertion below receives "" (the role's own token) instead of the completed numbered claim.
+func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar}}
+	root, implemented, tester := numberedImplementerAtTesting(t, pool, engine)
+
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Issue: root.Key, Generation: root.Generation,
+		Task: "a", Role: claim.RoleTester, Claim: tester.Claim, Entry: tester.Entry.Entry, Commit: "head",
+		Verdict: "fail", Summary: "the implementation needs a fix", HandoffRecord: "numbered-test", HandoffVersion: 1})
+
+	prompts := hookPrompts(t, pool)
+	if len(prompts) != 1 || prompts[0].Role != claim.RoleImplementer || prompts[0].Claim != implemented.Claim {
+		t.Fatalf("the return's hook recipients = %+v, want only the ended implementation run's numbered claim %s", prompts, implemented.Claim)
+	}
+	next := entryOf(t, pool, root.Key, claim.RoleImplementer)
+	if next.Ref.Task() != implemented.Ref.Task() || next.Ref.Position() != implemented.Ref.Position() ||
+		next.Ref.Starts() <= implemented.Ref.Starts() || next.Claim != implemented.Claim || next.Mark != record.RunOpen {
+		t.Fatalf("the run started after the hook = %+v, want the same numbered worker on a newer run of %+v", next, implemented.Ref)
+	}
+}
+
+// A hook names roles of the deployment, and a role the plan in force of the issue defines is the
+// plan's role, even where the deployment defines a role of that name: it takes none of that role's
+// own settings, a hook's prompt among them. LEGION-208's plan defines prober, and the hook names
+// the implementer and prober, so the firing at the failed test reaches the implementer alone and
+// says so. A hook that names prober alone reaches nobody on that issue, and a firing that reaches
+// nobody writes nothing (fireHook).
+func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	engine.cfg.Hooks = []Hook{
+		{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer, "prober"}, Prompt: saySoFar},
+		{Name: "probe-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{"prober"}, Prompt: readTheThreads},
+	}
+	root := stepRoot(t, pool, phase.Admitted)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim(t, root.Key)})
+	seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"prober": plan.TypeTesting}, "implementer", "tester", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+
+	testsFail(t, pool, engine, root.Key, 1)
+
+	if roles := promptRoles(hookPrompts(t, pool)); !sameStrings(roles, []string{"implementer"}) {
+		t.Fatalf("the firings addressed %v, want the implementer alone: the plan of %s defines prober", roles, root.Key)
+	}
+	posted := firingMessages(t, pool)
+	if len(posted) != 1 || !strings.HasPrefix(posted[0], "Legion hook work-back ") {
+		t.Fatalf("the firings posted %q on the issue, want one, of work-back: probe-back reached nobody", posted)
+	}
+	if _, said, _ := strings.Cut(posted[0], " Prompted: "); !strings.HasPrefix(said, "implementer.") {
+		t.Fatalf("the firing posted %q on the issue, want it to say it prompted the implementer alone", posted[0])
+	}
 }

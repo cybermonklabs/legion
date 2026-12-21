@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,9 +48,9 @@ func giveLongBlockIDs(t *testing.T, service *Service, artifactID string) []strin
 		if first.Type != "callout" || outer.Type != "callout" || first.Children[0].Type != "paragraph" || outer.Children[0].Type != "paragraph" {
 			t.Fatalf("the live tree is %#v, want boundSpec's two callouts", tree.Children)
 		}
-		first.Attrs[pmdoc.BlockIDAttr] = long[0]
-		first.Children[0].Attrs[pmdoc.BlockIDAttr] = long[1]
-		outer.Children[0].Attrs[pmdoc.BlockIDAttr] = long[2]
+		first.Attrs.BlockID = pmdoc.Some(long[0])
+		first.Children[0].Attrs.BlockID = pmdoc.Some(long[1])
+		outer.Children[0].Attrs.BlockID = pmdoc.Some(long[2])
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
@@ -167,12 +168,14 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 		if ask := tree.Children[1]; ask.Type != "ask" {
 			t.Fatalf("the live tree is %#v, want the ship ask second", tree.Children)
 		}
-		tree.Children[1].Attrs[pmdoc.BlockIDAttr] = long
+		tree.Children[1].Attrs.BlockID = pmdoc.Some(long)
 		return tree
 	})
 	settleCurrentGeneration(t, service, original)
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("the settlement of the long-id ask block failed: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("the settlement of the long-id ask block failed: %.400s", line)
+		}
 	}
 	if ask := blockAskOn(t, service, original, long); ask.State != "open" || ask.Question != "Ship on Monday?" {
 		t.Fatalf("the long-id block's ask is %s %q, want it open asking the block's question", ask.State, ask.Question)
@@ -197,7 +200,9 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 		t.Fatalf("the copy opened %d asks, want none", count)
 	}
 	requireCopiedStates(t, service, copied, copiedFrom(t, service, ask.ID, original))
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a settlement failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a settlement failed on an index key past its limit: %.400s", line)
+		}
 	}
 }

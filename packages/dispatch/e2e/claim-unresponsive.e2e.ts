@@ -1,3 +1,4 @@
+/** @stack real unresponsive, takeable and a second agent's refusal are server decisions */
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts";
 
 import { agentRow, setLiveSessions, setSessionLastSeen, setSessionState } from "./agents";
@@ -79,8 +80,7 @@ async function expectInstant(locator: Locator, want: number, what: string) {
     .toBe(want);
 }
 
-// @pr: A claim the server settles: an unresponsive holder keeps it, the page says since when and until when, and a second agent's claim is refused.
-test("an unresponsive holder keeps its claim: the issue page says unresponsive since its last heartbeat and names when it becomes takeable, and a second agent is refused @pr", async ({
+test("an unresponsive holder keeps its claim: the issue page says unresponsive since its last heartbeat and names when it becomes takeable, and a second agent is refused", async ({
   browser,
 }) => {
   const { issueKey, token } = await seedClaim("Worked by a stalled session");

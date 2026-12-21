@@ -2,8 +2,12 @@ package gcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -13,17 +17,23 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/internal/natschart"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
 	// clusteredHubClusterPort is the chart's route port (config.cluster.port), on which the hub's
 	// servers reach one another.
-	clusteredHubClusterPort = 6222
+	clusteredHubClusterPort   = 6222
+	clusteredHubWebsocketPort = 8080
 	// clusteredHubExporterPort and clusteredHubExporterPortName are the chart's Prometheus exporter
 	// port (promExporter.port) and the name its container gives it
 	// (files/stateful-set/prom-exporter-container.yaml).
 	clusteredHubExporterPort     = 7777
 	clusteredHubExporterPortName = "prom-metrics"
+	// clusteredHubKeptConsumerMark is the label the scrape's metricRelabeling sets on each series
+	// of a consumer it keeps, drops every consumer series without, and then removes
+	// (clusteredHubMetricRelabeling).
+	clusteredHubKeptConsumerMark = "__tmp_kept_consumer"
 	// clusteredHubNoAuthUserAnnotation, on the hub's pod template, holds the session user's public
 	// key. nats-server refuses a reload that changes no_auth_user, so a session-user change must
 	// restart each server: the annotation changes the template, and the StatefulSet rolls its pods
@@ -48,6 +58,9 @@ const (
 	// pods rather than reloads, and why the routes' ping pin (clusteredHubCluster) arrives with that
 	// roll; clusteredhub_callout_live_test.go measures the refused reload.
 	clusteredHubAuthCalloutAnnotation = "envoy-infra.sjawhar.dev/auth-callout"
+	// nats-server refuses to reload a changed websocket block, so the SHA-256 of the rendered
+	// block rolls the pods; the static users' connection types arrive with the same roll.
+	clusteredHubWebsocketAnnotation = "envoy-infra.sjawhar.dev/websocket"
 	// clusteredHubAuthConf is the file of the chart's ConfigMap holding the users' authorization,
 	// which nats.conf includes and the reloader watches.
 	clusteredHubAuthConf = "auth.conf"
@@ -156,15 +169,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		return err
 	}
 
-	// The scrape drops every consumer series. The exporter runs the chart's -jsz=all, which serves a
-	// series of each JetStream consumer labelled with its consumer_name and consumer_desc
-	// (prometheus-nats-exporter 0.20.2, collector/jsz.go:111-115, :430-431), and Managed Prometheus
-	// would keep each one for every holder of monitoring.timeSeries.list in its project.
-	// -jsz=streams would serve none of them, but it reads /jsz?streams=true, which carries no stream
-	// configuration (:432-433; nats-server v2.15.1 server/monitor.go:3187), so the exporter would
-	// serve no nats_stream_limit_bytes or nats_stream_limit_messages either (:540-543), the divisor
-	// of a stream's byte-limit alert. clusteredhub_exporter_live_test.go applies the rule to what the
-	// exporter serves.
 	_, err = apiextensions.NewCustomResource(ctx, s.name, &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("monitoring.googleapis.com/v1"), Kind: pulumi.String("PodMonitoring"),
 		Metadata: objectMeta(s.name, s.namespace),
@@ -172,11 +176,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 			"selector": pulumi.Map{"matchLabels": pulumi.ToStringMap(hubPods)},
 			"endpoints": pulumi.Array{pulumi.Map{
 				"port": pulumi.String(clusteredHubExporterPortName), "interval": pulumi.String("30s"),
-				"metricRelabeling": pulumi.Array{pulumi.Map{
-					"action":       pulumi.String("drop"),
-					"sourceLabels": pulumi.StringArray{pulumi.String("__name__")},
-					"regex":        pulumi.String("nats_consumer_.+"),
-				}},
+				"metricRelabeling": clusteredHubMetricRelabeling(),
 			}},
 		}},
 	}, child...)
@@ -199,7 +199,8 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 // forward the tailnet's NATS port to it, and with a session listener from that listener, which is
 // a pod of neither kind: it carried the tailnet hosts' labels while it was a container of their
 // pods, and without a rule of its own it would reach NATS only while clientNamespaces happened to
-// name the hub's namespace; the route port from the hub pods alone, which is
+// name the hub's namespace; with websocket, its port from any source, including a load balancer;
+// the route port from the hub pods alone, which is
 // all that keeps anything else from joining the cluster, since routes carry no credential unless
 // routeAuthorization has reached authorization; the
 // monitoring port from each monitor namespace, and from none without one, as an empty from would
@@ -212,11 +213,77 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
 	}
+	if s.websocket != nil {
+		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
+	}
 	ingress = append(ingress, ingressFrom(clusteredHubClusterPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubSelector(s.name))}))
 	if len(s.monitorNamespaces) > 0 {
 		ingress = append(ingress, ingressFrom(monitorPort, namespacePeers(s.monitorNamespaces)))
 	}
 	return append(ingress, ingressFrom(clusteredHubExporterPort, namespacePeers(s.metricsNamespaces)))
+}
+
+// clusteredHubMetricRelabeling is the metricRelabeling of the hub's PodMonitoring, on its one
+// endpoint, the exporter's port.
+//
+// The scrape keeps the consumer series of the OSS Verify find-index runner's one durable
+// (natsgrant.OSSVFindDurable), whose nats_consumer_num_pending and nats_consumer_num_ack_pending
+// an alert reads, and drops every other consumer series. The exporter runs the chart's -jsz=all,
+// which serves a series of each JetStream consumer labelled with its consumer_name and
+// consumer_desc (prometheus-nats-exporter 0.20.2, collector/jsz.go:111-115, :430-431), either of
+// which can hold a private project's text, and Managed Prometheus would keep each one for every
+// holder of monitoring.timeSeries.list in its project. -jsz=streams would serve none of them, but
+// it reads /jsz?streams=true, which carries no stream configuration (:432-433; nats-server v2.15.1
+// server/monitor.go:3187), so the exporter would serve no nats_stream_limit_bytes or
+// nats_stream_limit_messages either (:540-543), the divisor of a stream's byte-limit alert.
+//
+// A rule's regex is RE2, which has no negative lookahead, so no one drop can name every consumer
+// but one, and the metricRelabeling is three rules, applied in order, each matching the values of
+// its source labels, joined by the default separator ";", with its regex anchored at both ends
+// (Google's Prometheus fork, v2.53.5-gmp.7, model/relabel/relabel.go:34, :173-175, :232-251):
+//   - The replace sets __tmp_kept_consumer to "kept" on each series whose name and consumer_name
+//     match nats_consumer_[^;]+;ossv-find-builder (:270-285), the name quoted from
+//     natsgrant.OSSVFindDurable, so it has one source. It marks a consumer_name that is the
+//     durable's whole, and none that only begins or ends with it. The name's part takes no ";", as
+//     no metric name holds one: nats-server takes a ";" in a consumer name
+//     (server/jetstream.go:2879-2884), so nats_consumer_.+ would also mark a consumer named
+//     <anything>;ossv-find-builder.
+//   - The drop removes each series whose name and __tmp_kept_consumer match nats_consumer_.+;
+//     (:254-257), each consumer series without the mark, an absent label's value being empty
+//     (:249).
+//   - The labeldrop removes the mark, and consumer_desc from each kept series (:302-307): a
+//     description is the one free-text label left on a kept series, which the creator of a
+//     consumer of that name chooses, so no kept series carries text the durable's name does not.
+//     Only nats_consumer_ series carry consumer_desc (collector/jsz.go:111-115), and the drop
+//     removed every other one, so it leaves every other series as the exporter served it.
+//
+// Managed Prometheus's PodMonitoring takes the actions replace, keep, drop and labeldrop
+// (GoogleCloudPlatform/prometheus-engine, pkg/operator/apis/monitoring/v1/pod_types.go,
+// RelabelingRule's Action enum), and refuses a replace onto a protected label (project_id,
+// location, cluster, namespace, job, instance, __address__) and a labeldrop whose regex matches
+// one (pod_config.go, convertRelabelingRule): __tmp_kept_consumer and consumer_desc are none of
+// them. Prometheus's labeldrop takes regex alone and no other field (model/relabel/relabel.go,
+// Config.Validate, :153-161). clusteredhub_relabel_test.go applies the rules to written series,
+// and clusteredhub_exporter_live_test.go to what the exporter serves.
+func clusteredHubMetricRelabeling() pulumi.Array {
+	return pulumi.Array{
+		pulumi.Map{
+			"action":       pulumi.String("replace"),
+			"sourceLabels": pulumi.StringArray{pulumi.String("__name__"), pulumi.String("consumer_name")},
+			"regex":        pulumi.String("nats_consumer_[^;]+;" + regexp.QuoteMeta(natsgrant.OSSVFindDurable)),
+			"targetLabel":  pulumi.String(clusteredHubKeptConsumerMark),
+			"replacement":  pulumi.String("kept"),
+		},
+		pulumi.Map{
+			"action":       pulumi.String("drop"),
+			"sourceLabels": pulumi.StringArray{pulumi.String("__name__"), pulumi.String(clusteredHubKeptConsumerMark)},
+			"regex":        pulumi.String("nats_consumer_.+;"),
+		},
+		pulumi.Map{
+			"action": pulumi.String("labeldrop"),
+			"regex":  pulumi.String(clusteredHubKeptConsumerMark + "|consumer_desc"),
+		},
+	}
 }
 
 // protectClusteredHubStatefulSet is the chart's transform: it protects the chart's StatefulSet and
@@ -263,30 +330,38 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	if s.calloutDigest != "" {
 		annotations[clusteredHubAuthCalloutAnnotation] = pulumi.String(s.calloutDigest)
 	}
+	websocket := clusteredHubWebsocketValues(s)
+	if websocket != nil {
+		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
+	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
 	servicePorts := pulumi.Map{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
-		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats")}
+		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats" || port == "websocket" && s.websocket != nil)}
 	}
 	env := pulumi.Map{"GOMEMLIMIT": pulumi.String(s.size.goMemLimit)}
 	if s.route != nil {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
+	config := pulumi.Map{
+		"cluster": clusteredHubCluster(s),
+		"jetstream": pulumi.Map{
+			"enabled":     pulumi.Bool(true),
+			"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+		},
+		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+	}
+	if websocket != nil {
+		config["websocket"] = websocket
+	}
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
 		"natsBox":          pulumi.Map{"enabled": pulumi.Bool(false)},
-		"config": pulumi.Map{
-			"cluster": clusteredHubCluster(s),
-			"jetstream": pulumi.Map{
-				"enabled":     pulumi.Bool(true),
-				"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
-				"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
-			},
-			"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-			"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
-		},
-		"configMap": pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
+		"config":           config,
+		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
@@ -306,10 +381,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
 		// The StatefulSet is applied only once the chart's ConfigMap, holding nats.conf and
-		// auth.conf, is. The three pod annotations roll the pods for a value nats-server cannot
-		// reload: no-auth-user for a new no_auth_user in auth.conf, max-file-store for a lower
-		// max_file_store in nats.conf, and auth-callout for a changed auth_callout block in
-		// auth.conf. Each pod they roll must start on the new ConfigMap: a pod restarted on the old
+		// auth.conf, is. Pod annotations roll the pods for values nats-server cannot reload:
+		// no-auth-user, max-file-store, auth-callout, and websocket. Each pod they roll must start
+		// on the new ConfigMap: a pod restarted on the old
 		// files keeps the old value, the reload that later brings the new one is refused, and so is
 		// every reload after it. Applied in parallel, a pod could restart on the old files, and a
 		// failed ConfigMap update could leave the pods rolled on the old values with nothing left to
@@ -319,6 +393,55 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
 			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
 		}}}},
+	}
+}
+
+// clusteredHubWebsocketValues is the chart's config.websocket for s, nil without websocket.
+func clusteredHubWebsocketValues(s clusteredHubSettings) pulumi.Map {
+	if s.websocket == nil {
+		return nil
+	}
+	merge := pulumi.Map{
+		"advertise":         pulumi.String(s.websocket.Hostname + ":443"),
+		"handshake_timeout": pulumi.String("2s"),
+	}
+	if s.sessionNKey != "" {
+		merge["no_auth_user"] = pulumi.String(s.sessionNKey)
+	}
+	return pulumi.Map{
+		"enabled": pulumi.Bool(true), "port": pulumi.Int(clusteredHubWebsocketPort),
+		"tls":   pulumi.Map{"enabled": pulumi.Bool(true), "secretName": pulumi.String(s.websocket.TLSSecretName)},
+		"merge": merge,
+	}
+}
+
+// chartValuesDigest is the hex SHA-256 of values as JSON with sorted keys. Taken over the whole
+// rendered block, a change to any of its values, constants included, rolls the pods.
+func chartValuesDigest(values pulumi.Map) string {
+	encoded, err := json.Marshal(plainChartValue(values))
+	if err != nil {
+		panic(fmt.Sprintf("chart values do not encode: %v", err))
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func plainChartValue(value pulumi.Input) any {
+	switch v := value.(type) {
+	case pulumi.Map:
+		plain := make(map[string]any, len(v))
+		for key, item := range v {
+			plain[key] = plainChartValue(item)
+		}
+		return plain
+	case pulumi.String:
+		return string(v)
+	case pulumi.Int:
+		return int(v)
+	case pulumi.Bool:
+		return bool(v)
+	default:
+		panic(fmt.Sprintf("chart value %T has no plain form", value))
 	}
 }
 

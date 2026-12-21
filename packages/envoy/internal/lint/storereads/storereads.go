@@ -6,26 +6,33 @@
 // predicate.
 //
 // A read of the store is an exported function or method of a non-test file of refs that takes the
-// Queryer it reads on, or the *pgx.Batch it queues its statement in. One that takes a model.Actor
-// beside it, or a *model.Actor where nil is no person, reads the graph for a viewer: the census
-// runs it against Postgres and holds every statement it issues to the predicates of the
-// visibility registry (visibility.go), so a viewer read the census never calls has no statement
-// checked, and answers every node to everyone unnoticed. A read that takes no acting person can
-// bind no predicate, since the predicate binds the acting credential, so it must say why it
-// answers no reader. The rule reports:
+// store.Queryer it reads on, or the *pgx.Batch it queues its statement in. One that takes a
+// model.Actor beside it, or a *model.Actor where nil is no person, reads the graph for a viewer,
+// unless writerSigned names it: the census runs a viewer read against Postgres and holds every
+// statement it issues to the predicates of the visibility registry (visibility.go), so a viewer
+// read the census never calls has no statement checked, and answers every node to everyone
+// unnoticed. A read that takes no acting person can bind no predicate, since the predicate binds
+// the acting credential, so it must say why it answers no reader; a read writerSigned names takes
+// the writer that signs what it answers, not a viewer, and is held as one that takes no acting
+// person. The rule reports:
 //
 //   - a viewer read that no record("<name>", ...) call of graphReads names;
-//   - a read that takes no acting person that readsWithoutAViewer does not name;
+//   - a read that takes no acting person, or that writerSigned names, that readsWithoutAViewer
+//     does not name;
 //   - an entry of readsWithoutAViewer, in its literal or in a readsWithoutAViewer[<name>] =
 //     <reason> assignment of an init of a test file, that names no read that takes no acting
 //     person;
-//   - a package that declares no viewer read at all, since the census then checks none.
+//   - a name of writerSigned, or of a record call, it cannot read as a string constant;
+//   - a package that declares no viewer read at all, since the census then checks none;
+//   - a Node that is no viewer read, at its declaration, or a package with no Node, so no read of
+//     a node learns its reader from anywhere but its argument.
 //
-// A parameter's type is read as it is written (model.Actor, *model.Actor, Queryer, *pgx.Batch),
-// and a method is named by its receiver's type and its own name. The census is a test file's, so
-// the rule is judged in the pass of package refs whose files hold its test files, and reads the
-// package's non-test files as the source; the package's plain pass reports nothing. The Postgres
-// half of the census, which runs each viewer read and reads its statements, stays a test.
+// A parameter's type is read as it is written (model.Actor, *model.Actor, store.Queryer,
+// *pgx.Batch), and a method is named by its receiver's type and its own name. The censuses are a
+// test file's, so the rule is judged in the pass of package refs whose files hold its test files,
+// and reads the package's non-test files as the source; the package's plain pass reports nothing.
+// The Postgres half of the census, which runs each viewer read and reads its statements, stays a
+// test.
 package storereads
 
 import (
@@ -41,12 +48,13 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each exported read of the store in package refs that neither the census's
-// viewer reads call nor readsWithoutAViewer names, each entry of readsWithoutAViewer that names no
-// read taking no acting person, and a package with no viewer read.
+// Analyzer reports each exported read of the store in a non-test file of package refs that
+// neither the census's viewer reads call nor readsWithoutAViewer names, each entry of
+// readsWithoutAViewer that names no read taking no acting person, and a package with no viewer
+// read.
 var Analyzer = &analysis.Analyzer{
 	Name: "storereads",
-	Doc:  "reports, in internal/dispatch/refs, an exported read of the store taking a viewer that no record call of graphReads names, one taking no acting person that readsWithoutAViewer does not name, an entry of readsWithoutAViewer that names no such read, and a package with no read for a viewer",
+	Doc:  "reports, in internal/dispatch/refs, an exported read of the store in a non-test file that takes a viewer and that no record call of graphReads names, one that takes no acting person or that writerSigned names and that readsWithoutAViewer does not name, an entry of readsWithoutAViewer that names no such read, a package with no read for a viewer, and a read Node that takes no acting person or is missing",
 	Run:  run,
 }
 
@@ -55,6 +63,9 @@ const (
 	refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 	// census is the test files' variable that names each read taking no acting person.
 	census = "readsWithoutAViewer"
+	// signers is the test files' variable that names each read whose model.Actor is the writer
+	// that signs what it answers.
+	signers = "writerSigned"
 	// families is the test files' function whose record calls name the viewer reads the census
 	// runs, and record the name of the function each of its calls is made through.
 	families = "graphReads"
@@ -96,10 +107,11 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	recorded := recordedReads(pass, tests)
 
-	reads := storeReads(source)
+	reads := storeReads(source, writerSigned(pass))
 	if !slices.ContainsFunc(reads, func(r read) bool { return r.viewer }) {
 		report.Absence(pass, token.NoPos, "the package's source holds no read of the graph that takes a viewer, so the census could check none")
 	}
+	judgeNode(pass, source, reads)
 	var without []string
 	for _, r := range reads {
 		if r.viewer {
@@ -123,9 +135,38 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// storeReads is every exported function and method of the non-test files that takes a Queryer or a
-// *pgx.Batch, each a viewer read where it also takes a model.Actor or a *model.Actor.
-func storeReads(source []*ast.File) []read {
+// nodeRead is the read of one node, which must take the acting person, so no read of a node
+// learns its reader from anywhere else.
+const nodeRead = "Node"
+
+// judgeNode reports a package whose Node is no viewer read, at Node's declaration, or at the
+// package clause where the non-test files declare no function Node, naming the viewer reads.
+func judgeNode(pass *analysis.Pass, source []*ast.File, reads []read) {
+	var viewing []string
+	for _, r := range reads {
+		if r.viewer {
+			if r.name == nodeRead {
+				return
+			}
+			viewing = append(viewing, r.name)
+		}
+	}
+	slices.Sort(viewing)
+	at := token.NoPos
+	for _, file := range source {
+		for _, declaration := range file.Decls {
+			if function, ok := declaration.(*ast.FuncDecl); ok && function.Recv == nil && function.Name.Name == nodeRead {
+				at = function.Pos()
+			}
+		}
+	}
+	report.Absence(pass, at, "%s is no read of the graph that takes the acting person as an argument, so a read of a node could learn its reader from elsewhere: the reads that do are %v", nodeRead, viewing)
+}
+
+// storeReads is every exported function and method of the non-test files that takes a
+// store.Queryer or a *pgx.Batch, each a viewer read where it also takes a model.Actor or a
+// *model.Actor and signed does not name it.
+func storeReads(source []*ast.File, signed []string) []read {
 	var reads []read
 	for _, file := range source {
 		for _, declaration := range file.Decls {
@@ -138,17 +179,41 @@ func storeReads(source []*ast.File) []read {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "Queryer", "*pgx.Batch":
+				case "store.Queryer", "*pgx.Batch":
 					queries = true
 				}
 			}
 			if !queries {
 				continue
 			}
-			reads = append(reads, read{name: astread.FuncName(function), at: function.Pos(), viewer: viewer})
+			name := astread.FuncName(function)
+			reads = append(reads, read{name: name, at: function.Pos(), viewer: viewer && !slices.Contains(signed, name)})
 		}
 	}
 	return reads
+}
+
+// writerSigned is each name writerSigned holds, a slice literal of string constants. A census or
+// a name in a form the rule cannot read is reported where it is.
+func writerSigned(pass *analysis.Pass) []string {
+	value := astread.Value(pass.Files, signers)
+	if value == nil {
+		return nil
+	}
+	literal, ok := astread.Composite(pass, value, signers, "the reads it names")
+	if !ok {
+		return nil
+	}
+	var signed []string
+	for _, element := range literal.Elts {
+		name, ok := astread.StringValue(pass, element)
+		if !ok {
+			report.Reportf(pass, element.Pos(), "a name of %s the rule cannot read as a string constant", signers)
+			continue
+		}
+		signed = append(signed, name)
+	}
+	return signed
 }
 
 // censusEntries is each name readsWithoutAViewer holds: each key of its literal, and the key of

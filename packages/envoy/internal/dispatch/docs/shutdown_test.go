@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -25,7 +27,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,23 +48,17 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	settleCurrentGeneration(t, service, artifactID)
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
-	editor := connectPeer(t, httpServer.URL, artifactID, "alice")
+	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	typeOver(t, editor, "before", "after")
 	waitForSettlementOwed(t, service, artifactID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.Shutdown(ctx); err != nil {
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with an editor connected: %v", err)
 	}
-	select {
-	case <-editor.Ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the editor's connection was still open 5s after Shutdown returned")
-	}
+	testwait.Receive(t, "the editor's connection to close after Shutdown returned", editor.Ended)
 	if number, markdown, authors := latestDocumentVersion(t, database, artifactID); number != 2 || markdown != "after\n" ||
 		len(authors) != 1 || authors[0] != (model.Actor{Kind: "user", ID: "alice", Proven: true}) {
 		t.Fatalf("the document's latest version is %d holding %q by %v, want version 2 holding the editor's edit, %q, credited to alice",
@@ -115,7 +113,8 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestService(t, database, nil)
+	drainClock := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, nil, drainClock, nil)
 	pause := pauseRepairCommits(service)
 	testcleanup.Add(t, pause.let)
 	seedServiceText(t, service, artifactID, "before")
@@ -139,32 +138,35 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 
 	pause.armed.Store(true)
 	browser.Close()
-	select {
-	case <-pause.held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the settlement the browser's leaving owed never stamped the room")
+	testwait.Receive(t, "the last browser's settlement to reach the room's stamp commit", pause.held)
+	joining := make(chan struct{}, 1)
+	service.srv.awaitingCloseGate = func(room string) {
+		if room != artifactID {
+			return
+		}
+		signal(joining)
 	}
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancelShutdown()
+	shutdownCtx := testwait.Context(t)
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(shutdownCtx) }()
-	// Shutdown's own settlement of the room waits on the owner row the held one holds until the
-	// drain budget ends; a Shutdown still running a little after that is waiting on the held
-	// settlement.
-	select {
-	case err := <-shutdown:
-		t.Errorf("Shutdown returned (%v) while the settlement the browser's leaving started was still committing its stamp", err)
-		shutdown <- err
-	case <-time.After(ShutdownDrainBudget + 2*time.Second):
-	}
-	pause.let()
-	select {
-	case err := <-shutdown:
-		if err != nil {
-			t.Fatalf("shutdown under the browser's settlement: %v", err)
+	drainClock.AwaitArmedAt(t, "Shutdown's drain budget", drainClock.Now().Add(ShutdownDrainBudget))
+	drainClock.Advance(ShutdownDrainBudget)
+	testwait.Until(t, "Shutdown's room close to wait on the browser settlement's held repair gate", func() (string, bool) {
+		select {
+		case err := <-shutdown:
+			t.Fatalf("Shutdown returned (%v) while the settlement the browser's leaving started was still committing its stamp", err)
+		default:
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Shutdown never returned once the settlement the browser's leaving started could go on")
+		select {
+		case <-joining:
+			return "Shutdown found the repair gate contended", true
+		default:
+			return "Shutdown has not reached the held repair gate", false
+		}
+	})
+	pause.let()
+	if err := testwait.Receive(t, "Shutdown to return once the last browser's settlement could go on", shutdown); err != nil {
+		t.Fatalf("shutdown under the browser's settlement: %v", err)
 	}
 	// The stamp went with the shutdown's gate, so the document is left to resume, its edit stored.
 	if owed, err := settlementPending(context.Background(), database.Pool, artifactID); err != nil || !owed {
@@ -183,8 +185,9 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	quiet := createIssueDocument(t, database, 1, "quiet")
 	held := createIssueDocument(t, database, 2, "held")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: held, entered: make(chan struct{}), release: make(chan struct{})}
+	drainClock := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
 	testcleanup.Add(t, appends.let)
-	service := newShutdownTestService(t, database, appends)
 	seedServiceText(t, service, quiet, "quiet")
 	settleCurrentGeneration(t, service, quiet)
 	seedServiceText(t, service, held, "held")
@@ -198,22 +201,18 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	}
 	appends.armed.Store(true)
 	editLiveTree(t, service, held, replaceRun("held", "held, edited"))
-	select {
-	case <-appends.entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the held room's append never reached the store")
-	}
+	testwait.Receive(t, "the held room's append to reach the store", appends.entered)
 
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancelShutdown()
+	shutdownCtx := testwait.Context(t)
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(shutdownCtx) }()
-	var shutdownErr error
-	select {
-	case shutdownErr = <-shutdown:
-	case <-time.After(ShutdownDrainBudget + 5*time.Second):
-		t.Fatal("Shutdown did not return once its drain budget ended")
-	}
+	testwait.Until(t, "the quiet room to settle while the other room's append stays held", func() (int, bool) {
+		number, _, _ := latestDocumentVersion(t, database, quiet)
+		return number, number == 2
+	})
+	drainClock.AwaitArmedAt(t, "Shutdown's drain budget", drainClock.Now().Add(ShutdownDrainBudget))
+	drainClock.Advance(ShutdownDrainBudget)
+	shutdownErr := testwait.Receive(t, "Shutdown to return once its drain budget ended", shutdown)
 	appends.let()
 	if number, markdown, _ := latestDocumentVersion(t, database, quiet); number != 2 || markdown != "quiet, edited\n" {
 		t.Errorf("the quiet document's latest version is %d holding %q, want version 2 holding %q: another room's held append spent its settlement's budget",
@@ -242,15 +241,45 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 // connected before the scan is the only writer that can land a genuinely new append afterward.
 // The barrier on service.shuttingDown makes that ordering deterministic rather than a race the
 // goroutine scheduler happens to win (LEGION-501).
+//
+// The final version cannot prove this order: settlement can also persist unstored room updates
+// (Ledger.flushThrough). Compare the append's commit with settlement's start instead.
 func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	first := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
 	second := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
-	appends := &burstStore{VersionedStore: NewPgVersioned(database), room: artifactID, gates: []*burstGate{first, second}}
+	// afterAppendCommit runs in each append's call, between its commit and its cursor's advance,
+	// and the second gate's entry tells the second append's commit from the first's: ygo's
+	// persistence worker hands a room's updates to the store one call at a time, so the first has
+	// committed before the second reaches its gate.
+	var secondCommitted, settleStarted, settleStartedEarly atomic.Bool
+	persist := NewPgVersioned(database)
+	persist.afterAppendCommit = func(room string, _ persistence.Version) {
+		if room != artifactID {
+			return
+		}
+		select {
+		case <-second.entered:
+			secondCommitted.Store(true)
+		default:
+		}
+	}
+	appends := &burstStore{VersionedStore: persist, room: artifactID, gates: []*burstGate{first, second}}
 	drainClock := clocktest.New(time.Now())
 	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
+	// Each start of a settlement of the room once Shutdown has scanned it notes whether the second
+	// append had committed by then; the room's settlement before the burst starts before the scan.
+	service.beforeSettleStart = func(room string) {
+		if room != artifactID || !service.shuttingDown(room) {
+			return
+		}
+		settleStarted.Store(true)
+		if !secondCommitted.Load() {
+			settleStartedEarly.Store(true)
+		}
+	}
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -262,7 +291,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 		first.let()
 		second.let()
 	})
-	editor := connectPeer(t, httpServer.URL, artifactID, "alice")
+	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +333,12 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	if shutdownErr != nil {
 		t.Errorf("Shutdown returned %v, want nil: the burst should settle within the per-room drain budget", shutdownErr)
 	}
+	switch {
+	case !settleStarted.Load():
+		t.Errorf("Shutdown started no settlement of the room")
+	case settleStartedEarly.Load():
+		t.Errorf("Shutdown's settlement of the room started before the append recorded after its scan committed: its drain did not wait for that append")
+	}
 	if number, markdown, _ := latestDocumentVersion(t, database, artifactID); number != 2 || markdown != "second\n" {
 		t.Errorf("the document's latest version is %d holding %q, want version 2 holding %q", number, markdown, "second\n")
 	}
@@ -311,7 +346,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 
 // A room whose settlement is still rendering when Shutdown's own drain budget (drainCtx) ends
 // does not make Shutdown return the settlements-unconfirmed error: Shutdown's wait for its
-// per-room workers (waitGroup(ctx, &workers)) runs under the whole outer deadline, not the drain
+// per-room workers (workers.WaitContext(ctx)) runs under the whole outer deadline, not the drain
 // budget alone, because a render or commit already under way when the budget ends does not stop
 // for it. A commit the expired budget then refuses leaves the document to resume from its
 // pending-settlement row, which is a documented, non-error outcome (LEGION-501).
@@ -448,6 +483,187 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	}
 }
 
+// A settlement at shutdown waits at most 100 ms for the document's cursor lock, inside a savepoint
+// (lockSettlementCursor). When another connection holds the lock past that, lock_timeout fails the
+// wait (55P03), which aborts the settlement's transaction until it rolls back to the savepoint.
+// Shutdown then leaves the document to resume and says so at WARN, naming the held lock.
+//
+// The end of the savepoint sends the rollback before anything else, because the aborted
+// transaction takes nothing else until it has run. A pgx batch of the rollback and the release
+// would not: pgx prepares each statement of a batch that its connection has not prepared before it
+// runs any of them (QueryExecModeCacheStatement, the pool's default), Postgres refuses to prepare
+// the release in the aborted transaction (SQLSTATE 25P02), and the transaction would stay aborted,
+// with the line naming that refusal rather than the held lock.
+func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	logs := &logtest.Recorder{}
+	service := newShutdownTestServiceOn(t, database, nil, nil, slog.New(logs))
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	waitForSettlementOwed(t, service, artifactID)
+	// The edit's append takes the cursor lock too, so it is stored before the test holds it.
+	waitForLandedAppends(t, service, artifactID)
+	ctx := testwait.Context(t)
+	unlock := holdDocumentLock(t, database, artifactID)
+
+	if err := service.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown with the document's cursor lock held: %v", err)
+	}
+	unlock()
+	var causes []error
+	for _, record := range logs.Records() {
+		if record.Message != "dispatch: skip shutdown document settlement while cursor lock is held" {
+			continue
+		}
+		var room string
+		var cause error
+		record.Attrs(func(attribute slog.Attr) bool {
+			switch attribute.Key {
+			case "room":
+				room = attribute.Value.String()
+			case "error":
+				cause, _ = attribute.Value.Any().(error)
+			}
+			return true
+		})
+		if room == artifactID {
+			causes = append(causes, cause)
+		}
+	}
+	if len(causes) != 1 {
+		t.Fatalf("Shutdown logged %d lines leaving the settlement to the held cursor lock, want one: %v", len(causes), causes)
+	}
+	var refused *pgconn.PgError
+	switch cause := causes[0]; {
+	case errors.As(cause, &refused):
+		t.Errorf("the settlement left at shutdown names SQLSTATE %s (%s), want the held lock: the end of the wait's savepoint was refused in the transaction the wait aborted",
+			refused.Code, refused.Message)
+	case cause == nil || cause.Error() != "document cursor lock remained held during shutdown":
+		t.Errorf("the settlement left at shutdown names %v, want the held lock", cause)
+	}
+	owed, err := settlementPending(ctx, database.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read whether the document owes a settlement: %v", err)
+	}
+	if !owed {
+		t.Error("the document owes no settlement, want it left to resume")
+	}
+}
+
+// lockSettlementCursor's wait at shutdown hands its caller the transaction it was given, whether
+// the wait takes the lock or runs out (55P03). A wait that takes the lock moves the lock to the
+// transaction and puts the transaction's lock_timeout back. A wait that runs out leaves the
+// transaction as it was before the wait, without the lock. Either way the wait's savepoint is
+// gone, so what the settlement runs next does not run in a subtransaction. Each row reads that
+// with pg_export_snapshot, which Postgres refuses inside one (SQLSTATE 25001).
+//
+// The rows that find the lock held end the wait on two connections: one that has never ended a
+// wait, and one that has ended a wait that took the lock, which leaves the release prepared on it.
+// An end that sent the release in a pgx batch with the rollback would fail on the first connection
+// alone, where pgx prepares the release before the rollback runs and Postgres refuses it in the
+// aborted transaction (SQLSTATE 25P02). Each row reads whether its connection holds the release
+// prepared, so it runs the case it names.
+func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.shutdownRooms.Store(artifactID, struct{}{})
+	ctx := testwait.Context(t)
+	for _, row := range []struct {
+		name string
+		// warmed ends a wait that takes the lock on the row's connection before the row's own.
+		warmed, held bool
+	}{
+		{"the lock is free", false, false},
+		{"the lock is held, on a connection that never ended a wait", false, true},
+		{"the lock is held, on a connection that ended a wait that took the lock", true, true},
+	} {
+		// Not parallel: the rows share the document's lock.
+		t.Run(row.name, func(t *testing.T) {
+			pooled, err := service.store.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire the settlement's connection: %v", err)
+			}
+			// Out of the pool, so no later row is handed what this one prepared on it.
+			conn := pooled.Hijack()
+			defer conn.Close(context.Background())
+			if row.warmed {
+				warm, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the warming transaction: %v", err)
+				}
+				if err := service.lockSettlementCursor(ctx, warm, artifactID); err != nil {
+					t.Fatalf("the warming wait for a free lock answered %v, want nil", err)
+				}
+				if err := warm.Rollback(ctx); err != nil {
+					t.Fatalf("roll back the warming transaction: %v", err)
+				}
+			}
+			var prepared bool
+			if err := conn.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
+				`release savepoint shutdown_settlement_lock`).Scan(&prepared); err != nil {
+				t.Fatalf("read whether the connection holds the release prepared: %v", err)
+			}
+			if prepared != row.warmed {
+				t.Fatalf("the connection holds the release prepared = %v, want %v", prepared, row.warmed)
+			}
+			if row.held {
+				defer holdDocumentLock(t, service.store, artifactID)()
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the settlement's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '7s'`); err != nil {
+				t.Fatalf("set the transaction's own lock_timeout: %v", err)
+			}
+
+			err = service.lockSettlementCursor(ctx, tx, artifactID)
+			var refused *pgconn.PgError
+			switch {
+			case !row.held && err != nil:
+				t.Fatalf("the wait for a free lock answered %v, want nil", err)
+			case row.held && err == nil:
+				t.Fatal("the wait took the lock another connection holds")
+			case row.held && errors.As(err, &refused):
+				t.Errorf("the wait for a held lock failed with SQLSTATE %s (%s), want the held lock's answer", refused.Code, refused.Message)
+			}
+			var after string
+			switch err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&after); {
+			case store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction):
+				refused = store.ReadSQLState(err).PgError()
+				t.Fatalf("the transaction refused its next statement with SQLSTATE %s (%s): the wait's failure still aborts it",
+					refused.Code, refused.Message)
+			case err != nil:
+				t.Fatalf("read lock_timeout after the wait: %v", err)
+			case after != "7s":
+				t.Errorf("lock_timeout = %q after the wait, want the transaction's own 7s", after)
+			}
+			var snapshot string
+			switch err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); {
+			case store.ReadSQLState(err).Is(pgerrcode.ActiveSQLTransaction):
+				refused = store.ReadSQLState(err).PgError()
+				t.Errorf("pg_export_snapshot() after the wait failed with SQLSTATE %s (%s): the transaction is still inside the wait's savepoint",
+					refused.Code, refused.Message)
+			case err != nil:
+				t.Fatalf("pg_export_snapshot() after the wait: %v", err)
+			}
+			if !row.held {
+				var taken bool
+				if err := service.store.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, artifactID).Scan(&taken); err != nil {
+					t.Fatalf("try the document's lock from another connection: %v", err)
+				}
+				if taken {
+					t.Error("another connection took the document's lock after the wait took it: the lock did not move to the transaction")
+				}
+			}
+		})
+	}
+}
+
 // newShutdownTestService is a document service whose settlements wait an hour, so a test's
 // Shutdown is the one that runs them, and whose browsers name their person in X-Dispatch-User.
 // appends, when set, stands in for the store's own document persistence.
@@ -463,7 +679,7 @@ func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends Versi
 	t.Helper()
 	service := New(Deps{
 		Store: database, Persistence: appends, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 		Clock:    serviceClock,
 		Logger:   logger,
@@ -511,6 +727,16 @@ func typeOver(t *testing.T, peer *docstest.Peer, old, replacement string) {
 	}); err != nil || changeErr != nil {
 		t.Fatalf("type over %q: %v %v", old, err, changeErr)
 	}
+}
+
+// Replacing the whole document through editAsBrowser strips server-owned block attributes
+// (parseReplacing, asUploaded); the one-node keystroke must keep them.
+func typeOverRecorded(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, old, replacement string) {
+	t.Helper()
+	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, peer)
+	defer unsubscribe()
+	typeOver(t, peer, old, replacement)
+	testwait.Receive(t, "the room to record the browser's keystroke", recorded)
 }
 
 // waitForSettlementOwed waits for the document's pending-settlement row.

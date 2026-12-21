@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // idleRigCheckWatch is the release's runtime with one thing added: it reads the state of the claim
@@ -27,9 +28,9 @@ type idleRigCheckWatch struct {
 	observe  func()
 }
 
-func (w *idleRigCheckWatch) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
+func (w *idleRigCheckWatch) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	w.observe()
-	return w.reader.WorkspaceWork(ctx, issue, role)
+	return w.reader.WorkspaceWork(ctx, issue, token, mergedHeads)
 }
 
 func (w *idleRigCheckWatch) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
@@ -133,7 +134,7 @@ func TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject(t *testing.T) {
 	if cfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(record.NewStore(), cfg, quietLogger())
+	engine := workflow.New(record.NewStore(), cfg, quietLogger(), workflowtest.Core)
 
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	if _, err := intake.ApplyFact(ctx, pool, "wake", "listener-ready-1",

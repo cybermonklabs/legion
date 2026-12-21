@@ -20,6 +20,8 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 // SessionResumeSubjectPrefix begins the listener's resume lane (SessionResumeSubject).
@@ -67,18 +69,28 @@ type SessionResumeRecord struct {
 // recorded. The newest record stands, so the write takes no precondition
 // (Client.publishStoredRaw).
 //
+// Each write draws its own Nats-Msg-Id once (id.New), shared by its resend after a closed
+// connection (Client.sendStored), so no second copy is stored. A later write draws a fresh id
+// of its own even when its body is equal. A lost reply, or a replacement that is down, answers
+// the loss at once on the session consumers' client (withLossAtOnce): the delete deletes nothing,
+// and its caller retries once the connection is back with no lock held (Reconnected).
+//
 // The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
 // sequence, as the stream read this call makes reads it (streamState, whose read begins after this
-// call, and so after the read of the consumer the caller took floor from). A floor past the end is
-// recorded as the sequence before the stream's first (firstStart minus one, the stream's first
-// sequence minus one: 0 for a stream that has stored nothing or whose first sequence is still 1,
-// and the stream's last sequence for a stream that age or a purge has emptied, whose first sequence
-// is then its last plus one). Such a floor is the ack floor of a consumer the
-// stream's sequences went back under (ackFloor reads no lower than the floor the server reports,
-// and at least the sequence before the start of a consumer that has acked nothing): one an earlier
-// build created past the end, before create reset every start past the end, or one a one-copy
-// stream's loss of every message left unreconciled (RestartAtFloor); or it is the sequence before
-// the pending start a restart of such a consumer left when its create failed (recordDroppedStart).
+// call, and so after the read of the consumer the caller took floor from), and as the later reads
+// read it that pastStreamEnd makes until one catches floor up or the wait's bound has passed: a
+// read can come from a copy of the stream that trails the one the consumer's floor came from
+// (pastEndWait), and a floor such a read alone put past the end is recorded as it is. A floor still
+// past the end after that wait is recorded as the sequence before the stream's first (firstStart
+// minus one, the stream's first sequence minus one: 0 for a stream that has stored nothing or whose
+// first sequence is still 1, and the stream's last sequence for a stream that age or a purge has
+// emptied, whose first sequence is then its last plus one). Such a floor is the ack floor of a
+// consumer the stream's sequences went back under (ackFloor reads no lower than the floor the
+// server reports, and at least the sequence before the start of a consumer that has acked
+// nothing): one an earlier build created past the end, before create reset every start past the
+// end, or one a one-copy stream's loss of every message left unreconciled (RestartAtFloor); or it
+// is the sequence before the pending start a restart of such a consumer left when its create
+// failed (recordDroppedStart).
 // Every message the stream holds is then at a sequence below that consumer's next one, so none of
 // them was ever handed to it, the ones stored after its start was fixed among them. From the
 // sequence before the stream's first, the next create of the session starts at the stream's first
@@ -103,7 +115,11 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	recorded, pastTheEnd := floor, floor > state.lastSeq
+	state, pastTheEnd, err := s.pastStreamEnd(ctx, sessionID, state, floor+1)
+	if err != nil {
+		return 0, err
+	}
+	recorded := floor
 	if pastTheEnd {
 		recorded = state.firstStart() - 1
 	}
@@ -111,7 +127,16 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nil); err != nil {
+	s.pendingMu.Lock()
+	fault := s.recordFault
+	s.pendingMu.Unlock()
+	if fault != nil {
+		err = fault(sessionID)
+	}
+	if err == nil {
+		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, id.New(), nil)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	if pastTheEnd {
@@ -134,8 +159,8 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 // both creates that read the record, one at start 0 and one at a caller's start (a pending start
 // reads none), fail when the read fails (SessionConsumers.create). A registration is then refused
 // 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
-// the read for want of a grant, or the bus-unavailable 503 naming the reconnect where the read
-// failed as ErrReconnecting. Its next heartbeat tries again; a repair logs the failure
+// the read for want of a grant, or the bus-unavailable 503 where the read failed as
+// ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
 	stored, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))

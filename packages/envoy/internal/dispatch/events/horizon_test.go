@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,52 +139,146 @@ func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
 	}
 }
 
+// horizonTestStart is where a horizon test's fake clock (Horizon.clock) stands until the test
+// moves it.
+var horizonTestStart = time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+
+// awaitedHorizon is what an Await a test started (startAwait) answered.
+type awaitedHorizon struct {
+	safe int64
+	err  error
+}
+
+// startAwait runs horizon.Await(ctx) on a goroutine of its own and answers the channel its answer
+// comes on, so the test can move the Horizon's clock through the waits Await arms meanwhile.
+func startAwait(ctx context.Context, horizon *Horizon) <-chan awaitedHorizon {
+	awaited := make(chan awaitedHorizon, 1)
+	go func() {
+		safe, err := horizon.Await(ctx)
+		awaited <- awaitedHorizon{safe: safe, err: err}
+	}()
+	return awaited
+}
+
+// moveThroughAwaitsWaits moves fake to the end of each wait that the Await answering on awaited
+// arms on it, one at a time, until that Await answers, and returns each wait it moved through, from
+// the fake's moment to the deadline armed, with the answer. The Await is the one caller that arms
+// anything on fake, so a pending deadline is its wait.
+func moveThroughAwaitsWaits(t *testing.T, fake *clocktest.Fake, awaited <-chan awaitedHorizon) ([]time.Duration, awaitedHorizon) {
+	t.Helper()
+	var waits []time.Duration
+	for {
+		var answer *awaitedHorizon
+		at := testwait.Until(t, "Await's next wait armed on its clock, or its answer", func() (time.Time, bool) {
+			select {
+			case got := <-awaited:
+				answer = &got
+				return time.Time{}, true
+			default:
+			}
+			if armed := fake.Armed(); len(armed) > 0 {
+				return armed[0], true
+			}
+			return time.Time{}, false
+		})
+		if answer != nil {
+			return waits, *answer
+		}
+		waits = append(waits, at.Sub(fake.Now()))
+		fake.Set(at)
+	}
+}
+
 // Await shares the readers' cadence: while only its own observation is unproven it observes again
-// at once, so with no older event write open it returns after two observations with no backoff
-// between, and it backs off (10 ms, then 20 ms, ...) only while an older event writer holds its
-// observation.
+// at once, so with no older event write open it returns after two observations and arms no wait on
+// its clock; and it backs off only while an older event writer holds its observation, on the
+// Horizon's clock (a fake the test moves): 10, 20, 40, 80, 160, 250 and 250 ms (horizonBackoff),
+// then 250 ms after each later observation for as long as the writer holds it, past the 10 s that
+// end a run of failed observations (horizonAwaitFailFor), since a held observation succeeded. A
+// writer's end wakes no wait: the observation that proves the horizon comes once the wait armed
+// then has ended, and Await answers it.
 func TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, c := range []struct {
-		name   string
-		script []scriptedObservation
-		pauses []time.Duration
-	}{
-		{
-			name: "no older event writer open",
-			script: []scriptedObservation{
-				{newest: 8, writer: 90, xid: 101},
-				{newest: 8, writer: 102, xid: 102},
-			},
-		},
-		{
-			name: "an older event writer open for two backoffs",
-			script: []scriptedObservation{
-				{newest: 8, writer: 90, xid: 101},
-				{newest: 8, writer: 90, xid: 102},
-				{newest: 8, writer: 90, xid: 103},
-				{newest: 8, writer: 104, xid: 104},
-			},
-			pauses: []time.Duration{horizonBackoffMin, 2 * horizonBackoffMin},
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			db := &scriptedHorizonDB{script: c.script}
-			horizon := NewHorizon(db)
-			var pauses []time.Duration
-			horizon.pause = func(_ context.Context, d time.Duration) { pauses = append(pauses, d) }
-			if safe, err := horizon.Await(ctx); err != nil || safe != 8 {
-				t.Fatalf("Await = %d, %v; want 8", safe, err)
+	t.Run("no older event writer open", func(t *testing.T) {
+		db := &scriptedHorizonDB{script: []scriptedObservation{
+			{newest: 8, writer: 90, xid: 101},
+			{newest: 8, writer: 102, xid: 102},
+		}}
+		horizon := NewHorizon(db)
+		fake := clocktest.New(horizonTestStart)
+		horizon.clock = fake
+		// The fake never moves, so a wait Await armed would hold it until the receive gives up.
+		answer := testwait.Receive(t, "Await to answer with no backoff, its clock never moved", startAwait(ctx, horizon))
+		if answer.err != nil || answer.safe != 8 {
+			t.Fatalf("Await = %d, %v; want 8", answer.safe, answer.err)
+		}
+		if len(db.script) != 0 {
+			t.Fatalf("Await returned with %d scripted observations left, want every one taken", len(db.script))
+		}
+		if armed := fake.Armed(); len(armed) != 0 {
+			t.Fatalf("Await left %v armed on its clock, want no wait", armed)
+		}
+	})
+	t.Run("an older event writer held past the failure bound", func(t *testing.T) {
+		// Every observation sees id 8 and takes a transaction id above the one before. While the
+		// older event writer, transaction 90, holds it, each read of the event writers finds 90,
+		// below every observer; once it has ended, the read finds the observer's own id, above every
+		// pending observer's, which proves them all.
+		var released atomic.Bool
+		db := &scriptedHorizonDB{}
+		xid := uint64(100)
+		db.observed = func() {
+			xid++
+			writer := uint64(90)
+			if released.Load() {
+				writer = xid
 			}
-			if len(db.script) != 0 {
-				t.Fatalf("Await returned with %d scripted observations left, want every one taken", len(db.script))
+			db.script = []scriptedObservation{{newest: 8, writer: writer, xid: xid}}
+		}
+		horizon := NewHorizon(db)
+		fake := clocktest.New(horizonTestStart)
+		horizon.clock = fake
+		horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
+		awaited := startAwait(ctx, horizon)
+		nextWait := func(what string) time.Time {
+			t.Helper()
+			return fake.AwaitArmed(t, what, 1)[0]
+		}
+
+		var waits []time.Duration
+		for k := range 7 {
+			at := nextWait(fmt.Sprintf("Await's backoff %d while the writer holds its observation", k+1))
+			waits = append(waits, at.Sub(fake.Now()))
+			fake.Set(at)
+		}
+		ms := time.Millisecond
+		if want := []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 250 * ms, 250 * ms}; !slices.Equal(waits, want) {
+			t.Fatalf("Await backed off %v while the writer held its observation, want %v", waits, want)
+		}
+		for fake.Now().Sub(horizonTestStart) <= horizonAwaitFailFor {
+			at := nextWait("Await's backoff while the writer holds its observation")
+			if wait := at.Sub(fake.Now()); wait != horizonBackoffMax {
+				t.Fatalf("Await backed off %v %v into the writer's hold, want its cap %v", wait, fake.Now().Sub(horizonTestStart), horizonBackoffMax)
 			}
-			if !slices.Equal(pauses, c.pauses) {
-				t.Fatalf("Await paused %v, want %v", pauses, c.pauses)
-			}
-		})
-	}
+			fake.Set(at)
+		}
+		at := nextWait("Await's backoff once the writer has held its observation past the failure bound")
+		if wait := at.Sub(fake.Now()); wait != horizonBackoffMax {
+			t.Fatalf("Await backed off %v once the writer had held it past %v, want %v", wait, horizonAwaitFailFor, horizonBackoffMax)
+		}
+		select {
+		case answer := <-awaited:
+			t.Fatalf("Await = %d, %v with the writer still holding its observation past %v, want it still waiting", answer.safe, answer.err, horizonAwaitFailFor)
+		default:
+		}
+		released.Store(true)
+		fake.Set(at)
+		answer := testwait.Receive(t, "Await to answer once the writer ended and its wait did", awaited)
+		if answer.err != nil || answer.safe != 8 {
+			t.Fatalf("Await once the writer ended = %d, %v; want 8 and no error", answer.safe, answer.err)
+		}
+	})
 }
 
 // Writes that overlap without a break keep every observation unproven for as long as the open
@@ -204,12 +299,12 @@ func TestHorizonFollowsContinuouslyOverlappingWrites(t *testing.T) {
 			lagBound := int64(4 * window / horizonPendingLimit)
 			db := &scriptedHorizonDB{}
 			horizon := NewHorizon(db)
-			clock := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
-			horizon.now = func() time.Time { return clock }
+			fake := clocktest.New(horizonTestStart)
+			horizon.clock = fake
 			horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
 			xid := func(i int) uint64 { return uint64(1000 + 10*i) }
 			for i := range window + 4000 {
-				clock = clock.Add(10 * time.Millisecond)
+				fake.Advance(10 * time.Millisecond)
 				writer := xid(0) // proves nothing
 				if i >= window {
 					writer = xid(i-window) + 1
@@ -245,11 +340,11 @@ func TestHorizonReachesTheNewestIDAfterAStallLongerThanThePendingList(t *testing
 	}
 	db.script = append(db.script, scriptedObservation{newest: stuck, writer: 100_000, xid: 100_000})
 	horizon := NewHorizon(db)
-	clock := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
-	horizon.now = func() time.Time { return clock }
+	fake := clocktest.New(horizonTestStart)
+	horizon.clock = fake
 	horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
 	for range stuck {
-		clock = clock.Add(10 * time.Millisecond)
+		fake.Advance(10 * time.Millisecond)
 		if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 			t.Fatalf("Safe behind a writer open since transaction 10 = %d, %v; want 0", safe, err)
 		}
@@ -272,15 +367,15 @@ func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 		db.script = append(db.script, scriptedObservation{newest: 5, writer: 10, xid: uint64(20 + i)})
 	}
 	logged := &storetest.LockedLog{}
-	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
-	horizon.now = func() time.Time { return now }
+	horizon.clock = fake
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 
 	for step, advance := range []time.Duration{0, 6 * time.Second, 14 * time.Second, 20 * time.Second} {
-		now = now.Add(advance)
+		fake.Advance(advance)
 		if step == 3 {
-			started := now.Add(-time.Minute)
+			started := fake.Now().Add(-time.Minute)
 			db.holder = func(dest ...any) error {
 				*dest[0].(*string) = "backend"
 				*dest[1].(*int32) = 4242
@@ -320,13 +415,14 @@ func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 // needs would queue behind them. So one diagnosis is in flight at a time, and the next is due
 // once it has ended.
 func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
-	// Not parallel: it gives a second stall diagnosis 100 ms to start while the first is in
-	// flight, a quiet window the parallel tests' load could make vacuous.
+	t.Parallel()
 	ctx := context.Background()
 	// The diagnosis hands over and then holds: it is in flight from the send until release
-	// closes, so a second one started meanwhile shows up as a second receive below.
+	// closes.
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	letDiagnosisEnd := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letDiagnosisEnd)
 	var diagnoses atomic.Int32
 	db := &scriptedHorizonDB{holder: func(...any) error {
 		diagnoses.Add(1)
@@ -339,57 +435,64 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 		db.script = append(db.script, scriptedObservation{newest: 5, writer: 10, xid: uint64(20 + i)})
 	}
 	logged := &storetest.LockedLog{}
-	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
-	horizon.now = func() time.Time { return now }
+	horizon.clock = fake
 	// Thresholds a test process runs: every observation here is a stall old enough to warn
 	// about, and none is held back by the rate limit, so only the diagnosis in flight can
 	// suppress a warning.
 	horizon.stallAfter = 0
 	horizon.warnEvery = 0
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
+	// scheduled reports whether the observation the last Safe made scheduled a stall diagnosis:
+	// stalled marks one it schedules by setting warnedAt to that observation's time and diagnosing,
+	// under horizon.mu, before Safe returns. Each step moves the clock, so a warnedAt still at an
+	// earlier step's time is an observation that scheduled none.
+	scheduled := func() bool {
+		horizon.mu.Lock()
+		defer horizon.mu.Unlock()
+		return horizon.warnedAt.Equal(fake.Now()) && horizon.diagnosing
+	}
 
 	if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 		t.Fatalf("Safe = %d, %v; want 0 and no error", safe, err)
 	}
-	<-entered // the first diagnosis is in flight, and stays so until release closes
+	if !scheduled() {
+		t.Fatal("the first stalled observation scheduled no diagnosis")
+	}
+	testwait.Receive(t, "the first stall diagnosis to reach its query", entered)
 	for step := range 2 {
-		now = now.Add(time.Second)
+		fake.Advance(time.Second)
 		if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 			t.Fatalf("Safe at step %d, while a diagnosis is in flight, = %d, %v; want 0 and no error", step, safe, err)
 		}
-	}
-	select {
-	case <-entered:
-		t.Fatalf("a second stall diagnosis started while the first was in flight; %d have run", diagnoses.Load())
-	case <-time.After(100 * time.Millisecond): // let a diagnosis spawned by either observation reach its query
+		if scheduled() {
+			t.Fatalf("a second stall diagnosis started while the first was in flight; %d have reached their query", diagnoses.Load())
+		}
 	}
 
-	close(release)
+	letDiagnosisEnd()
 	if got := waitForStallWarnings(t, logged, 1); got != 1 {
 		t.Fatalf("stall warnings once the first diagnosis ended = %d, want 1; log:\n%s", got, logged.String())
 	}
 	// The flag is cleared in warnStall's defer, after the line is logged, so the next
 	// observation waits on the flag rather than on the log.
-	for ended := time.Now().Add(10 * time.Second); ; {
+	testwait.Until(t, "the first stall diagnosis to clear its flag after logging its warning", func() (bool, bool) {
 		horizon.mu.Lock()
 		diagnosing := horizon.diagnosing
 		horizon.mu.Unlock()
-		if !diagnosing {
-			break
-		}
-		if time.Now().After(ended) {
-			t.Fatal("the first stall diagnosis logged its warning but never cleared the flag")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return diagnosing, !diagnosing
+	})
 	// Suppression while one stands, not one warning for the whole stall: the next observation
 	// diagnoses again.
-	now = now.Add(time.Second)
+	fake.Advance(time.Second)
 	if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 		t.Fatalf("Safe once the first diagnosis ended = %d, %v; want 0 and no error", safe, err)
 	}
-	<-entered
+	if !scheduled() {
+		t.Fatal("the stalled observation after the first diagnosis ended scheduled no diagnosis")
+	}
+	testwait.Receive(t, "the next stall diagnosis to reach its query", entered)
 	if got := waitForStallWarnings(t, logged, 2); got != 2 {
 		t.Fatalf("stall warnings over %d stalled observations = %d, want 2; log:\n%s", observations, got, logged.String())
 	}
@@ -402,15 +505,15 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 // lifetime, so an observation that fails every time (a horizon pool that cannot dial) must reach
 // its caller as an error to log and retry on once observations have failed for
 // horizonAwaitFailFor, not only when ctx ends. One success between failures restarts the bound:
-// a database that fails now and then is one an Await rides out. Each observation advances the
-// clock a second: five failures, one success that proves nothing, then failures, of which Await
-// must return the first one horizonAwaitFailFor after the first since the success.
+// a database that fails now and then is one an Await rides out. The Horizon's clock is a fake the
+// test moves through each wait Await arms on it: five failures, one success that proves nothing,
+// then failures, of which Await must return the one that comes horizonAwaitFailFor of its clock's
+// time after the first since the success, forty waits of 250 ms later.
 func TestHorizonAwaitReturnsAnObservationErrorThatPersists(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	refused := errors.New("horizon pool: dial refused")
-	const tick = time.Second
-	failFor := int(horizonAwaitFailFor / tick)
+	failFor := int(horizonAwaitFailFor / horizonBackoffMax)
 	db := &scriptedHorizonDB{}
 	for range 5 {
 		db.script = append(db.script, scriptedObservation{err: refused})
@@ -419,24 +522,24 @@ func TestHorizonAwaitReturnsAnObservationErrorThatPersists(t *testing.T) {
 	for range failFor + 5 {
 		db.script = append(db.script, scriptedObservation{err: refused})
 	}
-	clock := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
-	observations := 0
-	db.observed = func() { observations++; clock = clock.Add(tick) }
+	fake := clocktest.New(horizonTestStart)
+	var observedAt []time.Time
+	db.observed = func() { observedAt = append(observedAt, fake.Now()) }
 	horizon := NewHorizon(db)
-	horizon.now = func() time.Time { return clock }
+	horizon.clock = fake
 	horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
 	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	// The backoff returns at once: the bound is on the horizon's clock, which each observation
-	// advances, so a real wait between observations would add only time, 2.8s of it.
-	horizon.pause = func(context.Context, time.Duration) {}
 
-	safe, err := horizon.Await(ctx)
-	if !errors.Is(err, refused) || errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Await while every observation fails = %d, %v; want the observation's error before ctx's deadline", safe, err)
+	_, answer := moveThroughAwaitsWaits(t, fake, startAwait(ctx, horizon))
+	if !errors.Is(answer.err, refused) || errors.Is(answer.err, context.DeadlineExceeded) {
+		t.Fatalf("Await while every observation fails = %d, %v; want the observation's error before ctx's deadline", answer.safe, answer.err)
 	}
-	if want := 5 + 1 + failFor + 1; observations != want {
-		t.Fatalf("Await returned its error after %d observations, want %d: five failures, a success, then %d s of failures",
-			observations, want, failFor)
+	if want := 5 + 1 + failFor + 1; len(observedAt) != want {
+		t.Fatalf("Await returned its error after %d observations, want %d: five failures, a success, then %v of failures",
+			len(observedAt), want, horizonAwaitFailFor)
+	}
+	if failedFor := observedAt[len(observedAt)-1].Sub(observedAt[6]); failedFor != horizonAwaitFailFor {
+		t.Fatalf("Await gave up %v of its clock's time after the first failure since the success, want %v", failedFor, horizonAwaitFailFor)
 	}
 }
 
@@ -448,9 +551,9 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	refused := errors.New("horizon pool: dial refused")
 	db := &scriptedHorizonDB{}
 	logged := &storetest.LockedLog{}
-	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
-	horizon.now = func() time.Time { return now }
+	horizon.clock = fake
 	horizon.warnEvery = 30 * time.Second
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 	warnings := func() int { return strings.Count(logged.String(), "event horizon observation failed") }
@@ -467,7 +570,7 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 
 	// At 0, 1, 11, 29, 30 and 31 s: the second warning is due at 30 s, warnEvery after the first.
 	for step, advance := range []time.Duration{0, time.Second, 10 * time.Second, 18 * time.Second, time.Second, time.Second} {
-		now = now.Add(advance)
+		fake.Advance(advance)
 		db.script = []scriptedObservation{{err: refused}}
 		if _, err := horizon.Safe(context.Background()); !errors.Is(err, refused) {
 			t.Fatalf("Safe at step %d = %v, want the observation's error", step, err)
@@ -1629,7 +1732,8 @@ func TestHorizonALateCallerTakesTheNextObservationPastAnotherCallersCancellation
 // prove anything. The test has Await join the first observation, numbered above its count, and
 // holds it in the parking hook, before it waits on that one, until another caller has run the
 // next to its end. An older transaction holds both, so Await's gap check reads both, held, and it
-// backs off once; the third observation then proves them.
+// backs off once, on its clock, which the test moves through every wait Await arms on it; the
+// third observation then proves them.
 func TestHorizonAwaitBacksOffOnceForObservationsItsGapCheckRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1639,8 +1743,8 @@ func TestHorizonAwaitBacksOffOnceForObservationsItsGapCheckRead(t *testing.T) {
 		scriptedObservation{newest: 8, xid: 103, selfProves: true},
 	)
 	horizon := NewHorizon(db)
-	var pauses []time.Duration
-	horizon.pause = func(_ context.Context, d time.Duration) { pauses = append(pauses, d) }
+	fake := clocktest.New(horizonTestStart)
+	horizon.clock = fake
 	counted, looks := make(chan struct{}), make(chan struct{})
 	var boundaries atomic.Int32
 	horizon.afterObservationBoundary = func() {
@@ -1657,13 +1761,7 @@ func TestHorizonAwaitBacksOffOnceForObservationsItsGapCheckRead(t *testing.T) {
 			<-late
 		}
 	}
-	var safe int64
-	awaited := make(chan error, 1)
-	go func() {
-		var err error
-		safe, err = horizon.Await(ctx)
-		awaited <- err
-	}()
+	awaited := startAwait(ctx, horizon)
 	receiveBeforeTheDeadline(t, "Await to read the count at its boundary", counted) // 0: it looks only once the first observation is in flight
 	first := make(chan error, 1)
 	go func() {
@@ -1681,14 +1779,15 @@ func TestHorizonAwaitBacksOffOnceForObservationsItsGapCheckRead(t *testing.T) {
 		t.Fatalf("Safe that ran the second observation: %v", err)
 	}
 	close(late)
-	if err := receiveBeforeTheDeadline(t, "Await to return", awaited); err != nil || safe != 8 {
-		t.Fatalf("Await = %d, %v; want 8", safe, err)
+	waits, answer := moveThroughAwaitsWaits(t, fake, awaited)
+	if answer.err != nil || answer.safe != 8 {
+		t.Fatalf("Await = %d, %v; want 8", answer.safe, answer.err)
 	}
 	if got := observations.Load(); got != 3 {
 		t.Fatalf("ran %d observations, want 3", got)
 	}
-	if want := []time.Duration{horizonBackoffMin}; !slices.Equal(pauses, want) {
-		t.Fatalf("Await paused %v, want %v: after its one backoff it took again the second observation, which its gap check had already read", pauses, want)
+	if want := []time.Duration{horizonBackoffMin}; !slices.Equal(waits, want) {
+		t.Fatalf("Await armed %v on its clock, want %v: after its one backoff it took again the second observation, which its gap check had already read", waits, want)
 	}
 }
 
@@ -1839,7 +1938,7 @@ func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database
 	}
 }
 
-// resetEventLog empties the event log and restarts its ids, as e2e/seed.ts's reset does: with every
+// resetEventLog empties the event log and restarts its ids, as e2e/reset.ts's reset does: with every
 // table that references events (project_access_changes), which a truncate of events alone refuses.
 func resetEventLog(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
@@ -2176,18 +2275,8 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	horizon := NewHorizon(db)
 	horizon.PersistProven()
 	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	var clockMu sync.Mutex
-	clock := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
-	horizon.now = func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return clock
-	}
-	advance := func(by time.Duration) {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		clock = clock.Add(by)
-	}
+	fake := clocktest.New(time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC))
+	horizon.clock = fake
 	observeAdvancing := func(times int) {
 		t.Helper()
 		for range times {
@@ -2205,7 +2294,7 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	if got := db.persists.Load(); got != 1 {
 		t.Fatalf("ten advances of H within one persist interval, every write refused, tried %d persist writes, want 1", got)
 	}
-	advance(horizonPersistEvery)
+	fake.Advance(horizonPersistEvery)
 	observeAdvancing(3)
 	if got := db.persists.Load(); got != 2 {
 		t.Fatalf("after one more persist interval, %d persist writes tried, want 2", got)

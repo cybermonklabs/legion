@@ -40,14 +40,20 @@ const (
 )
 
 // PlanBuffers is one plan of a statement, run and measured under EXPLAIN (ANALYZE, BUFFERS,
-// FORMAT JSON), with the shared buffers its top node hit and read. A node's buffers count every
-// node under it, so the top node's are the whole statement's read: what "fewer buffer reads" is
-// judged on, and what the top line of a plan read on production shows.
+// FORMAT JSON), with the shared buffers its top node hit and read, the rows that node answered
+// and the execution time EXPLAIN reported. A node's buffers count every node under it, so the top
+// node's are the whole statement's read: what "fewer buffer reads" is judged on, and what the top
+// line of a plan read on production shows. The top node's rows are the statement's answer rows.
 type PlanBuffers struct {
 	// Mode names the plan: the plan for its values or the generic plan.
 	Mode string
 	// Hit and Read are the top node's shared buffers found in the cache and read into it.
 	Hit, Read int64
+	// Rows is the rows the top node answered ("Actual Rows"), which a top node always answers in
+	// one loop.
+	Rows int64
+	// Execution is the plan's own "Execution Time", which leaves out the planning time.
+	Execution time.Duration
 	// Explained is EXPLAIN's whole answer, with the planning and execution times, as a log
 	// prints it. Plan is its one "Plan" node (explaintest.OnePlan), as explaintest's readers and
 	// a caller's own reading of the nodes take it.
@@ -85,6 +91,16 @@ func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buff
 	generic := statement
 	generic.Setup = append(slices.Clone(statement.Setup), "set local plan_cache_mode = force_generic_plan")
 	return Buffers{ForValues: forValues, Generic: r.explainBuffers(t, name, genericPlan, buffersStatement, generic)}
+}
+
+// ReadBuffers is topBuffers for a caller outside the package, which logs nothing: it answers the
+// top-node shared buffers, rows and execution time of statement under the plan made for its
+// values and under the generic plan, so a caller prints its own line for each plan beside what
+// else it records (the commit, the place, the other side's reading). name says which statement it
+// is, in a failure.
+func (r *Runner) ReadBuffers(t *testing.T, name string, statement Statement) Buffers {
+	t.Helper()
+	return r.topBuffers(t, name, statement)
 }
 
 // PreparedArguments writes each of arguments as the type a statement is prepared with for it and
@@ -226,24 +242,55 @@ func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, state
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("%s: roll back the reading of %s: %v", name, mode, err)
 	}
+	return planBuffersOf(t, name, mode, raw)
+}
+
+// planBuffersOf is the reading of raw, one `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` answer, taken
+// as mode: the shared buffers and the rows of its top node and the execution time it reports. A
+// plan that carries no execution time is what EXPLAIN without ANALYZE answers, and a missing time
+// read as zero would pass for the fastest run there is, so it fails t (executionTime).
+func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
+	t.Helper()
 	plan := explaintest.OnePlan(t, raw)
 	top := explaintest.Nodes(t, plan)[0]
+	execution, err := executionTime(raw)
+	if err != nil {
+		t.Fatalf("%s: %s: %v:\n%s", name, mode, err, raw)
+	}
 	return PlanBuffers{
 		Mode: mode, Hit: int64(top.SharedHitBlocks), Read: int64(top.SharedReadBlocks),
+		Rows: int64(top.Rows), Execution: execution,
 		Explained: raw, Plan: plan,
 	}
 }
 
+// executionTime is the "Execution Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer, which
+// EXPLAIN writes in milliseconds beside the plan. An answer without one is an error rather than a
+// zero.
+func executionTime(raw []byte) (time.Duration, error) {
+	var plans []struct {
+		Execution *float64 `json:"Execution Time"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		return 0, fmt.Errorf("decode the explain answer: %w", err)
+	}
+	if len(plans) != 1 || plans[0].Execution == nil {
+		return 0, fmt.Errorf("the explain answer carries no Execution Time")
+	}
+	return time.Duration(*plans[0].Execution * float64(time.Millisecond)), nil
+}
+
 // sqlLiteral writes argument as the literal an EXECUTE takes in its place, with the type the
 // statement is prepared with for it: a string as text, a []string as text[], a bool as boolean, a
-// []int16 as smallint[], and a time.Time as timestamptz, in UTC, or a *time.Time as one, null
-// where it is nil. A time is written to the microsecond Postgres keeps, with the digits below it
-// dropped as pgx drops them when it binds a time, rather than with nanoseconds Postgres would
-// round, so the literal is the value the plan for its values is bound to. Those are the types the
-// measured reads bind: the listing binds a string, a []string, a bool, a []int16 and a *time.Time
-// (api's projectListingArguments, as listIssues binds them), and the answers read binds a
-// time.Time (sessionanswers' List). Any other type is an error rather than a literal of a guessed
-// type.
+// []int16 as smallint[], an int64 as bigint, and a time.Time as timestamptz, in UTC, or a
+// *time.Time as one, null where it is nil. A time is written to the microsecond Postgres keeps,
+// with the digits below it dropped as pgx drops them when it binds a time, rather than with
+// nanoseconds Postgres would round, so the literal is the value the plan for its values is bound
+// to. Those are the types the measured reads bind: the listing binds a string, a []string, a bool,
+// a []int16 and a *time.Time (api's projectListingArguments, as listIssues binds them), the answers
+// read binds a time.Time (sessionanswers' List), and the Legion facts' read of the observations
+// written since binds an id and a limit (metrics' readObservationsSince). Any other type is an
+// error rather than a literal of a guessed type.
 func sqlLiteral(argument any) (string, string, error) {
 	switch value := argument.(type) {
 	case string:
@@ -256,6 +303,8 @@ func sqlLiteral(argument any) (string, string, error) {
 		return "text[]", "array[" + strings.Join(quoted, ", ") + "]::text[]", nil
 	case bool:
 		return "boolean", strconv.FormatBool(value), nil
+	case int64:
+		return "bigint", strconv.FormatInt(value, 10) + "::bigint", nil
 	case []int16:
 		numbers := make([]string, 0, len(value))
 		for _, number := range value {

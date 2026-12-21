@@ -21,13 +21,17 @@ import type {
   SessionAppendResult,
 } from "claude-code"
 import {
+  HOST_STOPPED,
   MOD_PLUGIN_NAME,
   type ModCallArguments,
   type ModCallResults,
   type ModContentBlock,
   type ModEvent,
+  type ModTurnReason,
   type ModUnreadMessage,
+  type ModWithdrawal,
   unreadRowPrompt,
+  WITHDRAWABLE_MESSAGE_LIMIT,
 } from "./mod-protocol"
 
 /**
@@ -89,29 +93,26 @@ export interface WriterHost {
   readonly storeKeys: () => Promise<string[]>
 }
 
-/** One row this mod wrote into a turn, watched until a request reads it or the turn ends. */
 interface WatchedRow {
-  /** The turn the row was stored into, and undefined for a row stored while the prompt that
-   *  starts that turn was still in flight: the turn adopts it when it reports itself. */
   turnId?: string
-  /**
-   * The requests this session had made when the row was stored: one made after it is the
-   * request that read it.
-   *
-   * Counted once the append has resolved rather than before it: a request that went out while
-   * the row was being stored cannot be proven to carry it, and a row quoted though the model
-   * had read it costs a repetition, where a row counted as read that never was costs the
-   * message (INFRA-1026 review, repro `R-B`).
-   */
-  readonly requests: number
+  /** When the append answered, for the withdrawal note. */
+  readonly at: number
   readonly message: ModUnreadMessage
+}
+
+/** What the row one write of this mod's became is stamped with for the server (`ModEvent`'s
+ *  `wrote`): what the mod wrote it for, and the Dispatch message a card delivers, where its
+ *  delivery names one (`ModUnreadMessage`). */
+export interface RowStamp {
+  readonly wrote: "message" | "pointer"
+  readonly dispatchMessageId?: string
 }
 
 /** One prompt this mod submitted whose row has not arrived: the text the row carries, and what
  *  that row is to the server, which the row's own hook stamps it with (`claimRow`). */
 interface AwaitedRow {
   readonly text: string
-  readonly wrote: "message" | "pointer"
+  readonly stamp: RowStamp
 }
 
 /** What this mod recorded one Envoy event's write as, in `$.store`: the write it answered the
@@ -134,8 +135,6 @@ function recordedWrite(value: unknown): RecordedWrite | undefined {
   return typeof uuid === "string" ? { uuid, as } : undefined
 }
 
-/** What the transport half gives the writer: the session, the event queue, the clock and the id
- *  the store's keys are scoped by. */
 export interface MessageWriterOptions {
   /**
    * The session now, or undefined before `session.start` and after the link gave up.
@@ -153,10 +152,7 @@ export interface MessageWriterOptions {
   readonly sessionId: () => string | undefined
 }
 
-/** The writes and the turn's own events, as the hooks drive them through the link. */
 export interface MessageWriter {
-  /** Write one message into the session as the session stands now: a row of the turn running,
-   *  or the prompt of a new turn. */
   readonly writeMessage: (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
@@ -167,18 +163,23 @@ export interface MessageWriter {
     eventId: string,
     args: ModCallArguments["session.message"],
   ) => Promise<ModCallResults["session.message"]>
-  /** A turn started: it reads every row stored for it, including the ones stored while the
-   *  prompt that started it was still in flight. */
   readonly turnStarted: (turnId: string) => void
-  /** A turn ended: every row of this mod's that no request of it read is carried by one prompt
-   *  of its own (`unreadRowPrompt`). */
-  readonly turnEnded: (turnId: string) => void
+  readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
+  readonly pointAtTurnEnd: (turnId: string) => void
   /** A request of the turn is going out: a row stored before this moment is in this request,
    *  and one stored after it is in none. */
   readonly stepRequested: () => void
-  /** One row of the `prompt` door, claimed for the prompt of this mod's it is the row of, and
-   *  stamped with what that prompt wrote; undefined for a person's own prompt. */
-  readonly claimRow: (content: readonly ModContentBlock[]) => "message" | "pointer" | undefined
+  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
+  readonly turn: () => string | undefined
+  readonly idle: () => boolean
+  readonly unread: () => string[]
+  readonly withdraw: (args: ModCallArguments["session.withdraw"]) => boolean
+  /** Drops the withdrawal armed under `token`, or answers the one a turn's end already committed
+   *  under it, once that commit's note is appended. */
+  readonly cancelWithdrawal: (token: string) => Promise<ModCallResults["session.withdraw-cancel"]>
+  readonly notePending: () => Promise<void> | undefined
+  readonly rememberPrompt: (engine: WriterHost, eventId: string) => Promise<void>
+  readonly pointerPending: () => Promise<void> | undefined
 }
 
 /** The writer for one session: all of it closure state, as the link it belongs to is. */
@@ -200,17 +201,18 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   /** Bumped whenever a turn starts or this mod stops waiting for one, so the guard armed for
    *  one prompt never fires against a later one. */
   let promptEpoch = 0
-  /** How many requests this session has made, counted at the top of every `turn.step`. */
-  let requests = 0
-  /** The rows this mod wrote that no request has read, by the uuid Claude Code stored each
-   *  under. A row leaves it when its turn ends, which is also when the prompt pointing at it
-   *  goes out, so this holds the rows of the turn running and nothing else. */
   const watched = new Map<string, WatchedRow>()
   /** The prompts this mod submitted whose row has not arrived, oldest first. An entry leaves
    *  it when the row arrives, and `PROMPT_ROW_MS` after the engine took the prompt where no
    *  row does; a submit still in flight holds its entry, since the row comes just before that
    *  call answers (`submitPrompt`). So nothing else bounds this. */
   const awaitedRows: AwaitedRow[] = []
+  let withdrawal: ModCallArguments["session.withdraw"] | undefined
+  /** The last withdrawal a turn's end committed, from the moment it starts: a cancel that
+   *  arrives while its note is still being appended waits for it (`cancelWithdrawal`). */
+  let committed: { readonly token: string; readonly stop: Promise<ModWithdrawal> } | undefined
+  let noting: PromiseWithResolvers<void> | undefined
+  let pointing: Promise<void> | undefined
   /** The write running for each Envoy event id, so a copy of that event which arrives while the
    *  first is still running waits for it and then finds what it recorded (`writeOnce`). */
   const writing = new Map<string, Promise<void>>()
@@ -245,15 +247,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   /** Register the row Claude Code writes for the prompt carrying `text`, so that row is
-   *  stamped `wrote` for the server (`claimRow`). Registered before the submit goes out,
+   *  stamped with `stamp` for the server (`claimRow`). Registered before the submit goes out,
    *  because the row reaches this mod's own `session.append` hook before the call resolves.
    *  Giving the entry up is the caller's, and `submitPrompt` times that from the call's
    *  answer: the gap `PROMPT_ROW_MS` bounds is the one between the row and that answer, and a
    *  submit itself can wait seconds for a turn already running. Nothing waits on the row: the
    *  write is answered with the prompt alone (`./mod-protocol`,
    *  `ModCallResults["session.message"]`). */
-  const awaitRow = (text: string, wrote: "message" | "pointer"): { readonly drop: () => void } => {
-    const waiting: AwaitedRow = { text, wrote }
+  const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
+    const waiting: AwaitedRow = { text, stamp }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
@@ -265,7 +267,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   /** One row of the `prompt` door, claimed for the prompt of this mod's it is the row of, if
    *  any: the oldest whose text this row carries, since Claude Code writes its own framing in
    *  front of a submit that named no `asUser`. Every other prompt row is a person's own. */
-  const claimRow = (content: readonly ModContentBlock[]): AwaitedRow["wrote"] | undefined => {
+  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
     const text = content
       .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
       .join("\n")
@@ -273,26 +275,29 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const waiting = awaitedRows[at]
     if (waiting === undefined) return undefined
     awaitedRows.splice(at, 1)
-    return waiting.wrote
+    return waiting.stamp
+  }
+
+  const unread = (): string[] => {
+    const ids = new Set<string>()
+    for (const row of watched.values()) {
+      if (row.message.kind === "person") ids.add(row.message.messageId)
+    }
+    return [...ids]
   }
 
   /**
-   * Take out of the watch every row `leaves` names, and point the model at the messages of
-   * those no request read, with the one prompt that quotes them all (`unreadRowPrompt`).
-   *
-   * The three moments a row leaves the watch pass their own `leaves` and share everything
-   * else: the turn that ends, the prompt that started no turn, and the one row the session
-   * fell idle under while it was being stored. A row that leaves having been stored since
-   * this session's last request is a row nothing read — in the last two moments every row
-   * that leaves is such a row, since no request can have gone out meanwhile: a step belongs
-   * to a turn, and in both there is no turn.
+   * Detach the selected unread rows from their old turn and submit one pointer to them.
+   * Until a request reads them, a person's rows still count toward the admission limit.
+   * A stopped host refuses the pointer; those rows stay available to the person's next turn.
    */
   const pointAtUnread = (leaves: (uuid: string, row: WatchedRow) => boolean): void => {
-    const unread: ModUnreadMessage[] = []
-    for (const [uuid, row] of watched) {
+    const unread: [string, WatchedRow][] = []
+    for (const entry of watched) {
+      const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
-      watched.delete(uuid)
-      if (row.requests === requests) unread.push(row.message)
+      delete row.turnId
+      unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
@@ -301,13 +306,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
    *  while it was in flight is read by nothing and the model is pointed at it. A submit the
    *  engine dropped, one it refused, and one whose turn never came all end here (INFRA-1026
    *  review, repro `R-C`). */
-  const stopPrompting = (): void => {
+  const stopPrompting = (point = true): void => {
     prompting = false
     promptEpoch += 1
-    pointAtUnread((_, row) => row.turnId === undefined)
+    if (point) pointAtUnread((_, row) => row.turnId === undefined)
   }
 
-  /** Give the prompt the engine has just taken `TURN_START_MS` to start its turn. */
   const guardTurnStart = (): void => {
     const epoch = promptEpoch
     void (async () => {
@@ -335,23 +339,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     engine: WriterHost,
     text: string,
     asUser: boolean,
-    wrote: "message" | "pointer",
+    stamp: RowStamp,
   ): Promise<{ readonly drop?: string }> => {
     // Set before the call and in the same tick as the check that chose this branch: a message
     // handed over from here on is a row of the turn this prompt starts.
     prompting = true
-    const row = awaitRow(text, wrote)
+    const row = awaitRow(text, stamp)
     let answer: PromptSubmitResult
     try {
       answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
     } catch (error) {
       row.drop()
-      stopPrompting()
+      stopPrompting(stamp.wrote !== "pointer")
       throw error
     }
     if (answer.drop !== undefined) {
       row.drop()
-      stopPrompting()
+      stopPrompting(stamp.wrote !== "pointer")
       return { drop: answer.drop }
     }
     // The engine has the prompt, so its row is due: it landed 15 ms to 26 ms before this
@@ -369,18 +373,51 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   /** Submit the one prompt that points the model at `unread`, quoting each message in full
    *  (`unreadRowPrompt`). Its own row is stamped `pointer`, so the live view draws nothing of
    *  it: it quotes rows that view has already drawn. */
-  const pointAt = (unread: readonly ModUnreadMessage[]): void => {
+  const pointAt = (rows: readonly [string, WatchedRow][]): void => {
     const engine = options.engine()
     if (engine === undefined) return
-    void submitPrompt(engine, unreadRowPrompt(unread), false, "pointer").catch(() => undefined)
+    const run = async (): Promise<void> => {
+      const { drop } = await submitPrompt(
+        engine,
+        unreadRowPrompt(rows.map(([, row]) => row.message)),
+        false,
+        { wrote: "pointer" },
+      )
+      // A pointer refused because the session was stopped must not restart it. The person
+      // starts the next turn, whose next request reads the watched rows already in history.
+      if (drop === HOST_STOPPED) return
+      for (const [uuid, row] of rows) {
+        if (row.message.kind === "card") watched.delete(uuid)
+      }
+    }
+    const pending = run().catch(() => undefined)
+    pointing = pending
+    void pending.then(() => {
+      if (pointing === pending) pointing = undefined
+    })
   }
 
-  /** Write one message into the session as the session stands now: a row of the turn running,
-   *  or the prompt of a new turn. */
   const writeMessage = async (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
+    const note = noting
+    if (note !== undefined) await note.promise
+    if (args.message.kind === "person" && pointing !== undefined) await pointing
+    if (args.message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
+      return {
+        as: "prompt",
+        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+      }
+    }
+    let stoppedCard = false
+    // The row this message becomes is the row one message became, and names the Dispatch
+    // message a card delivers where the card names one.
+    const { message } = args
+    const stamp: RowStamp =
+      message.kind === "card" && message.dispatchMessageId !== undefined
+        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
+        : { wrote: "message" }
     if (turn === undefined && !prompting) {
       // Nothing is running: an appended row would be read at the turn's next request, and an
       // idle session makes none, so the message is the prompt itself and nothing else is
@@ -390,11 +427,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         engine,
         args.message.text,
         args.message.kind === "person",
-        "message",
+        stamp,
       )
-      // A prompt the engine took is the write, with no row of its own; only one it dropped is
-      // a refusal (`./mod-protocol`, `ModCallResults["session.message"]`).
-      return sent.drop === undefined ? { as: "prompt" } : { deny: sent.drop, as: "prompt" }
+      if (sent.drop === undefined) return { as: "prompt" }
+      // A card arriving while the host is stopped waits in the conversation instead of
+      // starting a turn. Only a person's own Send may use terminal recovery.
+      if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
+        return { deny: sent.drop, as: "prompt" }
+      }
+      stoppedCard = true
     }
     const answer = await engine.append({ message: { type: "user", content: args.content } })
     if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
@@ -409,20 +450,21 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     // `./claude-mod.d.ts`).
     //
     // The door and the origin are the engine's to set and the result carries neither: a
-    // plugin's own append comes in by `note`, under the calling plugin. `wrote` is what the
+    // plugin's own append comes in by `note`, under the calling plugin. The stamp is what the
     // server reads it by, and it is on the event rather than on this call's answer because the
     // two cross (`./mod-protocol`, `ModEvent`).
     send({
       kind: "append",
+      at: Date.now(),
       uuid: answer.uuid,
       door: "note",
       origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
       message: answer.message,
-      wrote: "message",
+      ...stamp,
     })
     watched.set(answer.uuid, {
       message: args.message,
-      requests,
+      at: Date.now(),
       ...(turn === undefined ? {} : { turnId: turn }),
     })
     // Nothing is running any more. Reaching this branch meant something was - a turn, or a
@@ -432,7 +474,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     // or a `stopPrompting` that has been and gone: both ran while this row was not in the watch
     // yet. Read off the turn alone, this moment missed the dropped prompt, whose row then sat
     // in the watch with its Envoy frame answered (INFRA-1026 review, round five).
-    if (turn === undefined && !prompting) {
+    if (turn === undefined && !prompting && !stoppedCard) {
       pointAtUnread((uuid) => uuid === answer.uuid)
     }
     return { uuid: answer.uuid, as: "row" }
@@ -485,6 +527,74 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return settle.promise
   }
 
+  /** Withdraw the person's rows of the aborted `turnId` and the waiting messages `armed` names,
+   *  behind one note telling the model not to act on them. */
+  const commitWithdrawal = async (
+    armed: ModCallArguments["session.withdraw"],
+    turnId: string,
+    engine: WriterHost,
+  ): Promise<ModWithdrawal> => {
+    const rows: [string, WatchedRow][] = []
+    const withdrawn = new Set<string>()
+    for (const entry of watched) {
+      const [, row] = entry
+      if (row.turnId !== turnId || row.message.kind !== "person") continue
+      rows.push(entry)
+      withdrawn.add(row.message.messageId)
+    }
+    for (const id of armed.waiting) withdrawn.add(id)
+    if (rows.length === 0) return { token: armed.token, withdrawn: [...withdrawn] }
+
+    const note = Promise.withResolvers<void>()
+    noting = note
+    const them = rows.length === 1 ? "it" : "them"
+    const quoted = rows.map(([, row]) => {
+      const time = new Date(row.at).toISOString().slice(11, 19)
+      const excerpt = row.message.text.trim().split(/\s+/u).slice(0, 12).join(" ")
+      return `${time}Z ${JSON.stringify(excerpt)}`
+    })
+    try {
+      const text = `The person withdrew ${rows.length} ${rows.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
+      const answer = await engine.append({
+        message: { type: "user", content: [{ type: "text", text }] },
+      })
+      if (answer.deny !== undefined)
+        return { token: armed.token, withdrawn: [], error: answer.deny }
+      for (const [uuid] of rows) watched.delete(uuid)
+      return { token: armed.token, withdrawn: [...withdrawn] }
+    } catch {
+      return {
+        token: armed.token,
+        withdrawn: [],
+        error: "Claude Code did not append the withdrawal note",
+      }
+    } finally {
+      noting = undefined
+      note.resolve()
+    }
+  }
+
+  const turnEnded = async (
+    turnId: string,
+    reason: ModTurnReason,
+  ): Promise<ModWithdrawal | undefined> => {
+    if (turn === turnId) turn = undefined
+    const armed = withdrawal?.turnId === turnId ? withdrawal : undefined
+    if (armed !== undefined) withdrawal = undefined
+    const engine = options.engine()
+    if (
+      armed === undefined ||
+      reason !== "aborted" ||
+      Date.now() >= armed.deadline ||
+      engine === undefined
+    ) {
+      return undefined
+    }
+    const stop = commitWithdrawal(armed, turnId, engine)
+    committed = { token: armed.token, stop }
+    return await stop
+  }
+
   return {
     writeMessage,
     writeOnce,
@@ -494,13 +604,33 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       promptEpoch += 1
       for (const row of watched.values()) row.turnId ??= turnId
     },
-    turnEnded: (turnId: string): void => {
-      if (turn === turnId) turn = undefined
-      pointAtUnread((_, row) => row.turnId === turnId)
-    },
+    turnEnded,
+    pointAtTurnEnd: (turnId) => pointAtUnread((_, row) => row.turnId === turnId),
     stepRequested: (): void => {
-      requests += 1
+      for (const [uuid, row] of watched) {
+        if (row.turnId === turn || row.turnId === undefined) watched.delete(uuid)
+      }
     },
     claimRow,
+    turn: () => turn,
+    idle: () => turn === undefined && !prompting && noting === undefined,
+    unread,
+    withdraw(args) {
+      if (turn !== args.turnId || Date.now() >= args.deadline) return false
+      if (withdrawal !== undefined && Date.now() < withdrawal.deadline) return false
+      withdrawal = args
+      return true
+    },
+    async cancelWithdrawal(token) {
+      if (withdrawal?.token === token) {
+        withdrawal = undefined
+        return { cancelled: true }
+      }
+      if (committed?.token === token) return { cancelled: false, stop: await committed.stop }
+      return { cancelled: false }
+    },
+    notePending: () => noting?.promise,
+    pointerPending: () => pointing,
+    rememberPrompt: (engine, eventId) => remember(engine, eventId, { as: "prompt" }),
   }
 }

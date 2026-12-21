@@ -1,9 +1,10 @@
-/** The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
+/** @stack stub
+ *  The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
  *  help's own listing and filter, the Inbox selection the keys walk, and the board's roving.
  *
  *  Each reads what the browser does over one fixed answer, so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The row
- *  that creates an issue and the one that moves a card between statuses stayed in
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The row that creates an issue and the one that moves a card between statuses stayed in
  *  `keyboard.e2e.ts`: both are writes read back from the server.
  */
 import { expect } from "@playwright/test";
@@ -11,6 +12,7 @@ import { expect } from "@playwright/test";
 import { openAgents } from "./agents";
 import { recordClipboard } from "./clipboard";
 import { openBoard, openInbox, seedBoard, seedInbox } from "./keyboard";
+import { modKey } from "./keyboard-palette";
 import { stubbed } from "./stub/stub-test";
 
 /** Nothing seeded: the two chord rows need a page with the keymap bound, which the Agents page
@@ -24,7 +26,7 @@ const inboxTest = stubbed(seedInbox);
 const boardTest = stubbed(seedBoard);
 
 chordTest(
-  "g then i goes to the Inbox, showing the pending chord until it completes @pr",
+  "g then i goes to the Inbox, showing the pending chord until it completes",
   async ({ page, scene }, testInfo) => {
     await openAgents(page);
 
@@ -44,7 +46,7 @@ chordTest(
 );
 
 chordTest(
-  "an unfinished chord expires after a second and the next key stands alone @pr",
+  "an unfinished chord expires after a second and the next key stands alone",
   async ({ page, scene }) => {
     await openAgents(page);
 
@@ -62,7 +64,7 @@ chordTest(
 );
 
 inboxTest(
-  "? lists the registry with unavailable rows greyed, filters live, and Escape returns to the row @pr",
+  "? lists the registry with unavailable rows greyed, filters live, and Escape returns to the row",
   async ({ page, scene }, testInfo) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
@@ -101,7 +103,8 @@ inboxTest(
       path: testInfo.outputPath(`shortcut-help-${testInfo.project.name}.png`),
     });
 
-    await filter.fill("agents");
+    // "agents" alone also names `n`'s "Write a message to one or more agents".
+    await filter.fill("go to agents");
     await expect(dialog.getByRole("listitem")).toHaveCount(1);
     await expect(dialog.getByRole("listitem")).toContainText("Go to Agents");
 
@@ -112,7 +115,7 @@ inboxTest(
 );
 
 inboxTest(
-  "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue @pr",
+  "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
   async ({ page, scene }, testInfo) => {
     const copied = await recordClipboard(page);
     await openInbox(page, scene.rows);
@@ -154,7 +157,7 @@ inboxTest(
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
     // The search toggle is the one shortcut that still works while typing.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const search = page.getByRole("dialog", { name: "Search" });
     await expect(search).toBeVisible();
     await page.keyboard.press("Escape");
@@ -171,7 +174,7 @@ inboxTest(
 );
 
 boardTest(
-  "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes @pr",
+  "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes",
   async ({ page, scene }, testInfo) => {
     const { alpha, bravo, delta } = scene;
     const copied = await recordClipboard(page);
@@ -270,6 +273,51 @@ boardTest(
       "Global",
       "Project",
       "Board",
+      "Writing",
     ]);
+    // Writing, after the page's scopes, lists 15 rows that are no keymap bindings, so each always
+    // applies: its keys in order, and each list key by its label.
+    const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
+    await expect(writing.getByRole("listitem")).toHaveCount(15);
+    await expect(writing.locator("kbd")).toHaveText([
+      "Ctrl+Enter",
+      "Enter",
+      "Enter",
+      "Shift+Enter",
+      "/",
+      "!",
+      "@",
+      "#",
+      "[[",
+      "Enter",
+      "Shift+Enter",
+      "Enter",
+      "Shift+Enter",
+      "Tab",
+      "Shift+Tab",
+      "Control+M",
+      "Tab",
+      "Control+M",
+      "Shift+Tab",
+    ]);
+    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(15);
+    for (const [label, keys] of [
+      [
+        "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
+        ["Enter", "Shift+Enter"],
+      ],
+      [
+        "With the cursor at the end of a list item that holds only its marker, end the list: the line keeps only its quote marks, and the cursor goes to a new line below that starts with them. Shift+Enter in the live view's box and the new issue page's bottom box",
+        ["Enter", "Shift+Enter"],
+      ],
+      ["Indent a list item", ["Tab"]],
+      ["Outdent a list item", ["Shift+Tab"]],
+      ["Leave a list to the next control", ["Control+M", "Tab"]],
+      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+    ] as const) {
+      const row = writing.getByRole("listitem").filter({ hasText: label });
+      await expect(row.locator("kbd"), label).toHaveText([...keys]);
+      await expect(row, label).toHaveAttribute("data-enabled", "true");
+    }
   }
 );

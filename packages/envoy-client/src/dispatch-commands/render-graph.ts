@@ -61,11 +61,12 @@ export function inboundWords(kinds: readonly GraphEdgeKind[]): string {
   return kinds.some((kind) => !INVERSE_KINDS.has(kind)) ? `${words} from` : words;
 }
 
-/** Whether `kind`, a graph node's, is one of the items whose blocks are its own (`ITEM_KINDS`):
- *  the parents a block node naming no document has. One set serves every read of such a node
- *  (`edgeLine`, `nodeLine`), so a part of an ask reads as its ask, as a block of a comment reads
- *  as its comment. */
-function isItemKind(kind: GraphNode["kind"] | undefined): kind is ItemKind {
+/** Whether `kind`, a graph node's parent's, is one of the items whose blocks are its own
+ *  (`ITEM_KINDS`): the parents a block node naming no document has. A parent's kind is an open
+ *  string, where a node's own is one of the read registry's kinds. One set serves every read of
+ *  such a node (`edgeLine`, `nodeLine`), so a part of an ask reads as its ask, as a block of a
+ *  comment reads as its comment. */
+function isItemKind(kind: string | undefined): kind is ItemKind {
   return ITEM_KINDS.some((item) => item === kind);
 }
 
@@ -233,10 +234,12 @@ export type BlockNode = Pick<
  * live block `GET /api/v1/artifacts/{id}/blocks` lists under its id (`typedBlockOf`). A
  * document's block: the block, its type, the document it is in (`ref.document`, the reference
  * before the `#b-`), every attribute it carries — a `check`'s `serves`, `surface`, `run`, `when`,
- * `negative_control` and `ci_check`, a `plan_task`'s `serves` and `needs` — the version its text
- * last changed in and that text, the claim a `check` makes among it. A comment's or message's block:
- * one line naming the block, its item and the comment revision its text last changed in (`Block
- * b2 of comment <id> (changed in revision 1):`), then its text; neither has a type or attributes.
+ * `negative_control`, `ci_check`, `subject`, `program`, `ci_repo` and `branches`, a `plan_task`'s
+ * `serves`, `needs`, `steps`, `parent`, `owner`, `merges`, `size`, `skills`, `docs` and `issue` —
+ * the version its text last changed in and that text, the claim a `check` makes among it. A
+ * comment's or message's block: one line naming the block, its item and the comment revision its
+ * text last changed in (`Block b2 of comment <id> (changed in revision 1):`), then its text;
+ * neither has a type or attributes.
  * A block of a comment or message its author edited ends that line with the mark every line
  * prints for an edited post (`editedMark`: `… (changed in revision 2) · edited <time>:`): the
  * revision says only when this block's own text last changed, which an edit of another block of

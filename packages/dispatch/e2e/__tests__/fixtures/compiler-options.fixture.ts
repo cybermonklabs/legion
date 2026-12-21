@@ -1,6 +1,6 @@
 /** The planted rows of e2e/__tests__/no-browser-rows.test.ts that turn on WHICH COMPILER
- *  OPTIONS the scan's program is built with. `scanOptions` (e2e/no-browser-rows.ts) takes the
- *  package's `tsconfig.json` whole, and the two calls below are what that is worth: without `jsx`,
+ *  OPTIONS the scan's program is built with. `scanOptions` (e2e/no-browser-rows.ts) takes the e2e
+ *  program's `tsconfig.json` whole, and the two calls below are what that is worth: without `jsx`,
  *  or under a `types` list without `bun`, one of them is read wrong, and nothing else says so.
  *
  * Two rows' worth, one per option:
@@ -17,7 +17,7 @@
  *    as a row that drives no browser — noise on correct source.
  *
  * Its name ends `.fixture.ts` and not `.e2e.ts` because e2e/playwright.config.ts says
- * `testDir: "."` and `testMatch: /.*\.e2e\.ts/`: Playwright walks the `e2e` directory
+ * `testDir: "."` and `testMatch: /\.e2e\.ts$/`: Playwright walks the `e2e` directory
  * recursively, so a `.e2e.ts` file here, under `__tests__/fixtures/`, would join the real suite
  * and run. `bun test` collects only `*.test.ts` and its kin, so this file runs nowhere; the
  * scan parses it and the test reads the rows.

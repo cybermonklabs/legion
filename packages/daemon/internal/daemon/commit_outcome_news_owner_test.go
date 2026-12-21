@@ -8,16 +8,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// newsSettleMatch is the statement of the settlement of a tree's news (settleNews) that no other
-// transaction of its reconcile sends: the enqueue of a news-only start.
-const newsSettleMatch = "insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token"
+// newsSettleMatch is the text of the outbox insert of record's EnqueueID, which Enqueue calls. The
+// settlement of a tree's news (settleNews) is the one transaction of its reconcile that sends it,
+// by the enqueue of a news-only start.
+const newsSettleMatch = "coalesce($7::timestamptz, now())"
 
 // The two lines of a settlement of a tree's news (settleNews).
 const (
@@ -76,8 +77,8 @@ func newsSettleOwner(t *testing.T) *ownerRig {
 func newsSettleUnknown(t *testing.T) {
 	r := newNewsSettleRig(t)
 	fired := r.fault.Cut(newsSettleMatch, testdb.CutAfterCommitRefusing)
-	if err := r.news.reconcile(0); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-		t.Errorf("the reconcile whose settlement's outcome the store cannot say = %v, want %v", err, store.ErrCommitOutcomeUnknown)
+	if err := r.news.reconcile(0); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Errorf("the reconcile whose settlement's outcome the store cannot say = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
 	}
 	testdb.Met(t, fired)
 	if work := r.work(); work["start lines"] != 0 || work["settlement lines"] != 0 {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -38,16 +39,7 @@ func listening(t *testing.T) string {
 // and handshake rules alone. Both addresses are closed ports, so the dial fails, and the failure is
 // nats.go's, not a refusal of the list.
 func TestConnectDialsALaterEntryWithAUserNameAndAnotherScheme(t *testing.T) {
-	closed := func() string {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen: %v", err)
-		}
-		address := listener.Addr().String()
-		_ = listener.Close()
-		return address
-	}
-	conn, err := natsauth.Connect([]string{"nats://" + closed(), "x://legion@" + closed()}, "", t.Name(), nats.Timeout(time.Second), nats.NoReconnect())
+	conn, err := natsauth.Connect([]string{"nats://" + testport.Refused(t), "x://legion@" + testport.Refused(t)}, "", t.Name(), nats.Timeout(time.Second), nats.NoReconnect())
 	if err == nil {
 		conn.Close()
 		t.Fatal("Connect reached a server at a closed port")
@@ -335,7 +327,7 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 		// The seed no server admits, retried until nats.go closes the connection on the same
 		// refusal twice (TestADaemonSeedRefusedTwiceCloses).
 		const denied, deniedPublish = "legion.printed.denied", "legion.printed.denied-publish"
-		_, nkeyURL := testnats.StartNkeyAuthorizedUsers(t, testnats.Image, testnats.NkeyUser{
+		_, nkeyURL := testnats.StartNkeyAuthorizedUsersInProcess(t, testnats.NkeyUser{
 			Public:      public,
 			Permissions: `{ subscribe: { deny: ["` + denied + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
 		})
@@ -386,25 +378,25 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 		// and a made-up piece of the URL's path, which nats.go keeps in the URL it reports reaching:
 		// one connection lost and restored, one lost and closed.
 		upstream := strings.TrimPrefix(testnats.URL(t), "nats://")
-		restoring, closing := dropProxy(t, upstream), dropProxy(t, upstream)
+		restoring, closing := testnats.NewCutProxy(t, upstream), testnats.NewCutProxy(t, upstream)
 		lost, restored, closed := channel(), channel(), channel()
-		reconnecting, err := natsauth.Connect([]string{"nats://" + token + "@" + restoring.addr + "/" + pathPiece}, "", t.Name()+" restored", nats.Timeout(5*time.Second),
+		reconnecting, err := natsauth.Connect([]string{"nats://" + token + "@" + restoring.Addr + "/" + pathPiece}, "", t.Name()+" restored", nats.Timeout(5*time.Second),
 			nats.ReconnectWait(10*time.Millisecond), nats.ReconnectJitter(0, 0),
 			natsauth.LogEvents(log), signalled(channel(), lost, restored, channel()))
 		if err != nil {
 			t.Fatalf("connect with the token in the URL: %v", err)
 		}
 		t.Cleanup(reconnecting.Close)
-		ending, err := natsauth.Connect([]string{"nats://" + token + "@" + closing.addr}, "", t.Name()+" closed", nats.Timeout(5*time.Second), nats.NoReconnect(),
+		ending, err := natsauth.Connect([]string{"nats://" + token + "@" + closing.Addr}, "", t.Name()+" closed", nats.Timeout(5*time.Second), nats.NoReconnect(),
 			natsauth.LogEvents(log), signalled(channel(), channel(), channel(), closed))
 		if err != nil {
 			t.Fatalf("connect with the token in the URL: %v", err)
 		}
 		t.Cleanup(ending.Close)
-		restoring.drop()
+		restoring.Drop()
 		wait(t, lost, "the lost connection", &out)
 		wait(t, restored, "the restored connection", &out)
-		closing.drop()
+		closing.Drop()
 		wait(t, closed, "the closed connection", &out)
 		reconnecting.Close()
 

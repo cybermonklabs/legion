@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,23 +43,19 @@ func relatedTreesRequest(t *testing.T, handler http.Handler, project string, tre
 	return response
 }
 
-// answeredAskItem is where the item standing for the answered ask id sits among items, and that
-// item. It fails unless the item is the ask itself carrying the answer a reader draws, since an
-// item that carries no answer has no tree to answer either way and would pass this case for the
-// wrong reason.
-func answeredAskItem(t *testing.T, what string, items []model.WriteSuggestion, id string) (int, model.WriteSuggestion) {
+func requireRelatedAsk(t *testing.T, items []model.WriteSuggestion, id string) {
 	t.Helper()
-	for index, item := range items {
+	for _, item := range items {
 		if item.ID != id {
 			continue
 		}
-		if item.Kind != "ask" || item.Ask == nil || item.Ask.Answer == nil {
-			t.Fatalf("%s: the item for the ask %s = %+v, want the ask with the answer it was given", what, id, item)
+		if item.Kind != "ask" || item.Ask == nil || item.Ask.State != "answered" ||
+			!bytes.HasSuffix([]byte(item.Href), []byte("/asks/"+id)) || item.Snippet != "" {
+			t.Errorf("related ask %s: want answered state and its original link without a snippet", id)
 		}
-		return index, item
+		return
 	}
-	t.Fatalf("%s: no item for the ask %s among %v", what, id, relatedItemIDs(items))
-	return 0, model.WriteSuggestion{}
+	t.Errorf("related check did not offer ask %s among %v", id, relatedItemIDs(items))
 }
 
 // relatedTreesFixture seeds the two projects the case checks across: one answered question of the
@@ -94,49 +89,31 @@ func relatedTreesFixture(t *testing.T, asking, other string) (http.Handler, stri
 	return handler, own, offered
 }
 
-// A stored ask answer the related route offers carries its display tree exactly when the request
-// asked for the trees, on both legs of the check: the one-project items, whose answers the ask
-// states bring (attachAskStates), and the answered questions of the other projects, whose
-// answers the cross-project statement brings (relatedOtherProjects). Each leg reads its answer
-// from a different place, and before INFRA-635 each passed no reader at all, so the panel that
-// draws a check's result parsed the markdown in the browser - which R6 leaves to the editor, to
-// a paste and to text Dispatch does not store.
-//
-// The same request without the header answers the same two items with no tree on either, which
-// is what every client but the dashboard reads.
-func TestTheRelatedRouteCarriesTheTreeOfEveryAnswerItOffersOnBothLegs(t *testing.T) {
+func TestRelatedRouteShowsAskStateAndLinkWithoutTheAnswer(t *testing.T) {
 	t.Parallel()
 	handler, own, offered := relatedTreesFixture(t, "XTRE", "XTRO")
+	requireAnsweredTree(t, treesRequest(t, handler, "/api/v1/asks/"+own, true), "ask.answer.text_tree", relatedTreesOwnAnswer)
+	requireAnsweredTree(t, treesRequest(t, handler, "/api/v1/asks/"+offered, true), "ask.answer.text_tree", relatedTreesOtherAnswer)
 
-	response := relatedTreesRequest(t, handler, "XTRE", true)
-	suggestions := decodeBody[*model.Suggestions](t, response)
-	if suggestions.Search != relatedMeaningAndKeywords {
-		t.Fatalf("the check = %+v, want it searched by meaning and keywords, which is what runs both legs", suggestions)
-	}
-	if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
-		t.Fatalf("the check offered %v of the other project, want the answered question %s", ids, offered)
-	}
-	at, item := answeredAskItem(t, "the check with the trees asked for", suggestions.Related, own)
-	if text := deref(item.Ask.Answer.Text); text != relatedTreesOwnAnswer {
-		t.Fatalf("the one-project item's answer = %q, want %q", text, relatedTreesOwnAnswer)
-	}
-	cross := suggestions.OtherProjects[0]
-	if text := deref(cross.Ask.Answer.Text); text != relatedTreesOtherAnswer {
-		t.Fatalf("the cross-project item's answer = %q, want %q", text, relatedTreesOtherAnswer)
-	}
-	// Each tree is the one ReadForDisplay makes of exactly that answer's text.
-	requireAnsweredTree(t, response, "related."+strconv.Itoa(at)+".ask.answer.text_tree", relatedTreesOwnAnswer)
-	requireAnsweredTree(t, response, "other_projects.0.ask.answer.text_tree", relatedTreesOtherAnswer)
-
-	plain := decodeBody[*model.Suggestions](t, relatedTreesRequest(t, handler, "XTRE", false))
-	if ids := crossProjectItemIDs(plain.OtherProjects); !slices.Equal(ids, []string{offered}) {
-		t.Fatalf("the check with no header offered %v of the other project, want %s still", ids, offered)
-	}
-	_, bare := answeredAskItem(t, "the check with no header", plain.Related, own)
-	if tree := bare.Ask.Answer.TextTree; len(tree) != 0 {
-		t.Errorf("the one-project item carries the tree %s with no header sent, want none", tree)
-	}
-	if tree := plain.OtherProjects[0].Ask.Answer.TextTree; len(tree) != 0 {
-		t.Errorf("the cross-project item carries the tree %s with no header sent, want none", tree)
+	for _, trees := range []bool{false, true} {
+		response := relatedTreesRequest(t, handler, "XTRE", trees)
+		suggestions := decodeBody[*model.Suggestions](t, response)
+		if suggestions.Search != relatedMeaningAndKeywords {
+			t.Fatalf("trees=%t: want meaning and keywords to run both legs, got %s", trees, suggestions.Search)
+		}
+		if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
+			t.Errorf("trees=%t: offered %v of the other project, want %s", trees, ids, offered)
+		}
+		requireRelatedAsk(t, suggestions.Related, own)
+		for _, item := range suggestions.OtherProjects {
+			if item.Kind != "ask" || !bytes.HasSuffix([]byte(item.Href), []byte("/asks/"+offered)) || item.Snippet != "" {
+				t.Errorf("trees=%t: want offered ask %s with its original link and no snippet", trees, offered)
+			}
+		}
+		for _, field := range []string{`"answer":`, `"resolution":`, `"text_tree":`, relatedTreesOwnAnswer, relatedTreesOtherAnswer} {
+			if bytes.Contains(response.Body.Bytes(), []byte(field)) {
+				t.Errorf("trees=%t: related response contains answer content", trees)
+			}
+		}
 	}
 }

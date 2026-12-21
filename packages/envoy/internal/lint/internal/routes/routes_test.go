@@ -45,7 +45,7 @@ var probe = &analysis.Analyzer{
 			report.Reportf(pass, declared.Call.Pos(), "%s in %s | %s", declared.Declaration, filepath.Base(declared.File), strings.Join(mounts, ", "))
 		}
 		fields := []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldOAuthScopes, routes.FieldTestHook,
-			routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldQuery, routes.FieldBody, routes.FieldShape}
+			routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey, routes.FieldQuery, routes.FieldBody, routes.FieldShape}
 		for unknown := range read.Table.Unread(fields...) {
 			field := unknown.Field
 			if field == "" {
@@ -58,10 +58,14 @@ var probe = &analysis.Analyzer{
 }
 
 // Each declaration shape of the route files, read: a routeDecl and a test hook, a routeRow served
-// at /api/v2 alone and in both versions, its JSON, upload and union bodies, a row of the
-// INFRA-979 tree, a pattern a constant names, scopes a variable holds; the mounts, keyed and
-// bound to /api/v2 as keyedMethod and v2Bound decide; and each form the reader does not know,
-// whole or one field, reported rather than passed over. A test file's declaration is not read.
+// at /api/v2 alone and in both versions, one whose function runs statements before its return,
+// its JSON, upload and union bodies, a row of the INFRA-979 tree, a row declared with NoRequestKey,
+// a pattern a constant names, scopes a variable holds; the mounts, keyed and bound to /api/v2 as
+// keyedMethod and v2Bound decide, so the NoRequestKey row's POST is keyed at neither version; and
+// each form the reader does not know, whole or one field, reported rather than passed over, among
+// them a routeRow function with a second return, a defer or a declaration inside it, one that
+// returns a variable, a NoRequestKey that is no constant, and a field of routeRow the reader
+// neither reads nor names in routes.Unmodelled. A test file's declaration is not read.
 func TestTheReaderReadsEachDeclarationAndListsWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), probe, routes.APIPackage)

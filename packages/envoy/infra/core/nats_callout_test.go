@@ -53,6 +53,7 @@ func privateOnly() core.Authorization {
 // issuer, every keyed user's key in users' order (the pending user has none, so it is not there),
 // and the curve key.
 func TestAuthCalloutRendersTheCalloutBlock(t *testing.T) {
+	t.Parallel()
 	text, err := withCallout().Render(hubHeader)
 	require.NoError(t, err)
 	requireSameText(t, golden(t, "authorization-callout.golden"), text)
@@ -62,6 +63,7 @@ func TestAuthCalloutRendersTheCalloutBlock(t *testing.T) {
 // would promise an auth service time that a nats.go client does not wait
 // (nats_callout_timeout_live_test.go).
 func TestAuthCalloutRendersNoAuthorizationTimeout(t *testing.T) {
+	t.Parallel()
 	text, err := privateOnly().Render(nil)
 	require.NoError(t, err)
 	require.Equal(t, "authorization {\n"+
@@ -96,6 +98,7 @@ func renderedCalloutBlock(t *testing.T, text string) string {
 // Control: make CalloutLines return the auth_callout block alone; the CutSuffix row fails, and
 // gcp's TestClusteredNatsHubRollsThePodsForACalloutChange fails on the digest.
 func TestCalloutLinesAreTheRenderedCalloutLines(t *testing.T) {
+	t.Parallel()
 	text, err := withCallout().Render(hubHeader)
 	require.NoError(t, err)
 	lines := withCallout().CalloutLines()
@@ -108,6 +111,7 @@ func TestCalloutLinesAreTheRenderedCalloutLines(t *testing.T) {
 }
 
 func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
+	t.Parallel()
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	userSeed, err := user.Seed()
@@ -162,6 +166,7 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 		{"a curve key for the issuer", withCallout, issuer(calloutXKey), callouts, "callout.issuer is not an account public key"},
 		{"an issuer whose checksum fails", withCallout, issuer(calloutIssuer[:55] + "A"), callouts, "callout.issuer is not an account public key"},
 		{"a lower-case issuer", withCallout, issuer(strings.ToLower(calloutIssuer)), callouts, "callout.issuer is not an account public key"},
+		{"an issuer of small order", withCallout, issuer(smallOrderAccount(t)), callouts, "callout.issuer is not an account public key"},
 		{"a user key for the xkey", withCallout, xkey(userKey), callouts, "callout.xkey is not a curve public key"},
 		{"an account key for the xkey", withCallout, xkey(calloutIssuer), callouts, "callout.xkey is not a curve public key"},
 		{"an xkey of another length", withCallout, xkey(calloutXKey[:55]), callouts, "callout.xkey is not a curve public key"},
@@ -206,6 +211,7 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
 			a := r.base()
 			require.NoError(t, a.Validate(), "the row's base must be accepted for its refusal to mean anything")
 			r.change(&a)
@@ -233,6 +239,7 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 }
 
 func TestValidateAcceptsACallout(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name string
 		a    func() core.Authorization
@@ -252,7 +259,19 @@ func TestValidateAcceptsACallout(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
 			require.NoError(t, r.a().Validate())
 		})
 	}
+}
+
+// smallOrderAccount is the all-zero ed25519 key, of small order, spelled as nkeys writes an account
+// key, with a checksum that holds: nats-server 2.15.4 refuses it as the callout's issuer when it
+// loads its configuration (server/opts.go:4989-4992), through nkeys' own check.
+func smallOrderAccount(t *testing.T) string {
+	t.Helper()
+	key, err := nkeys.Encode(nkeys.PrefixByteAccount, make([]byte, 32))
+	require.NoError(t, err)
+	require.False(t, nkeys.IsValidPublicAccountKey(string(key)), "nkeys takes the small-order account key")
+	return string(key)
 }

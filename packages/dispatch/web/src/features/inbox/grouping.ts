@@ -9,17 +9,20 @@
  * **None** is no banding at all.
  *
  * Snoozed asks are the exception every grouping shares: a row the reader deferred folds into
- * **Later**, last, whatever the list is grouped by, because deferring it is them saying it is
+ * **Snoozed**, last, whatever the list is grouped by, because deferring it is them saying it is
  * not for now.
  */
 
+import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
+
+import type { InboxThreadType } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
 import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
 import { NO_FILTER_VALUE } from "../refs/routes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
-  INBOX_ROW_TYPES,
+  answeredWaitingOn,
   type InboxListRow,
   rowAssignee,
   rowId,
@@ -88,21 +91,23 @@ export function dimensionValue(
 }
 
 /** The plural name of each row type, as a Type band is headed. */
-const TYPE_GROUP_LABELS: Record<(typeof INBOX_ROW_TYPES)[number], string> = {
+const TYPE_GROUP_LABELS: Record<InboxThreadType, string> = {
   agent: "Agent messages",
   approval: "Approvals",
+  comment: "Comments",
   decision: "Decisions",
+  message: "Messages",
   question: "Questions",
-  reply: "Replies",
 };
 
 /** The singular name of each row type, as the Filter control and a row's own icon name it. */
-export const TYPE_LABELS: Record<(typeof INBOX_ROW_TYPES)[number], string> = {
+export const TYPE_LABELS: Record<InboxThreadType, string> = {
   agent: "Agent message",
   approval: "Approval",
+  comment: "Comment",
   decision: "Decision",
+  message: "Message",
   question: "Question",
-  reply: "Reply",
 };
 
 /** What a value of one dimension is called where the reader reads it: a Filter row, a filter
@@ -140,7 +145,7 @@ function valueRank(dimension: InboxDimension, value: string): number {
     const ascending = (ASK_URGENCIES_ASCENDING as readonly string[]).indexOf(value);
     return ascending < 0 ? -1 : ASK_URGENCIES_ASCENDING.length - 1 - ascending;
   }
-  if (dimension === "type") return (INBOX_ROW_TYPES as readonly string[]).indexOf(value);
+  if (dimension === "type") return (INBOX_THREAD_TYPES as readonly string[]).indexOf(value);
   return 0;
 }
 
@@ -177,7 +182,7 @@ export function sortRows(
   });
 }
 
-/** Whether `row` is a snoozed ask, the one row every grouping puts in **Later** instead. */
+/** Whether `row` is a snoozed ask, the one row every grouping puts in **Snoozed** instead. */
 function deferred(row: InboxListRow, now: number): boolean {
   return row.kind === "ask" && isSnoozed(row.ask, now);
 }
@@ -197,7 +202,7 @@ function bandLabel(
 }
 
 /**
- * The rows banded by `by`, in the order they were given, with every snoozed ask in **Later** at
+ * The rows banded by `by`, in the order they were given, with every snoozed ask in **Snoozed** at
  * the end. Bands are ordered by their own field - P0 first, blocking first, question to agent
  * message, a project by key, a person by login, the turn bands top to bottom - and a band is
  * drawn only when it holds a row.
@@ -254,6 +259,9 @@ export function group(
  * How many rows each value of `field` would leave, counted under every OTHER field's chosen
  * values: a reader opening Priority sees what each priority holds inside the list they have
  * already narrowed, so ticking one of them never answers zero.
+ *
+ * An answered ask of Done is left by two Assignee values, the reader (whose own record it is)
+ * and the person it waits on now (`inAssigneeFilter`), so it counts under both.
  */
 export function filterCounts(
   rows: readonly InboxListRow[],
@@ -266,20 +274,34 @@ export function filterCounts(
     if (!matchesOtherFields(row)) continue;
     const value = dimensionValue(row, field, viewer);
     counts.set(value, (counts.get(value) ?? 0) + 1);
+    if (field === "assignee" && row.kind === "answered") {
+      const waiting = answeredWaitingOn(row.answered) ?? UNASSIGNED_FILTER_VALUE;
+      if (waiting !== value) counts.set(waiting, (counts.get(waiting) ?? 0) + 1);
+    }
   }
   return counts;
 }
 
-/** Whether a row survives one filter field's chosen values; nothing chosen keeps every row. */
+/** The chosen values of every field the address carries as a comma list: the Inbox's whole
+ *  field narrowing, as its filter panel writes it and as every press that names the list's own
+ *  narrowing rather than ids sends it (`mark-all.ts`, `useInboxDismiss.ts`). */
+export type InboxFilters = Partial<Record<InboxFilterField, readonly string[]>>;
+
+/** Whether one filter field's chosen values narrow the list at all: nothing chosen - no list, or
+ *  an empty one - admits every value, and otherwise only a chosen one is admitted. */
+export function fieldNarrows(
+  chosen: readonly string[] | undefined
+): chosen is readonly [string, ...string[]] {
+  return chosen !== undefined && chosen.length > 0;
+}
+
+/** Whether a row survives one filter field's chosen values: nothing chosen keeps every row
+ *  (`fieldNarrows`), and otherwise the field's word for the row must be chosen. */
 export function inFieldFilter(
   row: InboxListRow,
   field: InboxFilterField,
   chosen: readonly string[] | undefined,
   viewer: string
 ): boolean {
-  return (
-    chosen === undefined ||
-    chosen.length === 0 ||
-    chosen.includes(dimensionValue(row, field, viewer))
-  );
+  return !fieldNarrows(chosen) || chosen.includes(dimensionValue(row, field, viewer));
 }

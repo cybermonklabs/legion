@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `IssueClaimEventPayload` and `IssueReleasedEventPayload` (`issue.claimed` and `issue.released`)
+  take an optional `ancestors: string[]`, the issue's parent chain, parent first up to the root,
+  and `[]` for a root, as `IssueEventPayload` has. An event written before the member existed
+  carries none.
+time: 2026-12-04T05:38:06Z
+custom:
+    Issue: INFRA-7670

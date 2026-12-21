@@ -22,10 +22,11 @@
 // database at once. Which process's configuration decides who holds that name is a property of
 // processes that start and reserve in an order, which no single process can show.
 //
-// Its own build tag, and its own CI job, for the reason cmd/dispatch/multiprocess_test.go has
-// its: a row here builds a binary, starts several processes, and waits for Postgres to settle
-// a race between them, tens of seconds each, which go test's default per-package deadline in
-// the unit lane cannot hold.
+// Its own build tag, and its own CI target
+// (//packages/envoy/cmd/cipherd:cipherd_multiprocess_test), for the reason
+// cmd/dispatch/multiprocess_test.go has its: a row here builds a binary, starts several processes,
+// and waits for Postgres to settle a race between them, tens of seconds each, which go test's
+// default per-package deadline cannot hold.
 //
 // Every process of a fleet carries one BROKER_PUBLIC_URL, and each test client is pinned to one
 // process's real bound address while every URL it builds, signs and sends names that one public
@@ -37,8 +38,6 @@
 // other at all. See ciphertest.NewClient.
 
 package main
-
-//ci:reads packages/envoy/internal/cipher/store/migrations/* countMigrations globs ../../internal/cipher/store/migrations/*.up.sql
 
 import (
 	"context"
@@ -65,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -337,24 +337,26 @@ func awaitRereadRate(t *testing.T, process *brokerProcess, replicas int) rereadR
 
 // backstopReloads is how many whole-namespace policy loads process has taken so far: the
 // read="list" sample of broker_policy_store_reads_total on its own metrics port (storeReads).
-// After its boot's own, each is the five-minute backstop behind the fan-out (policyRefresh),
-// which reads every secret's tags again for its own reasons; a reread, the fan-out's included,
-// is a read="describe" and moves nothing here.
+// After its boot's own, each is the five-minute backstop behind the fan-out (policyRefresh), or
+// the one catch-up load a fenced request or a reread takes once it finds the committed policy
+// head ahead of the set the process serves (policy.Current.CatchUp and RefreshOne). Each reads
+// every secret's tags again for its own reasons; a reread that needs no catch-up, the fan-out's
+// included, is a read="describe" and moves nothing here.
 func backstopReloads(t *testing.T, process *brokerProcess) int {
 	t.Helper()
 	return int(scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="list"`])
 }
 
 // requireNoBackstopReload fails t once process has taken more whole-namespace loads than before
-// (backstopReloads). A row that waits for what the fan-out did to a peer asks it on every turn
-// of the wait: the backstop does what the fan-out does and more, so once it has run, what the
-// peer serves no longer says that the fan-out reached it. It is what tells the fan-out's work
-// from the backstop's, which no span of the test's could: a span says only that the backstop
-// was probably not due yet.
+// (backstopReloads). A row that waits for what the fan-out did to a peer reads them on every turn
+// of the wait: a whole-namespace load does what the fan-out does and more, so once one has run,
+// what the peer serves no longer says that the fan-out reached it. It is what tells the fan-out's
+// work from a load's, which no span of the test's could: a span says only that the backstop was
+// probably not due yet, and says nothing of a catch-up load.
 func requireNoBackstopReload(t *testing.T, process *brokerProcess, before int, waitingFor string) {
 	t.Helper()
 	if reloads := backstopReloads(t, process); reloads > before {
-		t.Fatalf("the process at %s took %d whole-namespace policy loads, %d before, while this row waited for %s: its backstop reload ran, which narrows the secret as the fan-out does, so the row can no longer say the fan-out reached it:\n%s",
+		t.Fatalf("the process at %s took %d whole-namespace policy loads, %d before, while this row waited for %s: a load (its backstop reload, or a fenced request's or a reread's catch-up) narrows the secret as the fan-out does, so the row can no longer say the fan-out reached it:\n%s",
 			process.Addr, reloads, before, waitingFor, process.Log())
 	}
 }
@@ -486,8 +488,10 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 // countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var n int
-	if err := conn.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
@@ -550,14 +554,17 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 // mustRequest GETs path at addr over a connection of its own and answers the status and the body.
 // A transport per call, never a client's idle keep-alive connection: what a drain is about is
 // whether the listener is still ACCEPTING, which only a connection opened after the signal can
-// show. Its one bound is the test binary's deadline (testwait.Context): a broker the machine's
-// load slows is waited for, and one that never answers fails the row when the test gives up, with
-// the error naming the request. Every caller asserts what the broker ANSWERED, so a request that
-// never reached it at all is the row's failure rather than its observation.
+// show. Its one bound is the test binary's deadline (testwait.GiveUpAt, through callContext): a
+// broker the machine's load slows is waited for, and one that never answers fails the row when
+// the test gives up, with the error naming the request. Every caller asserts what the broker
+// ANSWERED, so a request that never reached it at all is the row's failure rather than its
+// observation.
 func mustRequest(t *testing.T, addr, path string) (int, string) {
 	t.Helper()
 	target := "http://" + addr + path
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatalf("GET %s: %v", target, err)
 	}
@@ -846,10 +853,16 @@ func TestTwoBrokers(t *testing.T) {
 	// not the write, which both processes could see at any moment and neither reads until
 	// something makes it.
 	//
-	// The wait for B has no span of its own. The five-minute reload that is the fan-out's
-	// documented backstop would narrow the secret on B too, so every turn of the wait also reads
-	// B's whole-namespace loads (requireNoBackstopReload), and one taken while it waits fails the
-	// row: a pass here is the notification and nothing else.
+	// The wait for B has no span of its own: it waits for B to log that it has reread the secret
+	// on a peer's fan-out (reread.ReadMessage), the line B writes once that reread has published,
+	// and only then asks B. It asks nothing of B before that line, because an ask can narrow the
+	// secret on B by a path other than the notification: A's reread commits a policy revision
+	// before A notifies, and an ask whose fenced Create (requests.Machine) finds the committed head
+	// ahead of the set B serves takes its own catch-up load (policy.Current.CatchUp), a
+	// whole-namespace load that reads the retag without the notification. The five-minute reload
+	// that is the fan-out's documented backstop would do the same. So every turn of the wait, and
+	// the ask after it, reads B's whole-namespace loads (requireNoBackstopReload), and one taken
+	// fails the row: a pass here is the notification and nothing else.
 	//
 	// Every ask comes from a session enrolled for the first time. requests.Machine.Create hands
 	// a still-live grant back for an exact name-set match against the SAME enrollment before it
@@ -888,6 +901,8 @@ func TestTwoBrokers(t *testing.T) {
 		// A's reread is a session's, so its answer says what A now serves: one enrolled on A,
 		// under the machine login B approved, since the two share one database.
 		backstops := backstopReloads(t, pair.Processes[1])
+		fanOut := map[string]any{"secret": multiprocessSecret, "cause": reread.CauseFanOut}
+		fannedOut := len(recordsWith(pair.Processes[1].Log(), reread.ReadMessage, fanOut))
 		rereaderID, rereaderKey := a.EnrollSession(t, machineKey, credentialID, host+"-rereader")
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
 		signed, err := proof.Sign(rereaderKey, rereaderID, http.MethodPost, a.PublicURL+path, time.Now())
@@ -895,30 +910,32 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatal(err)
 		}
 		status, body := a.Req(t, http.MethodPost, path, map[string]string{"Proof": signed}, nil)
-		var reread struct {
+		var answered struct {
 			Served bool `json:"served"`
 		}
-		if status != http.StatusOK || json.Unmarshal(body, &reread) != nil || !reread.Served {
+		if status != http.StatusOK || json.Unmarshal(body, &answered) != nil || !answered.Served {
 			t.Fatalf("a session's POST /v1/secrets/%s/reread at A (%s) = %d %s; want 200 with the retagged secret still served, a reread that merged what it read and so fans out",
 				multiprocessSecret, a.Addr, status, body)
 		}
 		rereadAt := time.Now()
 
-		// Polled by asking again, which is the only observable there is: either B grants a
-		// fresh session the secret at once or it does not. Every turn is two real requests to
-		// B and a read of its whole-namespace loads.
-		answer := testwait.Until(t, fmt.Sprintf("B (%s) to stop granting %s to a freshly enrolled session once A (%s) reread it", b.Addr, multiprocessSecret, a.Addr),
-			func() (ciphertest.AgentSecretAnswer, bool) {
-				answer := ask()
-				requireNoBackstopReload(t, pair.Processes[1], backstops, "B to stop granting "+multiprocessSecret)
-				return answer, answer.State != "granted"
+		// Each turn reads B's log before its whole-namespace loads, so a load B took before it
+		// wrote the line is one the turn that finds the line counts too.
+		testwait.Until(t, fmt.Sprintf("B (%s) to log its reread of %s on the fan-out of A's (%s)", b.Addr, multiprocessSecret, a.Addr),
+			func() (string, bool) {
+				log := pair.Processes[1].Log()
+				requireNoBackstopReload(t, pair.Processes[1], backstops, "B to reread "+multiprocessSecret+" on A's fan-out")
+				return log, len(recordsWith(log, reread.ReadMessage, fanOut)) > fannedOut
 			})
-		t.Logf("B (%s) stopped granting %s %s after A was told to reread it, on ask %d: %d %s",
-			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), asks, answer.Status, answer.Body)
+		t.Logf("B (%s) logged its reread of %s on A's fan-out %s after A (%s) answered its own",
+			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), a.Addr)
 
-		// What B answers instead is pinned, not merely "something other than granted": the
-		// secret is now another person's agent-tier secret, so the policy turns the ask into an
-		// approval request to that person and releases nothing (internal/cipher/policy).
+		// What B answers a fresh session now is pinned, not merely "something other than
+		// granted": the secret is now another person's agent-tier secret, so the policy turns
+		// the ask into an approval request to that person and releases nothing
+		// (internal/cipher/policy).
+		answer := ask()
+		requireNoBackstopReload(t, pair.Processes[1], backstops, "B to answer a fresh session's ask for "+multiprocessSecret)
 		if answer.Status != http.StatusOK || answer.State != "pending" || answer.GrantID != nil ||
 			answer.Approver == nil || *answer.Approver != multiprocessNewOwner {
 			t.Fatalf("once the retag had reached B (%s) it answered %d %s; want 200 with state pending, no grant, and %s to approve",
@@ -1048,12 +1065,16 @@ func TestTwoBrokers(t *testing.T) {
 		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
 		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
 
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
 		if err != nil {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
-		defer func() { _ = holder.Rollback(ctx) }()
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			defer cancel()
+			_ = holder.Rollback(cleanup)
+		}()
 		// Exactly one row, which is the only one there is to block on: the ask above made this
 		// session's single grant, and a lock that found none would leave the release below
 		// running straight through instead of waiting.
@@ -1591,6 +1612,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			}
 		}
 		for _, broker := range []rolloutBroker{old, twin} {
+			awaitLogCaughtUp(t, broker.process)
 			if took := recordsWith(broker.process.Log(), takeoverWarning, nil); len(took) != 0 {
 				t.Errorf("%s logged that it took a fixed name from its holder, where both processes fix it for the one entry they served: %v",
 					broker.name, took)
@@ -1640,6 +1662,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			t.Errorf("after %s started and served, %s answered a pod of %s, for which its configuration fixes no name, asking for %s, %d %v; want 400 invalid_grant naming the name another identity's",
 				restarted.name, next.name, oldEntryAccount, rolloutSession, status, body)
 		}
+		awaitLogCaughtUp(t, restarted.process)
 		log := restarted.process.Log()
 		if took := recordsWith(log, takeoverWarning, nil); len(took) != 0 {
 			t.Errorf("%s logged that it took a fixed name from its holder: %v", restarted.name, took)
@@ -1678,17 +1701,14 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 					after, rolloutSession, holder, fixed, want)
 			}
 		}
-		// requireTakes waits for broker to have logged want takes in all, then fails unless it
-		// logged exactly that many and the last moved the name from from to to. A take is logged
-		// before the exchange is answered, so the wait is only for the log's copy out of the
-		// child; and because every take a process logs is counted here, a take logged where none
-		// was expected shows up at the next count.
+		// requireTakes fails unless broker has logged exactly want takes in all, the last moving
+		// the name from from to to. It counts once broker's log has caught up (awaitLogCaughtUp),
+		// so a count that must not have grown still reads every take logged so far, and a take
+		// logged where none was expected shows up at this count.
 		requireTakes := func(broker rolloutBroker, want int, from, to string) {
 			t.Helper()
-			took := testwait.Until(t, fmt.Sprintf("%s to have logged %d takeovers", broker.name, want), func() ([]map[string]any, bool) {
-				took := recordsWith(broker.process.Log(), takeoverWarning, nil)
-				return took, len(took) >= want
-			})
+			awaitLogCaughtUp(t, broker.process)
+			took := recordsWith(broker.process.Log(), takeoverWarning, nil)
 			if len(took) != want || want > 0 &&
 				!carries(took[want-1], map[string]any{"from": from, "to": to}) {
 				t.Fatalf("%s logged %d takeovers %v; want %d, the last from %s to %s", broker.name, len(took), took, want, from, to)

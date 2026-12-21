@@ -1,3 +1,4 @@
+/** @stack real mention targets posted and their delivery failures */
 import { type FakeSession, getSentMessages, setLiveSessions, setSessionSendStatus } from "./agents";
 import { createIssue, createProject, patchIssue } from "./api";
 import { pickReference } from "./ref-picker";
@@ -41,8 +42,7 @@ async function postPayload(page: Page): Promise<Record<string, unknown>> {
   return (await response).request().postDataJSON() as Record<string, unknown>;
 }
 
-// @pr: A write a person makes: the composer offers the live roles and sessions and posts the canonical mention target for the one picked.
-test("the unified composer offers live roles and sessions and posts canonical mention targets @pr", async ({
+test("the unified composer offers live roles and sessions and posts canonical mention targets", async ({
   browser,
 }) => {
   await setLiveSessions([planner, worker]);

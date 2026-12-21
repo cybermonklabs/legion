@@ -10,6 +10,7 @@ import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { waitFor } from "./channel-session-harness"
 import {
   CODEX_QUEUED,
@@ -24,13 +25,13 @@ import {
 const SESSION = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 const CONTROL = agentStreamControlSubject(SESSION)
 const DIRECT = legacyAgentSubject(SESSION)
-/** What every `codex queue` call wrote, one call after another. */
 const QUEUED = CODEX_QUEUED
 const codexSession = codexSessionFor(SESSION)
 
 test(
   "a Codex session's NATS connection closed for good is dialed again: the relay reopens on a new connection at a new epoch, and the end of the outage is told once",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startReopenServer({
       sessionId: SESSION,
       args: ["--host", "codex"],
@@ -43,32 +44,25 @@ test(
     const controlSubscriptions = (): number =>
       broker.subscribed.filter((subject) => subject === CONTROL).length
     try {
-      // The live view takes its control subject as the session starts.
       await waitFor(
         async () => controlSubscriptions() === 1,
         "the live view's control subject",
         state,
-        PROCESS_WAIT_MS,
       )
       const firstEpoch = run.deliveries.at(-1)?.epoch
       await run.closeForGood()
 
-      // The session is told once that it receives nothing, naming why, as it is told everything:
-      // through `codex queue`.
       await waitFor(
         async () =>
           count(await queued(), "Envoy inbound unavailable") === 1 &&
           stderr().includes("envoy-channel: this session receives nothing ("),
         "the outage told in the session and on stderr",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(await queued()).toContain(
         "because its relay subject could not be opened: Authorization Violation",
       )
 
-      // The hub admits again: the relay subject is taken on a new connection and a new epoch is
-      // registered, so the listener restarts the relay at its ack floor.
       const refusedUntil = run.deliveries.length
       gate.open()
       await waitFor(
@@ -78,13 +72,11 @@ test(
           run.deliveries.slice(refusedUntil).some((asked) => asked.epoch !== firstEpoch),
         "the relay subscription on a new connection and a registration of a new epoch",
         state,
-        PROCESS_WAIT_MS,
       )
       await waitFor(
         async () => controlSubscriptions() === 2,
         "the live view's control subject on the new connection",
         state,
-        PROCESS_WAIT_MS,
       )
 
       broker.deliverRelay(SESSION, {
@@ -109,19 +101,16 @@ test(
         async () => answers().includes("done"),
         "the frame relayed on the new connection to be queued and answered done",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(answers()).toEqual(["received", "done"])
       expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
 
-      // The accepted registration ends the outage, told once in the session and on stderr.
       await waitFor(
         async () =>
           count(await queued(), "Envoy inbound restored") === 1 &&
           stderr().includes("envoy-channel: this session receives again"),
         "the end of the outage told in the session and on stderr",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(count(stderr(), "envoy-channel: this session receives again")).toBe(1)
       expect(count(await queued(), "Envoy inbound unavailable")).toBe(1)
@@ -143,6 +132,7 @@ test(
 test(
   "a stop while a Codex session's start waits on its flush ends the start at once, and the server exits leaving no connection open",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const interests = `/v1/interests/${SESSION}`
     const run = await startReopenServer({
       sessionId: SESSION,
@@ -160,7 +150,6 @@ test(
         async () => run.requests.includes(`GET ${interests}`),
         "the start to read the listener's interests, the step before its flush",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(run.sessions).toEqual([])
       server.kill("SIGTERM")
@@ -173,14 +162,8 @@ test(
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       await run.stderrEnded
       expect(stderr()).not.toContain("Codex Envoy channel server failed")
-      // Nothing registered: the start ended before its first registration.
       expect(run.sessions).toEqual([])
-      await waitFor(
-        async () => broker.liveConnections === 0,
-        "no connection left open",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => broker.liveConnections === 0, "no connection left open", state)
     } finally {
       await run.stop()
     }
@@ -188,12 +171,10 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-// The dial before it waits too: a hub the server cannot reach is dialed again for the server's
-// life. A stop meanwhile ends the dial and the process exits as an asked-for stop does, not as a
-// failed start.
 test(
   "a stop while a Codex session's first dial is dialed again ends the dial, and the server exits as an asked-for stop does",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startReopenServer({
       sessionId: SESSION,
       args: ["--host", "codex"],
@@ -210,14 +191,12 @@ test(
         async () => stderr().includes("; dialing again in"),
         "a refused dial dialed again",
         state,
-        PROCESS_WAIT_MS,
       )
       server.kill("SIGTERM")
       const exited = await Promise.race([
         server.exited,
         Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
       ])
-      // Its stderr to its end once it exited; a process still running is named as it stands.
       if (exited !== "still running") await run.stderrEnded
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       expect(stderr()).not.toContain("Codex Envoy channel server failed")
@@ -237,6 +216,7 @@ test(
 test(
   "a stop while a Codex session's start registers stops its live view before the session shuts down",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const held = Promise.withResolvers<void>()
     let asked = false
     const run = await startReopenServer({
@@ -258,21 +238,10 @@ test(
     const entries = async () =>
       (await readdir(servers).catch(() => [] as string[])).filter((name) => name.endsWith(".json"))
     try {
-      await waitFor(async () => asked, "the first registration, held", state, PROCESS_WAIT_MS)
-      await waitFor(
-        async () => (await entries()).length === 1,
-        "the server's entry",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => asked, "the first registration, held", state)
+      await waitFor(async () => (await entries()).length === 1, "the server's entry", state)
       server.kill("SIGTERM")
-      // The stop runs before the held registration is answered: it has removed the entry.
-      await waitFor(
-        async () => (await entries()).length === 0,
-        "the stop to have run",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => (await entries()).length === 0, "the stop to have run", state)
       held.resolve()
       const exited = await Promise.race([
         server.exited,

@@ -30,8 +30,8 @@ import (
 const webhookRedeliveryLease = "webhook-redelivery"
 
 // redeliverTestLeases opens the lease pool a running sweep takes webhook-redelivery on, on a
-// database of the test's own: storetest.Open's clone of the template this test process migrated
-// once, which skips the test (not fails it) when DISPATCH_TEST_DATABASE_URL is unset. A lease is
+// database of the test's own: storetest.Open's clone of the template migrated once on the
+// server, which skips the test (not fails it) when DISPATCH_TEST_DATABASE_URL is unset. A lease is
 // an advisory lock and reads no table, but the period a sweep is due by is a row of duty_passes
 // (duty.Exclusive, migration 0115), which a pass reads and writes under its lease, so this pool's
 // database carries the migrations; a clone carries no pass an earlier run recorded.
@@ -41,8 +41,9 @@ const webhookRedeliveryLease = "webhook-redelivery"
 // database holding a snapshot older than the build's (PostgreSQL's WaitForOlderSnapshots). In CI
 // and on a shared machine that database is the server's postgres, where every other package's
 // harness creates and drops its databases, so another package's create database held the build
-// past its lock bound and failed this test (dispatch://INFRA-3904). No session outside this test
-// process connects to the template or to a clone.
+// past its lock bound and failed this test (dispatch://INFRA-3904). No session but the migrate of
+// the process that made the template connects to it, and none outside this test process connects
+// to a clone.
 func redeliverTestLeases(t *testing.T) duty.Leases {
 	t.Helper()
 	return storetest.Leases(t, storetest.Open(t).Pool)
@@ -78,9 +79,9 @@ func captureDefaultLogs(t *testing.T) *lockedBuffer {
 // supposed to keep this process from spending on the installation's rate limit.
 type countingGitHub struct{ calls atomic.Int64 }
 
-func (g *countingGitHub) Deliveries(context.Context, time.Time, func() error) ([]githubapp.Delivery, error) {
+func (g *countingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	g.calls.Add(1)
-	return nil, nil
+	return githubapp.DeliveryPage{}, nil
 }
 
 func (g *countingGitHub) Redeliver(context.Context, int64) error {
@@ -178,9 +179,9 @@ func (e *sweepEvents) count(name string) int {
 // recordingGitHub is a GitHub with no failed delivery that records each listing.
 type recordingGitHub struct{ events *sweepEvents }
 
-func (g recordingGitHub) Deliveries(context.Context, time.Time, func() error) ([]githubapp.Delivery, error) {
+func (g recordingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	g.events.add("list")
-	return nil, nil
+	return githubapp.DeliveryPage{}, nil
 }
 
 func (recordingGitHub) Redeliver(context.Context, int64) error { return nil }

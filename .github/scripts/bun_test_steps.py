@@ -35,11 +35,9 @@ bun's own options before `test` (`bun --cwd x test`); a bun given by its path
 (`/usr/local/bin/bun test`, `$HOME/.bun/bin/bun test`); an option between `run` and the script
 (`bun run --silent test`, `bun run --cwd x test`); a quoted script name (`bun run 'test'`);
 `bun <script>` with no `run`; `bunx`; a script whose name does not start with `test`; bun words
-from a variable or an array
-(dispatch-ui's `bun run "${web[@]}"`, which runs under the wrapper); a bun test that a script or a
-local action the step runs starts (bun_test_reports.test.sh's runs of its scratch files are its
-own fixtures); and every workflow ci.yaml does not reach (dispatch-unit-repeat.yaml's leg). The
-names it holds steps to are bun_test_record.py's. Its tests are in bun_test_steps.test.sh.
+from a variable or an array; a bun test that a script or a local action the step runs starts; and
+every workflow ci.yaml does not reach (dispatch-unit-repeat.yaml's leg). The names it holds steps
+to are bun_test_record.py's. Its tests are in bun_test_steps.test.sh.
 """
 import re
 from dataclasses import dataclass
@@ -55,7 +53,6 @@ WRAPPED = re.compile(r"(?:^|[\s;&|(])\S*" + re.escape(WRAPPER) + r"\s")
 POOL_START = re.compile(r"harness-pool\.sh\s+start\s.*" + re.escape(WRAPPER))
 POOL_WAIT = re.compile(r"harness-pool\.sh\s+wait\b")
 CHECK_RUN_ID = "${{ job.check_run_id }}"
-# What UPLOAD_ACTION's own upload-artifact step must be given, in the record's names.
 ACTION_FILE = Path(UPLOAD_ACTION_DIR) / "action.yml"
 ACTION_WITH = {
     "name": PREFIX + "${{ inputs.check-run-id }}",
@@ -104,9 +101,6 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
         if not isinstance(steps, yaml.SequenceNode):
             continue
         job_id = scalar(job_name)
-        # The index the job's upload must come after: each bun test step's own, or, for a run the
-        # pool starts, its next wait's.
-        # If two steps share a wait, use the later step in the diagnostic.
         anchors = []
         for index, step in enumerate(steps.value):
             run = mapping_get(step, "run")
@@ -117,7 +111,6 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
             run_line = run.start_mark.line + 1
             found = pooled = False
             for line_number, line in logical_lines(run.value, first_line(run)):
-                # Count each wrapper the line starts.
                 wrapped = len(WRAPPED.findall(line))
                 census.commands += wrapped
                 found = found or wrapped > 0

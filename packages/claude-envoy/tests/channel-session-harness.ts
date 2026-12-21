@@ -9,7 +9,7 @@
 import { randomBytes } from "node:crypto"
 import type { DeliveryCapability } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame"
+import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { EnvoyClient, SubscribeResult } from "@legion/envoy-client/transport"
@@ -17,6 +17,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -24,21 +25,26 @@ import type {
   ChannelTopicSubscription,
 } from "../src/channel-topics"
 import type {
+  ChannelDelivery,
   ChannelNotification,
   ChannelNotifier,
   ChannelSessionOptions,
 } from "../src/envoy-channel-server"
 import type { SessionIdentity } from "../src/session-identity"
 
+/** Direct queue tests have no relay to close. */
+export const openDelivery = {
+  isOpen: () => true,
+  started: () => undefined,
+  replyOnClose: () => undefined,
+} satisfies Parameters<ChannelDelivery["enqueue"]>[1]
+
 interface Queue {
   readonly subject: string
   readonly messages: ChannelBrokerMessage[]
   waiter: PromiseWithResolvers<ChannelBrokerMessage | null> | undefined
-  /** Set by unsubscribe: the iterator ends at its next pull, even when a message was mid-delivery. */
   closed: boolean
-  /** Set by `failSubscription`: the iterator throws it at its next pull. */
   failed: Error | undefined
-  /** The refusal the server has for this subscription and has not sent yet (`refuse`). */
   refusal: Error | undefined
 }
 
@@ -54,13 +60,11 @@ export class FakeNats implements ChannelConnection {
   readonly published: Array<{ readonly subject: string; readonly data: Uint8Array }> = []
   readonly order: string[] = []
   readonly unsubscribed: string[] = []
-  /** The newest subscription of each subject; `liveSubscriptions` counts every one still live. */
   readonly subscriptions = new Map<string, Queue>()
   /** Every subscription neither unsubscribed nor ended, whichever subscribe of a subject made it:
    *  a second subscribe to a subject keys over the first in `subscriptions`, as nats.js keeps
    *  both, so a subscription the session left behind still counts here. */
   private readonly live = new Set<Queue>()
-  /** Set once the connection is closed for good; `closed()` settles then. */
   closedForGood = false
   private readonly statuses: ChannelConnectionStatus[] = []
   private statusWaiter: PromiseWithResolvers<void> | undefined
@@ -68,7 +72,6 @@ export class FakeNats implements ChannelConnection {
 
   constructor(readonly calls: string[] = []) {}
 
-  /** Every subscribe asked for, those a closed connection refused included. */
   subscribes = 0
 
   /** Throws on a connection closed for good, as nats.js does. */
@@ -165,14 +168,12 @@ export class FakeNats implements ChannelConnection {
     this.live.delete(queue)
   }
 
-  /** The subscription's iterator throws `error` at its next pull. */
   private endIterator(queue: Queue, error: Error): void {
     queue.refusal = undefined
     queue.failed = error
     queue.waiter?.resolve(null)
   }
 
-  /** Subjects the server refuses a subscription to, with its refusal (`refuse`). */
   private readonly refused = new Map<string, Error>()
 
   /**
@@ -187,24 +188,20 @@ export class FakeNats implements ChannelConnection {
     else this.refused.set(subject, error)
   }
 
-  /** The refusals the server has for live subscriptions reach the client now: after a reconnect. */
   deliverRefusals(): void {
     for (const queue of [...this.subscriptions.values()]) {
       if (queue.refusal !== undefined) this.end(queue, queue.refusal)
     }
   }
 
-  /** How many subscriptions to `subject` are live: neither unsubscribed nor ended. */
   liveSubscriptions(subject: string): number {
     return [...this.live].filter((queue) => queue.subject === subject).length
   }
 
-  /** When set, a flush never settles, as on a stalled connection. */
   stallFlush = false
   /** How many flushes reject with nats.js's DISCONNECT, as every pending flush does each time the
    *  connection redials, before flushes succeed again. */
   failFlushes = 0
-  /** Every flush asked for, the failed ones included. */
   flushes = 0
 
   /**
@@ -341,36 +338,6 @@ export class FakeNats implements ChannelConnection {
   }
 
   /**
-   * The owning listener relays a write of the task bucket's key `claim` to `sessionID`'s relay
-   * subject: a put of task `task`, or, with none, a delete, at `revision` of the bucket's `epoch`,
-   * with no reply subject, since the listener's task relay asks nothing of the session.
-   */
-  emitTaskFrame(
-    sessionID: string,
-    frame: {
-      readonly claim: string
-      readonly epoch: string
-      readonly revision: number
-      readonly task?: number
-    },
-  ): void {
-    const subject = deliverSubject(sessionID)
-    const headers = new Map<string, string>([
-      [TaskHeader.claim, frame.claim],
-      [TaskHeader.epoch, frame.epoch],
-      [TaskHeader.revision, String(frame.revision)],
-      [TaskHeader.op, frame.task === undefined ? "delete" : "put"],
-    ])
-    this.enqueue(subject, {
-      subject,
-      data: new TextEncoder().encode(
-        frame.task === undefined ? "" : JSON.stringify({ task: frame.task }),
-      ),
-      headers: { get: (name) => headers.get(name) },
-    })
-  }
-
-  /**
    * The listener's connection probe on `sessionID`'s relay subject: a core request carrying
    * `Envoy-Probe: 1` and no body, never a frame's headers. Answers whether a subscription took
    * it; false is the no-responders a server answers for a subject nothing subscribes, which the
@@ -420,7 +387,6 @@ export class FakeNotifier implements ChannelNotifier {
   }
 }
 
-/** A notifier whose writes resolve only when the test lets them. */
 export function heldNotifier() {
   const written: ChannelNotification[] = []
   const pending: PromiseWithResolvers<void>[] = []
@@ -447,36 +413,23 @@ export function settled(): Promise<void> {
 }
 
 /**
- * Polls `condition` every 5 ms until it holds; fails after `deadlineMs` (5 s by default) naming
- * `what`, followed by what `state` reports at that moment (an `observedClient`'s `describe`, the
- * test's own fakes). Real time on purpose: the awaited conditions are filesystem writes the
- * server's own heartbeat performs, which no fake clock can advance. The
- * deadline is read from the monotonic clock, which `setSystemTime` leaves alone.
- *
- * The package's `test` script gives each test 150 s (`--timeout=150000`), above the longest chain of
- * waits one test makes: a wait that succeeds can take up to its 5 s, so a stuck wait names its step
- * only once every wait before it has had its time. The longest is eleven, counting the waits of
- * `boot` and `reconnect` (envoy-channel-replay.test.ts, "a stored frame the channel never takes is
- * named in one notice…"): 11 × 5 s, and 5 s more covers startup and shutdown. A test that chains
- * more, or gives a wait a longer deadline (a whole server process, which a loaded machine starts
- * slowly), must still end before the command's wait deadline, the guard less 7.5 s: 142.5 s. The
- * guard is the claude-envoy job's room for one hang (the package's `"//"` note), so it is not
- * raised: a test that needs more takes a guard of its own (`useRowGuard`, docs/testing.md) only
- * where that guard also fits that room, and otherwise it runs where a room has space for it. Under
- * bun's default of 5 s its own timeout fired first, and a stuck wait never said which step it was.
+ * Waits until `condition` holds, through `@legion/test-fixtures/wait`'s `until`, which takes no
+ * duration: the wait ends at the fact or at its row's deadline, the command's guard (or the row's
+ * own, `useRowGuard`) less the shared margin, and then fails naming `what`, followed by what
+ * `state` reports at that moment (an `observedClient`'s `describe`, the test's own fakes).
  */
 export async function waitFor(
   condition: () => Promise<boolean>,
   what: string,
   state?: () => string,
-  deadlineMs = 5_000,
 ): Promise<void> {
-  const deadline = performance.now() + deadlineMs
-  while (!(await condition())) {
-    if (performance.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}${state === undefined ? "" : ` (${state()})`}`)
-    }
-    await Bun.sleep(5)
+  try {
+    await until(what, condition)
+  } catch (error) {
+    if (state === undefined) throw error
+    throw new Error(`${error instanceof Error ? error.message : String(error)} (${state()})`, {
+      cause: error,
+    })
   }
 }
 
@@ -559,6 +512,12 @@ export function useScratchState(): TemporaryDirectoryMaker {
   return temporaryDirectories("claude-envoy-state")
 }
 
+/** `path` as one single-quoted shell word: each `'` in it closes the quote, is escaped, and
+ * reopens it. */
+export function shellQuote(path: string): string {
+  return `'${path.replaceAll("'", "'\\''")}'`
+}
+
 /**
  * A registration answer with no interest of its own and the session's own consumer, as the
  * listener answers every registration it accepts: the relay subject it serves that consumer on,
@@ -575,7 +534,6 @@ export function noInterest(sessionID = "ses_claude"): SubscribeResult {
   }
 }
 
-/** A client that records every call it sees, in order, into `calls`; its stream holds nothing. */
 export function recordingClient(calls: string[], overrides: Partial<FakeClient> = {}): FakeClient {
   return {
     subscribe: async (input) => {

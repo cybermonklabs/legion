@@ -1,9 +1,11 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
-import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
+import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import {
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -46,19 +48,17 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   NOT_OWNER_NAME,
-  ownerRepoPattern,
   settingsFieldLabel,
   settingsListText,
   settingsListTrigger,
   settingsMonoInput,
   settingsSubmitButton,
-  wholeValue,
 } from "./classes";
 
 /** Lists native projects, lets a human create one, and carries two settings of each project:
  *
- *  - The default assignee: the person an issue created with nobody named lands on, and the
- *    person a question on an issue nobody holds reaches. Every project names one and no write
+ *  - The default assignee: the fallback for an issue create, and for a question without an
+ *    explicit recipient on an unassigned issue. Every project names one and no write
  *    clears it, so each row of the table and the create form below it name a person. The
  *    defaults read (`projectDefaultAssigneesQuery`) holds it.
  *  - The default repository: the `owner/name` an issue of the project resolves to when neither
@@ -198,11 +198,12 @@ export function ProjectsSection(): ReactNode {
             </TableBody>
           </TableShell>
           <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            Every project names a default assignee, and it cannot be cleared: an issue created with
-            nobody named, and with no person, token owner or assigned parent to take it, goes to
-            that person, and so does a question on an issue nobody holds. A project's default
-            repository is optional. An issue of the project takes it when the issue and its parent
-            issues name no repository.
+            Every project names a default assignee, and it cannot be cleared. An issue created
+            without an assignee or an explicit unassigned choice falls back to that person when no
+            creator or parent takes it. A question without an explicit recipient also reaches that
+            person when its issue is unassigned or it is on a project document. A project's default
+            repository is optional. An issue takes it when it and its parent issues name no
+            repository.
           </p>
           {defaults.isError ? (
             <div className="mt-4">
@@ -444,9 +445,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     write: async (pick, bounds): Promise<TAnswer | SettingSuperseded> => {
       // The cache lists mutations in the order they were made, so the last pending one is the
       // newest pick. Any other is waiting behind this save, and only it need reach the server.
-      const waiting = queryClient
-        .getMutationCache()
-        .findAll({ exact: true, mutationKey, status: "pending" });
+      const waiting = findMutations(queryClient, { exact: true, mutationKey, status: "pending" });
       const last = waiting.at(-1) as SettingSave<TAnswer, TValue> | undefined;
       if (last?.state.variables?.variables !== pick) {
         return { superseded: true };
@@ -471,7 +470,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       // and no longer the one a row reports: drop them, keeping at most the newest settled save
       // and the pending ones.
       const cache = queryClient.getMutationCache();
-      for (const older of cache.findAll({ exact: true, mutationKey })) {
+      for (const older of findMutations(queryClient, { exact: true, mutationKey })) {
         if (older.state.status !== "pending") {
           cache.remove(older);
         }
@@ -483,20 +482,12 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       }
     },
   });
-  const saves = useMutationState<
-    {
-      error: Error | null;
-      pick: SettingPick<TValue> | undefined;
-      status: SettingSave<TAnswer, TValue>["state"]["status"];
-    },
-    SettingSave<TAnswer, TValue>
-  >({
+  const saves = useKeyedMutationState({
     filters: { exact: true, mutationKey },
-    select: (save) => ({
-      error: save.state.error,
-      pick: save.state.variables?.variables,
-      status: save.state.status,
-    }),
+    select: (save) => {
+      const { state } = save as SettingSave<TAnswer, TValue>;
+      return { error: state.error, pick: state.variables?.variables, status: state.status };
+    },
   });
   const pendingPicks = saves.filter((save) => save.status === "pending");
   // The cache lists mutations in the order they were made, so the last is the newest.
@@ -513,14 +504,13 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
           : apiErrorMessage(error, `Couldn't update ${what}.`),
     retry: () => {
       // The pick is read from the mutation cache rather than from `saves`, which
-      // `useMutationState` gives: that hook shares its `select` result structurally, so it can
-      // hand back an older save's pick where the two are deep-equal. While the Retry is on screen
-      // the cache holds one settled save - each save's `onSettled` removes the project's settled
-      // saves - so the newest save is that one.
-      const newestSave = queryClient
-        .getMutationCache()
-        .findAll({ exact: true, mutationKey })
-        .at(-1) as SettingSave<TAnswer, TValue> | undefined;
+      // `useKeyedMutationState` gives: that hook shares its `select` result structurally, so it
+      // can hand back an older save's pick where the two are deep-equal. While the Retry is on
+      // screen the cache holds one settled save - each save's `onSettled` removes the project's
+      // settled saves - so the newest save is that one.
+      const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
+        | SettingSave<TAnswer, TValue>
+        | undefined;
       const press = newestSave?.state.status === "error" ? newestSave.state.variables : undefined;
       if (press === undefined) {
         return;
@@ -648,18 +638,13 @@ function PersonSelect({
   );
 }
 
-/** The check the default-repository cell makes before it sends. The server holds the name to
- *  GitHub's own grammar, which is stricter than `ownerRepoPattern`, and its refusal shows under
- *  the cell. */
-const ownerRepo = wholeValue(ownerRepoPattern);
-
 /** One project's default-repository cell. The text box holds the project's default repository,
  *  labelled `Default repository of <KEY>`, and an empty box reads **None**. Save sends what was
- *  typed: an `owner/name`, or `null` for an emptied box. A value that is not `owner/name` is
- *  refused at the box, with what was typed still in it, and nothing is sent. Clear, shown while
- *  the project has a default, sends `null`. Under the box is the error of this project's newest
- *  save when the server refused it. `stored` is the default the project list holds, `null` for
- *  none. */
+ *  typed: an `owner/name`, or `null` for an emptied box. A value the server would refuse is
+ *  refused at the box, by the server's own rule (`parseGitHubRepository`), with what was typed
+ *  still in it, and nothing is sent. Clear, shown while the project has a default, sends `null`.
+ *  Under the box is the error of this project's newest save when the server refused it. `stored`
+ *  is the default the project list holds, `null` for none. */
 function DefaultRepositoryCell({
   project,
   stored,
@@ -672,7 +657,7 @@ function DefaultRepositoryCell({
   /** What the reader typed since the box last showed the project's default; null while it shows
    *  it. */
   const [draft, setDraft] = useState<string | null>(null);
-  /** Whether the draft was refused here, for not being `owner/name`. */
+  /** Whether the draft was refused here, for not being an `owner/name` GitHub could hold. */
   const [refused, setRefused] = useState(false);
   const submit = (value: string | null) => {
     setDraft(null);
@@ -687,7 +672,7 @@ function DefaultRepositoryCell({
       return;
     }
     const typed = draft.trim();
-    if (typed !== "" && !ownerRepo.test(typed)) {
+    if (typed !== "" && parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return;
     }

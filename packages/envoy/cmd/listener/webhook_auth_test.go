@@ -19,6 +19,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -59,13 +60,13 @@ func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerO
 	}
 	gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
 	refusals := metrics.New()
-	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), opts...)
+	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), nil, opts...)
 	mux := http.NewServeMux()
 	for _, hook := range hooks {
 		mux.Handle(hook.path, gate)
 	}
 	publisher := &slowBodyPublisher{}
-	openWebhooks(gate, hooks, publisher, nil)
+	openWebhooks(gate, hooks, publisher, nil, nil, nil)
 	server := newHTTPServer(mux, 10*time.Second)
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
@@ -136,7 +137,7 @@ func githubHeaders(secret, delivery string, body []byte) map[string]string {
 func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 	t.Parallel()
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
-	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
+	addr, publisher, _ := serveWebhookRoutes(t, bodybudget.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	notJSON := []byte("this is not JSON {")
 	zeros := strings.Repeat("0", 64)
 	now := slackClock.Now()
@@ -179,7 +180,7 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) {
 	t.Parallel()
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
-	addr, _, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
+	addr, _, _ := serveWebhookRoutes(t, bodybudget.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	const challenge = "challenge-3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P"
 	handshake := []byte(`{"token":"Jhj5dZrVaK7ZwHHjRyZWjbDl","challenge":"` + challenge + `","type":"url_verification"}`)
 	now := slackClock.Now()
@@ -283,7 +284,7 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	}
 }
 
-// This response identifies errNoRoom, not a failed publish or an interrupted body read.
+// This response identifies bodybudget.ErrNoRoom, not a failed publish or an interrupted body read.
 func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer) {
 	t.Helper()
 	if answer.status != http.StatusServiceUnavailable || answer.retryAfter == "" || answer.body != "webhook body budget full\n" {
@@ -294,16 +295,18 @@ func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer)
 
 // The listener states its webhook body budget at its start, the setting's value or the default,
 // and refuses to start on a value that is not a positive whole number of bytes, naming the
-// variable.
+// variable. Each start names a NATS server that is not there, and the budget line comes before
+// the listener dials it, so the rows start the listener as is (startListenerProcessAsIs): there
+// is no server to provision.
 func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	t.Run("set", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "body-budget-set", "ENVOY_WEBHOOK_BODY_BUDGET=1048576")
+		listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), "body-budget-set", "ENVOY_WEBHOOK_BODY_BUDGET=1048576")
 		listener.WaitForOutput(t, "listener webhook body budget: 1048576 bytes (1.0 MiB) held at once across every webhook route")
 	})
 	t.Run("unset", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "body-budget-unset")
+		listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), "body-budget-unset")
 		listener.WaitForOutput(t, "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route")
 	})
 	t.Run("refused", func(t *testing.T) {
@@ -330,7 +333,7 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 // body 401, so the 404 is the path's own answer.
 func TestWithEveryWebhookProviderEnabledGhostWisprAnswers404(t *testing.T) {
 	t.Parallel()
-	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget)
+	addr, publisher, _ := serveWebhookRoutes(t, bodybudget.DefaultBodyBudget)
 	ctx := testwait.Context(t)
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261128090000","type":"summary_ready"}}`)
 	for _, tc := range []struct {
@@ -387,7 +390,7 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 		}
 	})
 	t.Run("control: github and slack", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "ghostwispr-webhook-control", append([]string{"ENVOY_WEBHOOKS=github,slack"}, secrets...)...)
+		listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), "ghostwispr-webhook-control", append([]string{"ENVOY_WEBHOOKS=github,slack"}, secrets...)...)
 		listener.WaitForOutput(t, `"msg":"envoy-listener listening"`)
 	})
 }

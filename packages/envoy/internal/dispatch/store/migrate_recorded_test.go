@@ -38,7 +38,8 @@ func countingPool(counter *countingStatements) func(*pgxpool.Config) {
 // a migration that judgment read as recorded is applied, so the runner takes no locked
 // transaction or connection of its own for it. Before this, a boot of an already-migrated
 // database took one for every migration of the set, on every boot of every process, and 339
-// times over in the dispatch-memory suite, which starts a server per measured window.
+// times over in cmd/dispatch's memory suite (dispatch_memory_test), which starts a server per
+// measured window.
 //
 // The three migrates below are the three cases: an empty database, where every migration is
 // applied and judged; the same set again, where nothing is; and a set with one migration more,

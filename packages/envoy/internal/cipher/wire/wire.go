@@ -140,8 +140,10 @@ type DismissResponse struct {
 	DismissedAt time.Time `json:"dismissed_at"`
 }
 
-// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a grant on a session the login
-// operates, automatic or approved by anyone, or a grant the login approved on anyone's session.
+// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a live grant, on any session,
+// whose recorded approver is the login or a group that lists the login, or a live grant of a
+// session that acts for the login now, automatic or approved. The list holds no other grant. It is
+// not the set of grants the login may revoke by id: the revoke route decides that by its own rule.
 type ApproverGrantResp struct {
 	// The grant's id, which the revoke route takes.
 	GrantID string `json:"grant_id"`
@@ -155,11 +157,13 @@ type ApproverGrantResp struct {
 	Enrollment RecordEnrollmentResp `json:"enrollment"`
 	// The secrets it covers.
 	Names []string `json:"names"`
-	// The person who approved it; null for an automatic grant. It is who the grant belongs to,
-	// which is what the revoke rule reads (requests.Machine.RevokeByApprover's mayRevoke), and
-	// for a grant the model judge approved it is the record's own approver — the owner, or
-	// "anyone" for a shared secret — in whose stead the judge decided. Who decided it is
-	// DecidedBy, which for such a grant is the judge and not this person.
+	// The grant's recorded approver: a person's login, a group as "group:<address>", or "anyone";
+	// null for an automatic grant. For a grant the model judge approved it is the record's own
+	// approver — the owner, a group, or "anyone" for a shared secret — in whose stead the judge
+	// decided. The revoke rule reads it (requests.Machine.RevokeByApprover's mayRevoke), and so does
+	// the grant list, which lists a grant to the person or group members it names but never through
+	// "anyone". Who decided it is DecidedBy, which for a judged grant is the judge and not this
+	// approver.
 	Approver *string `json:"approver"`
 	// Who decided the request this grant rests on (requests.decided_by): the approving person's
 	// own login, or "judge:<model id>" where the model judge approved it. Null for an automatic
@@ -174,7 +178,8 @@ type ApproverGrantResp struct {
 
 // ApproverGrantsResponse is GET /v1/grants's answer.
 type ApproverGrantsResponse struct {
-	// The live grants of the named person's sessions, and those the person approved, newest first.
+	// The named person's live grants, newest first: each one whose recorded approver is the person
+	// or a group that lists them, and each one of a session that acts for them now.
 	Grants []ApproverGrantResp `json:"grants"`
 }
 
@@ -195,8 +200,10 @@ type LauncherCredentialResp struct {
 	// (google.MachineSubject); null for every login a person approved.
 	Subject *string `json:"subject"`
 	// For a person's pod login, the person it acts for. A person's pod login is the token login
-	// of a Kubernetes ServiceAccount that BROKER_POD_OPERATORS maps to a person, and this is that
-	// person as the setting maps the account now. Only that person lists and revokes the login.
+	// of a pod that acts for a person: one whose Kubernetes ServiceAccount BROKER_POD_OPERATORS
+	// maps to a person, and this is that person as the setting maps the account now; or one of a
+	// role namespace of BROKER_PERSON_ROSTER_GROUPS, and this is the person its owner label named
+	// at its login. Only that person lists and revokes the login.
 	// Null for every other login, a service's and a person's own machine's among them.
 	Person *string `json:"person"`
 	// The login of the person who approved the login (anyone signed in may have approved a service's
@@ -454,3 +461,58 @@ type MachineLookupRequest struct {
 	// The XXXX-XXXX confirmation code the machine shows, as the approver typed it.
 	Code string `json:"code" required:"true"`
 }
+
+// AppOperationRequest is POST /v1/github/app-operations's body: the one GitHub App operation a
+// caller asks the broker to make, and that operation's own arguments. Each argument belongs to the
+// operations its comment names and is refused beside any other. The broker decides the App, signs
+// its JSON Web Token and builds the request GitHub is sent, so the body names none of them: a
+// field this type does not declare, a URL, an App id, a header, a permission or a payload to sign
+// among them, is refused.
+type AppOperationRequest struct {
+	// The operation: getApp, listInstallations, getInstallation, getRepositoryInstallation,
+	// listHookDeliveries, getHookDelivery or redeliverHookDelivery.
+	Operation string `json:"operation" required:"true"`
+	// The page of installations to read, from 1 (listInstallations).
+	Page int `json:"page,omitempty"`
+	// How many entries a page holds, 1 to 100 (listInstallations and listHookDeliveries).
+	PerPage int `json:"per_page,omitempty"`
+	// The installation's id, from 1 (getInstallation).
+	InstallationID int64 `json:"installation_id,omitempty"`
+	// The login of the repository's owner (getRepositoryInstallation).
+	Owner string `json:"owner,omitempty"`
+	// The repository's name (getRepositoryInstallation).
+	Repo string `json:"repo,omitempty"`
+	// The cursor of a page after the first, as the rel="next" link of the page before it names it,
+	// sent to GitHub as that one query value; absent for the first page (listHookDeliveries).
+	Cursor string `json:"cursor,omitempty"`
+	// The delivery's id, from 1 (getHookDelivery and redeliverHookDelivery).
+	DeliveryID int64 `json:"delivery_id,omitempty"`
+}
+
+// The operations AppOperationRequest.Operation names, each one request to GitHub's API made with
+// the App's own JSON Web Token: GET /app, GET /app/installations, GET /app/installations/{id},
+// GET /repos/{owner}/{repo}/installation, GET /app/hook/deliveries, GET
+// /app/hook/deliveries/{id} and POST /app/hook/deliveries/{id}/attempts.
+const (
+	AppOperationGetApp                    = "getApp"
+	AppOperationListInstallations         = "listInstallations"
+	AppOperationGetInstallation           = "getInstallation"
+	AppOperationGetRepositoryInstallation = "getRepositoryInstallation"
+	AppOperationListHookDeliveries        = "listHookDeliveries"
+	AppOperationGetHookDelivery           = "getHookDelivery"
+	AppOperationRedeliverHookDelivery     = "redeliverHookDelivery"
+)
+
+// HeaderUpstream names who answered POST /v1/github/app-operations: UpstreamGitHub on an answer
+// that is GitHub's own, whatever its status, and absent on the broker's own refusal, whose body is
+// the broker's {"code", "error"}. A 404 or a 403 of GitHub's and the broker's refusal of the same
+// status are told apart by it alone.
+const HeaderUpstream = "Cipher-Upstream"
+
+// UpstreamGitHub is HeaderUpstream's value on GitHub's own answer.
+const UpstreamGitHub = "github"
+
+// AppOperationAnswerLimit is the most of GitHub's body POST /v1/github/app-operations carries: 4
+// MiB, several times a full page of a hundred installations or deliveries. A longer answer is the
+// broker's refusal (GITHUB_ANSWER_INCOMPLETE), never a part of GitHub's.
+const AppOperationAnswerLimit = 4 << 20

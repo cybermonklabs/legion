@@ -5,8 +5,8 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // passMoves is what one admission pass did with the cap's slots, gathered across the whole of
@@ -32,7 +32,12 @@ type passMoves struct {
 
 // give records the slot issue took as an entry of kind, after which the project held inUse.
 func (m *passMoves) give(issue string, kind record.LineKind, inUse int) {
-	m.given = append(m.given, record.SlotGiven{Issue: issue, Kind: kind.String()})
+	m.giveBy(issue, kind.String(), inUse)
+}
+
+// giveBy records the slot issue took by the path kind names.
+func (m *passMoves) giveBy(issue, kind string, inUse int) {
+	m.given = append(m.given, record.SlotGiven{Issue: issue, Kind: kind})
 	m.slots = inUse
 }
 
@@ -64,7 +69,7 @@ func (a *Admission) logPassMoves(ctx context.Context, moves *passMoves) {
 		return
 	}
 	slots, given, taken, passed := moves.slots, moves.given, moves.taken, moves.passed
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.log.Info(PassMovedSlotsLine, "slots", slots, "cap", a.cap, "given", given, "taken", taken, "passed", passed)
 	})
 }
@@ -91,16 +96,20 @@ func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReaso
 }
 
 // waitReason is the path of releaseSlotsForWaits that took issue's slot back for waits, what it
-// waits on (record.LineFacts.Waits): a wait on open children alone, which the issue's own first
-// phase waits for (record.LineFacts.ChildWaits), or a wait on an unfinished Dispatch blocked_by
-// link among them. A rule whose link wait keeps the slot gives it back for the children wait
-// alone (blockers.waitsOf), so its waits are of that kind whatever keys they share.
-func waitReason(issue string, waits []string, facts record.LineFacts) record.SlotTakenReason {
+// waits on (record.LineFacts.Waits): its worker's declared wait alone, a wait on open children
+// alone, which the issue's own first phase waits for (record.LineFacts.ChildWaits), or a wait on
+// an unfinished Dispatch blocked_by link among them. A rule whose link wait keeps the slot gives it
+// back for the children wait alone (blockers.waitsOf), so its issue waits are of that kind
+// whatever keys they share.
+func waitReason(issue string, waits record.StartedWait, facts record.LineFacts) record.SlotTakenReason {
+	if len(waits.Issues) == 0 {
+		return record.TakenDeclaredWait
+	}
 	if !facts.Rule.OrMain().LinkWaitGivesBack {
 		return record.TakenChildrenWait
 	}
 	open := facts.ChildWaits[issue].Open
-	for _, key := range waits {
+	for _, key := range waits.Issues {
 		if !slices.ContainsFunc(open, func(child record.OpenChild) bool { return child.Key == key }) {
 			return record.TakenLinkWait
 		}

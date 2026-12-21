@@ -13,14 +13,17 @@ import (
 // kill that whole group, not cmd's process alone. A group that is gone already answers
 // os.ErrProcessDone, as exec.Cmd's own kill does for a process that is done, so a child that ended
 // by itself keeps its own exit status. cmd comes from exec.CommandContext, since exec refuses a
-// Cancel on any other. Call it before Start, and replace cmd.SysProcAttr nowhere after it: without
-// Setpgid the kill finds no group and nothing is killed at the deadline.
+// Cancel on any other. Call it before Start, and do not overwrite cmd.SysProcAttr, Path or Args
+// afterward: without Setpgid the kill finds no group and nothing is killed at the deadline.
 // In a group of its own the child does not get a signal sent to its parent's group, such as a
 // terminal's interrupt, so a parent that ends by such a signal kills the group itself (Kill). An
-// end the parent cannot handle, a SIGKILL, kills the child's process too where the platform can
-// (procAttr): nothing of the parent is left to kill the group then.
+// end the parent cannot handle, a SIGKILL, ends the group too where the platform can: on Linux the
+// child starts under a supervisor, this program's own binary again, which kills the group when the
+// parent is gone (supervise, procAttr), since nothing of the parent is left to kill it then.
+// For that supervisor, Prepare replaces cmd.Path and prefixes cmd.Args; read the original
+// arguments before calling it. cmd.Env is read at Start and can still be changed after Prepare.
 func Prepare(cmd *exec.Cmd) {
-	cmd.SysProcAttr = procAttr()
+	cmd.SysProcAttr = procAttr(cmd)
 	cmd.Cancel = func() error {
 		err := signalGroup(cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
@@ -32,6 +35,14 @@ func Prepare(cmd *exec.Cmd) {
 
 func Kill(pid int) {
 	_ = signalGroup(pid, syscall.SIGKILL)
+}
+
+// Leads reports whether cmd starts as the leader of a process group of its own, as Setpgid with no
+// Pgid, or Setsid, starts it: then the group's id is its pid, and Kill reaches what it started that
+// is still in its group, also once its parent has died and left it to another.
+func Leads(cmd *exec.Cmd) bool {
+	attr := cmd.SysProcAttr
+	return attr != nil && (attr.Setsid || attr.Setpgid && attr.Pgid == 0)
 }
 
 // KillLeft kills what is left of the child's group once the child, pid, has been waited for: a

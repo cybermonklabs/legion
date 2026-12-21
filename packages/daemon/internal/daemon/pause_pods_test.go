@@ -111,9 +111,10 @@ func TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject(t *testing
 	woke := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Millisecond)
 	letOut := woke.Add(30 * time.Minute)
 	for _, issue := range []string{"LEGION-208", "OTHERPROJECT-5"} {
+		token := claim.Token("legion-legion-" + strings.ToLower(issue) + "-implementer")
 		recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: issue,
-			Role: string(claim.RoleImplementer), Kind: pods.WakeBackstop, At: woke})
-		if _, err := w.idleStore.SetResumeClock(ctx, "legion", issue, claim.RoleImplementer, letOut); err != nil {
+			Role: string(claim.RoleImplementer), Claim: string(token), Kind: pods.WakeBackstop, At: woke})
+		if _, err := w.idleStore.SetResumeClock(ctx, "legion", issue, token, letOut); err != nil {
 			t.Fatalf("start the stuck clock of %s at the let-out: %v", issue, err)
 		}
 	}
@@ -175,9 +176,8 @@ func (c closeAuthorizingTrees) IssueSuspension(context.Context, string, store.Is
 	return c.act, nil
 }
 
-// Decision 13 of dispatch://INFRA-3759: a close, a park, a linger or a production check's look
-// that deletes the pod ends the pause's hold of it, as deleted; a suspension the store does not
-// authorize deletes nothing and leaves the hold standing.
+// A store-authorized issue suspension that deletes the pod ends the pause's hold as deleted.
+// A suspension the store does not authorize deletes nothing and leaves the hold standing.
 func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -197,7 +197,7 @@ func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 			holdLegionPod(t, st, pause, "LEGION-208", time.Now().Add(-time.Hour))
 			rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 			runner := &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: rt}}, trees: closeAuthorizingTrees{outboxTrees: st, act: tc.act},
-				project: "legion", dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+				project: "legion", dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			if err := runner.suspendIssue(ctx, record.OutboxRow{ID: 7, Issue: "LEGION-208"},
 				record.IssueSuspend{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1}); err != nil {

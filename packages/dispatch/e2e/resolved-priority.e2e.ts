@@ -1,4 +1,5 @@
-/** The priority a sub-issue takes from the nearest issue above it that has one, read in a browser
+/** @stack real
+ *  The priority a sub-issue takes from the nearest issue above it that has one, read in a browser
  *  and by the real `dispatch` command against the real stack (dispatch://INFRA-5793, j-c-stack).
  *
  *  The server decides everything these rows read: it climbs from an issue with no priority of
@@ -26,6 +27,7 @@ import {
   putIssueRoleHolders,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
+import { listTrigger } from "./filters";
 import { inboxRow } from "./inbox-pane";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
@@ -137,7 +139,7 @@ async function expectPageControl(
   await page.goto(`/issues/${key}`);
   const header = page.getByTestId("issue-header");
   await expect(
-    header.getByRole("combobox", { name: `Priority of ${key}` }),
+    listTrigger(header, `Priority of ${key}`),
     `the priority control of ${key}'s header`
   ).toHaveCount(1);
   await expect(header, `${key}'s priority control`).toContainText(inherited(level, from));
@@ -202,7 +204,7 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     const priorityCell = page
       .locator(`[data-issue-row="${tree.child}"]`)
       .getByRole("cell")
-      .filter({ has: page.getByRole("combobox", { name: `Priority of ${tree.child}` }) });
+      .filter({ has: listTrigger(page, `Priority of ${tree.child}`) });
     await expect(priorityCell, "the child's Priority cell").toContainText(
       inherited("P0", tree.root)
     );
@@ -346,8 +348,6 @@ const ARCHITECT_CHILD = "Write the escape incident timeline";
 
 // The command's claims are checked softly where nothing later reads them, so one run says every
 // one that fails; what a later step reads is checked hard.
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
 // SLOW(>=2s): eleven cold `bun` starts of the real `dispatch` command around a role holder
 // published, and one issue page read.
 test("the command prints an inherited priority, and refuses a move, a clear and a new child of a P0 issue without p0", async ({

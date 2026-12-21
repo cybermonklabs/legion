@@ -64,6 +64,9 @@ type routeRow struct {
 	Query       any
 	Body        requestBody
 	Shape       routeShape
+	// NoRequestKey keeps register from keying the row.
+	NoRequestKey bool
+	Novel        bool // want `^\Qprobe: unknown declaration: routeRow's field Novel is one the route reader neither reads nor names in routes.Unmodelled\E`
 }
 
 var routeRegistry []routeDecl

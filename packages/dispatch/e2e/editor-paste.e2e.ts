@@ -1,3 +1,4 @@
+/** @stack real pastes into the live editor, read back after a reload */
 import { getArtifactText } from "./api";
 import { documentEditor, openIssue, openWithCaret, paste } from "./editor";
 import { engineTables, goReadBack } from "./read-back";
@@ -52,8 +53,7 @@ function drawnRows(page: Page) {
 // artifact and the reload, the one path that is not the editor's serializer alone. The same
 // clipboard's markdown is asserted headless; this row is the round trip.
 const copiedCells = "<table><tr><th>one</th><th>two</th></tr><tr><td>1</td><td>2</td></tr></table>";
-// @pr: The live document: the one editor-paste row that goes through the clipboard, the document socket, the stored artifact and a reload.
-test("cells pasted onto a selection of cells are stored and read back after a reload @pr", async ({
+test("cells pasted onto a selection of cells are stored and read back after a reload", async ({
   browser,
 }) => {
   const { alice, issue, page } = await openWithCellsSelected(browser, "alpha one", "delta four");
@@ -64,7 +64,7 @@ test("cells pasted onto a selection of cells are stored and read back after a re
 
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
-      .toBe("| one | two |\n| :--- | :--- |\n| 1 | 2 |\n");
+      .toBe("| one | two |\n| --- | --- |\n| 1 | 2 |\n");
 
     await page.reload();
     await expect(documentEditor(page)).toContainText("one");
@@ -96,7 +96,7 @@ const emptyLastRow = {
 // run again, forever, hanging the page. With an empty last row, preset-gfm's paste rule would count
 // the table's columns in that row, find none, and replace the table with an empty paragraph.
 const tableRows = (header: readonly string[], body: readonly string[], indent = "") =>
-  [header, header.map(() => ":---"), body]
+  [header, header.map(() => "---"), body]
     .map((cells) => `${indent}| ${cells.join(" | ")} |\n`)
     .join("");
 for (const [row, clipboard, header, body] of [

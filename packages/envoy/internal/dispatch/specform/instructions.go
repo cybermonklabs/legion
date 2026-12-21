@@ -15,6 +15,9 @@ import (
 // a description, a sentence of a procedure that describes a program among them, has 25.
 const maxProcedureWords = 20
 
+// MaxProcedureWords returns the word limit for an instruction in a procedure.
+func MaxProcedureWords() int { return maxProcedureWords }
+
 const instructionQuote = 8
 
 // codeWord starts and ends the word that stands for a span in code font among the words that the

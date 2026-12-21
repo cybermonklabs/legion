@@ -444,7 +444,7 @@ func (r *podUpdateRig) recordPause(end store.PausePodHoldEnd, stopped ...claim.R
 	holdLegionPod(r.t, r.st, pause, podUpdateIssue, heldAt)
 	for _, role := range stopped {
 		recordPodWake(r.t, r.st, store.PodResume{Project: podUpdateProject, Issue: podUpdateIssue, Role: string(role),
-			Kind: pods.WakePause, At: heldAt, Pause: pause})
+			Claim: string(r.tokens[role]), Kind: pods.WakePause, At: heldAt, Pause: pause})
 	}
 	if _, err := r.st.Resume(r.ctx, store.ResumeRequest{Project: "LEGION",
 		By: store.PauseActor{Kind: store.PauseByOperator}, At: resumedAt}); err != nil {
@@ -477,7 +477,7 @@ func (r *podUpdateRig) heldStartRequest(role claim.Role) supervise.RequestRuleRe
 // it shows that a let-out decides no keep of the pod (podHolds.owes reads none).
 func (r *podUpdateRig) writeLetOut(role claim.Role, letOut time.Time) {
 	r.t.Helper()
-	if moved, err := r.st.SetResumeClock(r.ctx, podUpdateProject, podUpdateIssue, role, letOut); err != nil || !moved {
+	if moved, err := r.st.SetResumeClock(r.ctx, podUpdateProject, podUpdateIssue, r.tokens[role], letOut); err != nil || !moved {
 		r.t.Fatalf("write the let-out of the %s's launch = %t, %v; want the clock of its open resume moved", role, moved, err)
 	}
 }
@@ -498,13 +498,23 @@ func (r *podUpdateRig) wantLaunchParked(role claim.Role, letOut time.Time) {
 }
 
 // runParkedLaunch moves the rig's clock to letOut, the turn the wake pacing gave role's launch
-// when it parked that launch at parkedAt (wantLaunchParked), and runs the launch as the pacing's
-// timer runs it at its turn.
+// when it parked that launch at parkedAt (wantLaunchParked), runs the pacing's timers of that turn,
+// and holds the turn to one launch, role's: a launch the pacing parks arms two timers due at its
+// let-out, its turn's and its bound's (supervise's placeFor and boundPlace), and the second finds the
+// launch let out already and makes none, so it is the runtime's launches that count, not the
+// timers that fired.
 func (r *podUpdateRig) runParkedLaunch(role claim.Role, parkedAt, letOut time.Time) {
 	r.t.Helper()
+	before := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn"))
+	ownBefore := len(r.launchesOf(role))
 	r.clockAt(letOut)
-	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired != 1 {
-		r.t.Fatalf("the wake pacing ran %d launches at its turn, want the %s's one", fired, role)
+	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired == 0 {
+		r.t.Fatalf("the wake pacing ran no timer at the %s's turn", role)
+	}
+	launched := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")) - before
+	own := len(r.launchesOf(role)) - ownBefore
+	if launched != 1 || own != 1 {
+		r.t.Fatalf("the wake pacing made %d launches at its turn, %d of them the %s's, want the %s's one", launched, own, role, role)
 	}
 }
 
@@ -546,7 +556,7 @@ func (r *podUpdateRig) stampsResumes() {
 func (r *podUpdateRig) awaitResumeReady(role claim.Role) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("the ready of the %s stamped on its open resume", role), func() bool {
-		id, _, open, err := r.st.OpenPodResume(r.ctx, podUpdateProject, podUpdateIssue, role)
+		id, _, open, err := r.st.OpenPodResume(r.ctx, podUpdateProject, podUpdateIssue, r.tokens[role])
 		if err != nil || !open {
 			r.t.Fatalf("read the open resume of the %s = %t, %v; want the resume of its held wake open", role, open, err)
 		}

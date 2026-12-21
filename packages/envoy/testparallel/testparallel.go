@@ -1,24 +1,25 @@
-// Package testparallel holds the rule of a package whose tests run beside each other, in either
-// Go module of the repository (docs/testing.md, "A test in a package whose tests run beside each
-// other"): each top-level test of the package calls t.Parallel() as its first statement, or gives
-// the reason it cannot in a `// Not parallel:` comment on its first line. The reason names the
-// call or the bound that makes the test serial, never a line of a file, which the next edit above
-// that line makes false. A test that does neither runs alone, before every parallel test, for a
-// reason nobody wrote down, and a lane that looks for the cause of a failure of its own then
-// spends a round ruling it out. Breaks is the rule's check of one test file. Require runs it over
-// each test file of a package's directory, and each package of the daemon module that holds the
-// rule runs Require from a test of its own; in this module the analyzer paralleltests
-// (internal/lint/paralleltests) runs Breaks in CI's vet step over the packages its census names.
+// Package testparallel holds the rule of a package whose tests run beside each other, in this Go
+// module or in any module of the repository that requires it (docs/testing.md, "A test in a
+// package whose tests run beside each other"): each top-level test of the package calls
+// t.Parallel() as its first statement, or gives the reason it cannot in a `// Not parallel:`
+// comment on its first line. The reason names the call or the bound that makes the test serial,
+// never a line of a file, which the next edit above that line makes false. A test that does
+// neither runs alone, before every parallel test, for a reason nobody wrote down, and a lane that
+// looks for the cause of a failure of its own then spends a round ruling it out. Require is the
+// rule's check, which each such package runs from a test of its own. RequireTag is the same check
+// over the test files of one build tag alone, which a package whose files of other builds do not
+// keep the rule (cmd/dispatch) runs for the build it holds to it.
 //
-// The package is not internal, so the daemon module's packages, which require this module, call
-// the same check.
+// The package is not internal, so a package of any module that requires this one (such as the
+// daemon module) calls the same check.
 package testparallel
 
 import (
+	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
-	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,25 +47,6 @@ const (
 	citesALine   = "names a line in its `// Not parallel:` comment, which the next edit above that line makes false: name the call or the bound, and write an address with its host"
 )
 
-// Remedy is what a test that breaks the rule does in its place, in the words Require fails with
-// and the analyzer paralleltests reports.
-const Remedy = "call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing.md)"
-
-// Break is a top-level test of a file that breaks the rule, or that keeps it by running alone.
-type Break struct {
-	// Name is the test function's name.
-	Name string
-	// Position is where the test's declaration starts.
-	Position token.Position
-	// Note is how the test breaks the rule: it neither calls t.Parallel() first nor gives a
-	// reason, it calls t.Parallel() under a `// Not parallel:` comment, or its reason names a line,
-	// with the text that names it. Where Alone is true, Note is the reason the test's first line
-	// gives.
-	Note string
-	// Alone is whether the test keeps the rule by running alone, for the reason Note gives.
-	Alone bool
-}
-
 // citedLine is a line a comment names: a file's, by colon or by GitHub's anchor (logtest.go:36,
 // logtest.go#L36), a bare one (:85, after a space, a line's start or a parenthesis, so that an
 // address's port such as 127.0.0.1:1 and a time such as 10:30 are not read as one), or one in
@@ -85,21 +67,67 @@ func Require(t testing.TB, dir string) {
 		dir = abs
 	}
 	read, broken, marked, err := serialTests(dir)
-	switch {
-	case err != nil:
+	report(t, dir, read, broken, marked, err)
+}
+
+// RequireTag is Require for the files of one build tag. It exists for a package whose test files of
+// other builds do not keep the rule, as cmd/dispatch's do not: such a package cannot run Require,
+// and can still hold one build's files to the rule. It selects those files as the tagged-tests
+// wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) does, so that it reads
+// exactly the files whose tests that tag's Bazel target runs: each _test.go file directly in dir whose
+// `//go:build` line, in the comments before the package clause, reads the tag alone, whitespace
+// aside, whatever the file's name. It fails t, naming the file, for each file whose constraint
+// names the tag in any other shape (a conjunction, a disjunction, a negation, a parenthesised form,
+// which parses to the bare tag but is not its text), since that filter refuses such a file; it
+// reads none of that file's tests. A file with no constraint, or one whose constraint does not name
+// the tag, it passes over. Over the files it selects it reports as Require does, and it fails t
+// when they hold no test.
+func RequireTag(t testing.TB, dir, tag string) {
+	t.Helper()
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	paths, err := testFiles(dir)
+	if err != nil {
 		t.Errorf("read the tests of %s: %v", dir, err)
 		return
+	}
+	selected, misshapen, err := filesOfTag(paths, tag)
+	if err != nil {
+		t.Errorf("read the tests of %s: %v", dir, err)
+		return
+	}
+	if len(misshapen) > 0 {
+		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s` alone:\n\t%s\n"+
+			"the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) refuses such a file, which fails the tag's Bazel target before any of its tests runs: put the tag's tests in a file constrained by `//go:build %s` alone",
+			dir, tag, tag, strings.Join(misshapen, "\n\t"), tag)
+	}
+	read, broken, marked, err := serialTestsIn(selected)
+	report(t, "the `//go:build "+tag+"` files of "+dir, read, broken, marked, err)
+}
+
+// report is the verdict of Require and RequireTag on the tests read in where, which serialTests
+// or serialTestsIn answered: it fails t when err says the tests could not be read, and when no
+// test was read, since a check that read nothing passes nothing; it logs each test that runs
+// alone with the reason its first line gives, and fails t naming each test that breaks the rule.
+func report(t testing.TB, where string, read int, broken, marked []foundTest, err error) {
+	t.Helper()
+	switch {
+	case err != nil:
+		t.Errorf("read the tests of %s: %v", where, err)
+		return
 	case read == 0:
-		t.Errorf("read no test in %s: the reading itself is broken, and a check that read nothing passes nothing", dir)
+		t.Errorf("read no test in %s: the reading itself is broken, and a check that read nothing passes nothing", where)
 		return
 	}
 	if len(marked) > 0 {
-		t.Logf("%d of the %d tests in %s run alone, each for the reason on its first line:\n\t%s", len(marked), read, dir,
+		t.Logf("%d of the %d tests in %s run alone, each for the reason on its first line:\n\t%s", len(marked), read, where,
 			joined(marked, func(f foundTest) string { return f.at() + " (" + f.note + ")" }))
 	}
 	if len(broken) > 0 {
-		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n%s",
-			len(broken), read, dir, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }), Remedy)
+		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n"+
+			"call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing.md)",
+			len(broken), read, where, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }))
 	}
 }
 
@@ -118,78 +146,118 @@ func joined(tests []foundTest, line func(foundTest) string) string {
 // tag such as e2e or multiprocess still runs in some lane, and its tests run beside each other
 // there.
 func serialTests(dir string) (read int, broken, marked []foundTest, err error) {
-	// A directory that is not there globs to nothing, which would read as a package with no test.
-	if _, err := os.Stat(dir); err != nil {
-		return 0, nil, nil, err
-	}
-	names, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	paths, err := testFiles(dir)
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	return serialTestsIn(paths)
+}
+
+// testFiles answers the _test.go files directly in dir, and an error when dir cannot be read.
+func testFiles(dir string) ([]string, error) {
+	// A directory that is not there globs to nothing, which would read as a package with no test.
+	if _, err := os.Stat(dir); err != nil {
+		return nil, err
+	}
+	return filepath.Glob(filepath.Join(dir, "*_test.go"))
+}
+
+// filesOfTag answers which of the test files at paths the tag's Bazel target runs the tests of, by
+// the tagged-tests wrapper's tag filter's reading. selected are those whose `//go:build` line reads
+// the tag alone, whitespace aside. misshapen are the names of those whose constraint names the tag
+// in any other shape, each with its `//go:build` line. It parses each file's package clause and
+// the comments before it alone, since a constraint binds only there.
+func filesOfTag(paths []string, tag string) (selected, misshapen []string, err error) {
 	fset := token.NewFileSet()
-	for _, path := range names {
+	for _, path := range paths {
+		file, err := parser.ParseFile(fset, path, nil, parser.PackageClauseOnly|parser.ParseComments)
+		if err != nil {
+			return nil, nil, err
+		}
+		line := goBuildLine(file)
+		if line == "" {
+			continue
+		}
+		if strings.TrimSpace(strings.TrimPrefix(line, "//go:build")) == tag {
+			selected = append(selected, path)
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", path, err)
+		}
+		// Eval asks ok of every tag of the expression, both sides of && and || included, so it
+		// meets the tag under any operator and inside any parentheses.
+		named := false
+		expr.Eval(func(term string) bool {
+			named = named || term == tag
+			return false
+		})
+		if named {
+			misshapen = append(misshapen, filepath.Base(path)+" ("+line+")")
+		}
+	}
+	return selected, misshapen, nil
+}
+
+// goBuildLine is file's first `//go:build` line among the comments before its package clause, the
+// only place a constraint binds, or "" where it has none.
+func goBuildLine(file *ast.File) string {
+	for _, group := range file.Comments {
+		if group.Pos() >= file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if constraint.IsGoBuild(c.Text) {
+				return c.Text
+			}
+		}
+	}
+	return ""
+}
+
+// serialTestsIn is serialTests over the test files at paths: how many top-level tests they hold,
+// those that break the rule, and those that run alone for the reason their first line gives, each
+// in file order.
+func serialTestsIn(paths []string) (read int, broken, marked []foundTest, err error) {
+	fset := token.NewFileSet()
+	for _, path := range paths {
 		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return 0, nil, nil, err
 		}
-		for range tests(file) {
-			read++
-		}
 		name := filepath.Base(path)
-		for _, b := range Breaks(fset, file) {
-			at := foundTest{file: name, line: b.Position.Line, name: b.Name, note: b.Note}
-			if b.Alone {
-				marked = append(marked, at)
-			} else {
-				broken = append(broken, at)
-			}
-		}
-	}
-	return read, broken, marked, nil
-}
-
-// Breaks answers, in file order, each top-level test of file that breaks the rule, and each that
-// keeps it by running alone for the reason its first line gives; a test that calls t.Parallel()
-// as its first statement is neither. file is parsed into fset with its comments
-// (parser.ParseComments), since a test's reason is a comment of its body. It reads the file
-// alone, whatever its build constraint and its package.
-func Breaks(fset *token.FileSet, file *ast.File) []Break {
-	var found []Break
-	for fn, param := range tests(file) {
-		at := Break{Name: fn.Name.Name, Position: fset.Position(fn.Pos())}
-		reason, says, text := notParallelReason(file, fn.Body)
-		cited := citedLine.FindString(text)
-		switch {
-		case says && callsParallel(param, fn.Body):
-			at.Note = contradicted
-		case callsParallelFirst(param, fn.Body):
-			continue
-		case reason == "":
-			at.Note = forgetsBoth
-		case cited != "":
-			at.Note = citesALine + " (" + strings.TrimSpace(cited) + ")"
-		default:
-			at.Note, at.Alone = reason, true
-		}
-		found = append(found, at)
-	}
-	return found
-}
-
-// tests yields each function file declares with a body that go test runs as a test (testParam),
-// with its parameter's name, nil where the parameter has none.
-func tests(file *ast.File) iter.Seq2[*ast.FuncDecl, *ast.Ident] {
-	return func(yield func(*ast.FuncDecl, *ast.Ident) bool) {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue
 			}
-			if param, ok := testParam(fn); ok && !yield(fn, param) {
-				return
+			param, ok := testParam(fn)
+			if !ok {
+				continue
+			}
+			read++
+			at := foundTest{file: name, line: fset.Position(fn.Pos()).Line, name: fn.Name.Name}
+			reason, says, text := notParallelReason(file, fn.Body)
+			cited := citedLine.FindString(text)
+			switch {
+			case says && callsParallel(param, fn.Body):
+				at.note = contradicted
+				broken = append(broken, at)
+			case callsParallelFirst(param, fn.Body):
+			case reason == "":
+				at.note = forgetsBoth
+				broken = append(broken, at)
+			case cited != "":
+				at.note = citesALine + " (" + strings.TrimSpace(cited) + ")"
+				broken = append(broken, at)
+			default:
+				at.note = reason
+				marked = append(marked, at)
 			}
 		}
 	}
+	return read, broken, marked, nil
 }
 
 // testParam answers whether fn is a function go test runs as a test, by go test's own rule

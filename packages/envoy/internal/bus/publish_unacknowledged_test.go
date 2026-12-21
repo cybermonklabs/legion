@@ -34,6 +34,17 @@ func unacknowledgedEnvelope(topic string) contracts.Envelope {
 	}
 }
 
+// pastTheRunAcknowledgements is the acknowledgement clock (bus.WithPublishAcknowledgementClock) of
+// the clients below whose publishes wait through a reconnect. The bus bounds every stored publish
+// by publishBound, 5 s, whatever its context; a reconnect can take longer than that on a loaded
+// machine with nothing wrong, and no row here races that bound, so each publish ends with its own
+// context instead: testwait.Context, or a window's 500 ms.
+type pastTheRunAcknowledgements struct{}
+
+func (pastTheRunAcknowledgements) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, testwait.PastTheRun)
+}
+
 // A stored publish that failed after its send went out unanswered may still have put its message
 // in the stream, and its error says so (bus.ErrUnacknowledged) beside the error it wraps; one that
 // sent nothing, or that the server refused, does not. The listener's sender limit charges a
@@ -45,7 +56,7 @@ func unacknowledgedEnvelope(topic string) contracts.Envelope {
 func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -68,8 +79,15 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) {
 			t.Fatalf("a publish under an ended context = %v, want the context's error and no ErrUnacknowledged", err)
 		}
-		if stored := storedOn(t, topic); stored != 0 {
-			t.Fatalf("the stream holds %d messages on %s, want none", stored, topic)
+		// One read of the stream right after the call can run before the stream has stored what the
+		// call sent, and pass a bus that sent a message. So a live publish on the same topic follows,
+		// on the same connection, and once the stream has acknowledged it the topic must hold that
+		// marker alone: anything the publish under the ended context sent reached the server first.
+		if _, err := client.PublishAckWithin(testwait.Context(t), unacknowledgedEnvelope(topic)); err != nil {
+			t.Fatalf("the live publish after it on %s: %v", topic, err)
+		}
+		if stored := storedOn(t, topic); stored != 1 {
+			t.Fatalf("the stream holds %d messages on %s once it acknowledged the live publish after the ended one, want that publish alone: the publish under an ended context sent a message", stored, topic)
 		}
 	})
 
@@ -139,10 +157,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			answered <- answer{ack, err}
 		}()
 		// The send has reached the stream, its request waiting for an answer the relay holds, when
-		// the connection closes: the request fails with nats.ErrConnectionClosed and the bus sends it
-		// again on the connection it dials in its place once the server's answers pass again. The
-		// stream's count on the publish's own subject, read beside the relay, is what shows the send
-		// went out: no other message the client sends moves it.
+		// the connection closes: the running client's close is the request's loss
+		// (ErrRequestLostWithConnection), and the bus sends it again on the connection it dials in
+		// its place (Reconnected) once the server's answers pass again. The stream's count on the
+		// publish's own subject, read beside the relay, is what shows the send went out: no other
+		// message the client sends moves it.
 		reads := testwait.Context(t)
 		testwait.Until(t, "the stream to store the publish before its connection closes", func() (string, bool) {
 			failIfReturned(t, "the publish", "the stream stored it", answered)
@@ -169,7 +188,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a publish interrupted by reconnect is sent again after its first copy is stored", func(t *testing.T) {
 		topic := contracts.LegacyAgentSubject("ses_unacknowledged_reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -211,16 +230,15 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}
 	})
 
-	// A cursor write under a precondition is sent again after a reconnect cuts its answer, and the
-	// stream refuses the resend because the first send already moved the cursor. That refusal is
-	// no ErrCursorMoved, which says the write stored nothing: the error wraps ErrUnacknowledged, so
-	// the listener reads the cursor back (roleKeepLaneCursor.confirm) and finds this write. The
-	// refusal is read by the one test both conditional writes share (preconditionLost), so this row
-	// holds it for Client.WriteTakeoverRecordAt too.
+	// A cursor write under a precondition is sent once, so a forced reconnect that cuts its answer
+	// leaves no resend for the stream to refuse. The error wraps ErrUnacknowledged, not
+	// ErrCursorMoved, which says the write stored nothing. The listener reads the cursor back
+	// (roleKeepLaneCursor.confirm) and finds this write. Both conditional writes share
+	// preconditionLost, so this row holds the same distinction for Client.WriteTakeoverRecordAt.
 	t.Run("a cursor write stored before a reconnect cut its answer is no ErrCursorMoved", func(t *testing.T) {
 		subject := bus.KeptRoleCursorSubject("unacknowledged-cursor-reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -251,6 +269,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		if !errors.Is(got, bus.ErrUnacknowledged) {
 			t.Fatalf("a cursor write whose answer the reconnect cut = %v, want ErrUnacknowledged", got)
 		}
+		if !errors.Is(got, bus.ErrRequestLostWithConnection) || bus.IsCASConflict(got) {
+			t.Fatalf("a cursor write whose answer the reconnect cut = %v, want ErrRequestLostWithConnection and no CAS conflict", got)
+		}
 		stored, err := client.JS().GetLastMsg(bus.Stream, subject)
 		if err != nil {
 			t.Fatalf("read the cursor back: %v", err)
@@ -263,18 +284,17 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}
 	})
 
-	// The claim route's write of a takeover record takes no precondition (WriteTakeoverRecord): it
-	// writes a subject of its own, a fresh attempt id's, which no other writer has. So the resend
-	// after a reconnect cut the first send's answer is stored too, and the write returns nil, as it
-	// must for a claim whose record stored. Under a precondition the stream would refuse that
-	// resend, which meets the first send's own copy, and the claim route would answer the claim as
-	// one whose record did not store.
+	// The claim route's write of a takeover record stores only while its subject holds nothing
+	// (WriteTakeoverRecord, nats.ExpectLastSequencePerSubject(0)). If a reconnect loses its answer,
+	// it is not sent again: the write reads the subject's newest record, finds the same claim
+	// (Role, Previous and ClaimedAt), and returns nil. The subject holds one message, the first
+	// send's, even if a pass has since moved the record on.
 	t.Run("a takeover record stored before a reconnect cut its answer is written", func(t *testing.T) {
 		const role, previous = "unacknowledged-claim", "ses_unacknowledged_previous"
 		subject := bus.TakeoverSubject(role, previous, id.New())
 		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -300,6 +320,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		if got != nil {
 			t.Fatalf("a takeover record write the stream stored before the reconnect = %v, want nil: the subject holds the record", got)
 		}
+		if n := storedOn(t, subject); n != 1 {
+			t.Fatalf("the stream holds %d takeover records on %s, want the one this call stored", n, subject)
+		}
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 		records, err := client.TakeoverRecords(testwait.Context(t), role)
 		if err != nil {
@@ -310,17 +333,15 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}
 	})
 
-	// The claim route's write of a handover record stores only while its subject holds nothing
-	// (WriteHandoverRecord), so a claim made again writes no second record. The resend after a
-	// reconnect cut the first send's answer meets that first send's own copy and is refused, and
-	// the write returns nil all the same: the subject holds the record, which is all the claim
-	// route asks.
+	// A handover record stores only while its subject holds nothing (WriteHandoverRecord), so a
+	// claim made again writes no second record. A reconnect that loses its answer sends nothing
+	// again: a read-back confirms that the subject holds its record, which is all the route asks.
 	t.Run("a handover record stored before a reconnect cut its answer is written once", func(t *testing.T) {
 		const role, previous, successor = "unacknowledged-handover", "ses_unacknowledged_replaced", "ses_unacknowledged_successor"
 		subject := bus.HandoverSubject(role, previous, successor)
 		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}

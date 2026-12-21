@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // agentTokenScopesP0Version is the migration that lets agent_tokens.scopes hold p0
@@ -15,8 +14,8 @@ const agentTokenScopesP0Version = 20261126005333
 
 // TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0: on a database at the migration before
 // it, holding personal tokens of each set an earlier release stores (person, person and approve,
-// none) and a read-only token holding read and person, the census counts no row the new check
-// refuses, and the migration gives no stored token p0: each row holds what it held. After it a
+// none) and a read-only token holding read and person, the migration gives no stored token p0:
+// each row holds what it held. After it a
 // token may hold p0 alone or beside person and approve, and a token that names no scopes still
 // takes person and approve from the column's default, never p0. The check still refuses a word
 // that is no scope, approve without person, and read beside p0, by its own name
@@ -41,9 +40,6 @@ func TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0(t *testing.T) {
 		t.Fatalf("seed the read-only token before the migration: %v", err)
 	}
 
-	if got := censusCount(t, store, agentTokenScopesP0Version); got != 0 {
-		t.Fatalf("census = %d, want 0: the check being replaced is narrower, so no stored token breaks the new one", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, agentTokenScopesP0Version)); err != nil {
 		t.Fatalf("migrate to %d: %v", agentTokenScopesP0Version, err)
 	}
@@ -86,13 +82,13 @@ func TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0(t *testing.T) {
 		"read and p0":             {"read", "p0"},
 	} {
 		err := insertAgentTokenRow(ctx, store, "agent_tokens", name, scopes)
-		var refusal *pgconn.PgError
-		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "agent_tokens_scopes_check" {
-			t.Errorf("an insert of a token holding %s (%q): %v, want SQLSTATE 23514 naming agent_tokens_scopes_check", name, scopes, err)
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
+			t.Errorf("an insert of a token holding %s (%q): %v, want SQLSTATE %s naming agent_tokens_scopes_check", name, scopes, err, pgerrcode.CheckViolation)
 		}
 	}
-	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and p0", []string{"read", "p0"}); !isSQLState(err, "23514") {
-		t.Errorf("an insert of a read-only token holding read and p0: %v, want SQLSTATE 23514", err)
+	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and p0", []string{"read", "p0"}); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Errorf("an insert of a read-only token holding read and p0: %v, want SQLSTATE %s", err, pgerrcode.CheckViolation)
 	}
 }
 

@@ -2,7 +2,6 @@ package v2rawquery
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -12,13 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// serverFile is the testdata's file of api's handlers, whose functions the rows' census names.
-const serverFile = "internal/dispatch/api/server.go"
+// serverFile is the testdata's file of api's handlers, whose functions the rows' census names, and
+// moreFile the file of the handler that parses the form, the session's reader and a writer the
+// census does not name.
+const (
+	serverFile = "internal/dispatch/api/server.go"
+	moreFile   = "internal/dispatch/api/server_more.go"
+)
 
-// census is the rows' census: the decoder a reader, the writer only linkSuccessor builds, the
-// index and listIssues, each of the testdata's api.
+// census is the rows' census: the decoder and readSession readers, the writer only linkSuccessor
+// builds, the index and listIssues, each of the testdata's api.
 var census = Census{
-	Readers:       []Exception{{Function{serverFile, "v2Decoder.readQuery"}, "the decoder"}},
+	Readers:       []Exception{{Function{serverFile, "v2Decoder.readQuery"}, "the decoder"}, {Function{moreFile, "readSession"}, "the session"}},
 	V1OnlyWriters: []V1OnlyWriter{{Writer: "successorWriter", BuiltBy: Function{serverFile, "linkSuccessor"}, Reason: "only a /api/v1 chain"}},
 	Index:         Function{serverFile, "server.getRouteIndexV2"},
 	V1Reader:      Function{serverFile, "server.listIssues"},
@@ -32,28 +36,31 @@ var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/
 var rootNames = []string{"cmd/server", "internal/dispatch/api [internal/dispatch/api.test]", "internal/dispatch/apitest [internal/dispatch/apitest.test]"}
 
 // reads are the reads of the raw query the rule reports over the testdata with the rows' census,
-// each at its line of server.go, as each root reports it.
+// each at its line of server.go or server_more.go, as each root reports it.
 func reads(root string) []string {
-	at := func(line int, message string) string {
-		return fmt.Sprintf("%s: %s:%d: v2rawquery: %s", root, serverFile, line, message)
+	at := func(file string, line int, message string) string {
+		return fmt.Sprintf("%s: %s:%d: v2rawquery: %s", root, file, line, message)
 	}
 	return []string{
-		at(37, "the function literal at internal/dispatch/api/server.go:37 in api.server.getRouteIndexV2 reads the raw query (Form), and a /api/v2 handler reaches it"),
-		at(43, "api.server.listUsersV2 reads the raw query (Query), and a /api/v2 handler reaches it"),
-		at(47, "api.pageSize reads the raw query (FormValue), and a /api/v2 handler reaches it"),
-		at(52, "api.shared reads the raw query (RawQuery), and a /api/v2 handler reaches it"),
-		at(55, "api.stray reads the raw query (Query), and no handler reaches it: list it in v2rawquery.RawQueryReaders"),
+		at(serverFile, 37, "the function literal at internal/dispatch/api/server.go:37 in api.server.getRouteIndexV2 reads the raw query (Form), and a /api/v2 handler reaches it"),
+		at(serverFile, 43, "api.server.listUsersV2 reads the raw query (Query), and a /api/v2 handler reaches it"),
+		at(serverFile, 47, "api.pageSize reads the raw query (FormValue), and a /api/v2 handler reaches it"),
+		at(serverFile, 52, "api.shared reads the raw query (RawQuery), and a /api/v2 handler reaches it"),
+		at(serverFile, 55, "api.stray reads the raw query (Query), and no handler reaches it: list it in v2rawquery.RawQueryReaders"),
+		at(moreFile, 8, "api.server.readFormsV2 reads the raw query (ParseForm), and a /api/v2 handler reaches it"),
+		at(moreFile, 25, "api.queryWriter.WriteHeader reads the raw query (RawQuery), and a /api/v2 handler reaches it"),
 	}
 }
 
 // In each root that holds api: a read
 // the index's handler hands a call in a function literal, the plant in
 // listUsersV2, a read of a helper a /api/v2 handler calls, one a /api/v1 handler and a /api/v2 one
-// both reach, and one no handler reaches are reported where they are. What the rule leaves is
-// not: the decoder the census lists, a /api/v1 handler's read, a test hook's, the read of a row
-// of the INFRA-979 tree, the read of a method of a writer only a /api/v1 chain builds, which a
-// /api/v2 handler's WriteHeader would reach through http.ResponseWriter, and a route and a read
-// that api's own test file declares.
+// both reach, one no handler reaches, a /api/v2 handler's ParseForm, and the read of a method of a
+// writer the census does not name, which a /api/v2 handler's WriteHeader reaches through
+// http.ResponseWriter, are reported where they are. What the rule leaves is not: the decoder the
+// census lists, a read in a function literal of a reader the census lists, a /api/v1 handler's
+// read, a test hook's, the read of a row of the INFRA-979 tree, the read of a method of a writer
+// only a /api/v1 chain builds, and a route and a read that api's own test file declares.
 func TestEachRawQueryReadAV2HandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -68,6 +75,7 @@ func TestEachRawQueryReadAV2HandlerReachesIsReported(t *testing.T) {
 // gone, reported at its declaration and at api's clause; a writer built by a function the census
 // does not hold it to, at the build, with that builder a /api/v2 handler reaches; a writer no
 // function builds, at its builder; and a /api/v1 reader the other handlers do not reach (stray).
+// readSession, which this census does not list, is reported at the read in its function literal.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	stale := Census{
@@ -93,6 +101,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		at("server.go", 55, "the rule does not reach api.stray (v2rawquery.V1Reader), a /api/v1 handler that reads the raw query"),
 		at("server.go", 69, "v2rawquery.V1OnlyWriters names nobodyWriter, which no function of package api builds"),
 		at("server.go", 71, "api.linkSuccessor builds a successorWriter at internal/dispatch/api/server.go:71, which v2rawquery.V1OnlyWriters holds to api.pageSize (held to another)"),
+		at("server_more.go", 14, "the function literal at internal/dispatch/api/server_more.go:14 in api.readSession reads the raw query (Query), and a /api/v2 handler reaches it"),
 	)
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(stale), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"), want...)
@@ -106,7 +115,28 @@ func TestAnIndexTheRuleDoesNotReachStopsIt(t *testing.T) {
 	unreached := census
 	unreached.Index = Function{serverFile, "server.listIssues"}
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(unreached), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
-		"cmd/server: internal/dispatch/api/server.go:17: v2rawquery: the rule reads 2 /api/v2 handlers and does not reach api.server.listIssues, GET /api/v2's (v2rawquery.Index)")
+		"cmd/server: internal/dispatch/api/server.go:17: v2rawquery: the rule reads 3 /api/v2 handlers and does not reach api.server.listIssues, GET /api/v2's (v2rawquery.Index)")
+}
+
+// A route declaration whose method, pattern, handler, test-hook mark, versions or INFRA-979 mark
+// the route reader cannot read is reported at that field, one row each.
+func TestAFieldTheReaderCannotReadIsReported(t *testing.T) {
+	t.Parallel()
+	unread := Census{
+		Index:    Function{serverFile, "server.getRouteIndexV2"},
+		V1Reader: Function{serverFile, "server.listIssues"},
+	}
+	at := func(line int, field, why string) string {
+		return fmt.Sprintf("cmd/server: internal/dispatch/api/routes_table.go:%d: v2rawquery: the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is a /api/v2 one or what serves it", line, field, why)
+	}
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "unread"), newAnalyzer(unread), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
+		at(49, "Method", "a Method that is no Method constant of net/http"),
+		at(51, "Pattern", "a Pattern that is neither a string literal nor a string constant"),
+		at(53, "Handler", "a Handler that is no method of package api, as (*server).name or s.name writes one"),
+		at(55, "TestHook", "a TestHook that is no constant"),
+		at(58, "Versions", "Versions that are no constant, or a package api that declares no constant onlyV2 to compare them with"),
+		at(62, "OfINFRA979", "an OfINFRA979 that is no constant"),
+	)
 }
 
 // A route table the reader cannot read whole is reported, at the root's own package clause where
@@ -130,8 +160,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		entries = append(entries, writer.BuiltBy)
 	}
 	for _, entry := range entries {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {
-			t.Errorf("%s names %s, which is no file of the module: %v", entry.Name, entry.File, err)
-		}
+		linttest.RequireFiles(t, entry.Name, entry.File)
 	}
 }

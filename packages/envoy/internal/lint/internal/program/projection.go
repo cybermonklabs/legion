@@ -150,6 +150,9 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	}
 	var found []RuntimeWrite
 	var reading sqltext.Printf
+	if !call.Ellipsis.IsValid() {
+		reading = sqltext.NewPrintf(len(call.Args) - 1)
+	}
 	for at := 0; at < len(format); at++ {
 		if format[at] != '%' {
 			continue
@@ -169,9 +172,14 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 		if !goesOn(verb, rest) {
 			continue
 		}
-		table := "an argument the call does not pass"
-		if argument >= 0 && 1+argument < len(call.Args) {
+		var table string
+		switch {
+		case argument < 0:
+			table = "no argument: fmt refuses the verb's index"
+		case 1+argument < len(call.Args):
 			table = types.ExprString(call.Args[1+argument])
+		default:
+			table = "an argument the call does not pass"
 		}
 		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: table, Rest: rest})
 	}

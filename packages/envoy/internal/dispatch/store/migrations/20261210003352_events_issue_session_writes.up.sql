@@ -1,0 +1,49 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261210003352_events_issue_session_writes.up.sql sha256:cc5998b3b2f9713d530d24b6c4a5fac8fd8f365f65c6effc4155d7327eee4cf4
+-- 20261210003352_events_issue_session_writes.up.sql
+--
+-- Serves the second half of a session write's advice, session_writes_since_human
+-- (sessionWritesSinceHumanQuery in internal/dispatch/api/write_advice.go): the session's
+-- messages, comments and asks on the issue after the issue's newest event by a person, which
+-- 20261210003351's index finds, counted up to contracts.SessionWritesSinceHumanMax. The index
+-- holds each session's event of those three types on an issue by (issue_key, session id, id), so
+-- the read is one walk back from the session's newest write on the issue under the id bound,
+-- which stops after the cap's live writes: the rows it answers do not grow with the events the
+-- issue holds. Without it, the read takes every event of the issue and tests its actor and its
+-- type.
+--
+-- The predicate is the read's own conditions, written as the read writes them: the actor's kind,
+-- and the type list, which is sessionWriteTypes in its order and which the read writes into its
+-- text rather than binding it, so the planner proves the predicate under the generic plan too.
+-- A change of that list needs a new index whose predicate holds the new list, or the read no
+-- longer reads through one. The predicate also holds issue_key is not null, which the read's
+-- strict = on issue_key proves, for the reason 20261210003351 gives. A plan reads the heap row of
+-- each entry it walks, since the planner reads the actor column whole for the key's
+-- actor->>'id'. The cap bounds the live writes the walk answers; the dead or invisible entries and
+-- row versions it passes on the way are bounded only by the advice savepoint's statement_timeout
+-- (internal/dispatch/api/write_advice.go). If it expires, the write commits without advice.
+--
+-- The size of the index was not measured on production. On a corpus of 1,523,420 events,
+-- 584,623 of them a session's events of the three types on an issue, the concurrent build took
+-- 1.9 s and the index holds 28 MB. Each insert of such an event adds one entry, and the outbox's
+-- publish update writes a second entry for the event's new row version until vacuum removes the
+-- dead version.
+--
+-- Built concurrently outside the runner's transaction: the build takes SHARE UPDATE EXCLUSIVE,
+-- which holds off no ordinary read or write of events.
+-- A failed build leaves an INVALID index of this name, which the runner drops
+-- with DROP INDEX CONCURRENTLY and builds again on the next attempt. The count stays correct
+-- until then, and slower.
+--
+-- On local Postgres 18 with 1,523,420 events, this and 20261210003351's concurrent builds took
+-- 1.9 s and 3.6 s and held 28 MB and 12 MB. With synchronous_commit off, 10,000 single-row inserts
+-- mixing session comments, person messages and session document versions took 0.218 ms each
+-- with both indexes and 0.204 ms without (medians of five rounds).
+-- Production's events held 2,870,703 live rows in a 2,773 MB heap (6,314 MB including indexes)
+-- on 2026-12-10 at 01:49Z, so each build reads about twice that local table, twice over.
+-- Boot applies both before serving. An older dispatch CLI prints a capped count as "You've
+-- sent 100 messages", although more may have been sent; the newer CLI says "100 or more".
+-- The advice thresholds at 3 and 6 are unchanged.
+create index concurrently if not exists events_issue_session_writes
+    on events (issue_key, (actor->>'id'), id)
+    where actor->>'kind' = 'session' and type in ('message.created', 'comment.created', 'ask.opened') and issue_key is not null;

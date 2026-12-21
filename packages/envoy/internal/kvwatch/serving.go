@@ -11,6 +11,11 @@ import (
 // yet, or the copy has not followed the bucket for longer than the stale bound.
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
 
+// ErrNotFromLeader is what WaitCaughtUp answers when a copy of the bucket's stream other than its
+// leader answered its stream read (bus.StreamState.FromLeader): that copy's sequence space can lack
+// a write the stream acknowledged, so the answer proves the copy neither caught up nor behind.
+var ErrNotFromLeader = errors.New("kvwatch: a copy other than the stream's leader answered the stream read")
+
 // defaultStaleBound is how long a copy that stopped following its bucket is still served. It is
 // under half the 5-minute live window of a session record (session.LiveWindow), so a copy within
 // it still reads a session that registers on time as live. Within it, the reconnect hook and the
@@ -129,7 +134,9 @@ type Progress struct {
 // WaitCaughtUp reads the bucket's stream once (bus.KeyValue.ReadStreamState, bounded by
 // bus.RequestTimeout and ctx), then waits at most bound for the current read to have applied a
 // record at or past the stream's LastSeq, reporting whether it caught up together with the read's
-// applied sequence and LastSeq.
+// applied sequence and LastSeq. The bound uses WithAfterFunc (time.AfterFunc by default), so a
+// test fires it through the watcher's timer seam. A bound of 0 or less arms no timer and answers
+// at the first reading.
 //
 // What it proves: on CaughtUp, the copy is on the same stream incarnation the read answered for
 // and either that stream held no messages (Msgs == 0, so no manifest can name a chunk) or the
@@ -143,9 +150,10 @@ type Progress struct {
 // The one window left is a record stored after the current read's own stream read, past its
 // Read.LastSeq, that reached the copy before the current watcher delivered it: one a write site
 // applied, which the read's marks keep (Copy.BeginRead names the gaps they miss), or one the
-// replaced watcher delivered before the install, which the read can sweep until the current
-// watcher delivers it. Neither counts toward applied, so a barrier whose LastSeq reaches such a
-// record waits for the current watcher's own delivery of it.
+// replaced watcher delivered before the install, which the current read does not complete without:
+// it completes only once the current watcher has delivered the newest record its keys held when its
+// scan ended (completeRead). Neither counts toward applied, so a barrier whose LastSeq reaches such
+// a record waits for the current watcher's own delivery of it.
 //
 // What it does not prove: it does not prove the copy still follows its bucket (the caller checks
 // Following before and after), nor that no record landed after the stream read, nor that the copy
@@ -153,16 +161,25 @@ type Progress struct {
 // stream read names a stream other than the one the watcher reads (as confirmStream compares),
 // when a new epoch installs during the wait, or when bound passes before applied reaches LastSeq;
 // a read installed in the same epoch during the wait starts applied again, and the wait goes on
-// for that read's progress. It returns the stream read's error when that read fails, and
-// ctx.Err() when ctx ends the wait.
+// for that read's progress. It returns the stream read's error when that read fails,
+// ErrNotFromLeader when a copy other than the stream's leader answered it, and ctx.Err() when ctx
+// ends the wait.
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
 	state, err := w.KV().ReadStreamState(ctx)
 	if err != nil {
 		return Progress{}, err
 	}
-	timer := time.NewTimer(bound)
-	defer timer.Stop()
+	if !state.FromLeader {
+		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
+	}
 	expired := bound <= 0
+	var passed <-chan struct{}
+	if !expired {
+		fired := make(chan struct{}, 1)
+		timer := w.after(bound, notify(fired))
+		defer timer.Stop()
+		passed = fired
+	}
 	w.mu.Lock()
 	epoch := w.epoch
 	for {
@@ -186,7 +203,7 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		w.mu.Unlock()
 		select {
 		case <-changed:
-		case <-timer.C:
+		case <-passed:
 			expired = true
 		case <-ctx.Done():
 			return progress, ctx.Err()
@@ -234,8 +251,9 @@ func (w *Watcher) Disconnected() {
 }
 
 // NeedsRead reports whether the copy does not follow its bucket and no read is under way to make
-// it: the current generation's scan has ended or never began, and no re-read (of a timed-out scan,
-// or of a recreated bucket a read of its stream found) is armed. Such a copy is repaired by nothing
+// it: the current generation's read has ended - its scan's end, and any wait past it for its
+// consumer (completeRead) - or never began, and no re-read (of a timed-out scan, or of a recreated
+// bucket a read of its stream found) is armed. Such a copy is repaired by nothing
 // but a Rewatch, for instance when the reconnect hook's Rewatch failed while the old watcher
 // survived, so the listener's self-health check reads it as a watcher to rebuild. A watcher with a
 // re-read backoff that retired its read while the re-read waits (retire) needs one too once its

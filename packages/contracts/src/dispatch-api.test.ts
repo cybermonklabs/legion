@@ -1,31 +1,28 @@
 import { describe, expect, test } from "bun:test";
-import type { BlockTypeSchema } from "./block-schema.generated";
+import { z } from "zod";
+import baseAnswersSchema from "../fixtures/my-answers-v1-f0f64168.schema.json";
+import recordedAnswers from "../fixtures/my-answers-v1-head.json";
+import apiDocument from "../schemas/dispatch-openapi.json";
 import {
+  AccessGroupChangedEventPayloadSchema,
   type Actor,
   ActorActSchema,
   ActorSchema,
   type Agent,
-  type Anchor,
-  type AnchorInput,
-  type AnswerAskInput,
-  type ArtifactBlock,
+  ArtifactApprovalSchema,
   ArtifactReviewEventPayloadSchema,
-  type ArtifactText,
-  type Ask,
-  type AskAnsweredEventPayload,
   AskEditedEventPayloadSchema,
   AskEventPayloadSchema,
-  type AskRead,
-  type AskThread,
   answerNotKept,
   BlockInvalidEventPayloadSchema,
+  CHECK_STATES_UNSETTLED,
   type ChangedReference,
   type Comment,
   CommentEventPayloadSchema,
+  CommentSchema,
   type CreateAgentMessageInput,
   type CreateCommentInput,
   type CreateMessageInput,
-  type CreateProjectInput,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   DISPATCH_SERVER_STARTED_SUBJECT,
@@ -46,17 +43,24 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
   type IdempotencyLandedCode,
+  InboundActorSchema,
+  InboundBySchema,
+  InboundWriterSchema,
+  type IssueClaimEventPayload,
+  IssueClaimEventPayloadSchema,
   IssueDeployedEventPayloadSchema,
   IssueEventPayloadSchema,
   IssuePullRequestClosedEventPayloadSchema,
+  type IssueReleasedEventPayload,
+  IssueReleasedEventPayloadSchema,
   IssueSchema,
-  type ItemBlocks,
   inboxThreadRow,
   type Message,
   MessageDeliveryEventPayloadSchema,
   type MessageDeliveryMode,
   MessageEventPayloadSchema,
   type MessageReplyInput,
+  MessageSchema,
   type MyAnswersResponse,
   type MyRepliesResponse,
   NO_ROUTE_RETRY_DELAYS_MS,
@@ -75,7 +79,11 @@ import {
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
+  WrittenArtifactReviewEventPayloadSchema,
+  WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
+  WrittenMessageEventPayloadSchema,
+  WrittenReplyBlockSchema,
 } from "./dispatch-api";
 
 test("review event validation preserves approved byte hashes and their provenance", () => {
@@ -95,11 +103,66 @@ test("review event validation preserves approved byte hashes and their provenanc
   });
 });
 
-test("a project.access_changed payload names the project and the change, and no access list", () => {
+// A review's carries_version is the version of the person's approval that Dispatch carried to it,
+// however many carries stand between, null on every other review; the payload of a Dispatch
+// released before it holds no such key.
+test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
+  const payload = {
+    artifact_id: "doc-1",
+    name: "spec.md",
+    version: 3,
+    actor: { kind: "user", id: "alice" },
+    reason: null,
+    ask_id: null,
+    kind: "person",
+  } as const;
+  for (const carries of [2, null]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactApprovalSchema.parse({
+        state: "approved",
+        latest_version: 3,
+        version: 3,
+        carries_version: carries,
+      }).carries_version
+    ).toBe(carries);
+  }
+  expect(ArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty("carries_version");
+  expect(WrittenArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty(
+    "carries_version"
+  );
+  for (const carries of [1.5, "2"]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.safeParse({ ...payload, carries_version: carries })
+        .success
+    ).toBe(false);
+    expect(
+      ArtifactApprovalSchema.safeParse({
+        state: "approved",
+        latest_version: 3,
+        carries_version: carries,
+      }).success
+    ).toBe(false);
+  }
+});
+
+test("a project.access_changed payload names the project, the change and its visibility, and no access list", () => {
   // The event is read by every reader of the project's events, so it carries no email, group name
   // or channel id, nor the time the channels changed.
   const change = { project: "CORE", change: "slack_channels" } as const;
   expect(ProjectAccessChangedEventPayloadSchema.parse(change)).toEqual(change);
+  const visible = { ...change, visibility: "private" } as const;
+  expect(ProjectAccessChangedEventPayloadSchema.parse(visible)).toEqual(visible);
+  expect(
+    ProjectAccessChangedEventPayloadSchema.safeParse({ ...change, visibility: "hidden" }).success
+  ).toBe(false);
   for (const extra of [
     { owner: "alice@example.com" },
     { slack_channels: ["C012345678"] },
@@ -108,6 +171,23 @@ test("a project.access_changed payload names the project and the change, and no 
     expect(ProjectAccessChangedEventPayloadSchema.safeParse({ ...change, ...extra }).success).toBe(
       false
     );
+  }
+});
+
+test("an access_group.changed payload names the group and the change, and no owner or member", () => {
+  // The Go writer (model.AccessGroupEventPayload) writes exactly these two fields.
+  for (const change of ["created", "updated", "deleted"] as const) {
+    const payload = { name: "crew", change };
+    expect(AccessGroupChangedEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  expect(
+    AccessGroupChangedEventPayloadSchema.safeParse({ name: "crew", change: "renamed" }).success
+  ).toBe(false);
+  for (const extra of [{ owner: "olga@example.com" }, { members: ["bob@example.com"] }]) {
+    expect(
+      AccessGroupChangedEventPayloadSchema.safeParse({ name: "crew", change: "updated", ...extra })
+        .success
+    ).toBe(false);
   }
 });
 
@@ -151,6 +231,18 @@ describe("retriesUnderKey", () => {
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_COMMITTED)).toBe(false);
     expect(retriesUnderKey(409, undefined)).toBe(false);
     expect(retriesUnderKey(422, IDEMPOTENCY_KEY_REUSED)).toBe(false);
+  });
+
+  // A test handoff's wait that ran out is Dispatch's verdict, stored under the key: asked again
+  // under that key it is replayed, so neither client asks again into a later settle.
+  test("does not retry 503 CHECK_STATES_UNSETTLED", () => {
+    expect(retriesUnderKey(503, CHECK_STATES_UNSETTLED)).toBe(false);
+    for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
+      expect(retriesUnderKey(503, code)).toBe(true);
+    }
+    for (const status of [500, 502, 504]) {
+      expect(retriesUnderKey(status, CHECK_STATES_UNSETTLED)).toBe(true);
+    }
   });
 });
 
@@ -197,25 +289,6 @@ describe("parseAsOfAbsent", () => {
     ).toEqual(["/route_status", "/open_asks/*/referenced_by_count", "/*/snoozed_until"]);
     expect(parseAsOfAbsent("/route_status,")).toEqual(["/route_status"]);
   });
-});
-
-test("models Agent activity and open-ask aggregates", () => {
-  const agent = {
-    capabilities: ["btw"],
-    dir: "/workspaces/planner",
-    host: "example-host-a",
-    last_activity: "2026-09-13T13:00:00Z",
-    last_seen: 1_726_231_200_000,
-    machine_id: "host-a",
-    open_asks: 2,
-    roles: ["planner"],
-    session_id: "planner-session",
-    state: "live",
-    title: "Planner",
-  } satisfies Agent;
-
-  expect(agent.open_asks).toBe(2);
-  expect(agent.last_activity).toBe("2026-09-13T13:00:00Z");
 });
 
 // The ten-member place object, written once on this side of the wire. The same literal is the
@@ -324,6 +397,277 @@ test("reads the proven mark of an actor and of its act's session, only as true",
   ).toBe(false);
 });
 
+describe("delegated actor wire readers", () => {
+  // The comment author, event actor and event payload author that Dispatch's real delegated write
+  // returned in its TestDelegationAttributionConsumers capture (all three are this one actor).
+  const actor = {
+    kind: "session",
+    id: "acme-agent",
+    owner: "agent@example.com",
+    project: "ACME",
+    act: { session: "legion-daemon:ACME", session_proven: true },
+    proven: true,
+  } as const satisfies Actor;
+  const identities = {
+    kind: "session",
+    id: "acme-agent",
+    proven: true,
+    act: { session: "legion-daemon:ACME", session_proven: true },
+  } as const;
+  const comment = {
+    id: "11111111-1111-4111-8111-111111111111",
+    issue_key: "ACME-1",
+    artifact_id: null,
+    author: actor,
+    body: "The answer is in the issue.",
+    anchor: null,
+    reply_to: null,
+    answers: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    deleted_at: null,
+    deleted_by: null,
+    suggestion: null,
+    created_at: "2026-12-01T00:00:00Z",
+    mentions: [],
+    deliveries: [],
+    reply_block: null,
+  } satisfies Comment;
+  const message = {
+    id: "22222222-2222-4222-8222-222222222222",
+    issue_key: "ACME-1",
+    broadcast_id: null,
+    author: actor,
+    body: "The answer is in this thread.",
+    target: null,
+    in_reply_to: "message-question",
+    deliveries: [],
+    created_at: "2026-12-01T00:00:00Z",
+    edited_at: null,
+    deleted_at: null,
+    deleted_by: null,
+    reply_block: null,
+  } satisfies Message;
+
+  test("the strict session actor preserves a delegated act and both proven marks", () => {
+    expect(ActorSchema.parse(actor)).toEqual(actor);
+    const service = {
+      kind: "session",
+      id: "ses_delegated",
+      service: "system:serviceaccount:example-agents:worker",
+      project: "ACME",
+      proven: true,
+      act: { session: "legion-daemon:ACME", session_proven: true },
+    } as const satisfies Actor;
+    expect(ActorSchema.parse(service)).toEqual(service);
+  });
+
+  test("the strict delegated actor still refuses unknown fields and false proof marks", () => {
+    for (const invalid of [
+      { ...actor, future_actor_field: true },
+      { ...actor, proven: false },
+      { ...actor, act: { ...actor.act, session_proven: false } },
+      { ...actor, act: { ...actor.act, future_act_field: true } },
+    ]) {
+      expect(ActorSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  test("inbound actor, writer and by readers keep the delegated identities", () => {
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(actor)).toMatchObject(identities);
+      expect(schema.parse({ kind: "historical-writer", id: "old-session" }).kind).toBe(
+        "historical-writer"
+      );
+    }
+  });
+
+  test("inbound delegated readers keep their stripping, passthrough and optional-id rules", () => {
+    const future = { ...actor, future_actor_field: "retained by writers" };
+    expect(InboundActorSchema.parse(future)).not.toHaveProperty("future_actor_field");
+    expect(InboundWriterSchema.parse(future)).toEqual(future);
+    expect(InboundBySchema.parse(future)).toEqual(future);
+    const withoutID = {
+      kind: "session",
+      proven: true,
+      act: { session: "legion-daemon:ACME", session_proven: true },
+    } as const;
+    expect(InboundBySchema.parse(withoutID)).toEqual(withoutID);
+    expect(InboundActorSchema.safeParse(withoutID).success).toBe(false);
+    expect(InboundWriterSchema.safeParse(withoutID).success).toBe(false);
+  });
+
+  test("inbound readers take every proof mark and scope word the API's Actor declares", () => {
+    // OpenAPI's Actor and ActorAct declare boolean proof marks and string scope words; keyed
+    // write answers are read through these schemas, so a narrower reading loses the answer.
+    const declared = {
+      kind: "session",
+      id: "acme-agent",
+      proven: false,
+      act: { session: "legion-daemon:ACME", session_proven: false, scopes: ["future-scope"] },
+    };
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(declared)).toEqual(declared);
+    }
+    expect(ActorSchema.safeParse(declared).success).toBe(false);
+  });
+
+  test("a real v2 comment read parses with each delegated author kept", () => {
+    // GET /api/v2/comments/{id} as TestDelegationAttributionConsumers logged it
+    // (DELEGATION_V2_READ_CAPTURE) after two real broker-issued delegated writes.
+    const { replies, ...thread } = JSON.parse(
+      `{"id":"a49b1d2d-37d3-4ba8-9771-d7903841427b","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-agent","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject one retained its identity /api/v2","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.732266Z","mentions":[],"deliveries":[],"reply_block":null,"replies":[{"id":"a7ae750b-bb7c-4f40-8385-b63ca6729bfa","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-independent-writer","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject two has independent words /api/v2","anchor":null,"reply_to":"a49b1d2d-37d3-4ba8-9771-d7903841427b","answers":"a49b1d2d-37d3-4ba8-9771-d7903841427b","ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.962644Z","mentions":[],"deliveries":[],"reply_block":null}]}`
+    ) as { replies: { author: unknown }[]; author: unknown };
+    expect(replies).toHaveLength(1);
+    for (const raw of [thread, ...replies]) {
+      const read = CommentSchema.parse(raw);
+      expect(raw.author).toEqual(read.author);
+      expect(InboundActorSchema.parse(read.author)).toMatchObject({
+        proven: true,
+        act: { session: "legion-daemon:ACME", session_proven: true },
+      });
+    }
+  });
+
+  test("comment reads and written events preserve the delegated author and resolver", () => {
+    expect(CommentSchema.parse(comment).author).toEqual(actor);
+    const resolved = {
+      ...comment,
+      resolved: true,
+      resolved_by: actor,
+      resolved_at: "2026-12-01T00:01:00Z",
+    };
+    expect(CommentSchema.parse(resolved).resolved_by).toEqual(actor);
+    const payload = { ...resolved, artifact_name: "" };
+    expect(WrittenCommentEventPayloadSchema.parse(payload)).toMatchObject({
+      author: actor,
+      resolved_by: actor,
+    });
+  });
+
+  test("comment event framing and its parsed payload preserve the delegated identities", () => {
+    const event = DispatchEventSchema.parse({
+      id: 41,
+      seq: 1,
+      issue_key: "ACME-1",
+      type: "comment.created",
+      actor,
+      created_at: "2026-12-01T00:00:00Z",
+      notify: false,
+      payload: { ...comment, artifact_name: "" },
+    });
+    expect(event.actor).toEqual(actor);
+    expect(CommentEventPayloadSchema.parse(event.payload).author).toMatchObject(identities);
+  });
+
+  test("message reads and written events preserve the delegated author", () => {
+    expect(MessageSchema.parse(message).author).toEqual(actor);
+    expect(WrittenMessageEventPayloadSchema.parse(message).author).toEqual(actor);
+  });
+
+  test("message event framing and its parsed payload preserve the delegated identities", () => {
+    const event = DispatchEventSchema.parse({
+      id: 42,
+      seq: 2,
+      issue_key: "ACME-1",
+      type: "message.created",
+      actor,
+      created_at: "2026-12-01T00:00:00Z",
+      notify: false,
+      payload: message,
+    });
+    expect(event.actor).toEqual(actor);
+    expect(MessageEventPayloadSchema.parse(event.payload).author).toMatchObject(identities);
+  });
+
+  test("a targeted comment payload preserves the delegated author", () => {
+    expect(
+      DispatchTargetedCommentPayloadSchema.parse({ ...comment, artifact_name: "" }).author
+    ).toMatchObject(identities);
+  });
+
+  test("a targeted message payload preserves the delegated author", () => {
+    expect(
+      DispatchTargetedMessagePayloadSchema.parse({
+        ...message,
+        target: "session:ses_recipient",
+      }).author
+    ).toMatchObject(identities);
+  });
+
+  test("a nested reply-block reader preserves the delegated deleting actor's proof", () => {
+    const block = {
+      node: "comment/comment-previous#b1",
+      block_id: "b1",
+      text: "",
+      removed: true,
+      deleted_at: "2026-12-01T00:00:00Z",
+      deleted_by: actor,
+    };
+    expect(ReplyBlockSchema.parse(block).deleted_by).toEqual(actor);
+    expect(WrittenReplyBlockSchema.parse(block).deleted_by).toEqual(actor);
+    expect(CommentSchema.parse({ ...comment, reply_block: block }).reply_block).toEqual(block);
+    expect(MessageSchema.parse({ ...message, reply_block: block }).reply_block).toEqual(block);
+    expect(
+      CommentEventPayloadSchema.parse({ ...comment, reply_block: block }).reply_block?.deleted_by
+    ).toEqual(actor);
+    expect(
+      MessageEventPayloadSchema.parse({ ...message, reply_block: block }).reply_block?.deleted_by
+    ).toEqual(actor);
+    const parsed = ReplyBlockSchema.parse({
+      ...block,
+      future_block_field: true,
+      deleted_by: {
+        ...actor,
+        future_actor_field: true,
+        act: { ...actor.act, future_act_field: true },
+      },
+    });
+    expect(parsed).toEqual(block);
+  });
+
+  test("an ordinary owned-session self-act remains distinct from a delegated act", () => {
+    const self = {
+      kind: "session",
+      id: "ses_delegated",
+      owner: "ada@example.com",
+      project: "ACME",
+      proven: true,
+      act: { session: "ses_delegated", session_proven: true },
+    } as const satisfies Actor;
+    expect(ActorSchema.parse(self)).toEqual(self);
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(self)).toMatchObject({
+        kind: "session",
+        id: "ses_delegated",
+        proven: true,
+        act: { session: "ses_delegated", session_proven: true },
+      });
+    }
+  });
+
+  test("an ordinary person-agent act still credits the person and names their agent", () => {
+    const person = {
+      kind: "user" as const,
+      id: "ada@example.com",
+      proven: true,
+      act: { session: "ses_delegated", session_proven: true, scopes: ["person" as const] },
+    } satisfies Actor;
+    expect(ActorSchema.parse(person)).toEqual(person);
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(person)).toMatchObject({
+        kind: "user",
+        id: "ada@example.com",
+        act: { session: "ses_delegated", session_proven: true, scopes: ["person"] },
+      });
+    }
+  });
+});
+
 test("keeps what an issue write changed, its ancestors and its thread logins, and accepts an event without them", () => {
   const payload = {
     status: "done",
@@ -333,6 +677,33 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   };
   expect(IssueEventPayloadSchema.parse(payload)).toEqual(payload);
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
+});
+
+// A claim and a release name the issue's ancestors as `issue.created`, `issue.updated` and
+// `issue.closed` do, [] for a root, and an event written before the member existed carries none.
+test("keeps the ancestors of a claim and a release, [] for a root, and accepts an event without them", () => {
+  const claim = { actor: { kind: "session", id: "ses_1" }, at: "2026-12-04T05:00:00Z" } as const;
+  const claimed = {
+    key: "CORE-3",
+    status: "in_progress",
+    repo: null,
+    resolved_repo: null,
+    claim,
+    reason: "claimed",
+    ancestors: ["CORE-2", "CORE-1"],
+  } satisfies IssueClaimEventPayload;
+  expect(IssueClaimEventPayloadSchema.parse(claimed)).toEqual(claimed);
+  const released = {
+    ...claimed,
+    key: "CORE-1",
+    claim: null,
+    previous_claim: claim,
+    reason: "released",
+    ancestors: [],
+  } satisfies IssueReleasedEventPayload;
+  expect(IssueReleasedEventPayloadSchema.parse(released)).toEqual(released);
+  const { ancestors: _, ...older } = released;
+  expect(IssueReleasedEventPayloadSchema.parse(older)).toEqual(older);
 });
 
 // An issue carries its due date, a day or null, on every read and every issue.* event of a
@@ -387,6 +758,117 @@ test("an issue and an issue event parse with a due date, with null, and without 
       IssueEventPayloadSchema.parse({ ...read, ...fields }),
       `IssueEventPayloadSchema, ${reading}`
     ).toEqual(read);
+  }
+});
+
+// The issue event of a marked status write (POST /api/v2/issues/{key}/status-writes) carries the
+// UUID its caller sent, `write_id`, and every other issue event, and every event of a Dispatch
+// older than the route, carries no member. WrittenIssueEventPayloadSchema refuses a member it
+// does not declare, so it must take both, and a write_id that is no UUID it refuses. The bus's
+// reading drops the member, as it drops the due date: a frame with it reads as the same frame
+// without it.
+test("an issue event parses with a write id and without the member", () => {
+  const issue = {
+    key: "ACME-3",
+    project: "ACME",
+    number: 3,
+    title: "Start the next change",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: ["legion"],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-3",
+    last_seq: 9,
+    changed: ["status"],
+  };
+  for (const [reading, fields] of [
+    ["a marked status write's event", { write_id: "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71" }],
+    ["no member, as every other write's event and an older Dispatch's send it", {}],
+  ] as const) {
+    const payload = { ...issue, ...fields };
+    expect<unknown>(
+      WrittenIssueEventPayloadSchema.safeParse(payload),
+      `WrittenIssueEventPayloadSchema, ${reading}`
+    ).toEqual({ success: true, data: payload });
+    const read = {
+      title: issue.title,
+      status: issue.status,
+      priority: issue.priority,
+      changed: issue.changed,
+    };
+    expect<unknown>(
+      IssueEventPayloadSchema.parse({ ...read, ...fields }),
+      `IssueEventPayloadSchema, ${reading}`
+    ).toEqual(read);
+  }
+  expect(
+    WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
+    "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
+  ).toBe(false);
+});
+
+test("an issue event keeps a board move cause and rejects malformed causes", () => {
+  const issue = {
+    key: "ACME-4",
+    project: "ACME",
+    number: 4,
+    title: "Keep this card in place",
+    status: "todo",
+    priority: null,
+    rank: "V",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-17T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-4",
+    last_seq: 10,
+    changed: ["rank"],
+  };
+  const cause = { kind: "rank", issue: "BETA-2" };
+  const payload = { ...issue, cause };
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(payload)).toEqual(payload);
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
+  const read = {
+    title: issue.title,
+    status: issue.status,
+    priority: issue.priority,
+    rank: issue.rank,
+    changed: issue.changed,
+  };
+  expect(IssueEventPayloadSchema.parse({ ...read, cause })).toEqual(read);
+  for (const malformed of [
+    null,
+    { kind: "other", issue: "BETA-2" },
+    { kind: "rank" },
+    { kind: "rank", issue: 2 },
+    { kind: "rank", issue: "BETA-2", other: "HIDDEN-1" },
+  ]) {
+    expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, cause: malformed }).success).toBe(
+      false
+    );
   }
 });
 
@@ -544,24 +1026,6 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   });
 });
 
-test("models every supported typed-block content rule", () => {
-  const types: readonly BlockTypeSchema[] = [
-    { attributes: {}, content: "paragraph+", name: "paragraphs", render: "host" },
-    { attributes: {}, content: "block+", name: "blocks", render: "host" },
-    {
-      attributes: {},
-      content: "paragraph+ bullet_list?",
-      name: "ask",
-      render: "host",
-    },
-  ];
-
-  expect(types.map((type) => type.content)).toEqual([
-    "paragraph+",
-    "block+",
-    "paragraph+ bullet_list?",
-  ]);
-});
 test("requires a positive opened event id on an ask event payload", () => {
   expect(AskEventPayloadSchema.safeParse({ question: "Q" }).success).toBe(false);
   expect(AskEventPayloadSchema.safeParse({ opened_event_id: 0, question: "Q" }).success).toBe(
@@ -630,94 +1094,26 @@ test("parses an ask a person declined to answer, note and Dispatch's words apart
   expect(parsed.resolution?.dispatch_words).toStartWith("The person chose not to answer");
 });
 
-test("models answer changes, ask answer history, and the answers page", () => {
-  const answer = {
-    user: "alice@example.com",
-    selected: ["Ship"],
-    text: null,
-    at: "2026-10-08T00:01:00Z",
-  };
-  const ask = {
-    id: "ask-1",
-    issue_key: "CORE-1",
-    artifact_id: null,
-    block_id: null,
-    author: { kind: "session", id: "session-1" } as const,
-    kind: "question" as const,
-    question: "Ship it?",
-    options: [{ label: "Ship" }, { label: "Hold" }],
-    multiple: false,
-    urgency: "med" as const,
-    anchor: null,
-    state: "answered" as const,
-    answer,
-    opened_event_id: 7,
-    created_at: "2026-10-08T00:00:00Z",
-    edited_at: null,
-    asked_of: null,
-    asked_of_by: null,
-    asked_of_at: null,
-  } satisfies Ask;
-  const input = {
-    selected: ["Hold"],
-    expected_edited_at: null,
-    expected_answer_at: answer.at,
-  } satisfies AnswerAskInput;
-  const payload = {
-    ...ask,
-    previous_answer: { ...answer, selected: ["Hold"] },
-  } satisfies AskAnsweredEventPayload;
-  const read = {
-    ask,
-    replies: [],
-    edits: [],
-    answers: [answer],
-    followers: [],
-    claimant: "session-claimant",
-    route: "role:reviewer",
-    route_status: "live",
-    route_holder: "session-reviewer",
-    route_status_reason: null,
-  } satisfies AskRead;
-  const thread = {
-    replies: [],
-    edits: [],
-    answers: [],
-    followers: [],
-    claimant: null,
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-  } satisfies AskThread;
-  const page = {
-    rows: [
-      {
-        kind: "answer",
-        at: answer.at,
-        ask_id: ask.id,
-        ref: "/issues/CORE-1/asks/ask-1",
-        question: ask.question,
-        ask_kind: ask.kind,
-        ask_state: ask.state,
-        edited_at: null,
-        owner: { issue: { key: "CORE-1", title: "Release" } },
-        answer,
-        current: true,
-      },
-    ],
-    total: 1,
-    limit: 50,
-    offset: 0,
-  } satisfies MyAnswersResponse;
-
-  expect([
-    input.expected_answer_at,
-    payload.previous_answer.selected,
-    read.answers,
-    thread.answers,
-    page.rows[0]?.current,
-  ]).toEqual([answer.at, ["Hold"], [answer], [], true]);
+test("a recorded answers page preserves the v1 contract while adding optional issue context", () => {
+  const answer = recordedAnswers satisfies MyAnswersResponse;
+  // This is the recorded Go-emitted schema; JSON imports widen its keyword literals.
+  const baseSchema = z.fromJSONSchema(baseAnswersSchema as unknown as z.core.JSONSchema.JSONSchema);
+  const schema = z.fromJSONSchema({
+    $ref: "#/$defs/MyAnswersResponse",
+    $defs: JSON.parse(
+      JSON.stringify(apiDocument.components.schemas).replaceAll("#/components/schemas/", "#/$defs/")
+    ),
+  });
+  expect(baseSchema.safeParse(answer).success).toBe(true);
+  expect(schema.parse(answer)).toEqual(answer);
+  expect(answer.rows[0]).toMatchObject({ project: "TEST", root: "TEST-1" });
+  // The old required question cannot be renamed and still pass this check.
+  const renamed = structuredClone(answer);
+  const row = renamed.rows[0];
+  if (row === undefined) throw new Error("the recorded server response has no rows");
+  Reflect.set(row, "prompt", row.question);
+  Reflect.deleteProperty(row, "question");
+  expect(baseSchema.safeParse(renamed).success).toBe(false);
 });
 
 test("models the Inbox's Reply and Agent rows and the read mark's event", () => {
@@ -951,90 +1347,6 @@ test("preserves block-pinned and legacy anchors in ask event payloads", () => {
   });
 });
 
-test("models full orphaned anchor refresh events without a notification", () => {
-  const actor: Actor = { id: "alice", kind: "user" };
-  const anchor: Anchor = {
-    artifact_id: "artifact-1",
-    block_id: "block-1",
-    mark_id: "mark-1",
-    orphaned: true,
-    quote: "Removed text",
-    version: 3,
-  };
-  const ask = {
-    anchor,
-    artifact_id: null,
-    block_id: null,
-    anchor_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
-    answer: null,
-    author: { id: "session-1", kind: "session" } as const,
-    created_at: "2026-09-18T00:00:00Z",
-    edited_at: null,
-    id: "ask-1",
-    issue_key: "CORE-1",
-    kind: "question" as const,
-    multiple: false,
-    opened_event_id: 7,
-    options: [{ label: "Review the revised plan" }],
-    question: "The release is ready, but the revised plan needs review. How should we proceed?",
-    state: "open" as const,
-    urgency: "med" as const,
-    asked_of: null,
-    asked_of_by: null,
-    asked_of_at: null,
-  } satisfies Ask;
-  const comment = {
-    anchor,
-    answers: null,
-    artifact_id: null,
-    reply_block: null,
-    author: { id: "session-1", kind: "session" } as const,
-    body: "This suggestion is now stale.",
-    created_at: "2026-09-18T00:00:00Z",
-    deleted_at: null,
-    deleted_by: null,
-    deliveries: [],
-    edited_at: null,
-    id: "comment-1",
-    issue_key: "CORE-1",
-    mentions: [],
-    reply_to: null,
-    resolved: false,
-    resolved_at: null,
-    resolved_by: null,
-    suggestion: { accepted: null, replace_with: "Replacement" },
-    ask_id: null,
-    turn: null,
-  } satisfies Comment;
-  const events: DispatchEvent[] = [
-    {
-      actor,
-      created_at: "2026-09-18T00:01:00Z",
-      id: 8,
-      issue_key: "CORE-1",
-      notify: false,
-      payload: ask,
-      seq: 8,
-      type: "ask.anchor_refreshed",
-    },
-    {
-      actor,
-      created_at: "2026-09-18T00:01:01Z",
-      id: 9,
-      issue_key: "CORE-1",
-      notify: false,
-      payload: { ...comment, artifact_name: "spec.md", artifact_slug: "spec", project_key: "CORE" },
-      seq: 9,
-      type: "comment.anchor_refreshed",
-    },
-  ];
-
-  expect(events.map((event) => event.type)).toEqual([
-    "ask.anchor_refreshed",
-    "comment.anchor_refreshed",
-  ]);
-});
-
 test("accepts an artifact-owned ask edit event", () => {
   const event: DispatchEvent = {
     id: 72,
@@ -1150,50 +1462,6 @@ test("rejects edit history on non-edit ask events", () => {
       },
     }).success
   ).toBe(false);
-});
-
-test("permits the actor supplied with an agent project creation request", () => {
-  const input: CreateProjectInput = {
-    actor: { id: "session-1", kind: "session" },
-    key: "DSP",
-    name: "Dispatch",
-  };
-
-  expect(input).toEqual({
-    actor: { id: "session-1", kind: "session" },
-    key: "DSP",
-    name: "Dispatch",
-  });
-});
-
-test("models anchors pinned to a block while preserving mark selectors", () => {
-  const anchor: Anchor = {
-    artifact_id: "artifact-1",
-    block_id: "block-1",
-    mark_id: "mark-1",
-    version: 2,
-    quote: "selected text",
-    orphaned: false,
-  };
-  const quoteInput: AnchorInput = {
-    artifact: "spec",
-    quote: "selected text",
-    occurrence: 1,
-  };
-  const markInput: AnchorInput = { artifact: "spec", mark_id: "mark-1" };
-
-  expect({ anchor, quoteInput, markInput }).toEqual({
-    anchor: {
-      artifact_id: "artifact-1",
-      block_id: "block-1",
-      mark_id: "mark-1",
-      version: 2,
-      quote: "selected text",
-      orphaned: false,
-    },
-    quoteInput: { artifact: "spec", quote: "selected text", occurrence: 1 },
-    markInput: { artifact: "spec", mark_id: "mark-1" },
-  });
 });
 
 test("models comment thread lifecycle events and author edits", () => {
@@ -1596,92 +1864,6 @@ test("accepts a document event with an unlinked owner", () => {
       payload: {},
     }).success
   ).toBe(true);
-});
-
-test("models per-block anchor reference counts", () => {
-  const block: ArtifactBlock = {
-    from: 12,
-    id: "block-1",
-    references: { asks: 1, comments: 2 },
-    to: 32,
-    token: "sha256:block-token",
-    type: "paragraph",
-  };
-  expect(block.references).toEqual({ asks: 1, comments: 2 });
-});
-
-test("keeps document read tokens optional for older Dispatch servers", () => {
-  // The route table states `token` on both reads, so the contract's own shapes always carry one;
-  // an older Dispatch answers without it, which is that answer minus the field. Such a text read
-  // carries no `unsettled` either, which a newer Dispatch answers beside the version.
-  const block: Omit<ArtifactBlock, "token"> = {
-    from: 0,
-    id: "legacy-block",
-    references: { asks: 0, comments: 0 },
-    to: 6,
-    type: "paragraph",
-  };
-  const text: Omit<ArtifactText, "token" | "unsettled"> = { markdown: "legacy", version: null };
-
-  expect("token" in block).toBe(false);
-  expect("token" in text).toBe(false);
-});
-
-test("models a comment's and a direct message's blocks", () => {
-  const comment = "11111111-1111-4111-8111-111111111111";
-  const commentBlocks: ItemBlocks = {
-    item: {
-      kind: "comment",
-      id: comment,
-      issue_key: "CORE-1",
-      ref: `dispatch://CORE-1/comment/${comment}`,
-      made_by: [{ kind: "user", id: "alice" }],
-      made_at: "2026-10-28T00:00:00Z",
-      changed_by: [{ kind: "user", id: "alice" }],
-      changed_at: "2026-10-28T00:00:00Z",
-      parent: { kind: "issue", id: "CORE-1", ref: "dispatch://CORE-1" },
-      parent_version: null,
-    },
-    revision: 2,
-    indexed: true,
-    blocks: [
-      {
-        id: "b1",
-        type: "paragraph",
-        text: "Alpha 😀.",
-        ref: `dispatch://CORE-1/comment/${comment}#b-b1`,
-        from: 0,
-        to: "Alpha 😀.".length,
-        changed_revision: 1,
-        changed_at: "2026-10-28T00:00:00Z",
-        embedding: "embedded",
-      },
-    ],
-  };
-  // A direct message has no address and no revision; neither has any of its blocks.
-  const directBlocks: ItemBlocks = {
-    item: {
-      kind: "message",
-      id: "33333333-3333-4333-8333-333333333333",
-      made_by: [{ kind: "user", id: "alice" }],
-      made_at: "2026-10-28T00:00:00Z",
-      changed_by: [{ kind: "user", id: "alice" }],
-      changed_at: "2026-10-28T00:00:00Z",
-      // A direct message belongs to no issue, so its node has no parent.
-      parent: null,
-      parent_version: null,
-    },
-    indexed: true,
-    blocks: [
-      { id: "b1", type: "paragraph", text: "Where?", from: 0, to: 6, embedding: "embedded" },
-    ],
-  };
-  const owed: ItemBlocks = { ...commentBlocks, indexed: false, blocks: [] };
-
-  expect(commentBlocks.blocks?.[0]?.to).toBe(9);
-  expect(directBlocks.revision).toBeUndefined();
-  expect(directBlocks.blocks?.[0]?.ref).toBeUndefined();
-  expect(owed.blocks).toEqual([]);
 });
 
 test("a Kubernetes service subject renders as namespace/name, and anything else renders whole", () => {

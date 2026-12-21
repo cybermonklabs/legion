@@ -17,7 +17,9 @@
 //     legionfacts/store.go closes the rows it reads at the read's clock (`.At(at)`);
 //   - no field of api's type server, what the process keeps between requests, holds the facts or
 //     the population they are computed from (cachedFacts, read off each field's type as go/types
-//     writes it, each package by its name).
+//     writes it, each package by its name); each field that server's value holds through embedded
+//     structs, at any depth, promoted or not, counts as server's own (the process still keeps those
+//     fields), named by the first path from server the walk finds.
 //
 // Each rule is judged in the pass of the package whose files it reads. The close's two files are
 // in two packages: legion/metrics gives the pass of legionfacts, which imports it, the count of
@@ -49,7 +51,7 @@ import (
 // field of api's server that holds the facts between requests.
 var Analyzer = &analysis.Analyzer{
 	Name:      "boardreadpath",
-	Doc:       "reports a line of the Legion board's read path (internal/dispatch/api, internal/dispatch/legion, and boardreadpath.ReadPathFiles) that calls a fact computation or adds elapsed time to a stored fact outside boardreadpath.CloseFiles, a close that makes no length of time, a legionfacts/store.go that closes no row at the read's clock, and a field of api's server whose type holds the facts",
+	Doc:       "reports a line of the Legion board's read path (the non-test files of internal/dispatch/api and internal/dispatch/legion, and boardreadpath.ReadPathFiles) that calls a fact computation or adds elapsed time to a stored fact outside boardreadpath.CloseFiles, a close that makes no length of time, a legionfacts/store.go that closes no row at the read's clock, and a field of api's server whose type holds the facts",
 	Run:       run,
 	FactTypes: []analysis.Fact{new(closeLengths)},
 }
@@ -212,7 +214,11 @@ func packageClause(files map[string]*ast.File, file string) token.Pos {
 }
 
 // judgeServer reports each field of api's type server whose type holds the facts or their
-// population, and a server with no field to read.
+// population, and a server with no field to read. Each field that server's value holds through
+// embedded structs, at any depth, promoted or not, counts as server's own (the process still keeps
+// those fields) and is named by the first path from server the walk finds, the embedded fields'
+// names joined by dots. A field whose type holds the facts is reported and not read into; each
+// embedded struct of any package is read once, so a cycle of embedded structs ends.
 func judgeServer(pass *analysis.Pass) {
 	named, _ := pass.Pkg.Scope().Lookup(serverType).(*types.TypeName)
 	var fields *types.Struct
@@ -233,11 +239,36 @@ func judgeServer(pass *analysis.Pass) {
 		}
 		return other.Name()
 	}
-	for field := range fields.Fields() {
-		written := types.TypeString(field.Type(), qualifier)
-		if cachedFacts.MatchString(written) {
-			report.Reportf(pass, field.Pos(), "the server holds the facts between requests: its field %s is a %s, and the board reads the facts per request, so a process keeps no population of them",
-				field.Name(), written)
+	walked := map[*types.Named]bool{}
+	if self, ok := types.Unalias(named.Type()).(*types.Named); ok {
+		walked[self] = true
+	}
+	var judge func(fields *types.Struct, path string)
+	judge = func(fields *types.Struct, path string) {
+		for field := range fields.Fields() {
+			name := path + field.Name()
+			written := types.TypeString(field.Type(), qualifier)
+			if cachedFacts.MatchString(written) {
+				report.Reportf(pass, field.Pos(), "the server holds the facts between requests: its field %s is a %s, and the board reads the facts per request, so a process keeps no population of them",
+					name, written)
+				continue
+			}
+			if !field.Embedded() {
+				continue
+			}
+			embedded := types.Unalias(field.Type())
+			if pointer, ok := embedded.(*types.Pointer); ok {
+				embedded = types.Unalias(pointer.Elem())
+			}
+			declared, ok := embedded.(*types.Named)
+			if !ok || walked[declared] {
+				continue
+			}
+			if inner, ok := declared.Underlying().(*types.Struct); ok {
+				walked[declared] = true
+				judge(inner, name+".")
+			}
 		}
 	}
+	judge(fields, "")
 }

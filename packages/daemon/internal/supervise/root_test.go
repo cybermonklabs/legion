@@ -9,6 +9,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -19,6 +20,7 @@ import (
 // releases it: under a sandbox a release deletes the claim's objects, and the root issue's volume
 // with them.
 func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.launch()
 	alive := h.locator()
@@ -37,6 +39,7 @@ func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testin
 // the claim keeps its session and stays resumable — and known to the orphan sweep, which under a
 // sandbox would otherwise delete its Sandbox and the issue's volume with it.
 func TestARootClaimsExitSuspendsIt(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
@@ -70,6 +73,7 @@ func TestARootClaimsExitSuspendsIt(t *testing.T) {
 // finished root live: the error is logged and the claim is suspended anyway, its secret revoked,
 // with the process remembered for the resume to wait out.
 func TestARootExitWhoseSuspendFailsStillSuspendsIt(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
 	loc := h.locator()
@@ -95,6 +99,7 @@ func TestARootExitWhoseSuspendFailsStillSuspendsIt(t *testing.T) {
 // acknowledged, no turn started — is retired with it: the next resume starts with its new phase's
 // task, never the finished one's. That holds whether or not the runtime could suspend the process.
 func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
+	t.Parallel()
 	for _, failSuspend := range []bool{false, true} {
 		name := "suspend ok"
 		if failSuspend {
@@ -130,8 +135,11 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 // The compound failure: a root's exit whose Suspend fails leaves a process that may still run, the
 // resumes that follow are refused while it does, and the claim fails. The retry the workflow sends
 // next resumes the same session after that exited process — never with nothing to wait out, which
-// on tmux would start a second agent on the session beside the first.
+// on tmux would start a second agent on the session beside the first. The workflow's retry leaves
+// the hour of the claim's failed launches (Claim.LaunchFailureTimes), which the refused resumes
+// filled, so it comes after that hour.
 func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
 	exited := h.locator()
@@ -144,6 +152,7 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 		t.Fatalf("resume returned %v, want the runtime's refusal", err)
 	}
 	h.wantState(StateFailed)
+	h.advance(time.Hour)
 
 	h.must(RequestRetry{Claim: rootToken})
 
@@ -160,6 +169,7 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 // The tree's close is the one thing that releases its root: a root the daemon already suspended
 // has no process, so the release carries no locator.
 func TestTreeCloseReleasesASuspendedRootWithNoLocator(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
 	h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
@@ -173,6 +183,7 @@ func TestTreeCloseReleasesASuspendedRootWithNoLocator(t *testing.T) {
 
 // Its close releases the root from any state: whatever runs is stopped, and the claim retires.
 func TestTreeCloseReleasesALiveRoot(t *testing.T) {
+	t.Parallel()
 	for _, state := range liveStates {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
@@ -197,6 +208,7 @@ func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 // ends a tree no workflow issue backs is the operator's close, so its refusal names that too; a
 // workflow issue's tree ends when its linger expires, and its refusal does not.
 func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
+	t.Parallel()
 	const (
 		refused   = "stop refused: the tree's root claim ends only when its tree closes; "
 		closeIt   = "; no workflow issue backs its tree, so legion claims close ends it"
@@ -283,6 +295,7 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 // runs on it, so a claim that could be neither stopped nor suspended there would keep that
 // capability until its process died. The suspension revokes it and keeps the session to resume.
 func TestARegisteredRootCanBeSuspendedAndResumed(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateRegistered)
 	loc := h.locator()

@@ -2,8 +2,8 @@
 // slowest-jobs table and the failed-in-24-hours table, each with the prototype's data-* attributes.
 // Every number, every target and every day comes from GET /api/v1/delivery/pipeline; nothing is
 // computed here but the two lead-time cards' met/missed, which the prototype judges on the page as
-// this does, against the targets the response carries. Differences, each from LEGION-567's slice 3
-// plan or for the same reason as the measures panel's: Dispatch's sidebar replaces the
+// this does, against the targets the response carries. Differences, each for the same reason as
+// the measures panel's: Dispatch's sidebar replaces the
 // prototype's row of page links; the cards take the prototype's column counts at the prototype's
 // content widths (one column, two from 46rem, six from 78rem: its `md:grid-cols-2
 // xl:grid-cols-6` less its `px-4` page padding) measured on the page's own width rather than the
@@ -19,6 +19,7 @@
 // `?at=` is the test and screenshot hook: the page forwards it to the route, which then names the
 // seven days ending on at's day and looks back 24 hours from it, so a fixture dated in the past
 // renders as "today", and a failure's age is measured from it. The page never writes it.
+import { ageText } from "@legion/contracts/elapsed-text";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -54,8 +55,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { formatDue, formatDuration, formatRate } from "./lib/format";
-import { formatAge } from "./lib/freshness";
+import { formatDue, formatMinutes, formatRate } from "./lib/format";
 import { SourceFreshness } from "./SourceFreshness";
 import { Sparkbars } from "./Sparkbars";
 import { SpreadBars } from "./SpreadBars";
@@ -198,7 +198,7 @@ export function PipelineView({
         {(checks.slowest_jobs ?? []).length === 0 ? (
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job has 50 timed results yet.</p>
         ) : (
-          <TableShell className="mt-1 max-w-6xl" label="PR CI: slowest jobs" size="compact">
+          <TableShell className="mt-1" label="PR CI: slowest jobs" size="compact">
             <TableHead>
               <TableHeadCell>Job</TableHeadCell>
               <TableHeadCell align="right">Today median</TableHeadCell>
@@ -217,22 +217,22 @@ export function PipelineView({
                   <TableRow data-job={job.name} key={job.name}>
                     <TableCell>{job.name}</TableCell>
                     <TableCell align="right" weight="semibold">
-                      {formatDuration(today.median_minutes)}
+                      {formatMinutes(today.median_minutes)}
                     </TableCell>
-                    <TableCell align="right">{formatDuration(today.p90_minutes)}</TableCell>
+                    <TableCell align="right">{formatMinutes(today.p90_minutes)}</TableCell>
                     <TableCell align="right" tone="muted">
                       {today.n}
                     </TableCell>
                     <TableCell align="right" weight="semibold">
-                      {formatDuration(job.total.median_minutes)}
+                      {formatMinutes(job.total.median_minutes)}
                     </TableCell>
-                    <TableCell align="right">{formatDuration(job.total.p90_minutes)}</TableCell>
+                    <TableCell align="right">{formatMinutes(job.total.p90_minutes)}</TableCell>
                     <TableCell align="right" tone="muted">
                       {job.total.n}
                     </TableCell>
                     <TableCell align="right">{formatRate(job.total.success_rate)}</TableCell>
                     <TableCell>
-                      <SpreadBars days={job.days ?? []} format={formatDuration} noun="results" />
+                      <SpreadBars days={job.days ?? []} format={formatMinutes} noun="results" />
                     </TableCell>
                   </TableRow>
                 );
@@ -254,7 +254,7 @@ export function PipelineView({
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job failed in the last 24 hours.</p>
         ) : (
           <TableShell
-            className="mt-1 max-w-4xl"
+            className="mt-1"
             // Each row links its last failure's run.
             holdsControls
             label="PR CI: jobs that failed in the last 24 hours"
@@ -285,7 +285,7 @@ export function PipelineView({
                       rel="noreferrer"
                       target="_blank"
                     >
-                      {formatAge(Math.max(0, (nowMs - Date.parse(job.last_failed_at)) / 1000))}
+                      {ageText(nowMs - Date.parse(job.last_failed_at), "seconds")}
                     </a>
                   </TableCell>
                 </TableRow>
@@ -318,12 +318,12 @@ function Figure(props: {
       <div className={`text-[11px] ${textMutedOnSurface}`}>{props.label}</div>
       <div className="flex items-baseline gap-1">
         <span className={`text-lg font-semibold ${textPrimaryOnSurface}`}>
-          {formatDuration(props.median)}
+          {formatMinutes(props.median)}
         </span>
         <span className={`text-[11px] ${textMutedOnSurface}`}>median</span>
       </div>
       <div className={`text-xs ${textSecondaryOnSurface}`}>
-        p90 {formatDuration(props.p90)} · {props.n}{" "}
+        p90 {formatMinutes(props.p90)} · {props.n}{" "}
         {props.n === 1 ? props.noun.replace(/s$/, "") : props.noun}
       </div>
     </div>
@@ -368,7 +368,7 @@ function TimingCard(props: {
           p90={timing.total.p90_minutes}
         />
       </div>
-      <SpreadBars days={timing.days ?? []} format={formatDuration} noun="runs" />
+      <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="runs" />
       <div className={`text-xs ${textSecondaryOnSurface}`} data-health>
         Success today <span className="font-semibold">{formatRate(today.success_rate)}</span>
         <span className={textMutedOnSurface}>
@@ -438,15 +438,15 @@ function LeadTimeCard(props: {
           p90={total.p90_minutes}
         />
       </div>
-      <SpreadBars days={timing.days ?? []} format={formatDuration} noun="PRs" target={target} />
+      <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="PRs" target={target} />
       <div className={`text-xs ${textSecondaryOnSurface}`}>
         {judged === "longest" ? "Longest" : "Median"} today{" "}
         <span className="font-semibold">
-          {formatDuration(judged === "longest" ? today.max_minutes : today.median_minutes)}
+          {formatMinutes(judged === "longest" ? today.max_minutes : today.median_minutes)}
         </span>
         , 7 days{" "}
         <span className={`font-semibold ${met === false ? dangerText : ""}`}>
-          {formatDuration(judgedValue)}
+          {formatMinutes(judgedValue)}
         </span>
       </div>
       <div className={`text-[11px] ${textMutedOnSurface}`}>

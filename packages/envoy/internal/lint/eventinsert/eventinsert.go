@@ -47,7 +47,7 @@ import (
 // holds another number of them than its entry says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "eventinsert",
-	Doc:      "reports an insert of a row of events outside events.Broker.Append (internal/dispatch/events/broker.go) and the fixture seeder of package legiontest",
+	Doc:      "reports an insert of a row of events in a non-test file outside internal/dispatch/events/broker.go, the file of events.Broker.Append, and internal/dispatch/legion/legiontest/legiontest.go, the fixture seeder, and a file of eventinsert.Writers that holds another number of inserts the fold can see than its entry says",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }

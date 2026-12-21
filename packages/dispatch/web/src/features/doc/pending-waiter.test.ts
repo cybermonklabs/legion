@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test";
+import type { PendingState } from "@legion/proof-editor/transport";
 
-import type { PendingState } from "./pending-sync";
 import { createPendingWaiter, type PendingWaiter } from "./pending-waiter";
 
 const DOCUMENT = "artifact-1";
@@ -8,7 +8,7 @@ const DOCUMENT = "artifact-1";
 const nothingPending: PendingState = {
   count: 0,
   readOnly: false,
-  rebuiltAt: undefined,
+  kept: 0,
   stored: true,
 };
 

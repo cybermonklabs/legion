@@ -45,7 +45,7 @@ import (
 // Analyzer reports each statement that locks an owner table's row the rule refuses.
 var Analyzer = &analysis.Analyzer{
 	Name:     "ownerlocks",
-	Doc:      "reports a statement that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites",
+	Doc:      "reports a statement of a non-test file that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }

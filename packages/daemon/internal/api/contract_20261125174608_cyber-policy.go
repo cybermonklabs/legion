@@ -16,16 +16,18 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // the boot gate refuses the mixed pair. And `supervise.FailureCause` gains `cyber_policy`
 // (supervise.CauseCyberPolicy), which a claim view's `failure.cause` and `pendingCause` of `GET
 // /legion/v1/state` and the issue record carry for a claim that failed so, where `provider_error`
-// stood: the controller keeper retries such a controller no more, no start of the daemon's own
-// launches such a claim's agent again (supervise.ErrHeldForCyberPolicy), and the operator's
-// `legion claims retry` launches the controller's agent again, in a new session. A reader before
-// this entry parses both with a `z.enum` of
+// stood. That was the entry's daemon. The daemon now reads the code and fails nothing for it: the
+// refusal clears as every provider error that clears does (supervise's classifyProviderError), so
+// no live path writes `cyber_policy`, and the claims an earlier daemon held for it were released
+// (migration 20261205174728_release_cyber_policy_holds). The word stays in the set, since a
+// reader of this entry takes it. A reader before this entry parses both with a `z.enum` of
 // the seven words before, and refuses the whole body for an eighth, so a caller whose contract (the
 // one it states, else its pod's lowest) is below it is served `provider_error` in its place
-// (withoutUnadmittedFailureCauses, this entry's value strip): the refusal is a provider error that
-// cannot clear, which is what such a reader was told of it before. No key of an answer moves: the
-// answer records of this entry are the contract's before it but for the domains of the four cause
-// fields, which admit `cyber_policy`, and its request record adds `code` to the turn outcome's.
+// (withoutUnadmittedFailureCauses, this entry's value strip): the word such a reader admits for a
+// claim a provider error failed, which stands in for the word this entry added. No key of an answer
+// moves: the answer records of this entry are the contract's before it but for the domains
+// of the four cause fields, which admit `cyber_policy`, and its request record adds `code` to the
+// turn outcome's.
 const cyberPolicyContract = 20261125174608
 
 // cyberPolicyCause is `cyber_policy` as the four cause fields of a claim view take it, the
@@ -92,13 +94,21 @@ func withoutUnadmittedFailureCauses(issue Issue, restore int) (Issue, bool) {
 }
 
 // failureCauseStandIn is the word an older reader is served for a failure cause it does not admit
-// (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`, since a cyber-policy
-// refusal is a provider error that cannot clear and that reader was told it under that word, and
+// (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`. Only earlier daemons wrote
+// `cyber_policy`, failing a claim for OpenAI's cyber-policy refusal; a reader that does not admit
+// it is served `provider_error`, its older word for a claim a provider error failed. This daemon
+// fails nothing for a refusal that carries that class (supervise's classifyProviderError). The
+// function serves `launch_refused` for `assigned_head_moved` (reviewAssignmentContract), a launch
+// the daemon refused until the budget ran out, which that reader was told it under; and
 // `unrecorded`, the word for a failure whose cause the reader was not told, for any word the table
-// names no stand-in for. Both arrived with the field, so every reader that knows it admits them.
+// names no stand-in for. All three arrived with the field, so every reader that knows it admits
+// them.
 func failureCauseStandIn(cause supervise.FailureCause) supervise.FailureCause {
-	if cause == supervise.CauseCyberPolicy {
+	switch cause {
+	case supervise.CauseCyberPolicy:
 		return supervise.CauseProviderError
+	case supervise.CauseAssignedHeadMoved:
+		return supervise.CauseLaunchRefused
 	}
 	return supervise.CauseUnrecorded
 }

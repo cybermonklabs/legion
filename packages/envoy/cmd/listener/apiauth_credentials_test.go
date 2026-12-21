@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,9 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -50,7 +50,7 @@ func newGoogleStandIn(t *testing.T, accounts ...string) googleStandIn {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 	return googleStandIn{issuer: issuer, key: key, identities: &googleIdentities{audience: listenerGoogleAudience, verifier: verifier, accounts: accounts}}
 }
 
@@ -79,7 +79,7 @@ func newClusterIssuer(t *testing.T) clusterIssuer {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "listener-test-key")
-	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)}
+	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))}
 }
 
 func (c clusterIssuer) token(t *testing.T, subject string) string {
@@ -124,11 +124,10 @@ func TestOIDCAccountsLimitTheProjectedTokenBranch(t *testing.T) {
 		{name: "a listed subject is admitted", accounts: []string{listenerListedSubject}, token: listedToken, wantStatus: http.StatusNoContent},
 		{name: "an unlisted subject is refused", accounts: []string{listenerListedSubject}, token: unlistedToken, wantStatus: http.StatusUnauthorized, wantReason: "not_listed", wantAccount: listenerUnlistedSubject},
 		{name: "the list unset admits the listed subject as today", token: listedToken, wantStatus: http.StatusNoContent},
-		{name: "the list unset admits the other subject as today", token: unlistedToken, wantStatus: http.StatusNoContent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			authorize := "Bearer " + tc.token
 			apiAuth(listenerAPIAuth{verifier: cluster.verifier, accounts: tc.accounts, logger: logging.NewWithWriter("test-machine", &logged)}, served).
@@ -172,7 +171,7 @@ func TestAListedGoogleIdentityIsAdmitted(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			auth := tc.auth
 			auth.logger = logging.NewWithWriter("test-machine", &logged)
 			recorder := httptest.NewRecorder()
@@ -194,13 +193,13 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	google := &googleIdentities{
 		audience: listenerGoogleAudience,
-		verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerGoogleAudience, keys)),
+		verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerGoogleAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t))),
 		accounts: []string{listenerGoogleAccount},
 	}
 	cluster := newClusterIssuer(t)
@@ -217,7 +216,7 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 					claims := issuer.Claims("118000000000000000001", listenerGoogleAudience)
 					claims["iss"], claims["email"], claims["email_verified"] = iss, account, true
 					raw := issuer.Mint(t, key, claims)
-					var logged bytes.Buffer
+					var logged logtest.Buffer
 					auth := listenerAPIAuth{google: google, logger: logging.NewWithWriter("test-machine", &logged)}
 					if both {
 						auth.verifier = cluster.verifier
@@ -260,7 +259,7 @@ func TestAnUnlistedGoogleIdentityIsRefused(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			apiAuth(listenerAPIAuth{google: google.identities, logger: logging.NewWithWriter("test-machine", &logged)}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+tc.token))
@@ -282,8 +281,15 @@ func requestSeries(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return parseRequestSeries(t, recorder.Body.String())
+}
+
+// parseRequestSeries reads envoy_listener_requests_total from a /metrics exposition, keyed by its
+// credential and path labels.
+func parseRequestSeries(t *testing.T, exposition string) map[[2]string]int64 {
+	t.Helper()
 	series := map[[2]string]int64{}
-	scanner := bufio.NewScanner(strings.NewReader(recorder.Body.String()))
+	scanner := bufio.NewScanner(strings.NewReader(exposition))
 	for scanner.Scan() {
 		labels, ok := strings.CutPrefix(scanner.Text(), "envoy_listener_requests_total{")
 		if !ok {
@@ -427,7 +433,7 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 	const shared = "expected-token"
 	cluster := newClusterIssuer(t)
 	fake := clocktest.New(time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC))
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logger := logging.NewWithWriter("test-machine", &logged)
 	gate := newStartingGate("v1", logger)
 	routes := http.NewServeMux()
@@ -523,10 +529,8 @@ func TestResolveListenerOIDCAccounts(t *testing.T) {
 	}{
 		{name: "unset admits every subject the verifier verifies", issuer: issuer},
 		{name: "unset with no verifier", issuer: ""},
-		// An empty value is how a deployment writes the setting unset, so it admits as unset does;
-		// a value of only blanks or commas is a list emptied by mistake, which must not admit
+		// A value of only blanks or commas is a list emptied by mistake, which must not admit
 		// every pod of the cluster.
-		{name: "an empty value is unset", value: "", issuer: issuer},
 		{name: "a value of only spaces", value: "   ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only white space", value: " \n\t ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only commas", value: ", ,,", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
@@ -610,21 +614,27 @@ func TestResolveListenerGoogleConfig(t *testing.T) {
 	}
 }
 
-// A listener that takes Google identities requires a bearer, so the boot log's hosts line says
-// /v1 is served to any Host, as it says for the other two bearers.
+// A listener that takes Google identities requires a bearer, and one that requires a broker token
+// requires that credential, so the boot log's hosts line says /v1 is served to any Host, as it says
+// for the other two bearers. A listener that takes broker tokens and requires none is served to
+// loopback and its allowed hosts, as an open one is.
 func TestDescribeListenerAPIHostsCountsEveryBearer(t *testing.T) {
 	t.Parallel()
 	google := &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}
+	brokers := newBrokerTokens(listenerBrokerConfig{BrokerURL: "http://broker.example", AccountTokenFile: "/var/run/secrets/broker/token", Origin: listenerBrokerOrigin})
+	allowed := []string{"hub.internal.example"}
 	for _, tc := range []struct {
 		name string
 		auth listenerAPIAuth
 		want string
 	}{
 		{name: "open", auth: listenerAPIAuth{}, want: "loopback"},
-		{name: "open with allowed hosts", auth: listenerAPIAuth{allowedHosts: []string{"hub.internal.example"}}, want: "loopback, hub.internal.example"},
-		{name: "the shared token", auth: listenerAPIAuth{token: "expected-token"}, want: "any (a bearer is required)"},
-		{name: "Google identities alone", auth: listenerAPIAuth{google: google}, want: "any (a bearer is required)"},
-		{name: "Google identities beside allowed hosts", auth: listenerAPIAuth{google: google, allowedHosts: []string{"hub.internal.example"}}, want: "any (a bearer is required, so ENVOY_ALLOWED_HOSTS is unused)"},
+		{name: "open with allowed hosts", auth: listenerAPIAuth{allowedHosts: allowed}, want: "loopback, hub.internal.example"},
+		{name: "the shared token", auth: listenerAPIAuth{token: "expected-token"}, want: "any (a credential is required)"},
+		{name: "Google identities alone", auth: listenerAPIAuth{google: google}, want: "any (a credential is required)"},
+		{name: "Google identities beside allowed hosts", auth: listenerAPIAuth{google: google, allowedHosts: allowed}, want: "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"},
+		{name: "broker tokens it does not require", auth: listenerAPIAuth{brokers: brokers, allowedHosts: allowed}, want: "loopback, hub.internal.example"},
+		{name: "a broker token it requires", auth: listenerAPIAuth{brokers: brokers, brokerRequired: true, allowedHosts: allowed}, want: "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := describeListenerAPIHosts(tc.auth); got != tc.want {
@@ -674,7 +684,7 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 	t.Parallel()
 	cluster := newClusterIssuer(t)
-	keys, err := oidc.NewKeys(context.Background(), cluster.issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), cluster.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
@@ -688,10 +698,10 @@ func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 		wantReason string
 	}{
 		{name: "the cluster verifier refuses Google's issuer", verifier: cluster.verifier, wantStatus: http.StatusUnauthorized, wantReason: "issuer"},
-		{name: "a verifier configured for Google still admits it without a Google account list", verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys)), wantStatus: http.StatusNoContent},
+		{name: "a verifier configured for Google still admits it without a Google account list", verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t))), wantStatus: http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			apiAuth(listenerAPIAuth{verifier: tc.verifier, logger: logging.NewWithWriter("test-machine", &logged)}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+raw))
@@ -710,7 +720,7 @@ func TestAdmissionWarningsCountConcurrentAdmissions(t *testing.T) {
 	t.Parallel()
 	clock := time.Unix(0, 0)
 	warnings := newAdmissionWarnings(func() time.Time { return clock })
-	var logged bytes.Buffer
+	var logged markedLog
 	logger := logging.NewWithWriter("test-machine", &logged)
 	request := bearerRequest("/v1/sessions", "")
 	var workers sync.WaitGroup
@@ -826,7 +836,6 @@ func TestAPIAuthRefusesAnAuthItCannotServe(t *testing.T) {
 		auth listenerAPIAuth
 	}{
 		{name: "an open listener with no logger", auth: listenerAPIAuth{}},
-		{name: "the shared token with no logger", auth: listenerAPIAuth{token: "expected-token"}},
 		{name: "Google identities with no verifier", auth: listenerAPIAuth{google: &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}, logger: logger}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

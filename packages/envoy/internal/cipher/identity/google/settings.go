@@ -1,6 +1,7 @@
 package google
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -30,6 +31,7 @@ var (
 	_ identity.ServicingConfig    = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.LoggingConfig      = Config{}
+	_ identity.IssuerNamingConfig = Config{}
 )
 
 // AccountTag opens the account of a setting's entry whose caller presents a Google identity
@@ -95,13 +97,24 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // refused. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is empty, so no
 // account is pinned.
 
-// LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
+// LoadConfig reads this provider's own variables from getenv, in this order:
 // BROKER_GOOGLE_OIDC_ISSUER and BROKER_GOOGLE_OIDC_AUDIENCE, then, each refused without that
 // audience, BROKER_SIGNIN_DEVICE_AUDIENCE, BROKER_VM_SERVICES, BROKER_VM_PROJECTS,
 // BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS and BROKER_VM_EXCHANGE_JOB_ACCOUNTS, and last
-// BROKER_NATS_GOOGLE_AUDIENCE. Every refusal is the one config.Load answered, word for word.
-// BROKER_SIGNIN_DOMAIN is the broker's own setting, which config fills in (Config.SignInDomain).
+// BROKER_NATS_GOOGLE_AUDIENCE. BROKER_SIGNIN_DOMAIN is the broker's own setting, which config
+// fills in (Config.SignInDomain). It parses BROKER_VM_SERVICES itself (ParseServiceBindings).
+// config.Load parses BROKER_VM_SERVICES first, in its shared policy parse
+// (config.LoadPolicyInputs, through boot.LoadServiceBindings), so it refuses a malformed one
+// before any other setting here, and then loads the rest in this order through
+// LoadConfigWithServiceBindings, which takes that parse from the caller instead.
 func LoadConfig(getenv func(string) string) (Config, error) {
+	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
+}
+
+// loadConfig is LoadConfig with BROKER_VM_SERVICES' parse given as bindings, which it asks for
+// after the issuer and audience checks and before the settings that follow it in LoadConfig's
+// order, so each refusal comes in that order whichever caller parsed the setting.
+func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, error)) (Config, error) {
 	c := Config{
 		Issuer:         orDefault(strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_ISSUER")), DefaultIssuer),
 		Audience:       strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_AUDIENCE")),
@@ -121,10 +134,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			}
 		}
 	}
-	services, err := parseServiceAccounts("BROKER_VM_SERVICES", getenv("BROKER_VM_SERVICES"))
+	parsed, err := bindings()
 	if err != nil {
 		return Config{}, err
 	}
+	services := parsed.entries
 	if c.PersonAudience != "" && len(services) == 0 {
 		return Config{}, fmt.Errorf("BROKER_SIGNIN_DEVICE_AUDIENCE needs BROKER_VM_SERVICES: a person's device sign-in requires a listed machine's Google identity token as its actor")
 	}
@@ -423,11 +437,11 @@ func orDefault(v, d string) string {
 }
 
 // Open builds the Google provider from this configuration: the issuer BROKER_GOOGLE_OIDC_ISSUER
-// names, its key set read only where BROKER_GOOGLE_OIDC_AUDIENCE or BROKER_NATS_GOOGLE_AUDIENCE
-// gives it an audience, the machine and person audiences, the sign-in domain the broker's own
-// settings name, the exchange's Google entries, and the API's and the NATS auth service's callers
-// at their audiences.
-func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
+// names, its key set read through keys, which refuses the boot where it cannot be read, only where
+// BROKER_GOOGLE_OIDC_AUDIENCE or BROKER_NATS_GOOGLE_AUDIENCE gives it an audience, the machine and
+// person audiences, the sign-in domain the broker's own settings name, the exchange's Google
+// entries, and the API's and the NATS auth service's callers at their audiences.
+func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
 	if c.Audience != "" || c.NATSAudience != "" {
 		var err error
 		if c.Keys, err = keys(c.Issuer); err != nil {
@@ -448,6 +462,27 @@ func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
 		built.Callers[identity.UseNATS] = p.CallerVerifier([]string{c.NATSAudience})
 	}
 	return built, nil
+}
+
+// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
+// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
+// names before opening providers so a declared handover cannot name an entry's fixed session.
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
+}
+
+// EntryIssuers refuses an issuer name on an entry that names a Google account
+// (identity.IssuerNamingConfig): Google issues that account's token, and a name names an issuer of
+// another provider's. An entry that names none takes no issuer.
+func (c Config) EntryIssuers(setting, text, names string) ([]string, error) {
+	if names != "" {
+		return nil, fmt.Errorf("%s names an issuer on a Google account, got %q: Google issues that account's token, so name none", setting, text)
+	}
+	return nil, nil
 }
 
 // WithShared is this configuration carrying what the broker's own settings know: the Workspace

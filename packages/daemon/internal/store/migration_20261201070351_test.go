@@ -3,24 +3,29 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// designNewsAgentsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
+// designNewsAgentsVersion is the migration that keys holder records by agent.
 const designNewsAgentsVersion = 20261201070351
+
+// designNewsAgentsReleaseBeforeVersion is the newest migration in legion-v26.80.1 (84720ebc),
+// the release before legion-v26.80.2 added 20261201070351_design_news_agents.
+const designNewsAgentsReleaseBeforeVersion = 20261202072700
 
 // designNewsAgentsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const designNewsAgentsRelease = "the release that keys each holder record of the design news by its agent"
 
-// 20261201070351 keys each holder record of design_news_told by its agent, on a database that
-// every migration before it built, holding rows as the release before writes them. LEGION-1
+// 20261201070351 keys each holder record of design_news_told by its agent, on a database of
+// legion-v26.80.1, holding rows as that release writes them. The tree's root
 // stands in reviewing, its holder row at version 4 of the spec, and its tester, whose phase is
 // over, holds a delivery confirmed with the spec from 4 to 5 whose turn has not ended: a standing
 // credit. LEGION-2 waits in awaiting_children with its holder row at version 4, and LEGION-1's
@@ -38,7 +43,11 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // holder record, so its standing credit and then its fold raise LEGION-3's own record. The way back,
 // the last paragraph of the migration's header, folds each issue's records into one row at the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
-// shape the release before reads; the roll-forward keys the rows again.
+// shape the release before reads; the roll-forward keys the rows again. After st.Migrate applies
+// every migration, the test runs only the tree run's way back, then this migration's. The first
+// restores the three-argument design_news_current that this block's functions call. All other
+// migration versions remain recorded, including the lower-stamped claim backstop and idle
+// decline migrations; this is not the guide's full release rollback.
 //
 // The controls: a migration that names the pending item with the phase holder's agent folds the
 // tester's credit into the reviewer's record, one that names no agent leaves the item without the
@@ -48,7 +57,36 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
-	migrateThrough(t, st, designNewsAgentsVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded := make(map[int]bool, len(all))
+	for _, migration := range all {
+		embedded[migration.Version] = true
+	}
+	if !embedded[designNewsAgentsReleaseBeforeVersion] {
+		t.Fatalf("the embedded migrations hold no legion-v26.80.1 newest migration %d", designNewsAgentsReleaseBeforeVersion)
+	}
+	// legion-v26.80.1 carries every embedded version through its newest except these.
+	// The list is closed: a migration written later takes a later stamp.
+	notInRelease := map[int]bool{
+		20261121103000: true, 20261128145835: true, 20261128145838: true,
+		designNewsAgentsVersion: true,
+		20261201072042:          true, 20261201090000: true, 20261201135504: true,
+		20261201154351: true, 20261201160224: true,
+	}
+	for version := range notInRelease {
+		if !embedded[version] {
+			t.Fatalf("the legion-v26.80.1 exclusion list names %d, which is not an embedded migration", version)
+		}
+	}
+	release := slices.DeleteFunc(slices.Clone(all), func(m migrations.Migration) bool {
+		return m.Version > designNewsAgentsReleaseBeforeVersion || notInRelease[m.Version]
+	})
+	if _, err := st.migrate(ctx, release); err != nil {
+		t.Fatalf("migrate through legion-v26.80.1: %v", err)
+	}
 	exec := func(what, sql string, args ...any) {
 		t.Helper()
 		if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {
@@ -116,7 +154,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("the records of LEGION-1 and LEGION-3 as every reader reads them = %q, want %q: the tester's raised by its standing credit, the reviewer's at 4, and LEGION-3's own raised by the architect's", got, want)
 	}
 
-	claims, err := st.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, st)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
@@ -141,6 +179,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("the rows of LEGION-1 and LEGION-3 after the turns ended = %q, want %q: the tester's raised to 5, the reviewer's left at 4, and LEGION-3's own raised to 5", got, want)
 	}
 
+	exec("run the way back of "+treeRunRelease, wayBackOf(t, treeRunVersion, treeRunRelease))
 	exec("run the way back", wayBackOf(t, designNewsAgentsVersion, designNewsAgentsRelease))
 	// What the way back drops (the last paragraph of the migration's header) is gone: design_news_told's
 	// three columns, without which its key (issue, audience, agent) cannot stand; the table

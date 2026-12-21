@@ -1,6 +1,7 @@
-/** A directive the schema does not know, drawn wherever the page draws a body: what the renderer
- *  does with one fixed answer, so it runs against a recording (packages/dispatch/README.md, "The
- *  stubbed layer").
+/** @stack stub
+ *  A directive the schema does not know, drawn wherever the page draws a body: what the renderer
+ *  does with one fixed answer, so it runs against a recording
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { expect } from "@playwright/test";
 
@@ -27,8 +28,8 @@ import { stubbed } from "./stub/stub-test";
 // turn id, so the bodies do not have to be told apart by their content.
 //
 // The row reads what the Conversation draws from bodies the server already stored, so it runs
-// against a recording rather than against a harness (packages/dispatch/README.md, "The stubbed
-// layer").
+// against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
+// stubbed layer").
 
 const agent = {
   actor: { id: "e2e-directive-agent", kind: "session" as const },
@@ -102,7 +103,7 @@ const test = stubbed(async () => {
 // SLOW(>=2s): 2.7 s on replay - seven cards are read behind one page load: a comment, a message
 // and an ask holding the unknown container directive, a message and an ask whose typed block
 // breaks its rule, a lone-carriage-return message and a byte-order-mark message.
-test("Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark @pr", async ({
+test("Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark", async ({
   page,
   scene,
 }) => {

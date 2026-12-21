@@ -20,8 +20,6 @@ export const rowWaitMarginMs = 20_000;
 export const libRowBoundMs = 200_000;
 
 export interface RowWaits {
-  /** The end of the running row's waits, in performance.now() time: the row's start, plus the
-   * row's bound, less rowWaitMarginMs. */
   end(): number;
   /** The whole seconds from now to end(), never less than 0: what a shell the row starts now sets
    * until_true_deadline to, from its own $SECONDS, so every shell of a row shares the row's end. */
@@ -78,7 +76,7 @@ export async function untilTrue(
 
 /** stateOf(pid) is PID's state letter (/proc/<pid>/stat field 3, read past the last `) `), or
  * "gone" once no process holds PID. */
-export function stateOf(pid: number): string {
+function stateOf(pid: number): string {
   try {
     return readFileSync(`/proc/${pid}/stat`, "utf8")
       .replace(/^[\s\S]*\) /, "")

@@ -37,12 +37,12 @@ type routeDecl struct {
 }
 
 type routeRow struct {
-	Method     string
-	Pattern    string
-	Handler    http.HandlerFunc
-	Versions   routeVersions
-	OfINFRA979 bool
-	Body       requestBody
+	Method                   string
+	Pattern                  string
+	Handler                  http.HandlerFunc
+	Versions                 routeVersions
+	OfINFRA979, NoRequestKey bool
+	Body                     requestBody
 }
 
 func declareRoute(route routeDecl) routeDecl { return route }
@@ -97,3 +97,19 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/_test/
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/notes", Handler: (*server).postNote, Shape: routeShape{Request: commentInput{}}})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/wordings", Handler: (*server).postWording, Shape: routeShape{Request: commentInput{}}})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodDelete, Pattern: "/notes/{id}", Handler: s.deleteNote, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
+})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/nested", Handler: (*server).postNested, Shape: routeShape{Request: nestedInput{}}})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/replies", Handler: (*server).postReply, Shape: routeShape{Request: commentInput{}}})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/drafts", Handler: (*server).postDraft, Shape: routeShape{Request: commentInput{}}})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/pins", Handler: (*server).postPin})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/projects/{key}/rank", Handler: s.postRank, NoRequestKey: true, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
+})

@@ -17,15 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedLinkIssues writes project LINK, whose default repository is acme/widgets, and its issues
-// LINK-1 to LINK-<count>.
+// LINK-1 to LINK-<count>, each at its key as its board rank: below ten issues, a lower number
+// ranks higher in the window.
 func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count int) {
 	t.Helper()
 	seedProjectRepository(t, ctx, pool, "LINK", "Link", "acme/widgets")
@@ -55,11 +54,10 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	}
 }
 
-// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone,
-// with no rename pairs: what marks a link as the API of such a process does
-// (Attributor.WithMergeWindow).
+// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone:
+// what marks a link as the API of such a process does (Attributor.WithMergeWindow).
 func windowAttributor() *Attributor {
-	return NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/widgets"})
+	return NewAttributor().WithMergeWindow([]string{"acme/widgets"})
 }
 
 // linkPull makes issue the one issue that links url, as an issue write stores its links
@@ -129,9 +127,6 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
-	setIssuePriority(t, ctx, r.pool, "LINK-1", 1)
-	setIssuePriority(t, ctx, r.pool, "LINK-2", 2)
-	setIssuePriority(t, ctx, r.pool, "LINK-3", 3)
 	seedWindowSubject(t, ctx, r.pool, 41, "LINK-2", "main", "head-41")
 	if reopen {
 		seedReadHead(t, ctx, r.pool, "acme/widgets", 40, "closed", "LINK-3")
@@ -205,7 +200,9 @@ func headIssue(row storedHead) string {
 // not run for. A second link change of a row already unread wakes the refresh again, since a read
 // in flight may have judged the row before it.
 //
-// Negative control: a mark that wakes nothing leaves the first wait empty.
+// Negative control: a mark that wakes nothing fails the first wait, at the shared wait's give-up.
+// A mark that wakes nothing is shown so by a marker notified after it committed, which the listener
+// then receives first (notifiedBeforeMarker).
 func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -223,7 +220,7 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	wakes := listenConn(t, ctx, pool, MergeWindowRefreshChannel)
 
 	mark(url("acme/widgets", 30))
-	if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil || wake.Payload != "acme/widgets" {
+	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's mark"); wake.Payload != "acme/widgets" {
 		t.Fatalf("the mark of acme/widgets#30 woke %+v, want the refresh of acme/widgets", wake)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 30)); got != "no issue, unread" {
@@ -231,7 +228,7 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 
 	mark(url("acme/widgets", 31), url("acme/gadgets", 32))
-	if wake := nextNotification(t, ctx, wakes, 500*time.Millisecond); wake != nil {
+	if wake := notifiedBeforeMarker(t, ctx, pool, wakes, MergeWindowRefreshChannel); wake != nil {
 		t.Fatalf("a merged row and a repository the window does not read woke %+v, want nothing", wake)
 	}
 	for _, row := range []struct {
@@ -244,7 +241,7 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 
 	mark(url("acme/widgets", 30))
-	if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil || wake.Payload != "acme/widgets" {
+	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's second mark"); wake.Payload != "acme/widgets" {
 		t.Fatalf("a second link change of the unread acme/widgets#30 woke %+v, want the refresh of acme/widgets", wake)
 	}
 }
@@ -489,11 +486,12 @@ func (p *pauseAfterQuery) pause() {
 	})
 }
 
-// The event has read the title's P3 issue when it pauses. A link then gives the pull request a
-// P1 issue, and the window completes that link's targeted read before the event writes its row.
-// Both copies have the same GitHub updated_at: a Dispatch link does not change GitHub's clock.
-// The completed link attribution must survive, and the conflicting P2 must get no new success
-// from the event's old P3 attribution. No later GitHub event or periodic pass repairs this case.
+// The event has read the title's issue, LINK-3, lowest on the board, when it pauses. A link then
+// gives the pull request the highest issue, LINK-1, and the window completes that link's targeted
+// read before the event writes its row. Both copies have the same GitHub updated_at: a Dispatch
+// link does not change GitHub's clock. The completed link attribution must survive, and the
+// conflicting #30, of LINK-2, must get no new success from the event's old LINK-3 attribution. No
+// later GitHub event or periodic pass repairs this case.
 func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -509,9 +507,6 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			ctx, pool := t.Context(), r.pool
 			seedWindowRepository(t, ctx, pool)
 			seedLinkIssues(t, ctx, pool, 3)
-			for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-				setIssuePriority(t, ctx, pool, key, priority)
-			}
 			seedReadyPull(t, ctx, pool, 20, "LINK-3")
 			seedReadyPull(t, ctx, pool, 30, "LINK-2")
 			const updated = "2026-03-01T00:00:00Z"
@@ -526,7 +521,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			fake.rest[20] = linkTestPull(20, payload["title"])
 			fake.rest[20]["updated_at"] = updated
 			fake.mu.Unlock()
-			requireVerdicts(t, "the title's P3 attribution before the link", windowVerdicts(t, ctx, pool),
+			requireVerdicts(t, "the title's LINK-3 attribution before the link", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": "failure Held by #30", "head-30": windowFree(30)})
 
 			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
@@ -558,7 +553,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			if !eventAt.Equal(*envelopeTime(updated)) {
 				t.Fatalf("setup: the link refresh's GitHub updated_at = %s, want the event's %s", eventAt, updated)
 			}
-			requireVerdicts(t, "the link's P1 attribution before the older event resumes", windowVerdicts(t, ctx, pool),
+			requireVerdicts(t, "the link's LINK-1 attribution before the older event resumes", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": windowFree(20), "head-30": "failure Held by #20"})
 
 			release()
@@ -570,7 +565,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 				t.Errorf("#20 after releasing the older event = %s, want the completed LINK-1 attribution to survive", headIssue(head))
 			}
 			if got := windowVerdicts(t, ctx, pool)["head-30"]; strings.HasPrefix(got, "success ") {
-				t.Errorf("the conflicting P2 got a new success from the older event's P3 attribution: %s", got)
+				t.Errorf("the conflicting #30 got a new success from the older event's LINK-3 attribution: %s", got)
 			}
 			if err := r.Refresh(ctx); err != nil {
 				t.Fatalf("the next targeted refresh: %v", err)
@@ -603,7 +598,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	})
 
 	// The results route can finish its GitHub read before the newer link is written.
-	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, repo, "head-20", time.Now())
+	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
@@ -738,7 +733,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 		mustEncode(t, w, []any{})
 	})
 	client := fake.newTestClient()
-	attributor := unrenamed()
+	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
 	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
@@ -747,7 +742,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	traced := storetest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() {
-		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, "acme/widgets", 40, time.Now())
+		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, nil, "acme/widgets", 40, time.Now())
 	}()
 	testwait.Receive(t, "the read's attribution of #40", tracer.paused)
 	linkPull(t, ctx, pool, "LINK-3", url)
@@ -758,7 +753,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-2, unread" {
 		t.Fatalf("#40 after a read LINK-3's link overtook = %s, want LINK-2, unread: the next read applies LINK-3", got)
 	}
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", 40, time.Now()); err != nil {
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 40, time.Now()); err != nil {
 		t.Fatalf("the next read of #40: %v", err)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-3, read" {
@@ -792,32 +787,54 @@ func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// setIssuePriority gives issue key priority.
-func setIssuePriority(t *testing.T, ctx context.Context, pool *store.Pool, key string, priority int) {
+// setIssueRank gives issue key the board rank rank.
+func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank string) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `update issues set priority = $2 where key = $1`, key, priority); err != nil {
-		t.Fatalf("give %s priority %d: %v", key, priority, err)
+	if _, err := pool.Exec(ctx, `update issues set rank = $2 where key = $1`, key, rank); err != nil {
+		t.Fatalf("give %s the board rank %s: %v", key, rank, err)
 	}
 }
 
 // seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
 // head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a clean settlement of its checks there.
+// a writers-only read returns one, and a settlement of its checks there in which each check the
+// window's repository requires passed (recordGreenSettlement).
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
+	recordGreenSettlement(t, ctx, pool, number, head)
+}
+
+// windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
+// stamps the repository's last complete read (merge_window_repositories.read_at,
+// seedWindowRepository and the pass's windowClock), so the snapshot's bound on that read's age
+// (mergewindow.GitHubReadBound) compares two readings of one clock, never the process's clock
+// against the database's.
+func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
 }
 
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (LoadWindowSnapshot), with every conflict question answered a conflict: its
+// the evaluator loads (Attributor.LoadWindowSnapshot) through the process's Attributor, at the
+// database's clock (windowSnapshotNow), with every conflict question answered a conflict: its
 // conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
-	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
+	return windowVerdictsBy(t, ctx, pool, windowAttributor())
+}
+
+// windowVerdictsBy is windowVerdicts from the snapshot a loads.
+func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) map[string]string {
+	t.Helper()
+	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
@@ -827,7 +844,7 @@ func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[str
 			Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 	}
 	verdicts := map[string]string{}
-	for _, v := range mergewindow.Evaluate(s, answers) {
+	for _, v := range mergewindow.Evaluate(s, answers).Heads {
 		verdicts[v.Head] = v.Conclusion + " " + v.Title
 	}
 	return verdicts
@@ -853,12 +870,13 @@ func windowFree(n int) string {
 // whether it ranks Q lower or higher than Q's links do, and each head Q's rank decides is Not
 // judged. Once the next read applies the links, the verdicts are those of the links again.
 //
-// Q (#20) and P (#30, LINK-2 at P2) are ready, and their changes conflict. Q's links change from
-// its stored issue to the other, and back while the window's read of Q waits after its
-// attribution (pauseAfterQuery), so the read stores the issue Q's links no longer name.
+// Q (#20) and P (#30, LINK-2, the middle of three on the board) are ready, and their changes
+// conflict. Q's links change from its stored issue to the other, and back while the window's read
+// of Q waits after its attribution (pauseAfterQuery), so the read stores the issue Q's links no
+// longer name.
 //
 // Negative control: a window that takes the stored issue as read while a link's read is owed
-// gives P a new success when the stale issue is P3, and Q one when it is P1.
+// gives P a new success when the stale issue is LINK-3, and Q one when it is LINK-1.
 func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	t.Parallel()
 	const (
@@ -881,9 +899,6 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			pool := r.pool
 			seedWindowRepository(t, ctx, pool)
 			seedLinkIssues(t, ctx, pool, 3)
-			for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-				setIssuePriority(t, ctx, pool, key, priority)
-			}
 			seedReadyPull(t, ctx, pool, 20, row.stored)
 			seedReadyPull(t, ctx, pool, 30, "LINK-2")
 			fake.mu.Lock()
@@ -931,21 +946,19 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	}
 }
 
-// A queued pull request keeps its verdict while a link's read of it is owed: queued work lands
-// whatever its rank. A conflicting pull request it would hold is Not judged until the read,
-// since the rank that would hold it is not read.
+// A queued pull request keeps its verdict while a link's read of it is owed, and holds a
+// conflicting pull request whatever its rank: queued work lands. Once it leaves the queue, the
+// conflicting pull request is Not judged until the read, since the rank that would decide the hold
+// is not read.
 //
 // Negative control: a window that takes the stored issue as read while the link's read is owed
-// keeps P held by Q, at the rank Q's links no longer give it.
+// keeps #30 held by #20 after #20 leaves the queue, at the rank #20's links no longer give it.
 func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
-	for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-		setIssuePriority(t, ctx, r.pool, key, priority)
-	}
 	seedReadyPull(t, ctx, r.pool, 20, "LINK-1")
 	seedReadyPull(t, ctx, r.pool, 30, "LINK-2")
 	if _, err := r.pool.Exec(ctx, `
@@ -956,7 +969,13 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	requireVerdicts(t, "with #20 queued", windowVerdicts(t, ctx, r.pool), map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
 	linkPull(t, ctx, r.pool, "LINK-3", "https://github.com/acme/widgets/pull/20")
 	requireVerdicts(t, "with #20 queued and its link's read owed", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-20": queued, "head-30": "failure Not judged: the Dispatch issue of #20"})
+		map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
+	if _, err := r.pool.Exec(ctx, `
+		update pull_request_window_facts set queued = false, queue_head = '' where repo = 'acme/widgets' and number = 20`); err != nil {
+		t.Fatal(err)
+	}
+	requireVerdicts(t, "with #20 dequeued and its link's read still owed", windowVerdicts(t, ctx, r.pool),
+		map[string]string{"head-20": "failure Not judged: the Dispatch issue of #20", "head-30": "failure Not judged: the Dispatch issue of #20"})
 }
 
 // The window's evaluator judges a head's rank from whether a link's read is owed, so it is woken
@@ -978,22 +997,20 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 	fake.restRefused = true
 	fake.mu.Unlock()
 	evaluator := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
-	wakes := func(wait time.Duration) int {
-		count := 0
-		for n := nextNotification(t, ctx, evaluator, wait); n != nil; n = nextNotification(t, ctx, evaluator, 500*time.Millisecond) {
-			count++
-		}
-		return count
+	// wakes is how often the evaluator was woken since the last count: what the listener receives
+	// before a marker notified after the test's writes committed (notificationsBeforeMarker).
+	wakes := func() int {
+		return len(notificationsBeforeMarker(t, ctx, r.pool, evaluator, mergewindow.MergeWindowChannel))
 	}
 
 	linkPull(t, ctx, r.pool, "LINK-1", "https://github.com/acme/widgets/pull/20")
-	if wakes(2*time.Second) == 0 {
+	if wakes() == 0 {
 		t.Fatal("the link's mark of #20 woke no evaluator")
 	}
 	if err := r.Refresh(ctx); err != nil {
 		t.Fatalf("a refresh whose read GitHub refused: %v", err)
 	}
-	if n := wakes(500 * time.Millisecond); n != 0 {
+	if n := wakes(); n != 0 {
 		t.Fatalf("a refused read woke the evaluator %d times, want none", n)
 	}
 	if !linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
@@ -1018,7 +1035,7 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 	if linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
 		t.Fatal("#20 still owes the window a read after a read answered its links")
 	}
-	if wakes(2*time.Second) == 0 {
+	if wakes() == 0 {
 		t.Fatal("the end of #20's owed read woke no evaluator, where the read answered the issue the row held")
 	}
 }
@@ -1026,41 +1043,20 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 // One issue write can change more links than one refresh reads (windowHeadReads). Its one wake
 // still has every read it owes made before the window's next complete pass: a refresh that leaves
 // reads it was owed when it began and did not attempt asks for another, a windowWakeGap later, and
-// each pull request is read once.
+// each pull request is read once. Run's woken loop, woken by a hub on MergeWindowRefreshChannel,
+// runs on the reconcile's fake clock (startWokenWindowRun), which takes the hub's own wake after
+// its LISTEN before Run starts and returns once the loop waits for the next period with no wake
+// owed: so the links' notification is the only cause of the loop's first gap, and the first
+// refresh's own request the only possible cause of its second. The row moves the fake to each gap
+// the loop waits before a refresh a wake asks for, and never as far as the next period's pass.
 //
 // Negative control: a refresh that asks for no other leaves the read past the bound to the
-// periodic pass, five minutes later, and the wait fails naming it.
+// periodic pass, five minutes later, and the wait for the loop's second gap fails naming it.
 func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	ctx, cancel := context.WithCancel(t.Context())
-	leases, err := r.pool.Leases()
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	lease, err := leases.For(windowReconcileLease)
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	hub := &pglisten.Hub{Owner: "window-link-test", Dial: r.pool.Listener}
-	wake := hub.Wake(MergeWindowRefreshChannel)
-	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
-	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	go func() { defer close(runnerDone); r.Run(ctx, lease, wake) }()
-	t.Cleanup(func() { cancel(); <-runnerDone; <-listenerDone })
-	readAt := func() (time.Time, bool) {
-		read, err := ReadWindow(ctx, r.pool, "acme/widgets")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if read.Repository == nil {
-			return time.Time{}, false
-		}
-		return read.Repository.ReadAt, true
-	}
-	boot := testwait.Until(t, "the window reconcile's complete pass at its start", readAt)
+	ctx := t.Context()
+	run, boot, readAt := startWokenWindowRun(t, r)
 
 	numbers := make([]int, windowHeadReads+1)
 	urls := make([]string, len(numbers))
@@ -1085,8 +1081,12 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 		}
 		return left
 	}
-	waitFor(t, 30*time.Second, func() bool { return len(owed()) == 0 }, func() string {
-		return fmt.Sprintf("the reads owed 30s after one wake of %d links: %v; REST reads %v", len(numbers), owed(), windowRESTReads(fake))
+	// The links' one wake: the loop's gap, then a refresh that reads windowHeadReads of them and
+	// asks for another; the loop's next gap, then the refresh that reads the last.
+	run.clock.Set(run.nextGap(t, "the loop's gap before the refresh the links' wake asks for"))
+	run.clock.Set(run.nextGap(t, "the loop's gap before the refresh a refresh of windowHeadReads reads asks for"))
+	waitFor(t, func() bool { return len(owed()) == 0 }, func() string {
+		return fmt.Sprintf("the reads owed after one wake of %d links and the refresh it asked for: %v; REST reads %v", len(numbers), owed(), windowRESTReads(fake))
 	})
 	reads := windowRESTReads(fake)
 	for _, number := range numbers {
@@ -1136,9 +1136,7 @@ func TestALinkOwesTheWindowItsReadBeforeTheRepositorysFirstCompleteRead(t *testi
 	if !linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
 		t.Fatal("a link of acme/widgets#20, a repository the window runs for and has not yet read, owes the window no read")
 	}
-	if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil {
-		t.Fatal("the mark woke no refresh")
-	}
+	nextNotification(t, wakes, "the refresh the mark wakes")
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("the window's first complete pass: %v", err)
 	}
@@ -1179,16 +1177,16 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 		number     int
 	}{
 		{"a repository the window no longer runs for", windowAttributor(), "acme/gadgets", 22},
-		{"a process whose window is off", unrenamed(), "acme/widgets", 20},
+		{"a process whose window is off", NewAttributor(), "acme/widgets", 20},
 	} {
 		markLinks(t, ctx, pool, row.attributor, fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number))
 		if linkReadOwed(t, ctx, pool, row.repo, row.number) {
 			t.Fatalf("%s: %s#%d owes the window a read", row.name, row.repo, row.number)
 		}
-		if wake := nextNotification(t, ctx, refresh, 500*time.Millisecond); wake != nil {
+		if wake := notifiedBeforeMarker(t, ctx, pool, refresh, MergeWindowRefreshChannel); wake != nil {
 			t.Fatalf("%s: the mark woke the refresh: %+v", row.name, wake)
 		}
-		if wake := nextNotification(t, ctx, evaluator, 500*time.Millisecond); wake != nil {
+		if wake := notifiedBeforeMarker(t, ctx, pool, evaluator, mergewindow.MergeWindowChannel); wake != nil {
 			t.Fatalf("%s: the mark woke the evaluator: %+v", row.name, wake)
 		}
 		if got := headIssue(readHead(t, ctx, pool, row.repo, row.number)); got != "no issue, unread" {
@@ -1203,7 +1201,8 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 // the delivery reconcile's head row stamped as it was, and leave the window's read owed, put
 // ahead as a refused read is, so a second refresh at once asks GitHub nothing more. Until a read
 // attributes the pull request, the window takes its rank as not read: Q (#20), whose stored issue
-// is P1 and whose link is now a P3 issue's, and P (#30, P2), whose change conflicts with Q's, are
+// is LINK-1, the highest of three on the board, and whose link is now LINK-3's, the lowest, and P
+// (#30, LINK-2), whose change conflicts with Q's, are
 // each Not judged, and neither gets a new success. Once GitHub answers again and the read's wait
 // has passed, a refresh reads Q once more, applies the link, and the verdicts follow it: Q held by
 // P, P free.
@@ -1238,9 +1237,6 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 			// below, so the installation lookup the "no installation" row answers 404 is the first.
 			seedWindowRepository(t, ctx, r.pool)
 			seedLinkIssues(t, ctx, r.pool, 3)
-			for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-				setIssuePriority(t, ctx, r.pool, key, priority)
-			}
 			seedReadyPull(t, ctx, r.pool, 20, "LINK-1")
 			seedReadyPull(t, ctx, r.pool, 30, "LINK-2")
 			fake.mu.Lock()
@@ -1311,7 +1307,7 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
-	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, "acme/widgets", 20, time.Now()); err != nil {
+	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {
@@ -1333,9 +1329,10 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
-	setIssuePriority(t, ctx, r.pool, "LINK-1", 3)
-	setIssuePriority(t, ctx, r.pool, "LINK-2", 2)
-	setIssuePriority(t, ctx, r.pool, "LINK-3", 1)
+	// The board's order the other way round: LINK-3 highest, LINK-1 lowest.
+	setIssueRank(t, ctx, r.pool, "LINK-1", "c")
+	setIssueRank(t, ctx, r.pool, "LINK-2", "b")
+	setIssueRank(t, ctx, r.pool, "LINK-3", "a")
 	seedReadyPull(t, ctx, r.pool, 20, "LINK-1")
 	seedReadyPull(t, ctx, r.pool, 30, "LINK-2")
 	fake.rest[20] = linkTestPull(20, "the work")
@@ -1358,7 +1355,7 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	}
 	linkPull(t, ctx, r.pool, "LINK-1", url)
 	refresh()
-	requireVerdicts(t, "with #20 linked to P3", windowVerdicts(t, ctx, r.pool), map[string]string{q: "failure Held by #30", p: windowFree(30)})
+	requireVerdicts(t, "with #20 linked to the lowest issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: "failure Held by #30", p: windowFree(30)})
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1382,5 +1379,5 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh()
-	requireVerdicts(t, "when #20's commit names the P1 issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: windowFree(20), p: "failure Held by #20"})
+	requireVerdicts(t, "when #20's commit names the highest issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: windowFree(20), p: "failure Held by #20"})
 }

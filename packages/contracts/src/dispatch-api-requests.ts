@@ -3,6 +3,7 @@ import type {
   ArtifactVersionText,
   DocumentWriteAdvice,
   DuplicateCandidate,
+  EditBlockPrecondition,
   EditPreconditionCurrent,
   EditPreconditionMismatch,
   IssueDetails,
@@ -19,8 +20,8 @@ import type { DispatchEvent } from "./dispatch-api-events";
  * write comes back with, and the read shapes assembled from several areas at once.
  */
 
-/** Response-only; never on an event payload. The advice an issue's write carries, which reports
- *  the issue's status, the session's writes since the last human event and its open asks. */
+/** Response-only; never on an event payload. Issue write advice reports the issue's status and
+ *  the session's open asks, and normally its writes since the last human event. */
 export type Advised<T> = T & { readonly advice?: WriteAdvice };
 
 /** Response-only. The advice a **project** document's write carries: a project document stands
@@ -121,6 +122,11 @@ export interface DispatchServiceErrorShape {
   readonly candidates?: TargetCandidate[] | DuplicateCandidate[] | IDCandidate[];
   readonly current?: EditPreconditionCurrent;
   readonly mismatches?: EditPreconditionMismatch[];
+  /** On a `409 PRECONDITION_FAILED` of an edit under a block guard, each block the edit would
+   *  remove that the guard does not name, with the token it carries now: a token to compare with
+   *  the one the caller's own read listed, never one to send. Dispatch's refusal, in `error`, says
+   *  how to answer it (`unguardedReason` in packages/envoy/internal/dispatch/docs/edits.go). */
+  readonly unguarded_blocks?: EditBlockPrecondition[];
   /** Where to look next, which Dispatch adds to one refusal only: its answer to a path no route
    *  serves (`404 NOT_FOUND`, "no route for …", the router's `staticHandler`), which says that
    *  `GET /api/v1` lists every route. */

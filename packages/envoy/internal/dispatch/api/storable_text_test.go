@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // nulText is caller text with U+0000 as its second character, which PostgreSQL's text and jsonb
@@ -151,6 +152,8 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	projectDoc := "/api/v1/artifacts/" + f.projectDoc
 	ask := "/api/v1/asks/" + f.ask
 	cutoff := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	// Nothing writes between two rows, so the fingerprint after one row is the one before the next.
+	before := databaseFingerprint(t, database)
 
 	for _, row := range []struct {
 		name    string
@@ -234,10 +237,11 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.request.method + " " + row.request.target
-			before := databaseFingerprint(t, database)
 			response := row.request.send(t, handler)
 			assertRefusal(t, request, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
-			assertUnchanged(t, request, before, databaseFingerprint(t, database))
+			after := databaseFingerprint(t, database)
+			assertUnchanged(t, request, before, after)
+			before = after
 		})
 	}
 }
@@ -474,7 +478,7 @@ func TestABlockIDHoldingANulIsMintedAgain(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "TEST", "Crafted block id", test.spec)
 			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 			peer.edit(t, func(tree *pmdoc.Node) error {
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
+				tree.Children[1].Attrs.BlockID = pmdoc.Some("x" + nulText)
 				return nil
 			})
 			peer.barrier(t)
@@ -523,7 +527,7 @@ func TestABlockIDTheEditorKeepsFromAPasteSurvivesSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pasted.Children[0].Attrs[pmdoc.BlockIDAttr] = id
+			pasted.Children[0].Attrs.BlockID = pmdoc.Some(id)
 			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 			peer.edit(t, func(tree *pmdoc.Node) error {
 				tree.Children = append(tree.Children, pasted.Children...)
@@ -649,9 +653,9 @@ func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unsettled NUL id", "before\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children[0].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
+		tree.Children[0].Attrs.BlockID = pmdoc.Some("x" + nulText)
 		return nil
 	})
 	peer.barrier(t)
@@ -694,9 +698,9 @@ func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testi
 			documentService, handler, _ := browserDocumentService(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Unsettled NUL id", test.spec)
 			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-			t.Cleanup(peer.close)
+			testcleanup.Add(t, peer.close)
 			peer.edit(t, func(tree *pmdoc.Node) error {
-				tree.Children[test.block].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
+				tree.Children[test.block].Attrs.BlockID = pmdoc.Some("x" + nulText)
 				return nil
 			})
 			peer.barrier(t)

@@ -8,12 +8,12 @@
 # Each case builds a miniature git repository under a temporary directory and symlinks the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the symlink puts at the fixture root. No case runs the checker over this
-# repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml, "Check no
-# current file names the pre-split Oh My Pi plugin"), on every change, so a case here would only
-# run that same check a second time in the same CI run.
+# repository's own tree: the target //.github/scripts:check_plugin_names does ("Check no current
+# file names the pre-split Oh My Pi plugin"), in a test leg of ci.yaml, in every merge group, so a case
+# here would only run that same check a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-plugin-names.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_plugin_names_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -29,7 +29,6 @@ command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 
 old_package='@sjawhar/pi-legion-envoy'
 
-# fixture <name>: a clean repository with one tracked file. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -44,7 +43,6 @@ fixture() {
   echo "$root"
 }
 
-# run_check <root>: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   local root=$1
   set +e
@@ -141,7 +139,7 @@ representatives=(
   packages/envoy/CHANGELOG.md
   packages/envoy/.changes/unreleased/INFRA-1-note.yaml
   packages/contracts/src/dispatch-api-search.ts
-  packages/envoy/internal/dispatch/model/model.go
+  packages/envoy/internal/dispatch/displaymodel/search.go
   packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
   packages/daemon/internal/daemon/bootgate.go
   packages/daemon/internal/daemon/probe.mjs

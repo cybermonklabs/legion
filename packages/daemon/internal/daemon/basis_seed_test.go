@@ -17,11 +17,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The root whose spec step rests on, or waits on, the ancestor's primary document in these tests
@@ -93,7 +95,7 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	// Dispatch shows the root too, whose last_seq the root's gate seed reads before its document.
 	client := &basisDispatch{approvals: map[string]dispatch.Approval{}, reviews: map[string][]dispatch.Review{},
 		owners: map[string]string{basisSeedDoc: basisSeedAncestor, basisSeedRootDoc: basisSeedRoot},
@@ -101,7 +103,7 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 			basisSeedRoot: {Key: basisSeedRoot, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true}},
 		asks: map[string]dispatch.Ask{}}
 	rig := &basisSeedRig{t: t, pool: pool, records: records, client: client,
-		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now}}
+		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 	for _, issue := range []record.Issue{
 		{Key: basisSeedRoot, Tree: basisSeedRoot, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
@@ -299,7 +301,7 @@ func TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest(t *testing.T) {
 	rig := newBasisSeedRig(t)
 	now := basisSeedApprovedAt.Add(time.Hour + 123456789*time.Nanosecond)
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return now }}, quietLogger())
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	rig.runner.handlers = []intake.Handler{engine}
 	register := func(id string, since int64) record.PendingBasisSeed {
 		t.Helper()
@@ -519,12 +521,13 @@ func TestTheBootQueuesAPendingBasisSeedForEachPendingStep(t *testing.T) {
 	}
 }
 
-// countedBasisDispatch is basisDispatch counting each document's approval reads, each issue's
-// reads and each ask's reads, and answering failure to every read of the document, issue or ask
-// failing names.
+// countedBasisDispatch is basisDispatch counting each document's approval reads and reviews
+// reads, each issue's reads and each ask's reads, and answering failure to every read of the
+// document, issue or ask failing names.
 type countedBasisDispatch struct {
 	*basisDispatch
 	approvalReads map[string]int
+	reviewReads   map[string]int
 	issueReads    map[string]int
 	askReads      map[string]int
 	failing       string
@@ -532,7 +535,13 @@ type countedBasisDispatch struct {
 }
 
 func newCountedBasisDispatch(client *basisDispatch) *countedBasisDispatch {
-	return &countedBasisDispatch{basisDispatch: client, approvalReads: map[string]int{}, issueReads: map[string]int{}, askReads: map[string]int{}}
+	return &countedBasisDispatch{basisDispatch: client, approvalReads: map[string]int{}, reviewReads: map[string]int{}, issueReads: map[string]int{},
+		askReads: map[string]int{}}
+}
+
+func (d *countedBasisDispatch) Reviews(ctx context.Context, artifactID string) ([]dispatch.Review, error) {
+	d.reviewReads[artifactID]++
+	return d.basisDispatch.Reviews(ctx, artifactID)
 }
 
 func (d *countedBasisDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -705,7 +714,7 @@ func TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues(t *testing.T) {
 			client := newCountedBasisDispatch(rig.client)
 			rig.runner.dispatch = client
 			counted := &cueReadsCounted{Store: rig.records}
-			engine := workflow.New(counted, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+			engine := workflow.New(counted, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 
 			if _, err := intake.ApplyFact(context.Background(), rig.pool, "dispatch", "event", tc.fact, engine); err != nil {
 				t.Fatalf("apply the event: %v", err)
@@ -898,9 +907,9 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 				string(record.OutboxKindPendingBasisSeed), basisSeedRoot).Scan(&attempts, &nextAt, &lastError); err != nil {
 				t.Fatalf("read the seed after its failed run: %v; want it still queued, as a row finished refused is not", err)
 			}
-			if attempts != 1 || !nextAt.Equal(now.Add(record.RetryBackoff(0))) || !strings.Contains(lastError, tc.failure.Error()) {
+			if attempts != 1 || !nextAt.Equal(now.Add(fault.Backoff(0))) || !strings.Contains(lastError, tc.failure.Error()) {
 				t.Fatalf("the seed is on attempt %d, due at %s, with error %q; want attempt 1 due at %s, after its first backoff, keeping %q",
-					attempts, nextAt, lastError, now.Add(record.RetryBackoff(0)), tc.failure.Error())
+					attempts, nextAt, lastError, now.Add(fault.Backoff(0)), tc.failure.Error())
 			}
 			if gate := rig.gate(); !gate.PendingOnBasis() || record.GateOpen(gate) {
 				t.Fatalf("the spec step = %#v, want it still waiting: no read opened or ended it", gate)
@@ -957,7 +966,7 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 	putOutboxGate(t, rig.pool, rig.records, record.PendOnBasis(record.DesignGate{Issue: pending, ArtifactID: "artifact-210", LatestVersion: 2},
 		basisOfAnotherProject(askingOther, "artifact-1564", 5), "ask-1564"))
 
-	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	tick := &workflowRuntime{pool: rig.pool, records: rig.records, dispatch: rig.client, handlers: []intake.Handler{engine},
 		dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	tick.applyControllerTick(context.Background(), time.Now())
@@ -1025,7 +1034,7 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 		putOutboxGate(t, rig.pool, rig.records, record.OpenOnBasis(record.DesignGate{Issue: key, ArtifactID: "artifact-" + key, LatestVersion: 4},
 			basisOfAnotherProject("OTHR-1563", "artifact-1563", 3)))
 	}
-	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	tick := &workflowRuntime{pool: rig.pool, records: rig.records, dispatch: rig.client, handlers: []intake.Handler{engine},
 		dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	seeds := func() map[string]int {

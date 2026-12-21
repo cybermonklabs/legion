@@ -12,6 +12,7 @@ import {
   DISPATCH_TOOL_DEADLINE_MS,
   DispatchClient,
 } from "../../packages/envoy-client/src/dispatch-http";
+import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
@@ -27,7 +28,6 @@ type Code = (typeof CODES)[number];
 
 type DispatchConfig = Pick<ActiveDispatchConfig, "url" | "credential">;
 
-/** The fields of an ask the census reads. */
 export type CensusAsk = Pick<
   Ask,
   "id" | "created_at" | "kind" | "block_id" | "block_artifact" | "question" | "author"
@@ -97,7 +97,6 @@ export interface CensusOptions {
   readonly codesPath?: string;
 }
 
-/** What a run takes: the census's own options, and how it prints them. */
 interface RunOptions extends CensusOptions {
   readonly json: boolean;
 }
@@ -110,17 +109,14 @@ interface MutableApprovalRound {
   humanTurnKeys: Set<string>;
 }
 
-/** What one issue adds to each table. */
 export interface IssueCensus {
   readonly windowAsks: readonly CensusAsk[];
-  /** `windowAsks` without the excluded sessions' asks. */
   readonly asks: readonly CensusAsk[];
   readonly issueRow: (AskSummary & { issue: string }) | undefined;
   readonly approvalRounds: Array<ApprovalRound & { issue: string }>;
   readonly standaloneQuestions: Array<CensusAsk & { issue: string }>;
 }
 
-/** One standalone question ask, as both output modes carry it. */
 interface QuestionRow {
   readonly issue: string;
   readonly ask: string;
@@ -390,7 +386,6 @@ function parseArguments(argv: readonly string[]): RunOptions {
   };
 }
 
-/** One read of Dispatch that goes around DispatchClient (`run`'s issue lists), as JSON. */
 export async function get<T>(config: DispatchConfig, path: string): Promise<T> {
   const url = `${config.url}${path}`;
   // The bearer, or the access token this machine traded its own identity for, with the proof
@@ -551,7 +546,7 @@ async function run(options: RunOptions): Promise<void> {
     { cwd: process.cwd() }
   );
   // A checkout's OpenCode-era file, which is not read, is said on every run while it is there.
-  for (const warning of warnings) console.error(`dispatch: ${warning}`);
+  for (const warning of warnings) console.error(formatDispatchWarning(warning));
   if (!resolution.enabled) {
     throw new Error(
       resolution.error === null
@@ -575,7 +570,6 @@ async function run(options: RunOptions): Promise<void> {
       )
     )
   );
-  // The results keep project and issue order, which the approval rounds table prints in.
   const census = await censusIssues(
     config,
     projectIssues.flat().map((issue) => issue.key),

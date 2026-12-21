@@ -2,9 +2,7 @@
 // (internal/dispatch/api) that cites a check by a refuse… or within… name cites one the code
 // declares: the names of the checks a route passes through are the words api's comments cite more
 // than any other kind of name, and the ones a merge that takes one side of a comment whole is most
-// likely to leave naming something gone. A merge of main once put back an older comment on the
-// write scopes that named a write-scope check that existed nowhere, and nothing read it for three
-// weeks.
+// likely to leave naming something gone.
 //
 // A citation is a refuse… or within… name (a word of the prefix, an ASCII capital and letters and
 // digits) on a line of a .go file of api's directory that starts with //, test files and files the
@@ -19,12 +17,17 @@
 // says of them.
 //
 // A pass sees the declarations of the packages its package imports through facts alone, so each
-// package of the module exports, as a package fact, the names it and every package it imports
-// declare. The citations of api's non-test files are judged in the pass of cmd/dispatch, the
-// program that serves api's routes, whose closure holds every package a route reaches (one such
+// package of the module that is no main package, which no package imports, exports as a package
+// fact the names it and every package it imports declare, when they declare any. The citations of
+// api's non-test files are judged in the pass of cmd/dispatch, the program that serves api's
+// routes, whose closure holds every package a route reaches (one such
 // citation names a check of cmd/dispatch itself): api gives it its citations as a fact, and each
-// unknown name is reported at its comment's file and line. The citations of api's test files are
-// judged in api's own pass that holds them, whose closure is api's test build. That pass also
+// unknown name is reported at its comment's file and line. The citations of api's test files of
+// package api are judged in api's own pass that holds them, whose closure is api's test build;
+// those of its external test files, of package api_test, in api_test's pass, whose closure holds
+// api's test build and every other package api_test imports. go list gives an external test
+// package no file the build leaves out, so api's pass reads those whose package clause names
+// api_test too, and its fact gives their citations to api_test's pass. api's test pass also
 // reports, at the package clause of api's first file, a package whose comments cite no name at all
 // and a build that declares none, since the rule then reads nothing it could fail on; and the pass
 // of cmd/dispatch reports a program that imports no package api carrying its citations.
@@ -32,14 +35,16 @@
 // The rule reads the files of api's directory that the build leaves out (pass.IgnoredFiles) too,
 // and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
+// file. A local run therefore uses an empty GOCACHE, as the Bazel test
+// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
 //
-//	cache=$(mktemp -d) && GOCACHE=$cache go vet -vettool=<dir>/code-rules ./...; rm -rf -- "$cache"
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 package gatenames
 
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"path"
 	"path/filepath"
@@ -62,25 +67,27 @@ var Analyzer = newAnalyzer(TSGateNames)
 func newAnalyzer(tsGateNames map[string]string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:      "gatenames",
-		Doc:       "reports a refuse… or within… name that a // comment line of internal/dispatch/api cites and that no package cmd/dispatch reaches (for api's non-test files) or api's test build reaches (for its test files) declares, and that gatenames.TSGateNames does not admit",
+		Doc:       "reports a refuse… or within… name that a // comment line of internal/dispatch/api cites and that no package cmd/dispatch reaches (for api's non-test files), api's test build reaches (for its test files of package api) or api_test reaches (for those of package api_test) declares, and that gatenames.TSGateNames does not admit",
 		Run:       func(pass *analysis.Pass) (any, error) { return nil, run(pass, tsGateNames) },
 		FactTypes: []analysis.Fact{new(declared), new(cited)},
 	}
 }
 
 const (
-	// apiPackage is the package whose comments the rule reads, and rootPackage the program whose
-	// pass judges the comments of its non-test files.
-	apiPackage  = routes.APIPackage
-	rootPackage = report.ModulePath + "/cmd/dispatch"
+	// apiPackage is the package whose comments the rule reads, externalPackage its external test
+	// package, and rootPackage the program whose pass judges the comments of api's non-test files.
+	apiPackage      = routes.APIPackage
+	externalPackage = apiPackage + "_test"
+	rootPackage     = report.ModulePath + "/cmd/dispatch"
 )
 
 // TSGateNames is each refuse… or within… name that a comment of api cites and that only a .ts or
 // .tsx file of the repository declares, keyed by the name, with that file's path from the
 // repository's root. TestEveryTSGateNameIsDeclared (internal/dispatch/api/comment_names_test.go)
 // reads each file it names, refuses one that is no .ts or .tsx file, and finds the name declared
-// there outside comment lines; whoever adds an entry names its file in a //ci:reads line of that
-// test's file.
+// there outside comment lines; under Bazel that test reads only the files its target declares, so
+// whoever adds an entry adds its file to api_test's data, which the part that runs the test
+// (api_no_database_test) inherits.
 var TSGateNames = map[string]string{}
 
 var (
@@ -100,23 +107,34 @@ func (*declared) AFact() {}
 
 func (d *declared) String() string { return "declares " + strings.Join(d.Names, ", ") }
 
-// cited is the package fact of api: the citations of its non-test files, in the order of the
-// files' names and their lines.
+// cited is the package fact of api: the citations of its non-test files, and those of the files of
+// its directory the build leaves out that belong to its external test package, api_test, each in
+// the order of the files' names and their lines.
 type cited struct {
 	Citations []Citation
+	External  []Citation
 }
 
 func (*cited) AFact() {}
 
 func (c *cited) String() string {
-	if len(c.Citations) == 0 {
-		return "cites nothing"
+	text := "cites " + described(c.Citations)
+	if len(c.External) > 0 {
+		text += "; for api_test, cites " + described(c.External)
 	}
-	parts := make([]string, 0, len(c.Citations))
-	for _, citation := range c.Citations {
+	return text
+}
+
+// described names each of citations at its site, or says there is none.
+func described(citations []Citation) string {
+	if len(citations) == 0 {
+		return "nothing"
+	}
+	parts := make([]string, 0, len(citations))
+	for _, citation := range citations {
 		parts = append(parts, citation.Name+" at "+citation.Site.String())
 	}
-	return "cites " + strings.Join(parts, ", ")
+	return strings.Join(parts, ", ")
 }
 
 // Citation is one refuse… or within… name a comment line cites, and where.
@@ -139,17 +157,11 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 	}
 	switch pass.Pkg.Path() {
 	case apiPackage:
-		source, tests, err := citations(pass)
+		source, tests, external, err := citations(pass)
 		if err != nil {
 			return err
 		}
-		// A position means nothing outside this pass, so the fact carries each citation's site
-		// alone, which cmd/dispatch's pass reports at.
-		carried := make([]Citation, len(source))
-		for index, citation := range source {
-			carried[index] = Citation{Name: citation.Name, Site: citation.Site}
-		}
-		pass.ExportPackageFact(&cited{Citations: carried})
+		pass.ExportPackageFact(&cited{Citations: carried(source), External: carried(external)})
 		if !slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return isTest(pass.Fset.File(file.Pos()).Name()) }) {
 			return nil
 		}
@@ -162,6 +174,18 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 		if len(names) == 0 {
 			report.Absence(pass, token.NoPos, "no package of api's test build declares a refuse… or within… name, so the rule could hold no citation to one")
 		}
+	case externalPackage:
+		_, _, own, err := citations(pass)
+		if err != nil {
+			return err
+		}
+		for _, imported := range pass.Pkg.Imports() {
+			var fact cited
+			if imported.Path() == apiPackage && pass.ImportPackageFact(imported, &fact) {
+				own = append(own, fact.External...)
+			}
+		}
+		return judge(pass, own, names, tsGateNames, "api_test")
 	case rootPackage:
 		var fact cited
 		found := false
@@ -177,6 +201,16 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 		return judge(pass, fact.Citations, names, tsGateNames, "cmd/dispatch")
 	}
 	return nil
+}
+
+// carried is citations as a fact carries them: each with its site alone, since a position means
+// nothing outside the pass that found it, and the pass that imports the fact reports at the site.
+func carried(citations []Citation) []Citation {
+	sites := make([]Citation, len(citations))
+	for index, citation := range citations {
+		sites[index] = Citation{Name: citation.Name, Site: citation.Site}
+	}
+	return sites
 }
 
 // declaredNames is the refuse… or within… names the pass's package declares, each a name its own
@@ -224,28 +258,31 @@ func judge(pass *analysis.Pass, citations []Citation, names []string, tsGateName
 	return nil
 }
 
-// citations is each citation of the pass's .go files and of those the build leaves out, those of
-// non-test files and those of test files apart, each in the order of the files' names and their
-// lines.
-func citations(pass *analysis.Pass) (source, tests []Citation, err error) {
+// citations is each citation of the pass's .go files and of those the build leaves out, each in
+// the order of the files' names and their lines, apart by the package a file belongs to: api's
+// non-test files, its test files of package api, and its test files of package api_test.
+func citations(pass *analysis.Pass) (source, tests, external []Citation, err error) {
 	type file struct {
-		name  string
+		name string
+		// lines is the file's line table where it is one of the pass's own files.
 		lines *token.File
+		// clause is the package name its package clause declares.
+		clause string
 	}
 	var files []file
 	directory := ""
 	for _, syntax := range pass.Files {
-		name := pass.Fset.File(syntax.Pos()).Name()
-		if !strings.HasSuffix(name, ".go") {
+		lines := pass.Fset.File(syntax.Pos())
+		if !strings.HasSuffix(lines.Name(), ".go") {
 			continue
 		}
-		files = append(files, file{name: name, lines: pass.Fset.File(syntax.Pos())})
+		files = append(files, file{name: lines.Name(), lines: lines, clause: syntax.Name.Name})
 		if site, ok := report.SiteOf(pass, syntax.Package); ok {
 			directory = path.Dir(site.Path)
 		}
 	}
 	if directory == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	for _, name := range pass.IgnoredFiles {
 		if strings.HasSuffix(name, ".go") {
@@ -253,10 +290,25 @@ func citations(pass *analysis.Pass) (source, tests []Citation, err error) {
 		}
 	}
 	slices.SortFunc(files, func(a, b file) int { return strings.Compare(filepath.Base(a.name), filepath.Base(b.name)) })
+	clauses := token.NewFileSet()
 	for _, file := range files {
 		content, err := pass.ReadFile(file.name)
 		if err != nil {
-			return nil, nil, fmt.Errorf("gatenames: read %s: %w", file.name, err)
+			return nil, nil, nil, fmt.Errorf("gatenames: read %s: %w", file.name, err)
+		}
+		// The build fails on no file it leaves out, so one whose package clause does not parse
+		// stays api's rather than failing the rule.
+		if file.lines == nil {
+			if syntax, err := parser.ParseFile(clauses, file.name, content, parser.PackageClauseOnly); err == nil {
+				file.clause = syntax.Name.Name
+			}
+		}
+		into := &source
+		if isTest(file.name) {
+			into = &tests
+			if strings.HasSuffix(file.clause, "_test") {
+				into = &external
+			}
 		}
 		for index, line := range strings.Split(string(content), "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(line), "//") {
@@ -270,15 +322,11 @@ func citations(pass *analysis.Pass) (source, tests []Citation, err error) {
 				if file.lines != nil {
 					citation.at = file.lines.LineStart(index+1) + token.Pos(match[2])
 				}
-				if isTest(file.name) {
-					tests = append(tests, citation)
-				} else {
-					source = append(source, citation)
-				}
+				*into = append(*into, citation)
 			}
 		}
 	}
-	return source, tests, nil
+	return source, tests, external, nil
 }
 
 // isTest is whether the file named name is a test file.

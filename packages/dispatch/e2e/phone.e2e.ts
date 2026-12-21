@@ -1,3 +1,5 @@
+/** @stack real the trap is asserted while a send is out; asserts the project document's live editor
+ *  content */
 import { setLiveSessions } from "./agents";
 
 import {
@@ -69,8 +71,7 @@ async function assertTabTrapped(page: Page, selector: string): Promise<void> {
 
 // SLOW(>=2s): two focus traps of 32 presses each, every one read back from the page, on an
 // emulated phone - the cycle is the property, and both containers hold more than eight stops.
-// @pr: The phone shell itself: the focus traps, Escape at the right nesting level, and a pinned event's own description.
-test("the phone shell traps focus, dismisses on Escape at the right nesting level, never wraps a key, and renders a pinned event's own description @phone @pr", async ({
+test("the phone shell traps focus, dismisses on Escape at the right nesting level, never wraps a key, and renders a pinned event's own description @phone", async ({
   browser,
 }, testInfo) => {
   const isPhone = testInfo.project.name === "iphone";
@@ -287,10 +288,10 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
   }
 });
 
-// The wrap's other end. While the comment composer holds a send, Shift+Tab from the sheet's
-// first control wraps to its last control. The send holds the composer's controls by
-// `aria-disabled` and disables none of them, so each keeps its Tab stop in the sheet's cycle.
-test("a phone sheet trap wraps Shift+Tab from its first control past a held composer @phone", async ({
+// The wrap's other end. While the comment composer holds a send, Shift+Tab from the margin
+// sheet's first control wraps to the sheet's last control. The composer keeps the draft, and
+// keeps it once the send is refused.
+test("a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -347,7 +348,10 @@ test("a phone sheet trap wraps Shift+Tab from its first control past a held comp
 });
 
 /** The selection bar's bottom edge and the expanded sheet's top edge, in viewport px. */
-async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetTop: number }> {
+type BarAndSheetEdges = { barBottom: number; sheetTop: number };
+
+/** The selection bar's bottom edge and the expanded sheet's top edge, read once each. */
+async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
   // Each caller has seen the bar and the sheet drawn first, so one reading of each box is enough.
   const bar = await actionBar(page).boundingBox();
   // The sheet, which each caller has seen expanded, is read once by the same rule as the bar.
@@ -356,11 +360,48 @@ async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetT
   return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
 }
 
+/**
+ * Grows the expanded sheet by a block `height` px tall, as content that arrives in it does, and
+ * answers the selection bar's bottom edge and the sheet's top edge, in viewport px, read in a
+ * ResizeObserver of the row's own on the sheet. The sheet's own observer (`MarginSheet.tsx`)
+ * publishes the height that places the bar, and this one is made after it, so the browser calls
+ * the two in that order, in the frame that lays the grown sheet out and before that frame paints:
+ * the reading is of the bar where the newly published height puts it, as the painted frame
+ * shows it.
+ */
+function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAndSheetEdges> {
+  return page.getByTestId("margin-sheet").evaluate(
+    (sheet, grow) =>
+      new Promise<BarAndSheetEdges>((resolve, reject) => {
+        const reading = new ResizeObserver(() => {
+          reading.disconnect();
+          const bar = document.querySelector(".dispatch-action-bar");
+          // A bar the page hid (`display: none`) has a box at 0, which no edge rule refuses.
+          if (bar === null || !bar.checkVisibility()) {
+            reject(new Error("the selection bar is not on screen"));
+            return;
+          }
+          resolve({
+            barBottom: bar.getBoundingClientRect().bottom,
+            sheetTop: sheet.getBoundingClientRect().top,
+          });
+        });
+        reading.observe(sheet);
+        const block = document.createElement("div");
+        block.style.height = `${grow}px`;
+        sheet.append(block);
+      }),
+    height
+  );
+}
+
 // With the review panel open, the selection bar docks above the sheet's top edge by the height
 // the sheet publishes (`MarginSheet.tsx`, `styles.css`). The sheet's height follows its content
 // with no render of the sheet - here a block that arrives in it, as a picture loading would - and
 // the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
 // (dispatch://INFRA-5200).
+// SLOW(>=2s): it seeds an issue with a spec, signs in, loads the issue at 390 px, opens the review
+// panel and selects a word in the editor, then grows the sheet and reads both edges again.
 test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
   browser,
 }) => {
@@ -384,15 +425,8 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
 
-    await sheet.evaluate((element) => {
-      const block = document.createElement("div");
-      block.style.height = "240px";
-      element.append(block);
-    });
-    await expect
-      .poll(async () => (await barAndSheetEdges(page)).sheetTop)
-      .toBeLessThan(before.sheetTop - 100);
-    const after = await barAndSheetEdges(page);
+    const after = await growTheSheetAndReadTheEdges(page, 240);
+    expect(after.sheetTop).toBeLessThan(before.sheetTop - 100);
     expect(after.barBottom).toBeLessThanOrEqual(after.sheetTop + 0.5);
   } finally {
     await alice.close();
@@ -772,12 +806,12 @@ test("an inline link keeps its line and grows its hit box without covering its n
     //    second.
     expect(measured.onFirstLowerEdge).toBe("First choice");
     expect(measured.firstBottom).toBeLessThanOrEqual(measured.secondTop);
-    // 5. Two choices a hard break puts on consecutive lines of the card's 15px text on 24.375px
-    //    lines (`text-[15px] leading-relaxed`): the lower one's padded box starts at or below
-    //    the upper one's own text.
+    // 5. Two choices a hard break puts on consecutive lines of a paragraph after the question's
+    //    first, which the card sets at 14px on 24px lines (`askQuestionProse`'s `text-sm
+    //    leading-6`): the lower one's padded box starts at or below the upper one's own text.
     await expectConsecutiveLinksClear(card, "Upper choice", "Lower choice", {
-      fontSize: 15,
-      lineHeight: 24.375,
+      fontSize: 14,
+      lineHeight: 24,
     });
   } finally {
     await context.close();

@@ -118,3 +118,7 @@ func (s *server) postWording(w http.ResponseWriter, r *http.Request) {
 	_ = itemblocks.Check("body", r.FormValue("body"))
 	_ = blockBoundError(errors.New("refused"))
 }
+
+func (s *server) postPin(w http.ResponseWriter, r *http.Request) {} // allowed: a keyed route that takes no body at all carries no body string
+
+func (s *server) postRank(w http.ResponseWriter, r *http.Request) {} // allowed: a route declared with NoRequestKey is no keyed route, though its body carries a body string

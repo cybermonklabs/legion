@@ -1,3 +1,4 @@
+/** @stack real a long turn streaming over the live relay */
 // The one surface where a heavy body grows under a paint: the live session view, where a
 // streaming turn arrives whole with every frame. Heavy bodies drawn where a reader only opens
 // them are `heavy-bodies.e2e.ts`, and both specs read a drawn body through `heavy-bodies-page.ts`
@@ -284,8 +285,7 @@ async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Prom
 // was never reached, so a shorter stream or a smaller turn would leave it green while proving
 // nothing (the comments above each number say so).
 // @webkit @firefox: a Web Worker's chunk, its deadline and a paint that arrives after it.
-// @pr: Live delivery: a reader opening the live view mid-stream must never be shown a frame's text in front of the body.
-test("a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox @pr", async ({
+test("a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox", async ({
   browser,
 }) => {
   // What this row spends is the page's own work, three times over: the first parse and paint of

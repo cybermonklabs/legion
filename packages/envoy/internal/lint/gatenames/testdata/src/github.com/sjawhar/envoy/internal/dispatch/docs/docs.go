@@ -22,3 +22,8 @@ func Check() bool {
 func refuseBlockPointers() bool { return true }
 
 func refuseStale_shape() bool { return true }
+
+// refuseShape is a check written as a type.
+type refuseShape struct{}
+
+var _ = refuseShape{}

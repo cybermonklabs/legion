@@ -2,8 +2,7 @@ import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-consta
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
-import { api } from "../../api/client";
+import { broadcastQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -19,9 +18,12 @@ import {
 } from "../../theme/shell-classes";
 import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
+import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";
+import { DISCARD_LABEL } from "../writes/write-words";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -50,7 +52,7 @@ import {
 export function useBroadcastQueue(composing: boolean): {
   enqueue: (send: BroadcastSend) => void;
   /** Takes a failed send off the list: for Restore draft to hand its draft back, or for Discard
-   *  to drop one a reload interrupted too long ago to be sent on its own. */
+   *  to drop one that ended without Dispatch's verdict. */
   dismiss: (row: BroadcastSendRow) => void;
   /** Sends a failed send's very request again, at the back of the line and in its own row. */
   retry: (row: BroadcastSendRow) => void;
@@ -60,7 +62,7 @@ export function useBroadcastQueue(composing: boolean): {
 } {
   const navigate = useNavigate();
   const writes = useWrites();
-  const rows = useWriteSelection("broadcasts", broadcastRows);
+  const rows = useWriteSelection("broadcasts", [EVERY_WRITE], broadcastRows);
   const [openedAt] = useState(Date.now);
   // A same-tick double press reaches the handler twice before React re-renders without the
   // composer, so the second would queue the same request; this ref drops it until the next task.
@@ -147,16 +149,19 @@ function endedReason(error: Error, count: string): string {
  * tried under its key once past its deadline (with Stop trying), sent
  * (linking its broadcast, with the send's exclusions, and how its deliveries stand: delivering
  * while any recipient's is still on its way, from the live feed, then delivered), or refused with
- * the server's reason - or stopped - with Retry and Restore draft. One a reload interrupted too
- * long ago to be sent on its own (`SendInterruptedError`) says so in the error's own words and
- * offers Discard beside them. One whose key Dispatch no longer holds (`SendExpiredError`) reads
+ * the server's reason - or stopped - with Retry and Restore draft. One that ended without
+ * Dispatch's verdict (`SendStoppedError`) also offers Discard, since its person can always drop a
+ * write nobody refused: one they stopped, in this page or before a reload, or one a reload took up
+ * after its request went out, reads `Stopped sending to N agents:` with the error's own words;
+ * one a reload interrupted before any request of it went out (`SendInterruptedError`) says so in
+ * the error's own words alone; one whose key Dispatch no longer holds (`SendExpiredError`) reads
  * `Sending to N agents ended:` with the error's own words, which say a Retry of it is a new
- * write, and offers Discard too. A retried send keeps its row's place. Each row shows its text on
- * one line: a sent one the body Dispatch stored, drawn from the tree its answer carries, and any
- * other the draft it holds, since the page holds no answer of a send Dispatch has not made. The
- * strip sits above the composer, outside it, because the composer goes whenever the selection
- * empties - at every press - and a send outlives it. Restore draft refuses, and says why under its
- * row, while the host says putting a draft back would replace one (`restoreRefusal`).
+ * write. A retried send keeps its row's place. Each row shows its text on one line: a sent one
+ * the body Dispatch stored, drawn from the tree its answer carries, and any other the draft it
+ * holds, since the page holds no answer of a send Dispatch has not made. The strip sits above the
+ * composer, outside it, because the composer goes whenever the selection empties - at every
+ * press - and a send outlives it. Restore draft refuses, and says why under its row, while the
+ * host says putting a draft back would replace one (`restoreRefusal`).
  */
 export function BroadcastSends({
   className = "",
@@ -213,23 +218,27 @@ export function BroadcastSends({
                 // A made broadcast is drawn from Dispatch's answer: the body it stored and the
                 // reading the server made of it (`body_tree`), so the page parses nothing of it.
                 <MarkdownPreview
+                  taskComments={WHOLE_TEXT}
                   className={`min-w-0 flex-1 ${textMutedOnSurface}`}
                   lines={1}
                   markdown={row.created.body}
                   surface="broadcast-send-row"
                   tree={row.created.body_tree}
                   fullTitle
+                  wholeText
                 />
               ) : (
                 // A send not made yet - queued, on the wire, late or failed - has no stored text,
                 // so the row draws the draft it holds, which the page parses, as it parses every
                 // write the server has not stored.
                 <MarkdownPreview
+                  taskComments={WHOLE_TEXT}
                   className={`min-w-0 flex-1 ${textMutedOnSurface}`}
                   lines={1}
                   markdown={row.send.input.body}
                   surface="broadcast-send-row"
                   fullTitle
+                  wholeText
                 />
               )}
               {row.status === "late" && !row.signingOutElsewhere ? (
@@ -242,7 +251,7 @@ export function BroadcastSends({
                   onClick={() => onDiscard(row)}
                   type="button"
                 >
-                  Discard
+                  {DISCARD_LABEL}
                 </button>
               ) : null}
               {row.status === "failed" ? (
@@ -262,14 +271,13 @@ export function BroadcastSends({
                   >
                     Restore draft
                   </RefusableButton>
-                  {row.error instanceof SendInterruptedError ||
-                  row.error instanceof SendExpiredError ? (
+                  {row.error instanceof SendStoppedError ? (
                     <button
                       className={secondaryButtonCompact}
                       onClick={() => onDiscard(row)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   ) : null}
                   {restoreRefusal === null ? null : (
@@ -302,11 +310,7 @@ export function BroadcastSends({
  * way; nothing here is a write still unconfirmed.
  */
 function SentBroadcast({ created }: { created: BroadcastCreated }): ReactNode {
-  const read = useQuery({
-    initialData: created,
-    queryFn: () => api.getBroadcast(created.id),
-    queryKey: ["broadcast", created.id],
-  }).data;
+  const read = useQuery({ ...broadcastQuery(created.id), initialData: created }).data;
   const states = (read.recipients ?? []).map((recipient) => {
     const state = (recipient.message.deliveries ?? []).at(-1)?.state;
     return state === undefined ? undefined : deliveryOutcomeState(state);

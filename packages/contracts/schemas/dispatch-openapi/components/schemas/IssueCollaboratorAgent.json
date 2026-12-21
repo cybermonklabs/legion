@@ -1,0 +1,59 @@
+{
+  "properties": {
+    "kind": {
+      "enum": [
+        "session"
+      ],
+      "type": "string"
+    },
+    "last_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "legion": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueCollaboratorLegion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reasons": {
+      "items": {
+        "enum": [
+          "assignee",
+          "claimed",
+          "posted",
+          "answered"
+        ],
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "session_id",
+    "title",
+    "reasons",
+    "last_at",
+    "legion"
+  ],
+  "type": "object"
+}

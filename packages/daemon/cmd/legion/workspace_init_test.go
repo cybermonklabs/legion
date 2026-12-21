@@ -36,31 +36,31 @@ import (
 
 const winitRepo = "acme/widgets"
 
+// provisionToken is the provisioning token the issue volume's token file holds (newIssueVolume).
+// holdsNoToken seeks it under the volume and fails first when the file holds another, and the tests
+// that follow where the token went compare with it.
+const provisionToken = "ghs_test"
+
 // winitHelper is the credential helper every provisioned clone gets; a test function's local
 // `workspace` path shadows the package where the clone is checked.
 const winitHelper = workspace.GitHubCredentialHelper
 
-// fakeJJ is the jj first on the issue volume's PATH. It records every invocation as one line,
-// "<WINIT_TAG> <argv>" without the runner's leading --config pin, and runs the real jj with that
-// pin and with WINIT_GIT_STARTER=jj, which each git that jj starts records (fakeGit) — with
-// WINIT_HOLD set, the `jj git init --colocate` that completes the directly filled clone
-// opens the directory's `release` fifo, writes its pid to its `held` fifo, waits on `release` until
-// the test closes its end there, and exits without initializing. A fresh provisioning's first jj
-// command is that init, so a process held there is mid-provisioning. With WINIT_CUT_CHECKOUT set,
-// `jj sparse reset` runs that stand-in script instead of the real jj, to simulate a checkout that
-// was cut short. Both are empty for every other case.
+// fakeJJ is the jj first on the issue volume's PATH. It records every invocation with a leading
+// space, without the runner's --config pin, and runs the real jj with that pin and with
+// WINIT_GIT_STARTER=jj, which each git that jj starts records (fakeGit). With WINIT_CUT_CHECKOUT
+// set, `jj sparse reset` runs that stand-in script instead of the real jj, to simulate a checkout
+// that was cut short. With WINIT_FAIL_FSMONITOR set, the jj that sets the file monitor writes it
+// to stderr and exits 1 instead. Both variables are empty for every other case.
 const fakeJJ = `#!/bin/sh
 pin=
 case "$1" in --config=*) pin=$1; shift ;; esac
-printf '%s %s\n' "$WINIT_TAG" "$*" >> "$WINIT_JJ_LOG"
-if [ -n "$WINIT_HOLD" ] && [ "$1 $2 $3" = "git init --colocate" ]; then
-	exec 3< "$WINIT_HOLD/release"
-	printf '%s' "$$" > "$WINIT_HOLD/held"
-	read _ <&3
-	exit 1
-fi
+printf ' %s\n' "$*" >> "$WINIT_JJ_LOG"
 if [ -n "$WINIT_CUT_CHECKOUT" ] && [ "$1 $2" = "sparse reset" ]; then
 	exec "$WINIT_CUT_CHECKOUT" "$@"
+fi
+if [ -n "$WINIT_FAIL_FSMONITOR" ] && [ "$1 $2 $3 $4" = "config set --repo fsmonitor.backend" ]; then
+	printf '%s\n' "$WINIT_FAIL_FSMONITOR" >&2
+	exit 1
 fi
 PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 `
@@ -169,7 +169,7 @@ func newIssueVolume(t *testing.T) *issueVolume {
 		}
 	}
 	token := filepath.Join(dir, "provision-token")
-	if err := os.WriteFile(token, []byte("ghs_test\n"), 0o600); err != nil {
+	if err := os.WriteFile(token, []byte(provisionToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(dir, "legion")
@@ -193,15 +193,18 @@ func newIssueVolume(t *testing.T) *issueVolume {
 		"WINIT_CREDENTIAL_LOG": v.credentialLog,
 		"WINIT_FETCH_FAILURES": "",
 		"WINIT_FETCH_SLEEP":    "",
-		"WINIT_TAG":            "",
-		"WINIT_HOLD":           "",
 		"WINIT_CUT_CHECKOUT":   "",
+		"WINIT_FAIL_FSMONITOR": "",
 		"WINIT_GIT_CONFIG_LOG": "",
 		"WINIT_GIT_STARTER":    "",
-		"JJ_USER":              "Legion test",
-		"JJ_EMAIL":             "legion-test@example.invalid",
-		"XDG_CONFIG_HOME":      filepath.Join(dir, "config"),
-		"JJ_CONFIG":            filepath.Join(dir, "no-user-config.toml"),
+		// A socket nothing serves: a case that provisions one volume twice keeps its config home, so
+		// the second provision's jj reads the file monitor the first one set, and with no socket
+		// named jj's watchman client would start the machine's own watchman, or reach it.
+		"WATCHMAN_SOCK":   filepath.Join(dir, "no-watchman.sock"),
+		"JJ_USER":         "Legion test",
+		"JJ_EMAIL":        "legion-test@example.invalid",
+		"XDG_CONFIG_HOME": filepath.Join(dir, "config"),
+		"JJ_CONFIG":       filepath.Join(dir, "no-user-config.toml"),
 	}
 	return v
 }
@@ -378,9 +381,17 @@ func (v *issueVolume) cacheTarServer(t *testing.T, fault cacheFault) (string, in
 // linkToDevFull puts a symbolic link to /dev/full at entry, a path inside the git directory of the
 // one temporary sibling of the volume's clone provision is filling (<clone>.clone-*).
 func (v *issueVolume) linkToDevFull(entry string) error {
-	staging, err := filepath.Glob(v.clone() + ".clone-*")
+	parent := filepath.Dir(v.clone())
+	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return err
+	}
+	var staging []string
+	prefix := filepath.Base(v.clone()) + ".clone-"
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			staging = append(staging, filepath.Join(parent, entry.Name()))
+		}
 	}
 	if len(staging) != 1 {
 		return fmt.Errorf("the clone's directory holds %d temporary siblings %q, want provision's one", len(staging), staging)
@@ -536,7 +547,7 @@ func logLines(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
 }
 
-// jjCalls is every jj invocation the volume's PATH saw, "<tag> <argv>" each.
+// jjCalls is every jj invocation the volume's PATH saw, with a leading space on each line.
 func (v *issueVolume) jjCalls(t *testing.T) []string { return logLines(t, v.jjLog) }
 
 // codegraphCalls is every codegraph invocation the volume's PATH saw, one argv per line; nil
@@ -829,7 +840,7 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
 
-	p := v.start(t, "", "LEGION-42")
+	p := v.start(t, "LEGION-42")
 	code, printed := p.wait(t)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, p.stderr.String())
@@ -870,12 +881,11 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 	if calls := v.codegraphCalls(t); calls != nil {
 		t.Fatalf("workspace-init called codegraph %q, want it to build no index on the pod's registration path", calls)
 	}
-	holdsNoToken(t, v.root, "after provisioning")
+	v.holdsNoToken(t, "after provisioning")
 }
 
 // A repository whose default branch is not main, and holds a slash, provisions at that branch: the
-// init log names it, the workspace's parent is the remote's head of it, and the issue's bookmark
-// is the fresh working copy's.
+// init log names it, the workspace's parent is its remote head, and no issue bookmark exists yet.
 func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "release/v7.1")
@@ -893,9 +903,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	if parent := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); parent != head {
 		t.Fatalf("the workspace's @- is %s, want release/v7.1's %s", parent, head)
 	}
-	if bookmark, at := v.jj(t, "log", "-r", "legion/LEGION-42", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", v.clone()),
-		v.jj(t, "log", "-r", "@", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); bookmark != at {
-		t.Fatalf("legion/LEGION-42 is on %s, want the workspace's working copy %s", bookmark, at)
+	if bookmark := v.jj(t, "log", "-r", `bookmarks(exact:"legion/LEGION-42")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); bookmark != "" {
+		t.Fatalf("legion/LEGION-42 is on %s, want no bookmark while origin has no issue branch", bookmark)
 	}
 }
 
@@ -1198,20 +1207,15 @@ type initProcess struct {
 // lockedBuffer is a process's stderr, readable while the process still writes it.
 type lockedBuffer = testlog.Buffer
 
-// start runs workspace-init for issue as a separate process whose jj invocations carry tag, in
-// its own process group so a test can kill it with whatever it spawned.
-func (v *issueVolume) start(t *testing.T, tag, issue string, env ...string) *initProcess {
+// start runs workspace-init for issue as a separate process in its own process group so a test
+// can kill it with whatever it spawned.
+func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	t.Helper()
 	p := &initProcess{lines: make(chan string, 16)}
 	p.cmd = exec.Command(legionCopy(t), append([]string{"workspace-init"}, v.args(issue)...)...)
 	overrides := maps.Clone(v.env)
 	overrides[testMainEnv] = "1"
-	overrides["WINIT_TAG"] = tag
 	overrides[provisionTokenFileEnv] = v.token
-	for _, entry := range env {
-		name, value, _ := strings.Cut(entry, "=")
-		overrides[name] = value
-	}
 	// The process under test runs the real git and jj, so it starts from fixtureenv.Isolated, as
 	// the test's own fixtures do, and the volume's overrides come after and win.
 	p.cmd.Env = fixtureenv.Isolated(t.TempDir())
@@ -1275,168 +1279,194 @@ func (p *initProcess) wait(t *testing.T) (code int, rest []string) {
 	return p.cmd.ProcessState.ExitCode(), rest
 }
 
-// holder starts `provision` for LEGION-42 and returns once it is held inside its first jj command,
-// the shared clone's init (fakeJJ's WINIT_HOLD), where it stays until the test ends. That jj leads a
-// process group of its own (procgroup.Configure), which no kill of workspace-init reaches, so the
-// test holds the one writing end of the jj's `release` fifo (O_RDWR opens a fifo without waiting for
-// a reader) and the hold ends when that end closes: in holder's cleanup, which runs once start's has
-// ended workspace-init and waits, where /proc shows it, until the jj has exited; or as the kernel
-// closes it, when the test binary dies first.
-func (v *issueVolume) holder(t *testing.T) *initProcess {
+// holdsNoToken fails when any file under the volume's root contains the provisioning token
+// (tokenWalk), and first when the volume's token file holds any token but provisionToken, the one
+// the walk seeks: a walk for a token the fixture no longer writes would pass on a volume that holds
+// the one it does. It walks the root again while a walk passes over an entry that was gone when it
+// came to read it, as a file renamed after the walk listed its directory would be
+// (walkUntilComplete), and fails on the last walk's failure.
+func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	t.Helper()
-	hold := t.TempDir()
-	for _, fifo := range []string{"held", "release"} {
-		if err := syscall.Mkfifo(filepath.Join(hold, fifo), 0o600); err != nil {
+	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
+		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
+	}
+	walk := walkUntilComplete(testwait.Bounded(t, 1<<60, 30*time.Second), func() *tokenWalk {
+		w := &tokenWalk{dir: v.root}
+		w.err = filepath.WalkDir(v.root, w.visit)
+		return w
+	})
+	for _, path := range walk.found {
+		t.Errorf("%s, %s holds the provisioning token", when, path)
+	}
+	if failure := walk.failure(when); failure != "" {
+		t.Fatal(failure)
+	}
+}
+
+// walkUntilComplete takes walks (walkOnce) until one ends with an error, finds the token or passes
+// over nothing, asking at testwait.Poll's pace and once more when bound has passed. It answers the
+// last walk, with the number of walks taken and whether that one ended the wait.
+func walkUntilComplete(bound time.Duration, walkOnce func() *tokenWalk) *tokenWalk {
+	var last *tokenWalk
+	walks := 0
+	complete := testwait.Holds(bound, testwait.Poll, func() bool {
+		last, walks = walkOnce(), walks+1
+		return last.err != nil || len(last.found) > 0 || len(last.gone) == 0
+	})
+	last.walks, last.complete = walks, complete
+	return last
+}
+
+// tokenWalk is one walk of dir by holdsNoToken: the number of files it read, each file that holds
+// the provisioning token, each entry it passed over, and the error that ended it; walkUntilComplete
+// adds how many walks it took and whether this one ended its wait. The process under test may still
+// be writing dir while the walk reads it: a serving cache makes the directory of each history check
+// beside its clone (repocache's streamedRepository) and removes it once the check ends
+// (historyChecked), git makes, renames and removes files of its own in that directory and in the
+// clone, and a walk passes only on what it read.
+type tokenWalk struct {
+	dir         string
+	read        int
+	found, gone []string
+	err         error
+	walks       int
+	complete    bool
+}
+
+// failure is why the walk fails holdsNoToken beside each token it found, or "" when it passes: an
+// error that ended it, an entry passed over on every walk until the bound passed, or no file read,
+// which would show nothing.
+func (w *tokenWalk) failure(when string) string {
+	switch {
+	case w.err != nil:
+		return fmt.Sprintf("%s, walk %s: %v", when, w.dir, w.err)
+	case !w.complete:
+		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until the test binary's deadline less 30 s; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
+	case w.read == 0:
+		return fmt.Sprintf("%s, the walk of %s read no file, so it shows nothing about the token", when, w.dir)
+	}
+	return ""
+}
+
+// visit is the walk's filepath.WalkDirFunc. An entry below dir that is gone when the walk comes to
+// read it is passed over and kept in gone; dir itself must exist, and any other error ends the
+// walk.
+func (w *tokenWalk) visit(path string, entry os.DirEntry, err error) error {
+	if err == nil && entry.Type().IsRegular() {
+		var body []byte
+		if body, err = os.ReadFile(path); err == nil {
+			w.read++
+			if bytes.Contains(body, []byte(provisionToken)) {
+				w.found = append(w.found, path)
+			}
+		}
+	}
+	if path != w.dir && errors.Is(err, os.ErrNotExist) {
+		w.gone = append(w.gone, path)
+		return nil
+	}
+	return err
+}
+
+// holdsNoToken's walk passes over an entry it listed that the process under test then removed, and
+// keeps it as passed over: a file, as git removes the probe file it makes in a history check's new
+// repository (CI run 50618330370 failed on one), and a directory, as the cache removes the check's
+// own. The same walk still reports a file at the root and a file in a sibling of the removed
+// directory that hold the token, and a walk still ends on a root that is not there and on any other
+// error. Each listing is taken before the removal, as filepath.WalkDir takes each directory's.
+func TestHoldsNoTokenPassesOverWhatIsRemovedMidWalk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	check := filepath.Join(dir, ".legion-history-check-1")
+	probe := filepath.Join(check, "repo.git", "tDnT5lw")
+	inSibling, atRoot := filepath.Join(dir, "acme", "widgets.git", "config"), filepath.Join(dir, "planted")
+	for path, body := range map[string]string{probe: "", inSibling: "token = " + provisionToken + "\n", atRoot: provisionToken + "\n"} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	release, err := os.OpenFile(filepath.Join(hold, "release"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jj := 0
-	t.Cleanup(func() {
-		_ = release.Close()
-		if jj == 0 {
-			return
-		}
-		script := filepath.Join(v.bin, "jj")
-		testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, "the held jj to exit", func() bool {
-			cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(jj) + "/cmdline")
-			return err != nil || !strings.Contains(string(cmdline), script)
-		})
-	})
-	p := v.start(t, "first", "LEGION-42", "WINIT_HOLD="+hold)
-	held := fifo(t, filepath.Join(hold, "held"), os.O_RDONLY, p)
-	if jj, err = strconv.Atoi(held); err != nil {
-		t.Fatalf("the held jj wrote %q to its held fifo, want its pid", held)
-	}
-	return p
-}
-
-// fifo opens one end of a fifo — which blocks until the holder opens the other — reads it to EOF
-// when reading, and closes it, bounded by the test binary's deadline less 30 s and by the holder's
-// staying alive and printing no line but its step lines (stepLine), which a provision prints as
-// each step before the hold ends.
-func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
-	t.Helper()
-	type opened struct {
-		read []byte
-		err  error
-	}
-	done := make(chan opened, 1)
-	go func() {
-		var result opened
-		file, err := os.OpenFile(path, flag, 0)
-		if err == nil {
-			if flag == os.O_RDONLY {
-				result.read, err = io.ReadAll(file)
-			}
-			_ = file.Close()
-		}
-		result.err = err
-		done <- result
-	}()
-	deadline := time.After(testwait.Bounded(t, 1<<60, 30*time.Second))
-	for {
-		select {
-		case result := <-done:
-			if result.err != nil {
-				t.Fatalf("%s: %v", path, result.err)
-			}
-			return string(result.read)
-		case line, ok := <-holder.lines:
-			if ok && stepLine.MatchString(line) {
-				continue
-			}
-			t.Fatalf("the holder printed %q (open: %v) before reaching %s; stderr %q", line, ok, path, holder.stderr.String())
-		case <-deadline:
-			t.Fatalf("nothing opened the other end of %s before the test binary's deadline", path)
-		}
-	}
-}
-
-// holdsNoToken fails when any file under dir contains the provisioning token.
-func holdsNoToken(t *testing.T, dir, when string) {
-	t.Helper()
-	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
-		body, err := os.ReadFile(path)
+	listed := func(path string) os.DirEntry {
+		entries, err := os.ReadDir(filepath.Dir(path))
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		if bytes.Contains(body, []byte("ghs_test")) {
-			t.Errorf("%s, %s holds the provisioning token", when, path)
+		for _, entry := range entries {
+			if entry.Name() == filepath.Base(path) {
+				return entry
+			}
 		}
+		t.Fatalf("%s is not listed", path)
 		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk %s: %v", dir, err)
 	}
-}
-
-// A held provisioning's jj runs in a process group of its own (procgroup.Configure), which neither
-// a test's kill of workspace-init nor start's kill of workspace-init's group reaches: the hold ends
-// with the test that took it, or the fake jj, its fifos gone with the test's TempDir, waits for a
-// release forever. Each scenario runs as a subtest, and once it has ended no process runs that
-// volume's fake jj.
-func TestWorkspaceInitHoldEndsWithItsTest(t *testing.T) {
-	t.Parallel()
-	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
-		t.Skipf("no /proc to find a held jj in: %v", err)
+	steps := []struct {
+		what, path string
+		entry      os.DirEntry
+		err        error
+	}{
+		{"git's probe file, listed and then removed", probe, listed(probe), nil},
+		{"the check's directory, listed and then removed", check, listed(check), nil},
+		{"the token in a sibling of the check's directory", inSibling, listed(inSibling), nil},
+		{"the token at the root", atRoot, listed(atRoot), nil},
 	}
-	for _, tc := range []struct {
-		name string
-		kill bool
-	}{{"the test kills workspace-init", true}, {"start's cleanup kills workspace-init", false}} {
-		var jj string
-		t.Run(tc.name, func(t *testing.T) {
-			v := newIssueVolume(t).withRemote(t, "main")
-			jj = filepath.Join(v.bin, "jj")
-			first := v.holder(t)
-			if tc.kill {
-				if err := first.cmd.Process.Kill(); err != nil {
-					t.Fatal(err)
-				}
-				first.wait(t)
-			}
-		})
-		if jj == "" {
-			continue
-		}
-		if left := killProcessesRunning(t, jj); len(left) != 0 {
-			t.Errorf("%s: after its subtest ended, its fake jj still runs: %s", tc.name, strings.Join(left, "; "))
-		}
-	}
-}
-
-// killProcessesRunning is every process whose command line names path, as "pid <n>: <argv>", each
-// killed once found so a failing run leaves none behind.
-func killProcessesRunning(t *testing.T, path string) []string {
-	t.Helper()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
+	if err := os.RemoveAll(check); err != nil {
 		t.Fatal(err)
 	}
-	var found []string
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		cmdline, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-		argv := strings.ReplaceAll(strings.TrimRight(string(cmdline), "\x00"), "\x00", " ")
-		if strings.Contains(argv, path) {
-			found = append(found, "pid "+entry.Name()+": "+argv)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+	_, steps[1].err = os.ReadDir(check)
+	walk := &tokenWalk{dir: dir}
+	for _, step := range steps {
+		if err := walk.visit(step.path, step.entry, step.err); err != nil {
+			t.Errorf("%s: the walk ended with %v, want it to go on", step.what, err)
 		}
 	}
-	return found
+	if want := []string{inSibling, atRoot}; !slices.Equal(walk.gone, []string{probe, check}) || !slices.Equal(walk.found, want) || walk.read != 2 {
+		t.Errorf("the walk passed over %q, found the token in %q and read %d files; want %q passed over and the token found in %q", walk.gone, walk.found, walk.read, []string{probe, check}, want)
+	}
+	missing := filepath.Join(t.TempDir(), "gone")
+	if err := filepath.WalkDir(missing, (&tokenWalk{dir: missing}).visit); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the walk of a root that is not there ended with %v, want it to fail", err)
+	}
+	if err := walk.visit(filepath.Dir(inSibling), listed(filepath.Dir(inSibling)), os.ErrPermission); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("a refused read ended the walk with %v, want the refusal", err)
+	}
+}
+
+// holdsNoToken walks again while a walk passes over an entry, so a token renamed during a walk is
+// found by the next: it stops at a walk that passed over nothing, found the token or ended with an
+// error, and fails when every walk passed over an entry until its bound, on an error, and on a walk
+// that read no file.
+func TestHoldsNoTokenWalksAgainUntilAWalkReadAllItListed(t *testing.T) {
+	t.Parallel()
+	passedOver := tokenWalk{dir: "root", read: 1, gone: []string{"root/config.lock"}}
+	whole := tokenWalk{dir: "root", read: 2}
+	renamed := tokenWalk{dir: "root", read: 2, found: []string{"root/config"}}
+	for _, tc := range []struct {
+		name      string
+		bound     time.Duration
+		walks     []tokenWalk
+		wantWalks int
+		wantFound []string
+		failure   string
+	}{
+		{"a walk that passed over an entry, then a whole one", time.Minute, []tokenWalk{passedOver, whole}, 2, nil, ""},
+		{"a walk that passed over a token renamed during it, then one that finds it", time.Minute, []tokenWalk{passedOver, renamed}, 2, []string{"root/config"}, ""},
+		{"walks that pass over an entry until the bound", 0, []tokenWalk{passedOver}, 1, nil, `each of 1 walks of root passed over an entry`},
+		{"a whole walk that read no file", time.Minute, []tokenWalk{{dir: "root"}}, 1, nil, "read no file"},
+		{"a walk that ended with an error", time.Minute, []tokenWalk{{dir: "root", err: os.ErrPermission}}, 1, nil, "walk root: permission denied"},
+	} {
+		next := 0
+		walk := walkUntilComplete(tc.bound, func() *tokenWalk {
+			w := tc.walks[min(next, len(tc.walks)-1)]
+			next++
+			return &w
+		})
+		failure := walk.failure("when")
+		if walk.walks != tc.wantWalks || !slices.Equal(walk.found, tc.wantFound) || (tc.failure == "") != (failure == "") || !strings.Contains(failure, tc.failure) {
+			t.Errorf("%s: %d walks, found %q, failure %q; want %d walks, found %q, failure holding %q", tc.name, walk.walks, walk.found, failure, tc.wantWalks, tc.wantFound, tc.failure)
+		}
+	}
 }
 
 // The issue pod's only init container provisions its clone directly: it receives the provisioning
@@ -1454,7 +1484,7 @@ func TestWorkspaceInitProvisionUsesTheProvisioningToken(t *testing.T) {
 	if _, err := os.Stat(v.clone()); err != nil {
 		t.Fatalf("provision did not make the clone: %v", err)
 	}
-	if credential, err := os.ReadFile(v.credentialLog); err != nil || !strings.Contains(string(credential), " ghs_test") {
+	if credential, err := os.ReadFile(v.credentialLog); err != nil || !strings.Contains(string(credential), " "+provisionToken) {
 		t.Fatalf("GitHub credential log %q (%v), want the provisioning token", credential, err)
 	}
 	if entries, err := os.ReadDir(v.tmp); err != nil || len(entries) != 0 {
@@ -1864,7 +1894,7 @@ func TestWorkspaceInitProvisionLogsNoToken(t *testing.T) {
 	if code != workspace.InitExitOutsideVolume {
 		t.Fatalf("exit %d, stderr %q; want %d", code, stderr, workspace.InitExitOutsideVolume)
 	}
-	if strings.Contains(stdout+stderr, "ghs_test") {
+	if strings.Contains(stdout+stderr, provisionToken) {
 		t.Fatalf("provision logged the provisioning token:\nstdout %q\nstderr %q", stdout, stderr)
 	}
 	// The user name git's URL carries, which the rule removes with the token.
@@ -1971,7 +2001,16 @@ func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.
 			if info, err := os.Stat("/dev/full"); err != nil || info.Mode()&os.ModeCharDevice == 0 {
 				t.Errorf("/dev/full is %v (%v) after provision, want the device the link named", info, err)
 			}
-			if staging, err := filepath.Glob(v.clone() + ".clone-*"); err != nil || len(staging) != 0 {
+			parent := filepath.Dir(v.clone())
+			entries, err := os.ReadDir(parent)
+			var staging []string
+			prefix := filepath.Base(v.clone()) + ".clone-"
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), prefix) {
+					staging = append(staging, filepath.Join(parent, entry.Name()))
+				}
+			}
+			if err != nil || len(staging) != 0 {
 				t.Errorf("provision left %q (%v) beside the clone", staging, err)
 			}
 		}},

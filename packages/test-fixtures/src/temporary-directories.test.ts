@@ -4,19 +4,18 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
   statfsSync,
   statSync,
   symlinkSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { memoryRoot } from "./memory-root";
 import { ROW_MARGIN_MS, spawnWithin } from "./row-clock";
-import { memoryRoot, temporaryDirectories, temporaryDirectory } from "./temporary-directories";
+import { temporaryDirectories, temporaryDirectory } from "./temporary-directories";
 
 const makeDirectory = temporaryDirectories("test-fixtures-per-test");
 
@@ -47,7 +46,7 @@ test("makes a fresh directory on every call", () => {
 
 // `temporaryDirectory` resolves `tmpdir()` at the call, in a module body or a `describe` body,
 // so this row cannot point the fixture's own `TMPDIR` at a symlink after the call: it runs a
-// file of its own in a child whose `TMPDIR` is one, as filtered-run.test.ts runs its lock file.
+// file of its own in a child whose `TMPDIR` is one.
 // Linux's `tmpdir()` is no symlink, so a row that read this process's own would hold with `real`
 // ignored.
 test("real resolves a TMPDIR that is a symlink", () => {
@@ -246,7 +245,7 @@ let madeForTheSkippedRows = false;
 
 // Bun runs the body of a skipped describe and then no hook that body registered, so the fixture
 // reserves its path there and makes nothing: the two rows below read both halves of that, and the
-// `-t` filter that selects no row has the same shape (filtered-run.test.ts measures it).
+// `-t` filter that selects no row has the same shape.
 describe.skipIf(true)("a describe that is skipped whole", () => {
   fromTheSkippedDescribe = temporaryDirectory("test-fixtures-skipped-describe");
   test("never runs", () => {
@@ -639,65 +638,4 @@ describe("a describe whose directory the afterAll removes", () => {
     },
     HUNG_CHILD_BOUND_MS + ROW_MARGIN_MS
   );
-});
-
-/**
- * `removeInBackground` hands the removal to a process of its own that the `afterAll` starts and
- * does not wait for: the run passes, and the directory is gone soon after, removed by that process
- * even when the `bun test` process has already exited. Read from a `bun test` of its own, since the
- * removal may finish after the last line a test file can run. That no hook waits for it is shown
- * by a removal made slow on purpose (round 5's evidence of the pull request that added it), which a
- * test here cannot plant without a seam in the code under test.
- */
-describe("a directory removed in the background", () => {
-  const makeDirectory = temporaryDirectories("test-fixtures-background");
-
-  test("is made for its scope and gone soon after the run that reserved it", async () => {
-    const work = makeDirectory("run");
-    const root = join(work, "root");
-    mkdirSync(root);
-    const recorded = join(work, "reserved.txt");
-    writeFileSync(
-      join(work, "background.test.ts"),
-      `import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { temporaryDirectory } from ${JSON.stringify(join(import.meta.dir, "temporary-directories"))};
-
-describe("the scope that reserves it", () => {
-  const at = temporaryDirectory("background", { root: ${JSON.stringify(root)}, removeInBackground: true });
-  test("makes it", () => {
-    mkdirSync(join(at, "cache", "download"), { recursive: true });
-    writeFileSync(join(at, "cache", "download", "kept.txt"), "kept");
-    expect(existsSync(at)).toBe(true);
-    writeFileSync(${JSON.stringify(recorded)}, at);
-  });
-});
-`
-    );
-    const run = Bun.spawnSync([process.execPath, "test", "./background.test.ts"], {
-      cwd: work,
-      env: { ...process.env },
-    });
-    const output = `${run.stdout.toString()}${run.stderr.toString()}`;
-    expect({ exitCode: run.exitCode, recorded: existsSync(recorded) }, output).toEqual({
-      exitCode: 0,
-      recorded: true,
-    });
-    const reserved = readFileSync(recorded, "utf8");
-    expect(dirname(reserved)).toBe(root);
-    expect(basename(reserved)).toStartWith("background-");
-    // The removal is another process's, which hands this test nothing to await but the entry
-    // leaving its root: watch the root first (fs.watch starts at the call), then read the path,
-    // and again on each change, so a removal that ends between the two is not missed. The test's
-    // own limit ends a removal that never comes.
-    const { promise: gone, resolve } = Promise.withResolvers<void>();
-    const watcher = watch(root, () => {
-      if (!existsSync(reserved)) resolve();
-    });
-    if (!existsSync(reserved)) resolve();
-    await gone;
-    watcher.close();
-    expect(existsSync(reserved)).toBe(false);
-  }, 60_000);
 });

@@ -61,3 +61,13 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/spec-results", Handler: (*server).recordSpecCheckResult})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPatch, Pattern: "/api/v1/notes/{id}", Handler: (*server).patchNote})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodDelete, Pattern: "/notes/{id}", Handler: s.deleteNote}
+})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPut, Pattern: "/api/v1/_test/clock", Handler: (*server).setClock, TestHook: true})
+
+var _ = declareRoute(routeDecl{Method: http.MethodDelete, Pattern: "/api/v1/_test/clock", Handler: (*server).clearClock, TestHook: true})

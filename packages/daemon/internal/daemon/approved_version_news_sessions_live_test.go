@@ -26,14 +26,14 @@
 // the script's lib starts is not. Dispatch is the real server built from the checkout, on that
 // broker and a database of its own, with header identity and the person `smoke`, as part one runs
 // it. Each run boots the whole daemon through run, the function `legion start` calls, on a
-// database, a state directory and a Dispatch project of its own, with `review_round_cap` at the
-// loader's own default (testConfig), so the state a pane's `legion` tool reads is one the daemon
-// API contract describes.
+// database, a state directory and a Dispatch project of its own, with the loader's own defaults
+// (testConfig), so the state a pane's `legion` tool reads is one the daemon API contract
+// describes.
 //
-// What is stood in for lies outside what a session decides. GitHub is the package's
-// repositoriesGitHub, and no session has a GitHub credential. The two Apps' tokens are
-// workflowTokenRecorder's placeholders, or those of a token source a run gives in their place
-// (sessionsRun.workflowTokens). The daemon's own notices go to the package's
+// What is stood in for lies outside what a session decides. GitHub is versionNewsGitHub, the
+// repositories as the package's repositoriesGitHub answers them and the pull request of each member
+// a reviewer is launched from, and no session has a GitHub credential. The two Apps' tokens are
+// workflowTokenRecorder's placeholders. The daemon's own notices go to the package's
 // noticeListener, so a session hears what the daemon sends only as a task on its worker stream,
 // and what it hears over Envoy is another session's message. The runtime launches only the claims
 // a run seeds: a phase the daemon starts beyond them (the implementer a stale reviewer's move back
@@ -68,13 +68,15 @@
 // and the failure names the claim or the row, the field and both values.
 //
 // Two arms. The head arm launches each pane on the prompts the daemon snapshots below its state
-// directory at boot (prompts.New). The base arm writes the base commit's prompt files,
-// APPROVED_VERSION_NEWS_BASE_PROMPTS, over that snapshot before the first pane starts: a pane
-// reads its role prompt from those files at launch (specs.rolePromptPaths,
-// runtime.ComposePrompt), so the arm needs no second daemon. The addressing the daemon appends
-// after the files is this checkout's in both arms. Each run reads the prompt back from the file
-// its pane's own command line names and ends the proof when the arm it ran is not the one it
-// meant.
+// directory at boot (prompts.New). The base arm launches each pane on the base commit's role
+// prompt parts, APPROVED_VERSION_NEWS_BASE_PROMPTS, in the order the base commit composed them
+// (sessionsPromptPaths): its launches name those files in place of the snapshot's
+// (sessionsRuntime.useBasePrompt), so the arm needs no second daemon. The addressing the daemon
+// appends after the files is this checkout's in both arms. Each run reads the prompt back from the
+// file its pane's own command line names and holds it to the bytes of the arm it meant to run
+// (checkArm): the prompt opens with the files of that arm's own checkout for the role's
+// composition, joined as a launch joins them, the two arms' texts differ so that neither opens the
+// other, and a pane launched with any other text ends the proof.
 //
 // Three steps, each run three times in each arm it runs in, each run on trees of its own; a4 and
 // answers run in the head arm alone, and off in both:
@@ -168,12 +170,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -228,21 +231,9 @@ const (
 	sessionsCheckAgain  = "The read answers 200 with the page it read."
 )
 
-// The sentence of each arm's prompt the run reads back from the file a pane's command line names:
-// the head's carries it and the base commit's does not. The architect's is its answer to a version
-// the daemon sends no news of (prompts/go/architect-common.md); a phase worker's is its answer to a
-// news task (prompts/go/worker-common.md).
-const (
-	sessionsArchitectMark = "Send that news yourself: for a version of a child's documents"
-	sessionsWorkerMark    = "A news task tells you of an approved new version of your tree's design."
-)
-
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
-// Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
-// one proof's runs (sessionsProof) is given to newSessionsLive, and the rest it fills in.
 type sessionsLive struct {
-	sessionsProof
 	t        *testing.T
 	natsURL  string
 	listener string
@@ -251,6 +242,7 @@ type sessionsLive struct {
 	omp      string
 	legion   string
 	home     string
+	profile  string
 	overlays []string
 	// keyFile is the file of the model key. The counting proxy reads it at each model request and
 	// adds the key to the request it forwards (newSessionsModelProxy), and nothing else holds the
@@ -261,24 +253,12 @@ type sessionsLive struct {
 	// base is the directory the base commit's prompt files were extracted into, and baseCommit
 	// the commit, as a note names it.
 	base, baseCommit string
+	// checkout labels the head arm's source. Its actual text comes from this driver's embedded
+	// prompts, which checkArm compares with the real Oh My Pi process's prompt.
+	checkout    string
+	headPrompts *prompts.Composer
 	// evidence is the directory each run's transcripts are copied into.
 	evidence string
-}
-
-// sessionsProof is what names one proof's runs, which its test gives newSessionsLive. keyFileEnv,
-// modelEnv, basePromptsEnv and baseCommitEnv are the variables its script sets: the model key file,
-// the model, the base commit's prompt files and that commit. script is that script, which the
-// test's skip and refusals name. profile is the Oh My Pi profile every pane runs.
-type sessionsProof struct {
-	keyFileEnv, modelEnv, basePromptsEnv, baseCommitEnv string
-	script                                              string
-	profile                                             string
-	// database is the name testdb gives each run's daemon database, prefix the start of each
-	// run's Dispatch project key, and project that project's name, which is also the title of an
-	// issue a run makes (sessionsMember.title names another).
-	database, prefix, project string
-	// bound is how long a run may take from its daemon's boot to its verdict (boot).
-	bound time.Duration
 }
 
 // TestRealSessionsTellAndAnswerANewVersionLive prints the plan of the steps, arms and count of runs
@@ -304,16 +284,12 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 	if *sessionsPlanOnly {
 		return
 	}
-	s := newSessionsLive(t, sessionsProof{
-		keyFileEnv: sessionsKeyFileEnv, modelEnv: sessionsModelEnv, basePromptsEnv: sessionsBasePromptsEnv, baseCommitEnv: sessionsBaseCommitEnv,
-		script: "scripts/e2e/approved-version-news.sh", profile: "legion-approved-version-news",
-		database: "legion_version_sessions", prefix: "AS", project: "Approved version news sessions", bound: sessionsRunBound,
-	})
+	s := newSessionsLive(t)
 	runs := 0
 	for _, step := range pick.steps {
 		for _, arm := range pick.arms(step) {
 			for n := 1; n <= pick.runs; n++ {
-				ran, outcome := s.run(step.name, step.gates, arm, n, sessionsBodies[step.name])
+				ran, outcome := s.run(step, arm, n)
 				if !ran {
 					continue
 				}
@@ -331,21 +307,20 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 
 // newSessionsLive starts what every run shares: natsd and the listener on it, Dispatch on that
 // broker, the `legion` and the two plugins built from this checkout in a profile of the run's
-// own, routed to the real model through the counting proxy. proof is what names the proof's runs,
-// and the variables it names are read here. Unset, the key file skips the test: only the script
-// names one.
-func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
+// own, routed to the real model through the counting proxy. Unset, the key file skips the test:
+// only the script names one.
+func newSessionsLive(t *testing.T) *sessionsLive {
 	t.Helper()
-	keyFile := os.Getenv(proof.keyFileEnv)
+	keyFile := os.Getenv(sessionsKeyFileEnv)
 	if keyFile == "" {
-		t.Skipf("%s is unset, so there is no model key for a session; %s names it", proof.keyFileEnv, proof.script)
+		t.Skipf("%s is unset, so there is no model key for a session; scripts/e2e/approved-version-news.sh names it", sessionsKeyFileEnv)
 	}
-	s := &sessionsLive{sessionsProof: proof, t: t, client: &http.Client{Timeout: 30 * time.Second}}
+	s := &sessionsLive{t: t, client: &http.Client{Timeout: 30 * time.Second}}
 	for name, into := range map[string]*string{
-		liveOmpPathEnv: &s.omp, s.basePromptsEnv: &s.base, s.baseCommitEnv: &s.baseCommit,
+		liveOmpPathEnv: &s.omp, sessionsBasePromptsEnv: &s.base, sessionsBaseCommitEnv: &s.baseCommit,
 	} {
 		if *into = os.Getenv(name); *into == "" {
-			t.Fatalf("%s is unset; %s sets it beside %s", name, s.script, s.keyFileEnv)
+			t.Fatalf("%s is unset; scripts/e2e/approved-version-news.sh sets it beside %s", name, sessionsKeyFileEnv)
 		}
 	}
 	gateway := os.Getenv("ANTHROPIC_BASE_URL")
@@ -358,7 +333,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	if _, err := modelKey(s.keyFile); err != nil {
 		t.Fatal(err)
 	}
-	if s.model = os.Getenv(s.modelEnv); s.model == "" {
+	if s.model = os.Getenv(sessionsModelEnv); s.model == "" {
 		s.model = sessionsDefaultModel
 	}
 	s.calls = newSessionsModelProxy(t, gateway, s.keyFile)
@@ -373,6 +348,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	s.natsURL = startSessionsNATS(t, logs)
 	s.listener = startSessionsListener(t, logs, s.natsURL)
 	root := proofCheckoutRoot(t)
+	s.checkout = root
 	dispatchLog, err := os.OpenFile(filepath.Join(logs, "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatalf("open Dispatch's log: %v", err)
@@ -386,6 +362,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	work := t.TempDir()
 	s.legion = buildProofLegion(t, root, work)
 	s.home = filepath.Join(work, "omp-home")
+	s.profile = "legion-approved-version-news"
 	installProofPlugins(t, root, work, s.home, s.profile, s.omp)
 	// The checkout's own `dispatch`, from the pi-envoy package just packed, ahead of the pod's: a
 	// pane's PATH is this process's behind the daemon's launcher directory (workerbin.Path).
@@ -404,7 +381,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 }
 
 // modelKey is the model key keyFile holds now, or why it holds none: the file cannot be read or is
-// empty. The script can mint the key again while a proof runs (the pod's identity token, which
+// empty. The script can mint the key again while part two runs (the pod's identity token, which
 // lasts an hour), so the counting proxy reads it at each model request (newSessionsModelProxy)
 // rather than once for every run, and newSessionsLive reads it once before anything starts, where
 // a file that holds no key fails the test.
@@ -464,17 +441,11 @@ type sessionsRun struct {
 	repo       string
 	launchable map[claim.Token]bool
 	members    []*sessionsMember
+	// pulls is the pull request the seed recorded for each member in testing or reviewing, by its
+	// number, which the run's GitHub answers (versionNewsGitHub) for a reviewer's launch to read.
+	pulls map[int]versionNewsPull
 	// deadline is the run's bound.
 	deadline time.Time
-	// beforePanes, where a run sets it, runs in boot once the daemon's boot has written the
-	// panes' launcher directory and its prompt snapshot, and the base arm's prompts over it, and
-	// before any pane starts: a stand-in a pane must find first on its PATH goes in there.
-	beforePanes func(stateDir string) error
-	// workflowTokens, where a run sets it, is the token source boot gives the run's daemon in place
-	// of a workflowTokenRecorder, whose leases name each App's bot with no email: a run whose
-	// sessions commit and push gives one whose leases carry an identity a commit can be authored by
-	// (merger_queued_conflict_live_test.go's queuedTokens).
-	workflowTokens appauth.Source
 }
 
 // sessionsMember is one issue of a run's trees: its key, its tree's root, its parent ("" for a
@@ -484,8 +455,7 @@ type sessionsRun struct {
 // start's task (tasks), or the start's own stored task with a note of the step's before the
 // review round's two sentences it ends with (notes, a reviewer's alone), or nothing, for a role
 // that took its start's task before the boot and for a child's own architect, whose start carries
-// none (sessionsRun.seedClaim). title, head and number, where set, are the issue's title on
-// Dispatch and in its record, and its pull request's head and number, in place of the run's own.
+// none (sessionsRun.seedClaim).
 type sessionsMember struct {
 	key, tree, parent string
 	phase             phase.Phase
@@ -495,8 +465,6 @@ type sessionsMember struct {
 	check             string
 	tasks             map[claim.Role]string
 	notes             map[claim.Role]string
-	title, head       string
-	number            int
 }
 
 // ownArchitect says whether the run seeds the member's own architect on a child: the claim #4203
@@ -505,12 +473,11 @@ func (m *sessionsMember) ownArchitect() bool {
 	return m.parent != "" && slices.Contains(m.roles, claim.RoleArchitect)
 }
 
-// run makes one run, called name in the run's line, of body on the gates gates, in a subtest of
-// its own, whose cleanup stops its daemon, and answers whether it ran, which a -test.run pattern
-// can leave out, and how it ended. Its sessions end with its outcome, before anything else of the
-// run is read, so none spends a model call past it. A fault of the harness fails the subtest,
-// prints the run's line as HARNESS and ends the proof, since no count of runs means anything past
-// it. These are such faults:
+// run makes one run in a subtest of its own, whose cleanup stops its daemon, and answers whether
+// it ran, which a -test.run pattern can leave out, and how it ended. Its sessions end with its
+// outcome, before anything else of the run is read, so none spends a model call past it. A fault
+// of the harness fails the subtest, prints the run's line as HARNESS and ends the proof, since no
+// count of runs means anything past it. These are such faults:
 //   - a fault before the step's own outcome;
 //   - a fault in ending the sessions (localRuntime.killEverything) or in keeping their transcripts
 //     after it;
@@ -518,15 +485,15 @@ func (m *sessionsMember) ownArchitect() bool {
 //     the line prints after them (sessionsRunLine.printAtEnd);
 //   - a session whose transcript holds the plugin's refusal of a daemon answer (sessionsEnding).
 //
-// Otherwise the body's own outcome is the answer.
-func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n int, body func(*sessionsRun) (sessionsOutcome, string)) (ran bool, outcome sessionsOutcome) {
-	label := fmt.Sprintf("%s %s %d", name, arm, n)
+// Otherwise the step's own outcome is the answer.
+func (s *sessionsLive) run(step sessionsStep, arm string, n int) (ran bool, outcome sessionsOutcome) {
+	name := fmt.Sprintf("%s %s %d", step.name, arm, n)
 	line := newSessionsRunLine()
-	succeeded := s.t.Run(fmt.Sprintf("%s-%s-%d", name, arm, n), func(t *testing.T) {
+	succeeded := s.t.Run(fmt.Sprintf("%s-%s-%d", step.name, arm, n), func(t *testing.T) {
 		ran = true
 		// The run's line is the subtest's first cleanup, so it prints last.
-		line.printAtEnd(t, label, s.calls.count)
-		fmt.Printf("== %s\n", label)
+		line.printAtEnd(t, name, s.calls.count)
+		fmt.Printf("== %s\n", name)
 		var r *sessionsRun
 		defer func() {
 			if r == nil {
@@ -541,11 +508,11 @@ func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n i
 				t.Errorf("the legion plugin refused a daemon answer as a body the daemon API contract does not describe, in the transcript of %s", session)
 			}
 		}()
-		r = s.newRun(t, label, arm, gates)
-		line.outcome, line.why = body(r)
+		r = s.newRun(t, name, arm, step.gates)
+		line.outcome, line.why = sessionsBodies[step.name](r)
 	})
 	if !succeeded {
-		s.t.Fatalf("the harness failed in run %s; its log is above", label)
+		s.t.Fatalf("the harness failed in run %s; its log is above", name)
 	}
 	return ran, line.outcome
 }
@@ -557,12 +524,12 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	cfg := workflowConfig(t, s.natsURL)
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project.
-	cfg.Project = s.prefix + randomSuffix(t)[:6]
+	cfg.Project = "AS" + randomSuffix(t)[:6]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = 8
 	cfg.Gates.Design = gates.Steps()
 	cfg.DispatchURL = s.dispatch.base
-	cfg.PostgresDSN = testdb.Database(t, s.database)
+	cfg.PostgresDSN = testdb.Database(t, "legion_version_sessions")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(s.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -589,7 +556,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": s.project}, nil)
+	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news sessions"}, nil)
 	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
 	r.rt = newLocalRuntime(t, cfg.StateDir, s.legion, s.omp, s.home, s.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, s.listener, []string{s.natsURL}
@@ -603,16 +570,11 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 
 // tree makes one tree on Dispatch: its root, carrying spec, and each child under it, each with the
 // legion label and the status of the phase it stands in (sessionsStatus), as a running daemon
-// leaves them; a member with a check carries a Verification document of that one check. A member
-// is titled its own title, or else the run's project and its place in the tree.
+// leaves them; a member with a check carries a Verification document of that one check.
 func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 	r.t.Helper()
 	for i, member := range members {
-		title := member.title
-		if title == "" {
-			title = fmt.Sprintf("%s, member %d", r.s.project, i)
-		}
-		body := map[string]any{"project": r.cfg.Project, "title": title, "force": true}
+		body := map[string]any{"project": r.cfg.Project, "title": fmt.Sprintf("Approved version news sessions, member %d", i), "force": true}
 		if i == 0 {
 			body["spec"] = spec
 		} else {
@@ -677,27 +639,99 @@ func (r *sessionsRun) token(member *sessionsMember, role claim.Role) claim.Token
 	return token
 }
 
-// checkArm reads the prompt the pane of role on member was launched with from the file its own
-// command line names and fails the run's harness when it is not the arm's: the head arm's carries
-// mark and the base arm's does not. A file that holds no prompt at all, empty or whitespace alone,
-// is neither arm's, so it fails the harness in either arm rather than pass as the base commit's
-// prompt, which would make the control bite for a reason the prompts under test do not give.
-func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, mark string) {
-	r.t.Helper()
+// checkArm fails the run's harness unless the pane of role on member was launched with the role
+// text of the arm the run is in: the prompt the file its own command line names holds
+// (launchedPrompt) opens with the bytes that arm's own checkout holds for the role's composition
+// (roleText), which the addressing and the deployment instructions follow. It fails it too where
+// one arm's role text opens the other's, equal texts among them: a pane launched with the other
+// arm's bytes could then pass, and the base arm could run the head's prompt, so its runs would be
+// no control and one that failed by chance would read as the control biting. A file that holds no
+// prompt at all, empty or whitespace alone, is neither arm's, so it fails the harness in either arm
+// rather than pass as the base commit's prompt, which would make the control bite for a reason the
+// prompts under test do not give.
+func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
+	t := r.t
+	t.Helper()
 	token := r.token(member, role)
 	prompt := r.launchedPrompt(token)
 	if strings.TrimSpace(prompt) == "" {
-		r.t.Fatalf("the %s arm's %s was launched with a prompt file of %d bytes that holds no prompt", r.arm, token, len(prompt))
+		t.Fatalf("the %s arm's %s was launched with a prompt file of %d bytes that holds no prompt", r.arm, token, len(prompt))
 	}
-	carries := strings.Contains(prompt, mark)
-	if carries != (r.arm == sessionsHead) {
-		r.t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that carries the head's sentence %q: %t", r.arm, token, len(prompt), mark, carries)
+	// An architect's composition is the one a root's issue changes; every other role has one
+	// composition (composedRole).
+	root := member.parent == "" && role == claim.RoleArchitect
+	want, from := r.roleText(r.arm, role, root)
+	otherArm := sessionsBase
+	if r.arm == sessionsBase {
+		otherArm = sessionsHead
 	}
-	said := "lacks"
-	if carries {
-		said = "carries"
+	if other, otherFrom := r.roleText(otherArm, role, root); strings.HasPrefix(want, other) || strings.HasPrefix(other, want) {
+		t.Fatalf("the %s role prompt parts of %s (%d bytes) and of %s (%d bytes) cannot be told apart, since one opens with the other, so the base arm is no control",
+			role, from, len(want), otherFrom, len(other))
 	}
-	r.note("%s runs the %s arm's prompt: the file its own command line names %s the head's sentence %q", token, r.arm, said, mark)
+	if !strings.HasPrefix(prompt, want) {
+		t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that does not open with the %d bytes of the %s role prompt parts of %s",
+			r.arm, token, len(prompt), len(want), role, from)
+	}
+	r.note("%s runs the %s arm's prompt: the file its own command line names opens with the %d bytes of the %s role prompt parts of %s",
+		token, r.arm, len(want), role, from)
+}
+
+// sessionsPromptPaths reads the base arm's default legacy catalog in its historical order,
+// before or after it moved under legacy/. The head arm uses the current daemon's composer.
+func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
+	dir := filepath.Join(checkout, "packages", "daemon", "internal", "prompts")
+	if _, err := os.Stat(filepath.Join(dir, "legacy", "go")); err == nil {
+		dir = filepath.Join(dir, "legacy")
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go")); err != nil {
+		return nil, fmt.Errorf("read the default legacy prompt layout in %s: %w", checkout, err)
+	}
+	var parts []string
+	switch key.role {
+	case claim.RoleArchitect:
+		name := "architect.md"
+		if key.root {
+			name = "architect-root.md"
+		}
+		parts = []string{"roles/" + name, "go/" + name, "go/architect-common.md"}
+	case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer:
+		name := string(key.role) + ".md"
+		parts = []string{"roles/core/common.md", "roles/core/" + name, "roles/mechanics/headless.md",
+			"roles/" + name, "go/" + name, "go/worker-common.md"}
+	case claim.RoleMerger:
+		parts = []string{"roles/mechanics/headless.md", "roles/merger.md", "go/merger.md", "go/worker-common.md"}
+	default:
+		return nil, fmt.Errorf("no %s prompt composition in %s", key.role, checkout)
+	}
+	paths := make([]string, len(parts))
+	for i, part := range parts {
+		paths[i] = filepath.Join(dir, filepath.FromSlash(part))
+	}
+	return paths, nil
+}
+
+// roleText identifies the artifact that should reach this arm's real Oh My Pi process.
+func (r *sessionsRun) roleText(arm string, role claim.Role, root bool) (text, from string) {
+	r.t.Helper()
+	if arm != sessionsBase {
+		if r.s.headPrompts == nil {
+			r.s.headPrompts = roleProofComposer(r.s.t)
+		}
+		return roleProofText(r.t, r.s.headPrompts, role, root), r.s.checkout
+	}
+	from = r.s.base
+	paths, err := sessionsPromptPaths(from, composedRole{role, root})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	text, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+	if err != nil || strings.TrimSpace(text) == "" {
+		r.t.Fatalf("read the %s role prompt for the %s arm: %v", role, arm, err)
+	}
+	return text, from
 }
 
 // launchedPrompt is the prompt token's Oh My Pi was started with: the contents of the file its one

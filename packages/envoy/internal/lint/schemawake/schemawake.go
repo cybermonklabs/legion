@@ -3,16 +3,18 @@
 //
 // A reinstall reads the store, which blocks, and a pglisten.Hub.Handle handler runs on the hub's
 // own goroutine and must not block (internal/dispatch/pmdoc/schemanodes/install.go, Installer).
-// So package schemanodes registers its channel with one Wake and no Handle at all (RegisterWake),
-// and the server, cmd/dispatch/main.go, registers it through schemanodes.RegisterWake and never
-// as a Handle of schemanodes.Channel. The server also builds one schemanodes.Installer, whose
-// OnSwitch calls CloseDocumentSockets once: a socket's admission was decided against the schema
-// the process served as it connected, and the close makes each browser connect again and be
-// admitted against the schema installed now.
+// So package schemanodes registers its channel with one Wake and no Handle at all (RegisterWake).
+// The server, cmd/dispatch, registers it through schemanodes.RegisterWake(listenerHub) in its
+// startup stage startup_wakes.go, and none of its non-test files registers a Handle of
+// schemanodes.Channel or of a string literal of its value. Its non-test files also build, between
+// them, one schemanodes.Installer, whose OnSwitch calls CloseDocumentSockets once: a socket's
+// admission was decided against the schema the process served as it connected, and the close
+// makes each browser connect again and be admitted against the schema installed now.
 //
-// It reads the non-test files of package schemanodes, and cmd/dispatch/main.go, for these calls
-// and that literal. A call is read by the name it calls, as a registration of the hub is made:
-// any Wake or Handle call of schemanodes counts, whatever its receiver.
+// It reads the non-test files of package schemanodes and of cmd/dispatch for these calls and that
+// literal. A call is read by the name it calls, as a registration of the hub is made: any Wake or
+// Handle call of schemanodes' non-test files counts, whatever its receiver, and in cmd/dispatch a
+// call of Handle, or of a name ending in it, whose first argument names the schema's channel.
 package schemawake
 
 import (
@@ -20,6 +22,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -29,24 +32,25 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports a Wake or Handle registration of package schemanodes other than its one Wake,
-// and a server main.go that does not register the schema channel through RegisterWake alone or
-// does not build one Installer whose OnSwitch closes the document sockets once.
+// Analyzer reports a Wake or Handle call of package schemanodes' non-test files other than its
+// one Wake, a server whose startup_wakes.go does not call RegisterWake(listenerHub), a Handle of
+// the schema's channel in a non-test file of the server, and a server whose non-test files do
+// not build one Installer whose OnSwitch closes the document sockets once.
 var Analyzer = &analysis.Analyzer{
 	Name: "schemawake",
-	Doc:  "reports a registration of the block schema's channel other than schemanodes' one Wake (internal/dispatch/pmdoc/schemanodes), and a cmd/dispatch/main.go that does not call schemanodes.RegisterWake, registers a Handle of schemanodes.Channel, or does not build one schemanodes.Installer whose OnSwitch calls CloseDocumentSockets once",
+	Doc:  "reports a Wake or Handle call in the non-test files of internal/dispatch/pmdoc/schemanodes other than its one Wake, and a cmd/dispatch whose startup_wakes.go does not call schemanodes.RegisterWake(listenerHub), whose non-test files register a Handle of schemanodes.Channel, or whose non-test files do not build one schemanodes.Installer whose OnSwitch calls CloseDocumentSockets once",
 	Run:  run,
 }
 
 const (
 	// schemaPackage is the package that registers the schema's wake, and schemaName the name the
-	// server's file reads it by.
+	// server's files read it by.
 	schemaPackage = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	schemaName    = "schemanodes"
-	// serverPackage is the server's main package, and serverFile its file that registers the
-	// schema's wake and runs its installer.
+	// serverPackage is the server's main package, and wakeFile its startup stage that registers
+	// the schema's wake.
 	serverPackage = "github.com/sjawhar/envoy/cmd/dispatch"
-	serverFile    = "main.go"
+	wakeFile      = "startup_wakes.go"
 	// registerWake is the call that registers the schema's wake, with the argument the server
 	// passes it, the process's shared listener.
 	registerWake = "RegisterWake"
@@ -116,51 +120,67 @@ func judgeRegistrations(pass *analysis.Pass) {
 	}
 }
 
-// judgeServer reports a server main.go that does not call schemanodes.RegisterWake(listenerHub),
-// calls a Handle of schemanodes.Channel, or does not build one schemanodes.Installer whose
+// judgeServer reports a server whose startup_wakes.go does not call
+// schemanodes.RegisterWake(listenerHub), each Handle of schemanodes.Channel in a non-test file of
+// the server, and a server whose non-test files do not build one schemanodes.Installer whose
 // OnSwitch calls CloseDocumentSockets once.
 func judgeServer(pass *analysis.Pass) {
-	server := astread.FileNamed(pass, serverFile)
-	if server == nil {
-		report.Absence(pass, token.NoPos, "cmd/dispatch has no %s, the file that registers the block schema's wake and runs its installer", serverFile)
-		return
-	}
 	channelValue := schemaChannel(pass)
-	registered := false
 	var installers []*ast.CompositeLit
-	ast.Inspect(server, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.CallExpr:
-			if isQualified(node.Fun, registerWake) && len(node.Args) == 1 {
-				if hub, ok := node.Args[0].(*ast.Ident); ok && hub.Name == sharedHub {
-					registered = true
+	for _, file := range pass.Files {
+		name := filepath.Base(pass.Fset.File(file.Pos()).Name())
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.CallExpr:
+				if strings.HasSuffix(astread.CalledName(node.Fun), "Handle") && len(node.Args) > 0 && isSchemaChannel(node.Args[0], channelValue) {
+					report.Reportf(pass, node.Pos(), "%s registers the block schema's channel as a notification handler: the reinstall would then run on the hub's goroutine, which must not block; register it through %s.%s", name, schemaName, registerWake)
+				}
+			case *ast.CompositeLit:
+				if isQualified(node.Type, installer) {
+					installers = append(installers, node)
 				}
 			}
-			if strings.HasSuffix(astread.CalledName(node.Fun), "Handle") && len(node.Args) > 0 && isSchemaChannel(node.Args[0], channelValue) {
-				report.Reportf(pass, node.Pos(), "%s registers the block schema's channel as a notification handler: the reinstall would then run on the hub's goroutine, which must not block; register it through %s.%s", serverFile, schemaName, registerWake)
-			}
-		case *ast.CompositeLit:
-			if isQualified(node.Type, installer) {
-				installers = append(installers, node)
-			}
-		}
-		return true
-	})
-	if !registered {
-		report.Absence(pass, server.Package, "%s does not register the block schema's channel through %s.%s(%s)", serverFile, schemaName, registerWake, sharedHub)
+			return true
+		})
 	}
+	judgeWakeFile(pass)
 	switch {
 	case len(installers) == 0:
-		report.Absence(pass, server.Package, "%s builds no %s.%s, so nothing reinstalls the block schema or closes the document sockets when it moves", serverFile, schemaName, installer)
+		report.Absence(pass, token.NoPos, "cmd/dispatch builds no %s.%s, so nothing reinstalls the block schema or closes the document sockets when it moves", schemaName, installer)
 	case len(installers) > 1:
 		for _, literal := range installers {
-			report.Reportf(pass, literal.Pos(), "%s builds %d %s.%s values, and it builds one, which closes the document sockets when the schema it serves moves", serverFile, len(installers), schemaName, installer)
+			report.Reportf(pass, literal.Pos(), "cmd/dispatch builds %d %s.%s values, and it builds one, which closes the document sockets when the schema it serves moves", len(installers), schemaName, installer)
 		}
 	default:
 		if closing := closesSockets(installers[0]); closing != 1 {
-			report.Absence(pass, installers[0].Pos(), "the %s.%s of %s has an %s that calls %s %d times, and it calls it once: a browser admitted on the schema the process no longer serves must connect again",
-				schemaName, installer, serverFile, onSwitch, closeSockets, closing)
+			report.Absence(pass, installers[0].Pos(), "the %s.%s of cmd/dispatch has an %s that calls %s %d times, and it calls it once: a browser admitted on the schema the process no longer serves must connect again",
+				schemaName, installer, onSwitch, closeSockets, closing)
 		}
+	}
+}
+
+// judgeWakeFile reports a server with no startup_wakes.go, and one whose startup_wakes.go does not
+// call schemanodes.RegisterWake(listenerHub).
+func judgeWakeFile(pass *analysis.Pass) {
+	wakes := astread.FileNamed(pass, wakeFile)
+	if wakes == nil {
+		report.Absence(pass, token.NoPos, "cmd/dispatch has no %s, the file that registers the block schema's wake", wakeFile)
+		return
+	}
+	registered := false
+	ast.Inspect(wakes, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok && isQualified(call.Fun, registerWake) && len(call.Args) == 1 {
+			if hub, ok := call.Args[0].(*ast.Ident); ok && hub.Name == sharedHub {
+				registered = true
+			}
+		}
+		return !registered
+	})
+	if !registered {
+		report.Absence(pass, wakes.Package, "%s does not register the block schema's channel through %s.%s(%s)", wakeFile, schemaName, registerWake, sharedHub)
 	}
 }
 

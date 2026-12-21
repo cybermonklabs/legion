@@ -15,10 +15,10 @@
 //   - an import of delivery that declares no such constant, since the rule then holds nothing.
 //
 // The constants are read from the scope of the delivery package the pass imports, and a case
-// names one where it is a selector whose name go/types resolves to that constant. The classifiers
-// are the functions or methods of those names that delivery_live_hub_intake.go declares, and only
-// a switch statement of their body's own list counts, not one nested in another statement. The
-// rule is judged in package api's own pass, over its non-test files.
+// names one where it is a selector whose name go/types resolves to that constant: a string literal
+// of the same value names none. The classifiers are the methods and plain functions of those names
+// that delivery_live_hub_intake.go declares, and only a switch statement of their body's own list
+// counts, not one nested in another statement. The rule is judged in package api's own pass.
 package changekindarms
 
 import (

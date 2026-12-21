@@ -10,6 +10,7 @@ import { createHash, createPublicKey, type JsonWebKeyInput, randomBytes, verify 
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { TCPSocketListener } from "bun"
 import {
@@ -30,7 +31,6 @@ afterEach(async () => {
 }, 20_000)
 const makeDirectory = temporaryDirectories("codex-connection-proof")
 
-/** One part of a compact JWS as JSON. */
 function part(compact: string, at: number): Record<string, unknown> {
   return JSON.parse(Buffer.from(compact.split(".")[at] ?? "", "base64url").toString("utf8"))
 }
@@ -43,11 +43,14 @@ function thumbprint(jwk: Record<string, unknown>): string {
 
 /** A broker whose token exchange mints a random DPoP-bound token, keeping the key each trade's
  *  DPoP proof named, as the broker binds the token it mints to that key, and the session the trade
- *  named (its `session` form parameter), which the token it mints is for. */
+ *  named (its `session` form parameter), which the token it mints is for. It listens at an address
+ *  of its own, out of reach on Linux of a client of another test that still dials its port at
+ *  127.0.0.1 (`loopbackHost`), so `minted` holds this case's trades alone; its body is a form, so
+ *  it keeps its own reader. */
 function broker() {
   const minted: { token: string; jkt: string; session: string | null }[] = []
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     port: 0,
     fetch: async (request) => {
       const proof = request.headers.get("dpop") ?? ""
@@ -64,7 +67,7 @@ function broker() {
     },
   })
   stops.push(() => server.stop(true))
-  return { minted, url: `http://127.0.0.1:${server.port}` }
+  return { minted, url: server.url.origin }
 }
 
 /** A hub that runs an auth service as far as a client can tell: its INFO names a nonce of this
@@ -144,10 +147,8 @@ describe("the Codex server's NATS CONNECT", () => {
       const { nonce, connect } = nats.connects[0] ?? { nonce: "", connect: {} }
       const token = connect["auth_token"]
       expect(typeof token).toBe("string")
-      // The token the broker minted for this session's trade, and no other.
       const minted = trades.minted.find((entry) => entry.token === token)
       expect(minted).toBeDefined()
-      // Traded for the session the Codex session's record names, and no other.
       expect(minted?.session).toBe(session)
       expect(typeof connect["sig"]).toBe("string")
       const proof = Buffer.from(String(connect["sig"]), "base64url").toString("utf8")
@@ -159,8 +160,6 @@ describe("the Codex server's NATS CONNECT", () => {
       expect(said["htu"]).toBe("nats:connect")
       expect(said["nonce"]).toBe(nonce)
       expect(said["ath"]).toBe(createHash("sha256").update(String(token)).digest("base64url"))
-      // Signed by the key the proof embeds, and that key is the one the token was bound to.
-      // The proof's header names it as a JWK, which the key object reads.
       const jwk = part(proof, 0)["jwk"] as JsonWebKeyInput["key"] & Record<string, unknown>
       const signed = verify(
         "sha256",

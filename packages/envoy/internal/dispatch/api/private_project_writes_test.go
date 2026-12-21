@@ -384,7 +384,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 // TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey: readCreateParent, validateIssueParent
 // and writeBlockedBy, the reads under the locks of a create's parent, of a PATCH's parent and of a
 // blocked_by target, each answer a parent or a target of a private project that the caller does
-// not name with the error of a key that no issue holds, parentNotFound and blockedByNotFound, in
+// not name with the error of a key that no issue holds, parentNotFound and issueWaitsInput.notFound, in
 // status, code and message. Through HTTP, foreignDependencyTargets refuses such a key before each
 // read, so this test calls each one directly, in a transaction of the test database that it rolls
 // back, and so holds the branch of each. With a caller that names the private project, each takes
@@ -410,7 +410,9 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 			return validateIssueParent(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, []string{key})
+			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, issueWaitsInput{
+				targets: []string{key}, provided: true, field: blockedByMember,
+			})
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
@@ -549,7 +551,11 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 // resolveCheck and the retraction's project check refuse k1 before the second checks of
 // readResultRequest and retractCheckResult, so these cases hold the answer and that nothing is
 // written, and TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne holds the branch of
-// each second check. The same writes with the token that names the private project are taken.
+// each second check. The same writes with the token that names the private project are taken, and
+// so are a result against k1 and its retraction by the unlisted person's token naming the private
+// project: both ask a token's list about the check's issue (refuseUncoveredCheck,
+// secondProjectResolverFor) and no write here names a document by its id, so the two give one
+// verdict.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -644,6 +650,20 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 		}
 		requireTaken(t, "the retraction of the token that names the private project", retract(namingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
+	})
+
+	t.Run("the unlisted person's token naming the private project records on k1 and retracts", func(t *testing.T) {
+		seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+		unlisted := rig.namingTokenOf(unlistedPerson)
+		recorded := rig.send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", resultBody("k1", "pass", newHeadCommit, nil))
+		requireTaken(t, "the unlisted person's token's result on k1", recorded, http.StatusCreated)
+		result := decodeBody[recordedResult](t, recorded).Result
+		if result.CheckIssueKey != parent {
+			t.Fatalf("the unlisted person's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
+		}
+		retracted := rig.send(t, unlisted, http.MethodPost, "/api/v1/results/"+result.ID+"/retract",
+			map[string]any{"reason": "The run was against the wrong commit."})
+		requireTaken(t, "the unlisted person's token's retraction of its result on k1", retracted, http.StatusCreated)
 	})
 }
 
@@ -806,15 +826,15 @@ func privateRow(written string) string {
 // every pair, the private child included, so each call below that would leave the parent out of
 // line is refused and changes nothing, and its answer names the child nowhere:
 //
-//   - a status change to done with include_children: 403 BROWSER_SIGN_IN_REQUIRED, which a request
-//     that presents a token gets before the rule, also for its dry run.
+//   - a status change to done with include_children, and its dry run: 409 PARENT_STATUS_CONFLICT
+//     with no issue listed, since the call leaves the child out.
 //   - a status change to done, and its dry run: 409 PARENT_STATUS_CONFLICT with no issue listed.
 //   - a status change to backlog with include_children over a child in work, and its dry run: 409
 //     PARENT_STATUS_CONFLICT with no issue listed, since the call leaves the child out.
 //   - a PATCH of the status to done: 409 PARENT_STATUS_CONFLICT with no issue listed.
 //
 // With the token that names the private project, the status change to done and the PATCH list the
-// child, and the status change to backlog with include_children moves the child and is taken. The
+// child, and each status change with include_children moves the child and is taken. The
 // rule refuses an acceptance write over such a child before its open-child check, so
 // TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild holds its 409 FOREIGN_CHILD_OPEN with the
 // rule off.
@@ -882,8 +902,10 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 
 	t.Run("a status change to done with include_children", func(t *testing.T) {
 		body := map[string]any{"status": "done", "include_children": true}
-		refused(t, "the call", closeWithChildren, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", nil, statusChange(scopedToken, closeWithChildren, body))
-		refused(t, "the dry run", closeWithChildren, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", nil, statusChange(scopedToken, closeWithChildren, dryRun(body)))
+		refused(t, "the call", closeWithChildren, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, closeWithChildren, body))
+		refused(t, "the dry run", closeWithChildren, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, closeWithChildren, dryRun(body)))
+		requireTaken(t, "the call of the token that names the private project", statusChange(namingToken, closeWithChildren, body)(), http.StatusOK)
+		ruleRig{database: rig.database}.requireIssue(t, closeWithChildren.child, "done", closeWithChildren.parent)
 	})
 
 	t.Run("a status change to done", func(t *testing.T) {

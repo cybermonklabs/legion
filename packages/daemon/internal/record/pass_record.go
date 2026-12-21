@@ -7,12 +7,15 @@ package record
 // back and each candidate of the line the pass passed over. The types below are the line's three
 // lists, each element a JSON object whose fields are named issue, kind, reason and place.
 
-// SlotGiven is one slot a pass gave out: the issue that took it and the kind of entry of the
-// waiting line it stood as (LineKind.String()), which says what its promotion was.
+// SlotGiven is one slot a pass gave out: the issue and the kind of entry it stood as
+// (LineKind.String()), or GivenApprovalRestore when an approval owed the slot.
 type SlotGiven struct {
 	Issue string `json:"issue"`
 	Kind  string `json:"kind"`
 }
+
+// GivenApprovalRestore is the grant of a slot an effective review approval owed.
+const GivenApprovalRestore = "approval_restore"
 
 // SlotTaken is one slot a pass took back: the issue that held it and the path of the pass that
 // took it.
@@ -46,6 +49,9 @@ const (
 	// parent that stands in awaiting_children, which keeps no slot (NeedsSlot, admit's
 	// releaseSlots).
 	TakenChildrenWait SlotTakenReason = "children_wait"
+	// TakenDeclaredWait is the release for a wait of a started issue whose worker declared a wait
+	// that stands on its run, and that waits on no issue besides (admit's releaseSlotsForWaits).
+	TakenDeclaredWait SlotTakenReason = "declared_wait"
 	// TakenOutOfWork is the release of an issue out of the workflow: done, a Dispatch status the
 	// workflow does not run, or a tree that no longer runs (NeedsSlot, admit's releaseSlots).
 	TakenOutOfWork SlotTakenReason = "out_of_work"
@@ -66,6 +72,9 @@ const (
 	PassedCap SlotPassedReason = "cap"
 	// PassedWaits is a candidate that waits on another issue (blockers.LineWaitsOn).
 	PassedWaits SlotPassedReason = "waits"
+	// PassedDeclaredWait is a candidate whose worker's declared wait still stands
+	// (LineEntry.WaitingOn).
+	PassedDeclaredWait SlotPassedReason = "declared_wait"
 	// PassedHeldKey is the candidate a hold stopped the pass at: one the Dispatch consumer has
 	// still to catch up on, or one the boot's catch-up still holds.
 	PassedHeldKey SlotPassedReason = "held_key"

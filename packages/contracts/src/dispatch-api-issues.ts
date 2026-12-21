@@ -110,6 +110,8 @@ export const issueFields = {
   parent: z.string().nullable(),
   /** Issue keys this issue waits on, of any project, sorted. */
   blocked_by: z.array(z.string()),
+  /** Equal to blocked_by on this release; absent on an earlier server. */
+  needs: z.array(z.string()).optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
@@ -142,14 +144,18 @@ export const issueFields = {
   updated_at: z.string(),
   closed_at: z.string().nullable(),
   primary_artifact_id: z.string(),
-  /** The issue's Verification document, the one created as `verification.md`, its Plan, the one
-   *  created as `plan.md`, and its decisions document, the one created as `decisions.md`
-   *  (`Artifact.role`); `""` when the issue holds none. Absent from a Dispatch older than
-   *  document roles, and `decisions_artifact_id` from one older than the design gate's steps. */
+  /** The issue's Verification document, the one created as `verification.md`, and its Plan, the
+   *  one created as `plan.md` (`Artifact.role`); `""` when the issue holds none. Absent from a
+   *  Dispatch older than document roles. */
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
+  /** The id of the issue's decisions document while it stands, `""` once the decisions step
+   *  retires it. No reader of this build reads it; a page of the release before does. */
+  // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
+  /** Revision of the issue's delivery-rank inputs; absent from an older Dispatch. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueSchema = z.strictObject(issueFields).readonly();
@@ -199,8 +205,9 @@ export type ArchitectureTreeAttachment = "direct" | "inherited" | "contained";
 export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>[number];
 
 /** What an `issue.created`, `issue.updated` or `issue.closed` write changed, read in its own
- *  transaction. Each field is absent from every other `issue.*` type and from an event written
- *  before the fields existed, which a reader takes as "anything may have changed". */
+ *  transaction. `issue.claimed` and `issue.released` carry `ancestors` too, and each other field
+ *  is absent from every other `issue.*` type. Each is absent from an event written before the
+ *  fields existed, which a reader takes as "anything may have changed". */
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
@@ -217,7 +224,7 @@ export const issueEventChangesFields = {
   /** Present only when the status or the assignee moved: for a close or a reopen every login
    *  with a Replies row on one of the issue's open asks, for an assignee move the assignee the
    *  issue was taken from and the one it was given to - a side holding nobody named as the
-   *  project's default assignee, the person the issue's questions reach while nobody holds it -
+   *  project's default assignee, where questions without an explicit recipient go -
    *  for the two together the sorted union of both, and for any other status move `[]`. */
   thread_logins: z.array(z.string()).optional(),
   /** On an `issue.created` whose create went past the near-copy refusal with `force`: `past`
@@ -229,6 +236,19 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
+  /** Present only on the `issue.updated` or `issue.closed` of a marked status write
+   *  (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, which names the one
+   *  write that made the event. No other event of that write carries it, and no event of any
+   *  other write does. A Dispatch older than the route sends no member, and the bus's reading
+   *  (`IssueEventPayloadSchema`) drops it. */
+  write_id: z.uuid().optional(),
+  /** Revision of this issue's delivery-rank inputs at the event. */
+  rank_revision: z.number().int().nonnegative().optional(),
+  /** The board move that rewrote this issue's rank without changing its place. */
+  cause: z
+    .strictObject({ kind: z.literal("rank"), issue: z.string() })
+    .readonly()
+    .optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -258,6 +278,7 @@ export const IssueEventPayloadSchema = z.object({
   priority_from: issueFields.priority_from,
   rank: issueFields.rank.optional(),
   route: issueFields.route.optional(),
+  rank_revision: issueEventChangesFields.rank_revision,
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
@@ -269,7 +290,9 @@ export const IssueEventPayloadSchema = z.object({
  * `issue.claimed` and `issue.released`: who is working the issue now, whose claim this one
  * replaced or cleared, and why. `previous_claim` is present on a takeover (the holder's
  * session was no longer live), a release, and a close; the previous claimant's own agent
- * topic receives the event so it learns it no longer holds the work.
+ * topic receives the event so it learns it no longer holds the work. `ancestors` is the issue's
+ * parent chain, as on `issue.created`, `issue.updated` and `issue.closed`, absent from an event
+ * written before it existed.
  */
 export const issueClaimEventPayloadFields = {
   key: z.string(),
@@ -279,6 +302,7 @@ export const issueClaimEventPayloadFields = {
   claim: IssueClaimSchema.nullable(),
   previous_claim: IssueClaimSchema.optional(),
   reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
+  ancestors: issueEventChangesFields.ancestors,
 };
 
 export const IssueClaimEventPayloadSchema = z.strictObject(issueClaimEventPayloadFields).readonly();
@@ -308,14 +332,15 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
 
 /**
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
- * (`PUT /api/v1/issues/{key}/role-holders`) changed the set. `holders` is the set it stored and
- * `previous_holders` the set it replaced, each in the route's order (Legion's six in workflow
- * order, then each role the deployment defines by name); the event's actor is the
- * daemon's session and its `created_at` the time of the write, so the issue's log says which
- * session held each role at a past time. A publication that stores the set already stored appends
- * none, and the log holds no change made before the release that writes the event. Quiet: it
- * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
- * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
+ * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
+ * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
+ * (Legion's six in workflow order, then each other role by name, a role the deployment or the
+ * issue's plan defines); the event's actor is the daemon's session and its `created_at` the time of
+ * the write, so the issue's log says which session held each role at a past time. A publication
+ * that leaves the fold as it stands appends none, and the log holds no change made before the
+ * release that writes the event. Quiet: it wakes nobody. Strict: the Go writer
+ * (`issueRoleHoldersChange` in `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits
+ * exactly these three fields.
  */
 export const IssueRoleHoldersChangedEventPayloadSchema = z
   .strictObject({
@@ -419,13 +444,94 @@ export type CheckResultRetractedEventPayload = z.output<
   typeof CheckResultRetractedEventPayloadSchema
 >;
 
+/** The cases a `check.state_changed` of a check a CI job runs may name in `ci_case` where its job
+ *  ended at the head: a conclusion GitHub wrote (`success` is a pass; `neutral`, `skipped` and
+ *  `cancelled` prove nothing; the rest are a fail), or `job_recorded`, a run beside which the job
+ *  recorded a result of its own for the check. Go generates `job_recorded` alone, as
+ *  `contracts.CheckCICaseJobRecorded`, and reads the conclusions from Envoy's one table of them
+ *  (`cievidence.Conclusion.Ended`); `github.com/sjawhar/envoy/cicase` says whether a case is one
+ *  of these, and a test there holds this list to that table. */
+export const CHECK_CI_CASES_ENDED = [
+  "success",
+  "failure",
+  "timed_out",
+  "action_required",
+  "startup_failure",
+  "stale",
+  "neutral",
+  "skipped",
+  "cancelled",
+  "job_recorded",
+] as const;
+
+/** The cases of such a check whose job has not ended at the head, or whose end could not be read:
+ *  its run has not concluded, no run of its name that can prove the check is on the head (a run
+ *  of ci-ok's that started at or after 2026-12-19T02:00:00Z counts as none, since a check names
+ *  the job or the test target that proves it, and ci-ok, which judges every job of its run, names
+ *  neither), no head is held to read at,
+ *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
+ *  read had not started when its batch's bound ended. Generated into Go as
+ *  `contracts.CheckCICasesNotEnded`. */
+export const CHECK_CI_CASES_NOT_ENDED = [
+  "not_completed",
+  "absent",
+  "no_head",
+  "github_unreadable",
+  "read_failed",
+  "not_started",
+] as const;
+
+/** `check.state_changed`: the state of one `before_merge` check at one head, appended on the
+ *  **check's** issue by the system actor `dispatch-check-states` each time that state changes. The
+ *  head is open, or one an open pull request has left (a former head, which keeps its states while
+ *  that pull request is open, since its tester may have tested it); `head` is its full commit id
+ *  as GitHub names it, 40 lowercase hex digits in a SHA-1 repository and 64 in a SHA-256 one, and
+ *  `pull_requests` names the open pull requests at the head, or that were at it.
+ *  `checks` is the head's whole set of checks. In the set form `check`, `check_version` and
+ *  `state` are null: it tells a head's set of checks where no check's own event tells it (a head
+ *  with no check, a check removed). `check_artifact_id` is null where the issue has no
+ *  Verification document. `reason` is why a state is not yes, and empty for yes; `roles` the
+ *  roles whose pass counts there; `results` the ids of the results that decide the state;
+ *  `ci_case` the `ci.case` of a check CI proves, one of `CHECK_CI_CASES_ENDED` and
+ *  `CHECK_CI_CASES_NOT_ENDED`, and empty for every other check; `serial` counts the issue's
+ *  `check.state_changed` events from 1, one counter across all its heads; and `quiet`, present
+ *  and true only then, marks an event that tells a follower of no change it can act on, which
+ *  reaches no follower of the issue as a card: a state a release that withheld the event stored
+ *  before the publishing process started, unchanged since (the backlog the first start of a
+ *  release that appends it publishes), or a state `no` for `no_result` before any CI run of its
+ *  check ended, on a head that held no state (each check of a push's new head) or after a state
+ *  of no result there.
+ *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
+export const CheckStateChangedEventPayloadSchema = z
+  .strictObject({
+    issue: z.string(),
+    check_artifact_id: z.string().nullable(),
+    repo: z.string(),
+    head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+    pull_requests: z.array(z.number().int()),
+    checks: z.array(z.string()),
+    check: z.string().nullable(),
+    check_version: z.number().int().nullable(),
+    state: z.enum(["yes", "no", "unknown"]).nullable(),
+    reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
+    roles: z.array(z.string()),
+    results: z.array(z.string()),
+    ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
+    serial: z.number().int(),
+    quiet: z.literal(true).optional(),
+  })
+  .readonly();
+
+export type CheckStateChangedEventPayload = z.output<typeof CheckStateChangedEventPayloadSchema>;
+
 /** `issue.pull_request_attribution_changed`: a pull request Dispatch credited to one issue now
  *  belongs to another, which changes what that issue's results are measured against. One event
  *  goes on the issue it left and one on the issue it reached, each carrying this payload;
  *  `from` and `to` are those two issues, either null and never both, and `source` is what
  *  decided the new one (`external_link`, `github_issue_link`, `branch`, `title_body`,
- *  `commit_message`, or `none` where the pull request is now credited to nobody). */
-export const IssuePullRequestAttributionEventPayloadSchema = z
+ *  `commit_message`, or `none` where the pull request is now credited to nobody). `reason`
+ *  names the actual deciding input, including the selected trailer where one decided it. */
+export const WrittenIssuePullRequestAttributionEventPayloadSchema = z
   .strictObject({
     repo: z.string(),
     number: z.number().int(),
@@ -433,8 +539,15 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
     from: z.string().nullable(),
     to: z.string().nullable(),
     source: z.string(),
+    reason: z.string().min(1),
   })
   .readonly();
+
+/** Retained events predate `reason`; keep their existing fields and preserve new explanations. */
+export const IssuePullRequestAttributionEventPayloadSchema =
+  WrittenIssuePullRequestAttributionEventPayloadSchema.unwrap()
+    .partial({ reason: true })
+    .readonly();
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema

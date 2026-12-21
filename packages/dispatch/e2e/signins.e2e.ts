@@ -1,3 +1,4 @@
+/** @stack real the broker's machine list and a Revoke decided there */
 import type { FakeSignIn } from "./fake-broker";
 import { setSignIns } from "./fake-broker-helpers";
 import { expect, test } from "./test";
@@ -43,8 +44,7 @@ const bobLaptop: FakeSignIn = {
 // whole time and never on her page: Dispatch names the person from its own session, so nobody
 // reads anyone else's.
 // The sign-in with approve is marked and revoked. The one without approve stays, unmarked.
-// @pr: Sign-in and tokens: a person reads their own machines and their approve scope, and Revoke ends one on the broker.
-test("the sign-ins section marks the sign-in holding approve, and Revoke ends one on the broker @pr", async ({
+test("the sign-ins section marks the sign-in holding approve, and Revoke ends one on the broker", async ({
   browser,
 }) => {
   await withAlice(browser, async (page) => {

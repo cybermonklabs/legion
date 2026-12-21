@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -102,7 +102,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 			defer releasing.Done()
 			// Each relaunch runs on a goroutine of its own beside the others, so each takes a
 			// hold mark of its own rather than ctx's.
-			l.release = s.releaseUnfinishedClaim(store.ForConcurrentWorker(ctx), l.token, l.m)
+			l.release = s.releaseUnfinishedClaim(pg.Worker(ctx, pg.ClassSupervise), l.token, l.m)
 		}()
 	}
 	releasing.Wait()
@@ -143,7 +143,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 			} else {
 				s.log.Warn("supervise: launching again a launch the previous daemon did not finish", "claim", l.token)
 			}
-			if err := l.m.Handle(store.ForConcurrentWorker(ctx), ev); err != nil {
+			if err := l.m.Handle(pg.Worker(ctx, pg.ClassSupervise), ev); err != nil {
 				s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
 			}
 		}()
@@ -220,8 +220,9 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 
 // placeRelaunches places each of launches whose launch the gate would hold (supervise.PacedLaunch)
 // in the wake pacing's queue its claim's class names (supervise.WakeQueue): the first queue for a
-// recorded charged death (dispatch://INFRA-5682 R2) and for a claim whose message mark stands
-// (R1), the second for every other, a recorded end from outside the pod among them. Each queue is
+// recorded charged death (dispatch://INFRA-5682 R2), for a claim whose message mark stands (R1)
+// and for a merger whose mark of the owner's sign-off stands, the second for every other, a
+// recorded end from outside the pod among them. Each queue is
 // handed out in the order its claims' work was owed (owedSince, compareOwed): the claim owed
 // longest takes the earliest place. The first queue is placed before the second, and every place
 // is joined (wakepace.Pacer.Join) in the order it is handed out, here, before any launch is
@@ -229,7 +230,11 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 // moment: a place's turn is the pacer's to give. A launch the gate would not hold — the pacing
 // off, a project pause holding it (the pause's gate takes no place), the project controller's —
 // is handed none and launches as its gate decides, and a place a sweep before took for it is
-// given up.
+// given up. So is a launch its claim's machine holds for its failed launches
+// (supervise.LaunchHeldForFailures), an unfinished launch or the replay
+// of a recorded death alike, the replay counted with the charge it makes first where no raise
+// made it: a place joined for it would spend a turn of the pacing that leaving the place does not
+// give back, and its machine holds the launch with no place, arming the hold's end itself.
 //
 // A claim whose release the store refused keeps the place it was handed for the sweep that retries
 // it, so a refusal that clears costs the claim no place: its place goes back into its queue's pool,
@@ -256,7 +261,8 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 	}
 	for _, l := range launches {
 		c := l.m.View().Claim
-		if !supervise.PacedLaunch(deps, &c) {
+		charging := l.death && c.PendingCause != supervise.CauseDied
+		if !supervise.PacedLaunch(deps, &c) || supervise.LaunchHeldForFailures(deps, &c, charging) {
 			if l.place != nil {
 				l.place.Leave()
 			}
@@ -296,14 +302,29 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 		slices.SortStableFunc(waiting, func(a, b owed) int {
 			return cmp.Or(compareOwed(a.since, b.since), cmp.Compare(a.launch.token, b.launch.token))
 		})
-		for i, w := range waiting {
-			if i < len(pool) {
-				w.launch.place = pool[i]
-				continue
+		next := 0
+		for _, w := range waiting {
+			var place *wakepace.Place
+			if place, next = handPlace(pool, next); place == nil {
+				place = deps.WakePace.Pacer.Join(queue)
 			}
-			w.launch.place = deps.WakePace.Pacer.Join(queue)
+			w.launch.place = place
 		}
 	}
+}
+
+// handPlace is the first place of pool from next on that still waits, and the index after it.
+// A place the pacer let out after the pool was sorted is a spent turn, skipped so the claim owed
+// longest takes the next waiting place. Once the pool is exhausted it answers nil and len(pool),
+// and only then does the claim join afresh.
+func handPlace(pool []*wakepace.Place, next int) (*wakepace.Place, int) {
+	for ; next < len(pool); next++ {
+		place := pool[next]
+		if _, out := place.Let(); !out {
+			return place, next + 1
+		}
+	}
+	return nil, next
 }
 
 // owedSince is when the work an unfinished launch is for was first owed: the moment the task that
@@ -365,7 +386,7 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 		defer s.wg.Done()
 		// The relaunches run on a goroutine of their own beside the machines and the orphan sweep,
 		// so this goroutine takes a hold mark of its own.
-		relaunching := store.ForConcurrentWorker(s.supervisor.ctx)
+		relaunching := pg.Worker(s.supervisor.ctx, pg.ClassSupervise)
 		waiting := waitingLaunches(tokens)
 		if reconciled {
 			waiting = s.launchUnfinished(relaunching, waiting, deaths...)

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // leakCheckTag is the tag these tests read the check at, spelled as the worker image pins one.
@@ -48,9 +49,8 @@ var leakCheckTarballRoute = "/repos/" + leakCheckSetting.Repository.String() + "
 var leakCheckReadSet = map[string]string{"contents": "read", "pull_requests": "read", "actions": "read",
 	"metadata": "read", "checks": "read", "statuses": "read"}
 
-// leakCheckGrant is what the stand-in's installations have granted the implement App: its write
-// set less issues, security events and attestations, of which a read mint asks for the reading
-// half.
+// leakCheckGrant is wider than the implement App's write set in statuses, less issues, security
+// events and attestations. A read mint asks for its reading half.
 var leakCheckGrant = map[string]string{"actions": "write", "checks": "read", "contents": "write",
 	"metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
 
@@ -354,7 +354,7 @@ func TestTheLeakCheckTokenInTokenModeIsTheCommandsReadOnlyRelease(t *testing.T) 
 					githubtest.Unexpected(t, w, r)
 				}
 			}})
-			tokens := appauth.New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: broker.command}},
+			tokens := appauth.New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: shellprefix.Word(broker.command)}},
 				appauth.Options{BaseURL: github.URL, HTTPClient: github.Client(), Stderr: io.Discard})
 
 			served, err := leakCheckSource(tokens, github.URL, leakCheckSetting).Get(context.Background(), leakCheckTag)
@@ -404,7 +404,7 @@ func TestADaemonWithNoAppsOrNoLeakCheckSettingHasNoLeakCheckSource(t *testing.T)
 func TestTheLeakCheckSettingReachesEitherRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, LeakCheck: leakCheckSetting}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).LeakCheckManifestSHA256; got != leakCheckSetting.ManifestSHA256 {
+	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).LeakCheckManifestSHA256; got != leakCheckSetting.ManifestSHA256 {
 		t.Errorf("tmux LeakCheckManifestSHA256 = %q, want the deployment's manifest digest %q", got, leakCheckSetting.ManifestSHA256)
 	}
 	k := kubernetesConfig(t, "https://127.0.0.1:1")

@@ -1,10 +1,14 @@
 import { beforeAll, expect, test } from "bun:test";
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
-
+import {
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
+  DELETED_POST_DELIVERY_ERROR,
+} from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { eventDescription } from "./event-description";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -133,6 +137,7 @@ test("both event views name the closed pull request and why Dispatch closed it",
   const link = {
     prose: "[acme/widgets#42](https://github.com/acme/widgets/pull/42)",
     source: undefined,
+    taskComments: WHOLE_TEXT,
     tree: undefined,
   };
   for (const [rule, status, reason] of [
@@ -149,6 +154,35 @@ test("both event views name the closed pull request and why Dispatch closed it",
   }
 });
 
+test("both event views explain attribution moves and keep retained events readable", () => {
+  for (const reason of [undefined, 'the body\'s trailer "Dispatch: CORE-2"']) {
+    for (const endpoints of [
+      { from: "CORE-1", to: "CORE-2" },
+      { from: null, to: "CORE-2" },
+      { from: "CORE-1", to: null },
+    ]) {
+      const moved: Extract<DispatchEvent, { type: "issue.pull_request_attribution_changed" }> = {
+        ...closedPullRequest,
+        actor: { kind: "system", id: "delivery-attribution" },
+        type: "issue.pull_request_attribution_changed",
+        payload: {
+          repo: "acme/widgets",
+          number: 42,
+          url: "https://github.com/acme/widgets/pull/42",
+          ...endpoints,
+          source: "title_body",
+          ...(reason === undefined ? {} : { reason }),
+        },
+      };
+      const movement = `from ${endpoints.from ?? "no issue"} to ${endpoints.to ?? "no issue"}, decided by title_body${reason === undefined ? "" : `: ${reason}`}`;
+      expect(eventDescription(moved)).toEqual([`Pull request acme/widgets#42 moved ${movement}`]);
+      expect(activityDescription(moved)).toEqual([
+        `moved pull request acme/widgets#42 ${movement}`,
+      ]);
+    }
+  }
+});
+
 test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
   const closed = {
     ...closedPullRequest,
@@ -159,6 +193,7 @@ test("a close line escapes its link label and keeps an unsafe URL as plain text"
     {
       prose: "[acme/\\[a\\]\\(b\\)\\\\c#42](https://github.com/acme/widgets/pull/42)",
       source: undefined,
+      taskComments: WHOLE_TEXT,
       tree: undefined,
     },
     ": its issue had been done since 2026-09-10T12:00:00Z",
@@ -214,7 +249,7 @@ test("eventDescription labels an edited ask with its new question", () => {
   // never carries the question's source.
   expect(eventDescription(editedAskEvent())).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree: undefined },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree: undefined },
   ]);
 });
 
@@ -222,7 +257,7 @@ test("eventDescription hands an ask's question the tree its event carries", () =
   const tree = { content: [], type: "doc" };
   expect(eventDescription({ ...editedAskEvent(), trees: { "payload.question": tree } })).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree },
   ]);
 });
 
@@ -277,6 +312,7 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
     {
       prose: "Ship it on Friday.",
       source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      taskComments: WHOLE_TEXT,
       tree: undefined,
     },
   ]);
@@ -319,7 +355,12 @@ function answeredAskEvent(
 }
 
 test("eventDescription says an answer changed when it replaced an earlier one", () => {
-  const question = { prose: "Publish?", source: ASK_SOURCE, tree: undefined };
+  const question = {
+    prose: "Publish?",
+    source: ASK_SOURCE,
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
   expect(eventDescription(answeredAskEvent())).toEqual(["Ask answered: ", question]);
   expect(
     eventDescription(
@@ -704,6 +745,119 @@ test("the issue log reads a queued delivery receipt as queued, a queued repeat i
   ]);
 });
 
+type CheckStateEvent = Extract<DispatchEvent, { type: "check.state_changed" }>;
+
+const checkStateHead = "a".repeat(40);
+
+/** A `check.state_changed` as Dispatch's system actor appends it: k1 reads no at the head of
+ *  acme/widgets#70 because a fail counts there, unless `payload` says otherwise. */
+function checkStateEvent(payload: Partial<CheckStateEvent["payload"]> = {}): CheckStateEvent {
+  return {
+    actor: { id: "dispatch-check-states", kind: "system" },
+    created_at: "2026-11-20T00:00:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: {
+      issue: "CORE-1",
+      check_artifact_id: "artifact-3",
+      repo: "acme/widgets",
+      head: checkStateHead,
+      pull_requests: [70],
+      checks: ["k1", "k2"],
+      check: "k1",
+      check_version: 1,
+      state: "no",
+      reason: "fail",
+      roles: [],
+      results: ["result-1"],
+      ci_case: "",
+      serial: 1,
+      ...payload,
+    },
+    seq: 12,
+    type: "check.state_changed",
+  };
+}
+
+// The log names the check, its state and the reason for it, the head and the pull requests whose
+// head it is, each with its repository; the set form, which names no check, says which checks the
+// head has.
+test("the issue log line for a check's state at a head, and for a head's set of checks", () => {
+  expect(eventDescription(checkStateEvent())).toEqual([
+    `Check k1 reads no (a fail counts) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(
+    eventDescription(
+      checkStateEvent({ check: "k1", pull_requests: [70, 71], reason: "", state: "yes" })
+    )
+  ).toEqual([`Check k1 reads yes at ${checkStateHead} of acme/widgets#70, acme/widgets#71`]);
+  expect(eventDescription(checkStateEvent({ pull_requests: [] }))).toEqual([
+    `Check k1 reads no (a fail counts) at ${checkStateHead}`,
+  ]);
+  expect(
+    eventDescription(checkStateEvent({ check: null, check_version: null, reason: "", state: null }))
+  ).toEqual([`Head ${checkStateHead} of acme/widgets#70 has the checks k1, k2`]);
+  expect(
+    eventDescription(
+      checkStateEvent({
+        check: null,
+        check_artifact_id: null,
+        check_version: null,
+        checks: [],
+        reason: "",
+        state: null,
+      })
+    )
+  ).toEqual([`Head ${checkStateHead} of acme/widgets#70 has no check`]);
+});
+
+// A check CI proves names where its job stands: a run still going reads as still going, not as a
+// result, and a run that ended names how.
+test("the issue log line names the CI case of a check CI proves", () => {
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "not_completed", reason: "no_result" }))
+  ).toEqual([
+    `Check k1 reads no (no result counts; its CI run has not completed) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "success", reason: "", state: "yes" }))
+  ).toEqual([`Check k1 reads yes (its CI run passed) at ${checkStateHead} of acme/widgets#70`]);
+  expect(eventDescription(checkStateEvent({ ci_case: "timed_out" }))).toEqual([
+    `Check k1 reads no (a fail counts; its CI run timed out) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+});
+
+// Every reason and every CI case reads as words, never as the payload's token.
+test("the issue log line reads each reason and each CI case as words", () => {
+  expect(eventDescription(checkStateEvent({ reason: "pass_and_fail" }))).toEqual([
+    `Check k1 reads no (a pass and a fail count at one commit) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(eventDescription(checkStateEvent({ reason: "read_failed", state: "unknown" }))).toEqual([
+    `Check k1 reads unknown (a read did not answer) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(eventDescription(checkStateEvent({ reason: "no_result" }))).toEqual([
+    `Check k1 reads no (no result counts) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  const reasons = ["fail", "no_result", "pass_and_fail", "read_failed"] as const;
+  for (const reason of reasons) {
+    for (const ciCase of ["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED] as const) {
+      const [line] = eventDescription(checkStateEvent({ ci_case: ciCase, reason }));
+      const words = String(line).replace(checkStateHead, "");
+      expect(words, `${reason} with ${ciCase}`).not.toContain("_");
+      if (ciCase !== "") expect(words, `${reason} with ${ciCase}`).toContain("; ");
+    }
+  }
+});
+
+// The schema lets `check` be set while `state` is null; that line names the check with no state
+// rather than printing null.
+test("the issue log line of a check with no state prints no null", () => {
+  expect(eventDescription(checkStateEvent({ reason: "", state: null }))).toEqual([
+    `Check k1 has no state at ${checkStateHead} of acme/widgets#70`,
+  ]);
+});
+
 // A delete appends one failed receipt per send of its post it ended, with its own words. That
 // receipt is no failed send: the line says the post's delete ended the send, as the Activity
 // tab's does, while any other failure still reads as failed.
@@ -752,6 +906,7 @@ test.each([
     project: "ACME",
     labels: [],
     blocked_by: [],
+    needs: [],
     external_links: [],
     claim: null,
     components: {
@@ -777,5 +932,27 @@ test.each([
   };
   expect(eventDescription(event), "issue activity line for the inherited-priority change").toEqual([
     line,
+  ]);
+});
+
+// The issue's history reads its events with no check of the type, so an event a later build of
+// Dispatch added reaches its line too. It reads as its type, as the server wrote it, in parts a
+// pinned event spreads after its actor (`IssuePins`).
+test("an event of a type this build does not know reads as its type", () => {
+  const event = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-11-02T09:15:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
+    project: "CORE",
+    seq: 12,
+    type: "artifact.archived",
+  } as unknown as DispatchEvent;
+  expect([{ actor: event.actor }, " ", ...eventDescription(event)]).toEqual([
+    { actor: event.actor },
+    " ",
+    "Event recorded: artifact.archived",
   ]);
 });

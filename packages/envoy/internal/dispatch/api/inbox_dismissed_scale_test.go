@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -383,7 +383,8 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // reads, 245 for the dismissal, 2,576 for Mark all read). Besides the reads the test names, every
 // read request sends the caller's identity upsert (`insert into people … on conflict do nothing`,
 // counted as a change), `select now()` and the read of the page's session names
-// (nameAgentSessions: 126 rows and 18 accesses at the pile, 60 and 20 at one page dismissed).
+// (delivery.QueueSessionTitles, on the page's batch: 126 rows and 18 accesses at the pile, 60 and
+// 20 at one page dismissed).
 //
 //   - state=inbox: 1.10x and 1.38x (1.09x and 1.34x), held to twice in both.
 //   - The Inbox count: 1.06x and 1.55x to 1.57x (1.05x and 1.90x), held to twice in both. Its
@@ -403,7 +404,7 @@ func dismissedScaleOver(ratio, bound float64) bool {
 //     roots to answer 200 (3,815 and 2,605 accesses), where at one page dismissed it reads the 180
 //     and the 20 there are (2,528 and 365): per row read, 19 and 13 accesses against 14 and 18.
 //     The nearest defect measured above the bound is the Agent half's lookup of each root by id
-//     left unfenced (myAgentRootIsOneOff), which walks messages_direct_roots to each root: 2.62x at
+//     left unfenced (myAgentRootIsDirect), which walks messages_direct_roots to each root: 2.62x at
 //     the first page and 23.09x at the page 50,000 deep. A Reply count of the whole Dismissed view
 //     beside each page, the shape replies.go's listMyReplies says it does not take (110,000 rows,
 //     8 s of a 9.4 s read at a14's seed), is a statement no test names and is counted all the same.
@@ -561,9 +562,9 @@ func timeDismissedScaleRequest(
 	return taken, response
 }
 
-func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) model.MyRepliesResponse {
+func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) displaymodel.MyRepliesResponse {
 	t.Helper()
-	var page model.MyRepliesResponse
+	var page displaymodel.MyRepliesResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode the Inbox read: %v", err)
 	}

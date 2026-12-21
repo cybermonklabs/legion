@@ -13,20 +13,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
-// graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
+// graph_tuples and artifact_version_counts, whose shadows hold no row at any cut
+// (emptyAtEveryCut), and the delivery-rank revisions of issues, which a read of an issue at a cut
+// answers.
 var shadowedTables = []string{
-	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_versions",
-	"artifact_reviews", "check_results", "check_result_retractions", "issue_links",
-	"issue_external_links", "issue_components", "priority_tuples", "projects",
+	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
+	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
-// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut: graph_tuples,
-// since no read at a cut takes a fact off a tuple (asof's graphTuplesShadow).
-var emptyAtEveryCut = map[string]bool{"graph_tuples": true}
+// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut (noRowAtAnyCut):
+// graph_tuples, since no read at a cut takes a fact off a tuple, and artifact_version_counts,
+// since a read at a cut counts an artifact's versions at the cut itself (each table's entry in
+// shadows).
+var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
 
 // column is one column by its name, its type, as pg_type names it (int4, _text, timestamptz),
 // and its collation, as information_schema names it: empty for a type that has none and for the
@@ -244,8 +249,30 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		values ('ASOF-1', 'ASOF', 'spec', 'spec.md', 'doc', true, $1, $2) returning id::text`, w.encode(alice), made).Scan(&spec); err != nil {
 		t.Fatalf("insert the spec: %v", err)
 	}
+	// The version's insert trigger stores the spec's row of artifact_version_counts
+	// (artifact_versions_version_count).
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The spec of every table.', $2)`, spec, made)
 	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": spec}}, made)
+	var retiredDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'retired-md', 'retired.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&retiredDoc); err != nil {
+		t.Fatalf("insert a retired document: %v", err)
+	}
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, retiredDoc, made)
+	// A document deleted as the delete writes it: its row of artifact_deletions marked and counted,
+	// and artifact.removed with the time and the actor of the mark.
+	var deletedDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'deleted-md', 'deleted.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&deletedDoc); err != nil {
+		t.Fatalf("insert a deleted document: %v", err)
+	}
+	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, made)
+	deletedAt := made.Add(3 * time.Minute)
+	w.exec(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, $2, $3, 1)`,
+		deletedDoc, deletedAt, w.encode(alice))
+	w.event(issueOwned("ASOF-1"), "artifact.removed", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, deletedAt)
 	w.exec(`insert into artifact_reviews (artifact_id, version, state, actor, created_at) values ($1, 1, 'approved', $2, $3)`,
 		spec, w.encode(alice), made)
 	var result string
@@ -267,7 +294,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		Options: []model.AskOption{{Label: "yes"}, {Label: "no"}}, Urgency: "med", State: "open", CreatedAt: made}
 	w.exec(`insert into asks (id, issue_key, author, question, options, created_at) values ($1, 'ASOF-1', $2, 'Ship it?', $3, $4)`,
 		askID, w.encode(ask.Author), w.encode(ask.Options), made)
-	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}), made)
+	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
 	// The ask's node holds its answer state, a tuple, which the graph_tuples shadow gives at no
 	// cut.
@@ -918,7 +945,7 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 
 	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'ROWED', $1, true, $2)`,
 		w.encode(alice), when(t, "2026-11-05T00:00:00Z"))
-	steps := []string{model.GatedStepDecisions}
+	steps := []string{model.GatedStepCriteria}
 	w.exec(`update projects set default_repo = 'acme/rowed', gated_steps = $1 where key = 'ROWED'`, steps)
 	w.event(projectOwned("ROWED"), "project.updated", alice,
 		map[string]any{"key": "ROWED", "name": "ROWED", "gated_steps": steps, "default_repo": "acme/rowed"}, when(t, "2026-11-20T00:00:00Z"))
@@ -1025,6 +1052,314 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 			if exists := !when(t, row.cut).Before(later.CreatedAt); seen != exists {
 				t.Errorf("the document made at %s is in the shadow: %t, want %t", later.CreatedAt, seen, exists)
 			}
+		})
+	}
+}
+
+// At a cut, an artifact's kept count of versions, read as model.KeptVersionCount reads it, counts
+// the versions the artifact held at or before the cut, not the present count and not the highest
+// version number: a cut between two saves answers the count then, a document with no version yet
+// at the cut answers 0, and a sparse version sequence (versions 1 and 3) answers 2 rather than 3.
+// The present artifact_version_counts holds each document's count, which the triggers stored, and
+// at every cut its shadow answers no row (noRowAtAnyCut), so the read counts the versions of the
+// artifact_versions shadow.
+func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T08:30:00Z")
+	key := "ASVC-1"
+	w.project("ASVC", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASVC", 1, "Version counts at a cut", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+
+	insertArtifact := func(slug, name string, created time.Time) string {
+		t.Helper()
+		var id string
+		if err := w.database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+			values ($1, 'ASVC', $2, $3, 'doc', $4, $5) returning id::text`,
+			key, slug, name, w.encode(alice), created).Scan(&id); err != nil {
+			t.Fatalf("insert artifact %s: %v", slug, err)
+		}
+		return id
+	}
+	insertVersion := func(artifactID string, number int, at time.Time) {
+		t.Helper()
+		w.exec(`
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			values ($1, $2, $3, $4, $5)`,
+			artifactID, number, fmt.Sprintf("# Version %d\n", number), w.encode([]model.Actor{alice}), at)
+	}
+
+	notes := insertArtifact("notes", "notes.md", made)
+	insertVersion(notes, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(notes, 2, when(t, "2026-11-10T10:00:00Z"))
+	insertVersion(notes, 3, when(t, "2026-11-10T12:00:00Z"))
+
+	sparse := insertArtifact("sparse", "sparse.md", made)
+	insertVersion(sparse, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(sparse, 3, when(t, "2026-11-10T11:00:00Z"))
+
+	// keptCount is model.KeptVersionCount for each artifact of the issue.
+	const keptCount = `select artifacts.id::text, ` + model.KeptVersionCount + ` from artifacts where artifacts.issue_key = $1`
+	var stored int
+	if err := w.database.Pool.QueryRow(ctx, `
+		select count(*) from artifact_version_counts
+		where (artifact_id = $1 and version_count = 3) or (artifact_id = $2 and version_count = 2)`, notes, sparse).Scan(&stored); err != nil {
+		t.Fatalf("read the present artifact_version_counts: %v", err)
+	}
+	if stored != 2 {
+		t.Fatalf("the present artifact_version_counts holds %d of the two rows the triggers store (notes 3, sparse 2), want both", stored)
+	}
+
+	for _, row := range []struct {
+		cut        string
+		wantNotes  int
+		wantSparse int
+	}{
+		{"2026-11-10T08:45:00Z", 0, 0},
+		{"2026-11-10T09:30:00Z", 1, 1},
+		{"2026-11-10T10:30:00Z", 2, 1},
+		{"2026-11-10T11:30:00Z", 2, 2},
+		{"2026-11-10T13:00:00Z", 3, 2},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			var kept int
+			if err := w.database.Pool.QueryRow(atCut(t, row.cut), `select count(*) from artifact_version_counts`).Scan(&kept); err != nil {
+				t.Fatalf("count artifact_version_counts at cut %s: %v", row.cut, err)
+			}
+			if kept != 0 {
+				t.Errorf("artifact_version_counts at cut %s answers %d rows, want none", row.cut, kept)
+			}
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), keptCount, key)
+			if err != nil {
+				t.Fatalf("query the kept version count at cut %s: %v", row.cut, err)
+			}
+			defer rows.Close()
+			counts := map[string]*int{}
+			for rows.Next() {
+				var id string
+				var count *int
+				if err := rows.Scan(&id, &count); err != nil {
+					t.Fatalf("scan the kept version count at cut %s: %v", row.cut, err)
+				}
+				counts[id] = count
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the kept version counts at cut %s: %v", row.cut, err)
+			}
+			for label, check := range map[string]struct {
+				id   string
+				want int
+			}{
+				"notes":  {notes, row.wantNotes},
+				"sparse": {sparse, row.wantSparse},
+			} {
+				got, seen := counts[check.id]
+				if !seen {
+					t.Errorf("%s (%s) absent at cut %s", label, check.id, row.cut)
+					continue
+				}
+				if got == nil {
+					t.Errorf("%s version_count at cut %s = nil, want %d", label, row.cut, check.want)
+					continue
+				}
+				if *got != check.want {
+					t.Errorf("%s version_count at cut %s = %d, want %d", label, row.cut, *got, check.want)
+				}
+			}
+		})
+	}
+}
+
+// A retirement clears the document's role, inserts its artifact_retirements row and records the
+// role it held in its document.retired event (docs.RetireDocument), so at a cut before the
+// retirement the document stands with that role and no retirement row, and at a cut after it, with
+// no role and a retirement row.
+func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T09:00:00Z")
+	key := "ASOF-2"
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOF", 2, "A retired plan", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+	var id string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at, role)
+		values ($1, 'ASOF', 'plan-md', 'plan.md', 'doc', $2, $3, 'plan') returning id::text`, key, w.encode(alice), made).Scan(&id); err != nil {
+		t.Fatalf("insert the plan document: %v", err)
+	}
+	retired := when(t, "2026-11-10T12:00:00Z")
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, retired)
+	w.exec(`update artifacts set role = null where id = $1`, id)
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key, Name: "plan.md", Role: "plan", Reason: "folded into the spec",
+	}, retired)
+
+	for _, row := range []struct {
+		cut     string
+		role    any
+		retired bool
+	}{
+		{"2026-11-10T10:00:00Z", "plan", false},
+		{"2026-11-10T13:00:00Z", nil, true},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), `
+				select a.id::text, a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) as retired
+				from artifacts a where a.issue_key = $1`, key)
+			read := scanAll(t, rows, err)
+			if len(read) != 1 || read[0]["id"] != id {
+				t.Fatalf("the shadow's documents of %s at the cut = %v, want the plan document alone", key, read)
+			}
+			if read[0]["role"] != row.role {
+				t.Errorf("the document's role at the cut = %v, want %v", read[0]["role"], row.role)
+			}
+			if got := read[0]["retired"]; got != row.retired {
+				t.Errorf("the document is retired at the cut: %v, want %t", got, row.retired)
+			}
+		})
+	}
+}
+
+func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first, second, latest := made.Add(time.Hour), made.Add(3*time.Hour), made.Add(5*time.Hour)
+	id, payload := w.seedDecisionsDocument(key, 2, made)
+	// The latest retirement follows the rollback version below, so its version mark is that version;
+	// each retirement's event records the mark it held.
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $3, 1)`, id, first, latest)
+	for _, retirement := range []struct {
+		at   time.Time
+		mark int64
+	}{{first, 0}, {second, 0}, {latest, 1}} {
+		payload.VersionsThrough = retirement.mark
+		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, payload, retirement.at)
+	}
+	edited := second.Add(time.Hour)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`, id, edited)
+	for _, row := range []struct {
+		cut, last time.Time
+		owed      bool
+	}{
+		{first.Add(time.Minute), first, false},
+		{second.Add(time.Minute), second, false},
+		{edited, second, true},
+		{latest, latest, false},
+	} {
+		cut := row.cut.Format(time.RFC3339)
+		t.Run(cut, func(t *testing.T) {
+			var gotFirst, gotLast time.Time
+			var owed bool
+			if err := w.database.Pool.QueryRow(atCut(t, cut), `
+				select retired_at, last_retired_at, (select a.id `+refs.DecisionsDocumentOf("$2", true)+`) is not null
+				from artifact_retirements where artifact_id = $1
+			`, id, key).Scan(&gotFirst, &gotLast, &owed); err != nil {
+				t.Fatalf("read the retirement at the cut: %v", err)
+			}
+			if !gotFirst.Equal(first) || !gotLast.Equal(row.last) || owed != row.owed {
+				t.Errorf("the cut reads first %v, last %v, owed %t; want %v, %v, %t",
+					gotFirst, gotLast, owed, first, row.last, row.owed)
+			}
+		})
+	}
+}
+
+// A release that knows no retirement can give a retired decisions document its role back.
+// The same cut still sees the document retired before, during, and after that rollback.
+func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
+	w := newWorld(t)
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first := made.Add(time.Hour)
+	cut := atCut(t, first.Add(time.Minute).Format(time.RFC3339))
+	id, retirement := w.seedDecisionsDocument(key, 2, made)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, first)
+	retirement.Role = "decisions"
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, first)
+	requireNullRole := func(stage string) {
+		t.Helper()
+		var role *string
+		if err := w.database.Pool.QueryRow(cut, `select role from artifacts where id = $1`, id).Scan(&role); err != nil {
+			t.Fatalf("%s: read the role at the cut: %v", stage, err)
+		}
+		if role != nil {
+			t.Errorf("%s: the role at the same cut is %q, want null", stage, *role)
+		}
+	}
+	requireNullRole("after the first retirement")
+	w.exec(`update artifacts set role = 'decisions' where id = $1`, id)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`,
+		id, first.Add(time.Hour))
+	requireNullRole("after the rollback upload repaired the role")
+	second := first.Add(2 * time.Hour)
+	w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = 1 where artifact_id = $1`, id, second)
+	w.exec(`update artifacts set role = null where id = $1`, id)
+	retirement.VersionsThrough = 1
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
+	requireNullRole("after the second retirement")
+}
+
+// A cut between two retirements of a decisions document reads the first retirement's version mark
+// from that retirement's document.retired event, the event it takes last_retired_at from, so the
+// second retirement, after the cut, changes nothing the cut reads. Each case reads the cut before
+// the second retirement and after it; between the cut and the second retirement a rollback edit
+// writes a version, which the second retirement's mark covers.
+//   - A version the first mark covers: the decisions step's transaction began at the retirement's
+//     time, and a named version of the document committed after that and before the step took the
+//     owner's lock, so the step, which wrote no version of its own, retired the document with that
+//     version under its mark. The cut reads the document owed nothing.
+//   - A version above the first mark, committed before the cut: the cut reads the document owed
+//     again.
+func TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark(t *testing.T) {
+	made := when(t, "2026-11-10T09:00:00Z")
+	retired := made.Add(time.Hour)
+	cut := retired.Add(time.Hour)
+	edited, second := cut.Add(time.Hour), cut.Add(2*time.Hour)
+	for _, c := range []struct {
+		name string
+		// versions are the dates of the document's versions at the cut, numbered from 1; the
+		// first retirement's mark is 1.
+		versions []time.Time
+		owed     bool
+	}{
+		{"a version the first mark covers", []time.Time{retired.Add(time.Minute)}, false},
+		{"a version above the first mark", []time.Time{retired, retired.Add(time.Minute)}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			const key = "ASOF-2"
+			id, retirement := w.seedDecisionsDocument(key, 2, made)
+			for number, at := range c.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A version.', $3)`, id, number+1, at)
+			}
+			w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $2, 1)`, id, retired)
+			retirement.VersionsThrough = 1
+			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, retired)
+			requireAtCut := func(stage string) {
+				t.Helper()
+				var owed bool
+				if err := w.database.Pool.QueryRow(atCut(t, cut.Format(time.RFC3339)),
+					`select (select a.id `+refs.DecisionsDocumentOf("$1", true)+`) is not null`, key).Scan(&owed); err != nil {
+					t.Fatalf("%s: read the decisions document at the cut: %v", stage, err)
+				}
+				if owed != c.owed {
+					t.Errorf("%s: the cut names the decisions document %t, want %t: the first retirement's mark is 1 and the document's newest version at the cut is %d",
+						stage, owed, c.owed, len(c.versions))
+				}
+			}
+			requireAtCut("before the second retirement")
+			newest := len(c.versions) + 1
+			w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A rollback edit.', $3)`, id, newest, edited)
+			w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = $3 where artifact_id = $1`, id, second, newest)
+			retirement.VersionsThrough = int64(newest)
+			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
+			requireAtCut("after the second retirement")
 		})
 	}
 }

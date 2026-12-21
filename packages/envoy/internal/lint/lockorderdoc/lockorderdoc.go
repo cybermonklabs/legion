@@ -1,7 +1,7 @@
 // Package lockorderdoc holds the rule that this repository's lock order is written in one place:
 // the doc comment of api's markInboxReadThreads (internal/dispatch/api/inbox_read.go), which every
 // other writer points at rather than saying it again, states each of the node and tuple store's
-// invariants and the two things it has to say beside them (Clauses).
+// invariants and the four things it has to say beside them (Clauses).
 //
 // graphstore's TestEveryStoreWriteTakesOneLockOrder (internal/dispatch/graphstore/lock_order_test.go)
 // proves the invariants against Postgres. An invariant that test holds the code to but the comment
@@ -13,10 +13,11 @@
 //
 // The comment is the run of // lines directly above `func (s *server) markInboxReadThreads(`,
 // read as one lower-case line: its lines joined by a space, each // a space, and each run of
-// whitespace one space, so a clause is found in the text whatever lines it wraps over. The rule is
-// judged in api's own pass. A clause the comment does not hold is reported at the declaration; a
-// declaration that is gone is reported at inbox_read.go's package clause, and a file that is gone
-// at the package clause of api's first file.
+// whitespace one space, so a clause is found in the text whatever lines it wraps over, and a /* */
+// comment above the run is not read. The rule is judged in api's own pass. A clause the comment
+// does not hold is reported at the declaration; a declaration that is gone is reported at
+// inbox_read.go's package clause, and a file that is gone at the package clause of api's first
+// file.
 package lockorderdoc
 
 import (
@@ -50,8 +51,11 @@ const (
 	receiver    = "server"
 )
 
-// Clauses are the store's five invariants as the comment has to state them, plus the two things it
-// has to say beside them, each lower-case and single-spaced as the folded comment reads.
+// Clauses are the store's five invariants as the comment has to state them, plus the four things
+// it has to say beside them, each lower-case and single-spaced as the folded comment reads. A frame
+// of a run of the command bar takes a node's own row first, in place of the owner row a run does
+// not have, and a write made for a run reads the changed_by_run its nodes hold only behind the rows
+// that order it (graphstore's requireOneChangedByRunBehindTheNodeRow).
 var Clauses = []string{
 	"the owner's lock comes first, through store.lockowner (store/ownerlock.go) or lockartifactowner (docs/service.go)",
 	"a node's graph_nodes row is written before any projection row whose foreign key names it",
@@ -61,6 +65,8 @@ var Clauses = []string{
 	"takes the document's owner lock, through lockartifactowner or events.lockownerrows, then the document's document_block_versions row `for no key update`",
 	"appending a tuple locks no row of another table",
 	"takes no owner lock at all",
+	"a frame of a run takes the run's interaction graph_nodes row `for no key update` first",
+	"two writes of one node for one run are ordered by what each holds before it reads",
 }
 
 func run(pass *analysis.Pass) (any, error) {

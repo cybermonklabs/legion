@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -210,12 +211,18 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
 	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, ServiceLogins: map[string]string{ciphertest.DaemonAccount: "legion-daemon"}}
-	rules := policytest.Current(t, memory.New())
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	rules := policytest.BoundCurrent(t, memory.New(), st)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
-	logins := &machine.Service{
+	logins, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: rules, Audience: srv.URL, Skew: time.Minute,
 		PendingTTL: 15 * time.Minute, CredentialLifetime: time.Hour, OAuth: provider, Replay: enr.Replay,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 	// Every row logs one person and one service in from one address many times, which the
 	// launcher limits' buckets would refuse 429 long before the rows are done.
@@ -372,6 +379,7 @@ var launcherPaths = []launcherPath{
 // Two transactions run at once, one storing a read token bound to a key and one minting a
 // credential on it, end with exactly one of them committed, fifty times over.
 func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	routes := newLauncherAPI(t, f.pool)
 	ctx := context.Background()

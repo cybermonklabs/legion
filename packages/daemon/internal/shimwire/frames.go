@@ -710,8 +710,8 @@ type LauncherStart struct {
 	Files         map[string]string `json:"files,omitempty"`
 	ResumeFile    string            `json:"resumeFile,omitempty"`
 	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the agent's executable as /proc/<pid>/exe reads it once any start
-	// wrapper has exec'd it: an absolute path, such as the image's /opt/omp/bin/omp. Argv cannot
+	// AgentExecutable is the absolute path of the agent's command, such as the image's
+	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
 	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
 	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
@@ -749,7 +749,7 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 // for at the secrets broker, and nothing else: under it the client reads no bearer from any source
 // (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
 // refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
-// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+// Sandbox runtime tells it, as 1, to every trading role under dispatch_token_broker.
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is
@@ -898,6 +898,9 @@ type AgentStart struct {
 // is the frame that arrives chunked.
 type AgentEnd struct{}
 
+// PromptStatusCompleted names the status a successfully ended prompt reports.
+const PromptStatusCompleted = "completed"
+
 // PromptResult is Oh My Pi reporting how one prompt's work ended, and the only frame that names
 // the prompt a turn belonged to: ID is the `prompt` command's own request id, where AgentEnd
 // carries no prompt identity at all ("that frame carries no prompt identity, so correlate
@@ -905,15 +908,21 @@ type AgentEnd struct{}
 // either as `data.agentInvoked: false` on its response — it finished locally and started no turn
 // — or as this frame, always written after that response.
 //
-// AgentInvoked is false for a prompt that ran no turn of its own, and Error is Oh My Pi's reason
-// when the work ended in one — an object, never a string (PromptError). Oh My Pi's own
-// prompt_result carries more than these three members — `status`, its word for how the work
-// ended, and `sessionSettled` among them — which nothing in the daemon reads; the decode drops
-// them.
+// AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
+// the sender reports; older senders omit it. Error is the sender's error object, when present.
+//
+// TurnSequence is the sequence of the turn report the Claude Code bridge sent for the prompt's
+// turn (claim.TurnOutcomeRequest.Sequence), and 0 where no report names the turn: Oh My Pi
+// sends none. The bridge numbers a report by when the provider answered the turn's newest own
+// step, so a clean result whose report is numbered before a refused report of another turn ended
+// before that refusal, and ends no run of provider errors that refusal is part of (supervise's
+// promptResulted).
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
+	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
+	TurnSequence uint64       `json:"turnSequence,omitempty"`
 }
 
 // PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
@@ -924,19 +933,24 @@ type PromptResult struct {
 // could not get through, where Retryable says it may still succeed later — and for one it failed
 // outright before any turn.
 //
-// Code is Oh My Pi's class of the failure, when it gives one, and it declares three values there:
-// `cost_cap`, the session reached `session.maxCost` and Oh My Pi sent no request; `session_busy`,
-// the agent was busy: the prompt was refused, or it waited at least 30 s and another run still
-// held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk,
-// or Oh My Pi held the request after such a refusal. A `cyber_policy` failure always has Retryable
-// false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
-// them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
+// Code is Oh My Pi's class of the failure, when it gives one, and it declares six values there
+// (`code` in packages/coding-agent/src/modes/rpc/rpc-types.ts): `cost_cap`, the session reached
+// `session.maxCost` and Oh My Pi sent no request; `session_busy`, the agent was busy: the prompt
+// was refused, or it waited at least 30 s and another run still held the agent; `cyber_policy`,
+// OpenAI refused the session's content for cybersecurity risk; `model_cooldown`, every model the
+// turn can use is cooling past `retry.maxDelayMs`, so Oh My Pi sent nothing (retryable, after
+// `retryAtMs`); `context_overflow`, the model the turn chose cannot hold its context, so Oh My Pi
+// sent nothing; and `no_route`, no model the turn can use may serve it and none is cooling, so it
+// sent nothing.
+// A `cyber_policy` failure always has Retryable false, and the status it carries is whatever a
+// gateway relayed the refusal under, a 503 among them (`promptError` in
+// packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
 //
 // Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
 // PromptResult event. The daemon distinguishes failures by Code, not Message:
 // CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
-// HTTPStatus and Code: a `cyber_policy` failure holds the issue whatever its status, and a
+// HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
 // `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
 // survives this package whole, the way every other frame does. A decode that kept only what
 // today's reader wants would quietly drop the class, the provider, the model and the status
@@ -998,12 +1012,10 @@ type Shutdown struct{}
 
 // AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
 // the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
-// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
-// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
-// working copy of a task, whose branch is adopted from a later release on (internal/shim's
-// adoptsBranch). This release's daemon sends no branch.
+// and the budget, never a command or a path: the shim derives the working copy's directory from
+// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
+// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
@@ -1021,12 +1033,13 @@ type AdoptWorkingCopyResult struct {
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
 // on origin holds: a read, which moves no bytes of the work and writes only jj's snapshot of the
-// working copy. The daemon names the issue whose workspace it asks about and the budget, never a
-// command or a path: the shim reads the one workspace its environment names, which is that
-// issue's, with the jj it already works with. The daemon sends the same frame to an issue pod's
-// launcher whose hello said readsWorkspace (LauncherHello.ReadsWorkspace), where no role process
-// runs to read through, and that launcher answers WorkspaceWorkResult on its own connection with
-// the same count (internal/launcher's readWorkspace, workspace.ReadWork).
+// working copy. The daemon names the issue whose workspace it asks about, the budget and the final
+// heads of the issue's merged pull requests, never a command or a path: the shim reads the one
+// workspace its environment names, which is that issue's, with the jj it already works with. The
+// daemon sends the same frame to an issue pod's launcher whose hello said readsWorkspace
+// (LauncherHello.ReadsWorkspace), where no role process runs to read through, and that launcher
+// answers WorkspaceWorkResult on its own connection with the same count (internal/launcher's
+// readWorkspace, workspace.ReadWork).
 type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
@@ -1035,7 +1048,21 @@ type WorkspaceWork struct {
 	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
 	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
 	AllHeads bool `json:"allHeads,omitempty"`
+	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
+	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
+	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
+	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
+	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
+	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
+	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
+	// decoding ignores a member it does not know.
+	MergedHeads []string `json:"mergedHeads,omitempty"`
 }
+
+// MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
+// pull requests are more than one issue's tree merges, and a hundred ids, about 4 KiB, keep the
+// request one line far inside MaxFrameBytes and the launcher's read's command line short.
+const MaxWorkspaceWorkMergedHeads = 100
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
 // enough for a person to find the work, and they keep the answer one short line whatever the
@@ -1045,31 +1072,35 @@ const MaxWorkspaceWorkCommits = 20
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
 // many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
-// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
-// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
-// that could not be made. It always fits one line, so it crosses the shim's lane with no
+// asked for. SideHeads says the ordinary read counts side heads a role left. Each is set only on a
+// successful read; a reader built before SideHeads can answer clean without having counted them.
+// A daemon that requires that coverage refuses such an answer unless AllHeads is set. It always
+// fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID       string   `json:"id"`
-	OK       bool     `json:"ok"`
-	Error    string   `json:"error,omitempty"`
-	Head     string   `json:"head,omitempty"`
-	Changed  bool     `json:"changed"`
-	Commits  []string `json:"commits,omitempty"`
-	Count    int      `json:"count"`
-	AllHeads bool     `json:"allHeads,omitempty"`
+	ID        string   `json:"id"`
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error,omitempty"`
+	Head      string   `json:"head,omitempty"`
+	Changed   bool     `json:"changed"`
+	Commits   []string `json:"commits,omitempty"`
+	Count     int      `json:"count"`
+	AllHeads  bool     `json:"allHeads,omitempty"`
+	SideHeads bool     `json:"sideHeads,omitempty"`
 }
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
-// the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
-// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
-// GitHub writes on the base; it is required, the commit the start subtracts, without which the
-// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// the issue's branch, for the issue's next change. Base is the branch the merge the next change
+// starts from went into (the newest merge of the run in the issue's own repository), and MergedHead
+// is the final head of that merge's pull request, not the merge or squash commit GitHub writes on
+// the base; it is required, the commit the start subtracts, without which the start cannot tell
+// that pull request's commits from work only the workspace holds (Validate,
 // workspace.StartAtBranch).
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
 // role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
-// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
+// own branch (internal/shim's startsAtBranch): a task's branch has a working copy of its own, which
+// the adoption makes, and a branch of another issue is no branch of this shim's.
 type StartAtBranch struct {
 	ID         string `json:"id"`
 	Bookmark   string `json:"bookmark"`
@@ -1401,7 +1432,7 @@ func (f Hello) Validate() error {
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
 // (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim decides from it which working copy the adoption is of.
+// since the shim derives a directory from it.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1437,7 +1468,10 @@ func (f Handoff) Validate() error {
 // than acted on.
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
-// Validate refuses a workspace read the shim would refuse. The daemon is its only sender.
+// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
+// head is put into the read's jj revset and git command line (workspace.ReadWork,
+// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
+// MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1446,6 +1480,13 @@ func (f WorkspaceWork) Validate() error {
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
+		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
+	}
+	for i, head := range f.MergedHeads {
+		if !commitIDShape.MatchString(head) {
+			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
+		}
 	}
 	return nil
 }

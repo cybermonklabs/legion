@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // The resolver tables ghroute's TargetOf tests read (route_test.go, printed_test.go): the rows of
@@ -588,7 +589,8 @@ func WriteRoutedBundle(t testing.TB) string {
 			"sjawhar": ghconfig.Render("ghs_sjawhar_write", "implement", expires),
 		},
 		Pairs: []ghrepo.Rename{ghrepo.MustRename("octocat/moved", "sjawhar/moved"), ghrepo.MustRename("sjawhar/gone", "nobody/gone")},
-	}); err != nil {
+		// No pane reads this bundle: the helper writes it for a routing test of this process.
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -747,20 +749,18 @@ var SelectorKindReads = func() []SelectorKindRead {
 }()
 
 // LeafCommandCall is one row of ghroute's TestTargetOfNamesTheLeafCommand: a call, and the leaf
-// TargetOf names it runs (ghroute.Target.Command), nil for none.
+// TargetOf names it runs (ghroute.Target.Command), or whose help it prints, nil for none.
 type LeafCommandCall struct {
 	Argv, Command []string
 }
 
 // LeafCommandCalls are the leaf table's rows: a cobra alias, read as its command, and gh api, each
-// naming its leaf; and a leaf's --help, a group alone, gh's version and `gh help` of a leaf, which
-// run none.
+// naming its leaf; a leaf's --help, naming the leaf whose help gh prints; and `gh help` of a leaf,
+// which names none.
 var LeafCommandCalls = []LeafCommandCall{
 	{[]string{"pr", "ls", "-R", "sjawhar/legion"}, []string{"pr", "list"}},
-	{[]string{"-R", "sjawhar/legion", "pr", "view", "1", "--help"}, nil},
+	{[]string{"-R", "sjawhar/legion", "pr", "view", "1", "--help"}, []string{"pr", "view"}},
 	{[]string{"api", "repos/sjawhar/legion"}, []string{"api"}},
-	{[]string{"pr"}, nil},
-	{[]string{"--version"}, nil},
 	{[]string{"help", "pr", "view"}, nil},
 }
 

@@ -15,7 +15,8 @@ import type {
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
-import { bodyWasCut, carriedItem, wholeCarriedBody } from "./delivery";
+import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
+import { leftOutWords } from "./dispatch-commands/as-of";
 import {
   type AsOfRead,
   type DispatchClient,
@@ -26,8 +27,10 @@ import {
 } from "./dispatch-http";
 import { parseDispatchRef } from "./dispatch-owner";
 import {
+  type AgentArtifactRef,
   type DatedText,
   isPictureType,
+  type LocalPicture,
   oversizePictureText,
   PICTURE_SHOWN_MAX_BYTES,
   PICTURE_UPLOAD_MAX_BYTES,
@@ -43,16 +46,6 @@ import {
 import { messageFor } from "./errors";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
-
-/** A picture file `images` names, checked and ready to upload. */
-export interface LocalPicture {
-  /** As the call wrote it, which is how every refusal names it. */
-  readonly path: string;
-  /** Its file name: the upload's name and the picture's caption. */
-  readonly name: string;
-  /** The file, typed as its bytes say. */
-  readonly file: Blob;
-}
 
 /**
  * The `images` files, in argument order. Each must be a PNG, JPEG, GIF or WebP by its bytes, never
@@ -173,13 +166,6 @@ export async function textWithPictures(
   return withPictureLines(text, lines);
 }
 
-/** An upload an agent's conversation on the Agents page owns, as its reference names it. */
-export interface AgentArtifactRef {
-  readonly session: string;
-  readonly slug: string;
-  readonly version?: number;
-}
-
 // The session id as `SESSION_ID_PATTERN` admits it, the rule the server and the dashboard read.
 const AGENT_ARTIFACT_REF = new RegExp(
   `^dispatch://agent/(${SESSION_ID_PATTERN})/artifact/([^/@]+)(?:@v(\\d+))?$`,
@@ -290,7 +276,7 @@ export async function eventTextsWhole(
   // Several events of one page can name the same comment or message, and every read of it
   // answers the same current body, so one read serves them all. The map is written before the
   // first await, so callbacks running together share the read rather than each starting one.
-  const reads = new Map<string, Promise<string | undefined>>();
+  const reads = new Map<string, Promise<WholeBody | undefined>>();
   const whole = await Promise.all(
     events.map(async (event) => {
       const item = bodyWasCut(event.payload) ? carriedItem(event) : undefined;
@@ -301,8 +287,10 @@ export async function eventTextsWhole(
         body = wholeCarriedBody(client, item, undefined, read);
         reads.set(key, body);
       }
-      const text = await body;
-      return text === undefined ? eventTexts(event) : [{ text, at: event.created_at }];
+      const stored = await body;
+      return stored === undefined
+        ? eventTexts(event)
+        : [{ text: stored.body, at: event.created_at }];
     })
   );
   return whole.flat();
@@ -478,8 +466,15 @@ export async function readPictures(
         skip(`${artifact.name} has no version ${target.version}`);
         continue;
       }
-      if (artifact.kind !== "image") {
-        skip(`${artifact.name} is a ${artifact.kind}, not a picture`);
+      // At a cut Dispatch can leave out the kind of a document an upload may have made of a file
+      // (`Dispatch-As-Of-Absent`): it is shown as no picture, and its kind prints in words.
+      const kind: Artifact["kind"] | undefined = artifact.kind;
+      if (kind !== "image") {
+        skip(
+          kind === undefined
+            ? `${artifact.name}'s kind is ${leftOutWords(read.asOf)}, so it is not shown as a picture`
+            : `${artifact.name} is a ${kind}, not a picture`
+        );
         continue;
       }
       const mime = version.mime?.split(";")[0]?.trim();

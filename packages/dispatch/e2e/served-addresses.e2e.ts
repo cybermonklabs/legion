@@ -1,17 +1,19 @@
-/** Which links are references is the origin list the server's /auth/whoami names, one list at
+/** @stack real
+ *  Which links are references is the origin list the server's /auth/whoami names, one list at
  *  every Host the server answers, and the row reads it under two servers started with two lists,
  *  where a recording would answer one list for both. */
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
+import { chromiumLaunch } from "./chromium-network";
 import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
@@ -41,10 +43,6 @@ import { dropDatabase, sqlAt } from "./psql";
  * each row makes a database of its own on the stack's Postgres and drops it at its end. That is why
  * this file keeps Playwright's own `test` rather than the suite's (e2e/test.ts), whose reset empties
  * the stack's database, which these rows never read.
- *
- * The row carries no `@pr` tag, so it runs on the full lane (the merge queue's run and the
- * nightly) and not on the pull-request lane: that lane is at its budget of 150 real-stack rows,
- * which `e2e/__tests__/pull-request-lane.test.ts` holds it to.
  */
 
 /** The canonical address of the rows' servers (`DISPATCH_SERVER_URL`). */
@@ -73,6 +71,22 @@ const heldPortScript = fileURLToPath(
   new URL("../../../scripts/e2e/lib/held-port.py", import.meta.url)
 );
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
+/** The name of the rig's directory, before `mkdtemp`'s six random characters. */
+const rigPrefix = "served-addresses-";
+/** The port keeper's unix socket in the rig's directory. */
+const keeperSocket = "server.sock";
+
+/** Makes the rig's directory and returns its path. It holds the port keeper's socket, so it is made
+ *  under TMPDIR when that socket's path fits there and under /tmp otherwise, which says so
+ *  (`socketRoot`): `held-port.py` is Python, which refuses a socket path past the 107 bytes Linux
+ *  holds ("AF_UNIX path too long", `socketPathRefusal`), and a long TMPDIR passes it. The rig
+ *  removes it. */
+function rigDirectory(): string {
+  const root = socketRoot("served-addresses.e2e.ts's port keeper", (root) =>
+    socketPathRefusal(join(root, `${rigPrefix}XXXXXX`, keeperSocket))
+  );
+  return mkdtempSync(join(root, rigPrefix));
+}
 
 /** How many of a process's last lines a refusal quotes. */
 const tailLines = 20;
@@ -150,10 +164,10 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
     // biome-ignore lint/correctness/noEmptyPattern: the rig takes no other fixture.
     async ({}, use) => {
       const supervisor = new Supervisor();
-      const dir = mkdtempSync(join(tmpdir(), "served-addresses-"));
+      const dir = rigDirectory();
       try {
         const portFile = join(dir, "server.port");
-        const keeper = join(dir, "server.sock");
+        const keeper = join(dir, keeperSocket);
         const kept = supervisor.startPiped(
           "the port keeper",
           ["python3", heldPortScript, "keep", "--port-file", portFile, "--socket", keeper],
@@ -214,9 +228,15 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
     },
     { scope: "worker", timeout: 600_000 },
   ],
+  // A worker's own launch options replace its project's, so they keep the project's library through
+  // `chromiumLaunch` (e2e/chromium-network.ts).
   launchOptions: [
     async ({ rig }, use) => {
-      await use({ args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`] });
+      await use(
+        chromiumLaunch({
+          args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`],
+        })
+      );
     },
     { scope: "worker" },
   ],
@@ -343,11 +363,13 @@ async function openDocument(page: Page, issueKey: string): Promise<Locator> {
 /** `url`, a libpq URL of the stack's Postgres, naming the database `name` in place of its own. The
  *  harness's URL names its server by a socket directory in its query and no host
  *  (`postgres://<user>@/<database>?host=<dir>`, `socketUrl` in e2e/harness-postgres.ts), which
- *  WHATWG's `URL` refuses, so the path between the authority and the query is replaced as text. */
+ *  WHATWG's `URL` refuses, so the path between the authority and the query is replaced as text.
+ *  The authority, the path and the query or fragment each start at a character the part before
+ *  it cannot hold, so no two parts can match the same text and a URL is read in one pass. */
 function databaseUrl(url: string, name: string): string {
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?(.*)$/.exec(url);
+  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?([?#][\s\S]*)?$/.exec(url);
   if (parts === null) throw new Error("this stack's DATABASE_URL is no postgres:// URL");
-  return `${parts[1]}/${name}${parts[2]}`;
+  return `${parts[1]}/${name}${parts[2] ?? ""}`;
 }
 
 // A deployed run has no stack Postgres for a row to make its database on and start its servers

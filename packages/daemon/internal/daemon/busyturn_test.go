@@ -57,7 +57,7 @@ func TestAnAgentReportedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
 			// The issue is in the implementing phase until the implementer's own turn finishes it.
 			var implementing atomic.Bool
 			implementing.Store(true)
-			rig.sup.deps.PhaseHolds = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
+			rig.sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
 				return d.Phase != phase.Implementing || implementing.Load(), nil
 			}
 			implementerConn := fake.NewConn()
@@ -202,7 +202,7 @@ func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
 		if _, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 			decision = workflow.IdleRelease(view, time.Now().UTC(), rig.w.idlePeriod, runtime.PodImageConfigured, false)
 			return store.IdleReleaseMark{}, nil
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("read the pod's idle decision: %v", err)
 		}
 		return decision

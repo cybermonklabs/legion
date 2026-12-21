@@ -3,15 +3,14 @@ package graphstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -20,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// deadlockDetected is the SQLSTATE Postgres answers the transaction it killed to break a lock
-// cycle. Nothing this store does may ever produce one.
-const deadlockDetected = "40P01"
 
 // racingRounds is how many times requireNoDeadlockBetweenOppositeOrders races two writes over one
 // pair, and lockOrderIssue and lockOrderProj are the issue and the project every write of this
@@ -101,6 +96,9 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	})
 	t.Run("the foreign key check takes no row lock", func(t *testing.T) {
 		requireTheForeignKeyTakesNoRowLock(t, ctx, fixture)
+	})
+	t.Run("two writes of one node for one run name it once, ordered by its row", func(t *testing.T) {
+		requireOneChangedByRunBehindTheNodeRow(t, ctx, fixture)
 	})
 	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
 }
@@ -252,18 +250,14 @@ func requireNoDeadlockBetweenOppositeOrders(t *testing.T, ctx context.Context, f
 	requireCommitted(t, secondDone, "the write given the upper of "+pair.name+" first")
 }
 
-// writeNodesInOneTransaction is one Write of nodes alone, committed: the bare call the race
-// above puts against itself.
-func writeNodesInOneTransaction(ctx context.Context, pool *store.Pool, nodes []Node) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := Write(ctx, tx, nodes, nil); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+// writeNodesInOneTransaction is one Write of nodes alone, in a transaction it begins on db (the
+// pool, or a connection the caller holds) and commits (pgx.BeginFunc): the bare call the race
+// above puts against itself, and each write requireOneChangedByRunBehindTheNodeRow makes for its
+// run.
+func writeNodesInOneTransaction(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, nodes []Node) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error { return Write(ctx, tx, nodes, nil) })
 }
 
 // requireTheLowestNodeIsTakenFirst holds a write over several nodes to taking them in ascending
@@ -645,6 +639,50 @@ func requireTheForeignKeyTakesNoRowLock(t *testing.T, ctx context.Context, f *lo
 	requireCommitted(t, done, "a write that takes the node's row as the store takes it")
 }
 
+// --- a write made for a run ----------------------------------------------------------------
+
+// requireOneChangedByRunBehindTheNodeRow holds the row of a node two writes made for one run both
+// mark changed, so both queue at the node step. Once the holder lets go both commit, and the node
+// holds one changed_by_run tuple to the run: the second reads, behind the first's hold on the row,
+// the tuple the first committed, and appends none. A write that read what the node holds before
+// it took the node's row would read nothing, as the first did, and append a second.
+func requireOneChangedByRunBehindTheNodeRow(t *testing.T, ctx context.Context, f *lockOrderFixture) {
+	t.Helper()
+	const run = "44444444-4444-4444-8444-444444444444"
+	marked := nodeUpper
+	marked.Changed = true
+	holder, release := beginHolder(t, ctx, f.database)
+	lockNodeRow(t, ctx, holder, marked)
+	var writes []chan error
+	for _, name := range []string{"the first write for the run", "the second write for the run"} {
+		conn, err := f.database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection for %s: %v", name, err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			defer conn.Release()
+			done <- writeNodesInOneTransaction(store.WithRun(ctx, run), conn, []Node{marked})
+		}()
+		requireQueued(t, holder, conn, done, name)
+		writes = append(writes, done)
+	}
+	release()
+	requireCommitted(t, writes[0], "the first write for the run")
+	requireCommitted(t, writes[1], "the second write for the run")
+	var named int
+	if err := f.database.Pool.QueryRow(ctx, `
+		select count(*) from graph_tuples
+		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5 and asserted
+	`, marked.Kind, marked.ID, TupleChangedByRun, KindInteraction, run).Scan(&named); err != nil {
+		t.Fatalf("count the node's changed_by_run tuples: %v", err)
+	}
+	if named != 1 {
+		t.Fatalf("two writes of %s/%s for run %s appended %d changed_by_run tuples, want 1: the second reads what the node holds once it holds the node's row",
+			marked.Kind, marked.ID, run, named)
+	}
+}
+
 // --- the shared steps --------------------------------------------------------------------
 
 // beginHolder opens a transaction that holds rows for the writer under test to queue behind, and
@@ -751,10 +789,10 @@ func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid 
 
 // deadlockNote names a deadlock in a failure, since that is the one failure this whole test is
 // about and its SQLSTATE says nothing to a reader on its own.
+// Nothing this store does may produce a deadlock.
 func deadlockNote(err error) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == deadlockDetected {
-		return " (SQLSTATE " + deadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		return " (SQLSTATE " + pgerrcode.DeadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
 	}
 	return ""
 }

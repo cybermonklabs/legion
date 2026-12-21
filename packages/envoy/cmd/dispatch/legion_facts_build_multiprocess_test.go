@@ -14,8 +14,9 @@
 // real binaries of given builds (multiprocess_test.go, cmdtest.BuildStamped). The row builds the
 // server twice, once per stamped commit, because go build relinks the whole binary into each -o
 // path (cmdtest.BuildCommand), and it waits out two process boots and two consumer passes. The
-// untagged tests of this package share go test's ten-minute package deadline, and the
-// dispatch-multiprocess job exists so a row of this shape need not.
+// untagged tests of this package share go test's ten-minute package deadline, and the tag's own
+// target, //packages/envoy/cmd/dispatch:dispatch_multiprocess_test, exists so a row of this shape
+// need not.
 
 package main
 
@@ -92,7 +93,7 @@ func TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit(t *testing.T) 
 	second.waitHealthy(t)
 	readAgain := waitForComputedBuild(t, database, second, fixture.Project, factsReleaseC2)
 	if !readAgain.After(readWhole) {
-		t.Errorf("the record of %s moved to %s as of %s, which is not after the %s the release before it recorded: a whole read computes as of the moment its pass started",
+		t.Errorf("the record of %s moved to %s as of %s, which is not after the %s the release before it recorded: a whole read computes as of the moment its page read the observations at",
 			fixture.Project, factsReleaseC2, readAgain.UTC(), readWhole.UTC())
 	}
 	t.Logf("the binary stamped %s read %s whole again as of %s, %s after the release before it",

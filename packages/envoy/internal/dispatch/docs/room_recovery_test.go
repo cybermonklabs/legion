@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -25,10 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A failed room's eviction flushes the document and compacts its rows older than the tail under
-// its advisory lock. An operation inside a database transaction that waited for that eviction
-// could be waiting on its own transaction, which Postgres cannot see, so these tests bound every
-// such wait.
 const recoveryBound = 10 * time.Second
 
 // seedFoldableText seeds the document as markdown in rows older than the tail, so a failed room's
@@ -43,27 +42,20 @@ func seedFoldableText(t *testing.T, service *Service, artifactID, markdown strin
 	ageUpdatesThrough(t, service.store, artifactID, everyVersion, time.Hour)
 }
 
-// failsFast runs op and requires ErrServiceUnavailable within the bound.
+// failsFast requires the refusal while the transaction still holds recovery's lock.
 func failsFast(t *testing.T, what string, op func() error) {
 	t.Helper()
-	returned := make(chan error, 1)
-	go func() { returned <- op() }()
-	select {
-	case err := <-returned:
-		if !errors.Is(err, ErrServiceUnavailable) {
-			t.Fatalf("%s on a failed room = %v, want ErrServiceUnavailable", what, err)
-		}
-	case <-time.After(recoveryBound):
-		t.Fatalf("%s waited for the failed room's recovery, which waits on a lock its transaction holds", what)
+	var err error
+	testwait.Returns(t, what+" to refuse the failed room without waiting for recovery on a lock its transaction holds", func() { err = op() })
+	if !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("%s on a failed room = %v, want ErrServiceUnavailable", what, err)
 	}
 }
 
 // awaitRecovered waits, outside any transaction, for the failed room's eviction to finish.
 func awaitRecovered(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), recoveryBound)
-	defer cancel()
-	if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
+	if err := service.awaitRoomRecovery(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("the failed room did not recover: %v", err)
 	}
 }
@@ -151,13 +143,8 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	<-persist.failed
-	select {
-	case err := <-loaded:
-		if !errors.Is(err, ErrServiceUnavailable) {
-			t.Fatalf("a load that meets its own room's failure = %v, want ErrServiceUnavailable", err)
-		}
-	case <-time.After(recoveryBound):
-		t.Fatal("the load never returned: it waited for the recovery that waits for it")
+	if err := testwait.Receive(t, "the failed room's load to return without waiting for its own recovery", loaded); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("a load that meets its own room's failure = %v, want ErrServiceUnavailable", err)
 	}
 	awaitRecovered(t, service, artifactID)
 
@@ -257,16 +244,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	}()
 	waitFor(t, recoveryBound, "the publish to reach the loading room", publishWaitsForALoadingRoom)
 	release()
-	// Nothing waits on persist.failed any more: the refusal is the event this row turns on, and
-	// the load that closes failed is the one that causes it, so the wait below orders everything
-	// failed could. The guard is twice the recovery bound - a publish and a recovery take
-	// milliseconds - so a recovery that hangs is reported by awaitRecovered above, which says
-	// more, and reaching this one means the publish was never refused at all.
-	select {
-	case <-refused:
-	case <-time.After(2 * recoveryBound):
-		t.Fatal("the publish was not refused by the room whose load failed, so nothing here is tested")
-	}
+	testwait.Receive(t, "the publish's refusal by the room whose load failed", refused)
 	// The publish has let go of its write's room, as it had by this point when it ran on this
 	// goroutine, so the retry below opens its own write on that room.
 	<-published
@@ -345,33 +323,95 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 	}
 }
 
-// failRoom logs a room's failure once, as it happens, with the room and the cause: a failure no
-// later write met otherwise left no line naming it (failRoomLocked).
-func TestARoomFailureIsLoggedWithItsCause(t *testing.T) {
+// failRoom logs a room's failure once, as it happens, with the room and its cause's class alone: a
+// failure no later write met otherwise left no line naming it, and a cause's message can quote the
+// document, an update or a credential, which no line may hold (failRoomLocked). A transaction's
+// operation on the failed room logs its refusal by the same class (awaitRoomRecovery), and a
+// database answer by its SQLSTATE code as well. The room keeps the cause itself, which every
+// refusal of the failed room wraps, and that refusal has a class of its own, whatever the cause's:
+// a load the failed room refuses failed nothing itself (onLoadDocument). Each row fails a
+// document's room of its own with a cause that quotes the marker: one the classifier cannot
+// identify, a known server fault, a recovered panic, a database answer and a document refusal.
+func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	t.Parallel()
+	const marker = "synthetic-document-text synthetic-credential-token-5f2a"
 	logs, logger := testLogger(slog.LevelWarn)
-	service, artifactID := newTestServiceTo(t, logger)
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load live document: %v", err)
+	service, _ := newTestServiceTo(t, logger)
+	for _, row := range []struct {
+		name, class string
+		cause       error
+	}{
+		{"an error the classifier cannot identify", "unclassified", errors.New("a cause quoting " + marker)},
+		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
+		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
+		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
+		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			artifactID := createDocument(t, service.store, "# First")
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("load live document: %v", err)
+			}
+			// The eviction waits until the row has read the failed room's record, which it takes
+			// out of the service once it has closed the room (handOverFailedRoomLocked).
+			read := make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(read) }) }
+			testcleanup.Add(t, release)
+			service.beforeFailedEviction = func(string) { <-read }
+			before := logs.Len()
+			service.failRoom(artifactID, row.cause)
+			written := logs.String()[before:]
+			want := fmt.Sprintf(`level=WARN msg="dispatch: a document room failed" room=%s error=%s`, artifactID, row.class)
+			if failures := loggedLines(written, `msg="dispatch: a document room failed"`); !slices.Equal(failures, []string{want}) {
+				t.Fatalf("the room's failure logged\n%s\nwant, after its time, the one line\n%s", strings.Join(failures, "\n"), want)
+			}
+			refused := refuseInTransaction(t, service, artifactID)
+			if !errors.Is(refused, row.cause) || !errors.Is(refused, ErrServiceUnavailable) {
+				t.Fatalf("a transaction's operation on the failed room was refused with %v, want an ErrServiceUnavailable wrapping its cause", refused)
+			}
+			written = logs.String()[before:]
+			wantRefusal := fmt.Sprintf(`level=WARN msg="dispatch: refuse a transaction's operation on a failed document room" room=%s error=%s`, artifactID, row.class)
+			if refusals := loggedLines(written, `msg="dispatch: refuse a transaction's operation on a failed document room"`); !slices.Equal(refusals, []string{wantRefusal}) {
+				t.Fatalf("the refused operation logged\n%s\nwant, after its time, the one line\n%s", strings.Join(refusals, "\n"), wantRefusal)
+			}
+			if strings.Contains(written, marker) {
+				t.Fatalf("the room's failure logged the text its cause quotes:\n%s", written)
+			}
+			state := service.lockExistingState(artifactID)
+			if state == nil {
+				release()
+				t.Fatal("the failed room's record is gone while its eviction waits")
+			}
+			failed, refusal := state.failed, state.failureLocked()
+			service.unlockState(artifactID, state)
+			release()
+			if failed != row.cause {
+				t.Fatalf("the failed room holds the cause %v, want the one it failed with, %v", failed, row.cause)
+			}
+			if !errors.Is(refusal, row.cause) || !errors.Is(refusal, ErrServiceUnavailable) {
+				t.Fatalf("the failed room refuses with %v, want an ErrServiceUnavailable wrapping its cause", refusal)
+			}
+			if class := roomFailureClass(refusal); class != "room_failed" {
+				t.Fatalf("the failed room's refusal is classed %q, want room_failed, whatever its cause's class", class)
+			}
+			awaitRecovered(t, service, artifactID)
+		})
 	}
-	before := logs.Len()
-	service.failRoom(artifactID, errors.New("a cause the log must name"))
-	written := logs.String()[before:]
-	want := fmt.Sprintf(`level=WARN msg="dispatch: a document room failed" room=%s error="a cause the log must name"`, artifactID)
-	var failures []string
-	for line := range strings.Lines(written) {
-		if strings.Contains(line, "a document room failed") {
-			failures = append(failures, line)
-		}
+}
+
+// refuseInTransaction asks, inside a transaction joined to service, to wait for room's recovery,
+// as a transaction's operation on a room does, and returns the refusal a failed room answers.
+func refuseInTransaction(t *testing.T, service *Service, room string) error {
+	t.Helper()
+	tx, err := service.store.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
 	}
-	if len(failures) != 1 {
-		t.Fatalf("the room's failure wrote %d lines naming a room failure, want 1; written:\n%s", len(failures), written)
-	}
-	_, line, timed := strings.Cut(strings.TrimSuffix(failures[0], "\n"), " ")
-	if !timed || !strings.HasPrefix(failures[0], "time=") || line != want {
-		t.Fatalf("the room's failure logged\n%s\nwant, after its time,\n%s", failures[0], want)
-	}
-	awaitRecovered(t, service, artifactID)
+	defer tx.Rollback(context.Background())
+	ctx, ledger := service.Join(context.Background(), tx)
+	defer ledger.Discard()
+	return service.awaitRoomRecovery(ctx, room)
 }
 
 func indexedAsks(t *testing.T, service *Service, artifactID string) int {
@@ -525,26 +565,36 @@ func TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom(t *testing.T) {
 		_, err := service.BlockPath(WithoutRecoveryWait(ctx), artifactID, blocks[0].ID)
 		return err
 	})
+	ids := make(chan uint64, 1)
 	waited := make(chan error, 1)
 	go func() {
+		ids <- goroutinetest.ID()
 		_, err := service.BlockPath(ctx, artifactID, blocks[0].ID)
 		waited <- err
 	}()
-	select {
-	case err := <-waited:
-		t.Fatalf("a block path read without the mark returned %v before the room recovered", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	readID := testwait.Receive(t, "the unmarked block path read's goroutine to start", ids)
+	readHeader := fmt.Sprintf("goroutine %d ", readID)
+	testwait.Until(t, "the unmarked block path read to wait for the failed room's recovery", func() (string, bool) {
+		select {
+		case err := <-waited:
+			t.Fatalf("a block path read without the mark never waited for recovery: returned %v before the room recovered", err)
+		default:
+		}
+		for _, trace := range goroutinetest.Traces() {
+			if !strings.HasPrefix(trace, readHeader) {
+				continue
+			}
+			header, frames, _ := strings.Cut(trace, "\n")
+			return trace, strings.Contains(header, " [select") &&
+				strings.Contains(frames, "(*Service).awaitRoomRecovery(")
+		}
+		return "the unmarked block path read's goroutine has no trace", false
+	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release document lock: %v", err)
 	}
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("a block path read on the recovered room: %v", err)
-		}
-	case <-time.After(recoveryBound):
-		t.Fatal("a block path read without the mark never returned after the room recovered")
+	if err := testwait.Receive(t, "the unmarked block path read to return after the room recovered", waited); err != nil {
+		t.Fatalf("a block path read on the recovered room: %v", err)
 	}
 }
 
@@ -666,22 +716,8 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	awaitOwnerLockTaken(t, ctx, database, returned)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 
-	published := make(chan struct{})
-	go func() {
-		firstLedger.publish()
-		close(published)
-	}()
-	select {
-	case <-published:
-	case <-time.After(recoveryBound):
-		t.Fatal("the first write's publish did not finish once its room could recover")
-	}
-	var secondErr error
-	select {
-	case secondErr = <-returned:
-	case <-time.After(recoveryBound):
-		t.Fatal("the second write waited for good behind a slot whose room failed")
-	}
+	testwait.Returns(t, "the first write's publish to finish once its room could recover", firstLedger.publish)
+	secondErr := testwait.Receive(t, "the second write to return from the slot whose room failed", returned)
 	switch {
 	case secondErr == nil:
 		t.Log("the second write ran on the reloaded room")

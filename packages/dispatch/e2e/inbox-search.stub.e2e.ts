@@ -1,12 +1,14 @@
-/** The Inbox's search box (INFRA-963): one field beside the assignee filter that keeps the rows
+/** @stack stub
+ *  The Inbox's search box (INFRA-963): one field beside the assignee filter that keeps the rows
  *  holding every word a reader types and drops the rest, matching an ask's issue key, its issue
  *  title, the name of the document it stands on where it has no issue, its question and its
  *  author, whatever the case.
  *
  *  Every row here reads what the page draws over one answer - which rows are left, what the
  *  counts say, where the focus is and what the address holds - so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The one row
- *  of the family that holds a write open and lets it through stayed in `inbox-search.e2e.ts`.
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The one row of the family that holds a write open and lets it through stayed in
+ *  `inbox-search.e2e.ts`.
  *
  *  Two seeds: the file's own eight questions, and the three the last row needs, which must have
  *  the kept question standing above both rows the text leaves.
@@ -41,7 +43,7 @@ test.describe("inbox search", () => {
   // The box is the Inbox's own control and the keyboard's: `f` reaches it from anywhere on the
   // page, and the assignee popover's own field - a `combobox` named "Search people" - is a
   // different control, so a reader (and a screen reader) has exactly one "Search asks".
-  test("the header holds one Search asks box, which `f` puts the focus in @pr", async ({
+  test("the header holds one Search asks box, which `f` puts the focus in", async ({
     page,
     scene,
   }) => {
@@ -50,10 +52,11 @@ test.describe("inbox search", () => {
     const box = inboxSearchBox(page);
     await expect(box).toHaveCount(1);
     await expect(box).toHaveValue("");
-    await expect(box).toHaveAttribute("placeholder", "Issue, title, question or author");
-    // The cap is said rather than enforced by the field, so the change handler's cut is the
-    // one rule (proved by the address row below).
-    expect(await box.getAttribute("maxlength")).toBeNull();
+    await expect(box).toHaveAttribute("placeholder", "Search");
+    // The cap is the shared box's own (`SearchBox`'s `maxLength`), so no reader types a query
+    // the server would refuse; the change handler cuts a paste the field takes whole as well
+    // (proved by the address row below).
+    await expect(box).toHaveAttribute("maxlength", String(SEARCH_QUERY_MAX));
     await expect(box).toHaveAttribute("title", `At most ${SEARCH_QUERY_MAX} characters`);
 
     // With the assignee popover open both fields are on the page, and they are not the same
@@ -75,6 +78,14 @@ test.describe("inbox search", () => {
     // in. The word is the seed's own, so the narrowing it makes is real too.
     await page.keyboard.type("drift");
     await expect(box).toHaveValue("drift");
+    // The box still tells its cap while it holds words, as main's Inbox box did whatever it held
+    // (its `title`, `At most ${SEARCH_QUERY_MAX} characters`): INFRA-3135 round 35, the goal red
+    // team's R6 (dispatch://INFRA-3135/comment/25d6a48c-77d5-4d11-af19-6f708a1ab2ed). The query
+    // may stand beside the cap, so the title has to hold the cap and need not be only the cap.
+    await expect(box).toHaveAttribute(
+      "title",
+      new RegExp(`At most ${SEARCH_QUERY_MAX} characters`)
+    );
     await expect(box).toBeFocused();
     await expect(rows(page)).toHaveCount(2);
   });
@@ -82,7 +93,7 @@ test.describe("inbox search", () => {
   // One narrowing per field the rule reads, each one two words: the row kept holds both, and the
   // rows holding one of them go. The second word is always carried by a field other than the one
   // under test, so a row that survives proves that field was read.
-  test("two words keep the rows holding both, matched on the key, the title, the question and the author @pr", async ({
+  test("two words keep the rows holding both, matched on the key, the title, the question and the author", async ({
     page,
     scene,
   }) => {
@@ -147,7 +158,7 @@ test.describe("inbox search", () => {
   // The hold that keeps a row under the reader's hand while the server moves the list is not
   // consulted for the reader's own typing: a row the words exclude goes at once, whether they
   // last clicked it or are resting the pointer on it.
-  test("the row last clicked and the row under the pointer drop with the rest @pr", async ({
+  test("the row last clicked and the row under the pointer drop with the rest", async ({
     page,
     scene,
   }) => {
@@ -178,7 +189,7 @@ test.describe("inbox search", () => {
 
   // The text narrows where the assignee filter's narrowing is applied, so the two compose
   // whichever way the list was already filtered; what sits above the bands is untouched.
-  test("the text narrows inside the assignee filter, ?agent= and ?section=needs-you, and leaves the sections above the bands alone @pr", async ({
+  test("the text narrows inside the assignee filter, ?agent= and ?section=needs-you, and leaves the sections above the bands alone", async ({
     page,
     scene,
   }) => {
@@ -187,7 +198,7 @@ test.describe("inbox search", () => {
     // Above the bands: the credential request and the summary of what waits on the reader -
     // her four questions and the one request - which the typed text never moves.
     const credentials = page.getByRole("region", { name: "Credential requests" });
-    const blocked = page.getByRole("link", { name: /^Blocked on you: 5 items/ });
+    const blocked = page.getByRole("button", { name: /^Blocked on you: 5 items/ });
     await expect(credentials.getByRole("link")).toHaveCount(1);
     await expect(credentials.getByRole("link")).toContainText("LEDGER_API_KEY");
     await expect(blocked).toBeVisible();
@@ -224,10 +235,7 @@ test.describe("inbox search", () => {
   // and the `ask N of M` each row's controls are named by (`features/inbox/ask-name.ts`).
   // INFRA-450 took the owner groups out of the list, so the count that stands over a set of rows
   // is the View menu's own band; **Waiting on** is the banding the sections below stand for.
-  test("the band counts and the row ordinals count the narrowed list @pr", async ({
-    page,
-    scene,
-  }) => {
+  test("the band counts and the row ordinals count the narrowed list", async ({ page, scene }) => {
     await openInbox(page, scene.listed);
     await page.goto("/?group=waiting-on");
 
@@ -292,7 +300,7 @@ test.describe("inbox search", () => {
   // A mark is the reader's, and the box is a view of the list: a row the box hides leaves the
   // bar's count, because the bar never counts a row that is not on the page, and the mark itself
   // comes back with the row.
-  test("a marked row the box hides leaves the bulk count and comes back marked @pr", async ({
+  test("a marked row the box hides leaves the bulk count and comes back marked", async ({
     page,
     scene,
   }) => {
@@ -301,7 +309,7 @@ test.describe("inbox search", () => {
     await selectRow(page, scene.clockAskId);
     await page.keyboard.press("x");
     // INFRA-450's bar serves both kinds of row, so its own name is **Selected rows**.
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await expect(inboxRow(page, scene.clockAskId).getByRole("checkbox")).toBeChecked();
 
@@ -318,10 +326,7 @@ test.describe("inbox search", () => {
   // A reader who narrowed the list is told why it is empty before anything else is: ahead of the
   // agent filter's own line, and ahead of the rule that leaves the list silent while a credential
   // request waits on them.
-  test("text matching no row says so ahead of every other empty line @pr", async ({
-    page,
-    scene,
-  }) => {
+  test("text matching no row says so ahead of every other empty line", async ({ page, scene }) => {
     // A filter nobody matches, with a request pending: the list says nothing at all, because
     // the request above it waits on the reader as much as a question does.
     await page.goto("/?assignee=carol");
@@ -357,10 +362,7 @@ test.describe("inbox search", () => {
   // (`Inbox.tsx`'s `empty`, a plain div, against the list's `ViewportAnchor`), so React mounts a
   // fresh input there: the focus goes to the body, and the rest of the word, the Backspace that
   // would correct it and every later keystroke reach the page's own keys instead of the box.
-  test("the box keeps the focus through a word that matches no row @pr", async ({
-    page,
-    scene,
-  }) => {
+  test("the box keeps the focus through a word that matches no row", async ({ page, scene }) => {
     await openInbox(page, scene.listed);
     const box = inboxSearchBox(page);
     await page.keyboard.press("f");
@@ -387,7 +389,7 @@ test.describe("inbox search", () => {
   // A question on a project document belongs to that document, so the document's name is what a
   // reader has to search it by - and the document's name is read only where there is no issue, so
   // `mirror` from the two MIRROR keys does not drag those rows in beside it.
-  test("a question on a project document is found by a word of the document's name @pr", async ({
+  test("a question on a project document is found by a word of the document's name", async ({
     page,
     scene,
   }) => {
@@ -409,7 +411,7 @@ test.describe("inbox search", () => {
 
   // The address is the whole memory of the typed text: a reader can link it, reload it and walk
   // the list without losing it, and what the page writes there is cut to what a URL may carry.
-  test("the typed text rides in the address, cut to the cap, and survives a reload and `j` @pr", async ({
+  test("the typed text rides in the address, cut to the cap, and survives a reload and `j`", async ({
     page,
     scene,
   }) => {
@@ -450,7 +452,7 @@ test.describe("inbox search", () => {
 
   // Clearing the agent filter clears that filter alone: the reader's typed text is theirs, and
   // the list they get back is the whole inbox narrowed by it.
-  test("Clear agent filter keeps the typed text and the list it narrows @pr", async ({
+  test("Clear agent filter keeps the typed text and the list it narrows", async ({
     page,
     scene,
   }) => {
@@ -459,11 +461,13 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const clear = page.getByRole("link", { name: "Clear agent filter" });
-    await expect(clear).toHaveText("Asks from Morning auditor · clear");
+    const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
+    await expect(clear).toHaveText("Asks from Morning auditor×");
     await clear.click();
 
-    await expect(page.getByRole("link", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Remove Asks from Morning auditor filter" })
+    ).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("lease");
     await expect(rows(page)).toHaveCount(2);
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
@@ -475,7 +479,7 @@ test.describe("inbox search", () => {
 
   // Escape is one level out, and out of the box is the list: the row the reading column is
   // showing. Clearing the box is the other way out - every row comes back.
-  test("Escape leaves the box for the selected row, and clearing it restores every row @pr", async ({
+  test("Escape leaves the box for the selected row, and clearing it restores every row", async ({
     page,
     scene,
   }) => {
@@ -508,7 +512,7 @@ test.describe("inbox search", () => {
   // answer in it (`pane-selection.ts`'s `paneAsk`), so there is a column to read with no
   // selected row beside it. Escape out of such a column is still one level out: it returns to
   // the row `l` was pressed on, rather than matching no binding and doing nothing.
-  test("Escape leaves a column held open over a hidden row for the row `l` was pressed on @pr", async ({
+  test("Escape leaves a column held open over a hidden row for the row `l` was pressed on", async ({
     page,
     scene,
   }) => {
@@ -584,7 +588,7 @@ stepped.describe("inbox search", () => {
   // is the only way out it has, so a key that did nothing visible must not take that away:
   // Escape after it is still one level out, to the row `l` was pressed on.
   stepped(
-    "a step that moves nothing inside a held column leaves Escape its way back @pr",
+    "a step that moves nothing inside a held column leaves Escape its way back",
     async ({ page, scene }) => {
       await page.goto(INBOX);
       await expect(rows(page)).toHaveCount(3);
@@ -628,7 +632,7 @@ test.describe("inbox search without a reading column", () => {
   // Below 1280 px the Inbox lists the short rows it lists beside the column, with no row open
   // and no pane, and the box is the same control doing the same thing to them: the header wraps,
   // the rows narrow, and nothing else about the narrowing changes with the width.
-  test("the box narrows the short rows at 1024 px and at 390 px @pr", async ({ page, scene }) => {
+  test("the box narrows the short rows at 1024 px and at 390 px", async ({ page, scene }) => {
     for (const size of [
       { height: 900, width: 1024 },
       { height: 844, width: 390 },
@@ -658,7 +662,7 @@ test.describe("inbox search without a reading column", () => {
   // The drawer is a peek over another page, so its text is its own state and never that page's
   // address; it draws cards at every width, so there is no reading pane for `l` to move into and
   // Escape out of the box lands on the list's first row, the drawer having no selection.
-  test("the drawer's box narrows its own list, writes no address, and leaves `l` idle @pr", async ({
+  test("the drawer's box narrows its own list, writes no address, and leaves `l` idle", async ({
     page,
     scene,
   }) => {

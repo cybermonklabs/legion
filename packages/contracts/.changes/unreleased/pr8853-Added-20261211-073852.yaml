@@ -1,0 +1,5 @@
+kind: Added
+body: Read projected event pages for several issues in one request, and keep an ordinary check scoped to its own repository through validation, settlement and close.
+time: 2026-12-11T07:38:52.313205959Z
+custom:
+    Issue: pr8853

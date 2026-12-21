@@ -60,7 +60,7 @@ type Census struct {
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "projectionwrites",
-		Doc:      "reports a write that makes, unmakes or sets a projected column of a row of a table censustest.ProjectedColumns names in a function no graphstore write covers, a write whose table is built at run time that projectionwrites.RuntimeTableSites does not name, a writer of a comments row outside projectionwrites.CommentsRowWriters, and a stale entry of those censuses or of projectionwrites.CoveredAbove",
+		Doc:      "reports a write of a non-test file that makes, unmakes or sets a projected column of a row of a table censustest.ProjectedColumns names in a function no graphstore write covers, a write whose table is built at run time that projectionwrites.RuntimeTableSites does not name, a writer of a comments row outside projectionwrites.CommentsRowWriters, and a stale entry of those censuses or of projectionwrites.CoveredAbove",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, census) },
 	}
@@ -123,13 +123,14 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	// The settle of one source an owed-index queue held: block_grammar_owed or refs_grammar_owed.
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
-	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed
-	// repository's name or URL into the issues, projects, check, delivery, pull request head,
-	// branch commit, architecture source, CI reconcile and CI-results read tables, and deletes the
-	// rows the new name would collide with in them, none of which is projected.
-	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.nameWrite"}, Verb: "update", Table: "table"},
-	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.urlWrite"}, Verb: "update", Table: "table"},
-	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.collisionsOn"}, Verb: "delete from", Table: "table"},
+	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
+	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
+	// issue_resolved_fill, none of them projected, for the fills itemwriters.CursorFillTables
+	// declares alone, the list the code-rule analyzer itemwriters holds every CursorFill to.
+	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
+	// The partition attach moves rows only into the newly created meaning-vector partition,
+	// which is not a node or tuple projection.
+	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;
@@ -141,6 +142,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "insert into", Table: "table"},
+	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
+	// store of Dispatch's and the daemons' families): intake_consumers
+	// (consumernames.IntakeConsumersTable), which is not projected.
+	{Function: Function{"consumernames/pgstore/pgstore.go", "pgstore.*Store.put"}, Verb: "insert into", Table: "table"},
+	{Function: Function{"consumernames/pgstore/pgstore.go", "pgstore.*Store.put"}, Verb: "update", Table: "table"},
 	// The writer hold's tables in cipher's own database (natshold.Store, created by
 	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at
 	// run time (Store.table): nats_hold and its log, the hold records and their deletes, and the

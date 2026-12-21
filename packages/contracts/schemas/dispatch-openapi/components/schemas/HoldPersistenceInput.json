@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "duration": {
+      "type": "string"
+    },
+    "until_flush": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "duration"
+  ],
+  "type": "object"
+}

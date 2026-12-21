@@ -7,10 +7,9 @@
 // The claim model (comment_mention_claim_model_test.go) reads a lock's caller off the stack by its
 // function's name (cmCaller), and parkGate reads park's the same way (lockCaller, parkLockSite),
 // so the census must name those functions as their frames name them. A lock the model does not
-// know of makes it panic, and only in the claim model's own job, which the
-// lane:envoy_go_claim_model label gates; this rule refuses the miss in every vet run instead. It
-// reads each lock through any value of the sender's type, or through a local variable that holds
-// the mutex, and refuses:
+// know of makes it panic, and only in the claim model's own target, api_claim_model_test; this
+// rule refuses the miss in every vet run instead. It reads each lock through any value of the
+// sender's type, or through a local variable that holds the mutex, and refuses:
 //
 //   - a census key that no function taking the lock has, and a function taking it that the census
 //     does not name;
@@ -19,8 +18,9 @@
 //     (F-rangeN), in a generic function (F[...]), or deferred or started on a goroutine (the
 //     compiler's wrapper frame);
 //   - the mutex used anywhere the rule cannot follow it: handed to a call, its method taken as a
-//     value, or any use but a Lock, an Unlock, a write of it, or a copy into a local variable;
-//   - a census whose park is not a lane's.
+//     value, or any use but a Lock, an Unlock, a write of it, an assignment of it to _, or a copy
+//     into a local variable;
+//   - a census whose park is not a lane's; a census that names park as a lane's passes.
 //
 // The census is a test file's, so the rule is judged in the pass of package api whose files hold
 // its test files, and reads the package's non-test files as the source; the package's plain pass
@@ -49,7 +49,7 @@ import (
 // park that is not a lane's.
 var Analyzer = &analysis.Analyzer{
 	Name: "senderlocks",
-	Doc:  "reports a function of internal/dispatch/api that takes mentionSender.mu and mentionSenderLockSites does not name, a name of that census no such function has, a lock whose frame the claim model reads under no function's name, a use of the mutex the rule cannot follow, and a park that is not a lane's",
+	Doc:  "reports a function of a non-test file of internal/dispatch/api that takes mentionSender.mu and mentionSenderLockSites does not name, a name of that census no such function has, a lock whose frame the claim model reads under no function's name, a use of the mutex the rule cannot follow, and a park that is not a lane's",
 	Run:  run,
 }
 

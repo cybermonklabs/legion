@@ -20,10 +20,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -39,9 +43,10 @@ var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: a
 // stepRecordText is what a step route's description says of the record it answers.
 const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
-	"variant it drew there, and start_commit, end_commit and fix_check the commits the run's task's head was at " +
-	"when it started and when it ended and the block id of the CI check a fix run fixes, each null where the run " +
-	"holds none"
+	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
+	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
+	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
+	"where the run holds none"
 
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
@@ -51,7 +56,7 @@ var (
 )
 
 // The refusals of the members an issue's create and its patch both read (createIssueFrom,
-// patchIssueAs), and of the filters the lists of issues read (answerIssueListV2),
+// answerIssueWrite), and of the filters the lists of issues read (answerIssueListV2),
 // and of an owner/repo#n reference of another shape (externalRef), which POST
 // /api/v2/issues (external) and GET /api/v2/issues (ref=) read.
 var (
@@ -69,6 +74,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
+		{Condition: apicode.NeedsInvalid, Code: apicode.NeedsInput},
 		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
 		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
@@ -103,9 +109,10 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // checkResultRefusals are the refusals a result's record and its dry run both answer before the
-// record writes (readResultRequest, checkResultInput.refusal), with more, the route's own, after them,
-// and those of a document the document service could not serve, since both read the check's
-// attributes out of the live document (resolveCheck, checkBlockAttributes).
+// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
+// more, the route's own, after them, and those of a document the document service could not serve,
+// since both read the check's attributes out of the live document (resolveCheck,
+// checkBlockAttributes).
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
@@ -114,6 +121,7 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
+		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 	}...), more...)
 }
 
@@ -133,6 +141,12 @@ func stepWriteRefusals() []apicode.Refusal {
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
+}
+
+// attestationWriteRefusals are the refusals of the attestation write (requireIssueDaemon,
+// putIssueAttestation): a value outside its form under a step write's code, and its writer.
+func attestationWriteRefusals() []apicode.Refusal {
+	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 // issuePinnedAuthority is the authority of GET /api/v2/issues's pinned=true (authorities_v2.go):
@@ -169,7 +183,9 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
-	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
+	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
+	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
+	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
@@ -195,9 +211,12 @@ var (
 // `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
-	Status []string `query:"status"`
-	Parent string   `query:"parent"`
-	Label  []string `query:"label"`
+	// Sort is status, the default, or rank, the one board order across every project
+	// (issuelist.SortRank); -status and -rank read each backwards.
+	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
+	Status []string  `query:"status"`
+	Parent string    `query:"parent"`
+	Label  []string  `query:"label"`
 	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
 	// the nearest issue above them that has one. `none` lists the issues that resolve none.
 	Priority []string `query:"priority"`
@@ -285,7 +304,7 @@ type issueReadV2 struct {
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
-	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
@@ -337,7 +356,8 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
+		fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
@@ -364,19 +384,21 @@ type collaboratorV2 struct {
 	Kind string `json:"kind" enum:"user,session"`
 	// Login is a person's canonical login.
 	Login string `json:"login,omitempty"`
-	// SessionID is a session's id, and Title the title the registry or its own writes give it.
+	// SessionID is a session's id, and Title the newest title the session stamped on what it wrote.
 	SessionID string   `json:"session_id,omitempty"`
 	Title     *string  `json:"title,omitempty"`
 	Reasons   []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
 	// LastAt is the newest event that made them a collaborator; null for an assignee who did
-	// nothing else on the issue, and for a registry entry with no such event.
+	// nothing else on the issue, and for a session that holds or held a role of the issue and
+	// wrote no such event on it.
 	LastAt *string `json:"last_at"`
-	// Legion is a session's Legion agent registry entry for the issue.
+	// Legion is the role of the issue a session holds or held, as the issue's role holders record
+	// it (collaboratorLegion).
 	Legion *collaboratorLegion `json:"legion,omitempty"`
 }
 
 // issueCollaboratorsV2 is GET /api/v2/issues/{key}/collaborators's answer: one envelope of people
-// and sessions, the issue and the state of the listener's Legion agent registry beside it.
+// and sessions, the issue and legion_registry beside it (issueCollaborators.LegionRegistry).
 type issueCollaboratorsV2 struct {
 	page[collaboratorV2]
 	IssueKey       string `json:"issue_key"`
@@ -390,10 +412,10 @@ type issueDecisionsV2Query struct {
 }
 
 // issueDecisionsV2 is GET /api/v2/issues/{key}/decisions's answer: the envelope of decisions, the
-// decisions document's address beside it, and the spec's open questions with
-// include=open_questions.
+// address of the issue's decisions document beside it while one an earlier release stored still
+// stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
-	page[model.Decision]
+	page[displaymodel.Decision]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
@@ -423,24 +445,24 @@ type issueReferencesV2Query struct {
 // sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
 type referenceRowV2 struct {
 	model.ReferenceLink
-	Artifact *artifactV2       `json:"artifact"`
-	NameTree model.DisplayTree `json:"name_tree,omitempty"`
+	Artifact *artifactV2              `json:"artifact"`
+	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
 // version's number, time and size and the count of its versions, in one statement that answers no
-// version but the newest: each document's newest version and its count are read over the
-// (artifact_id, number) index of artifact_versions. A document with no version is absent, as it is
-// from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
+// version but the newest: each document's newest version is read over the (artifact_id, number)
+// index of artifact_versions, and its count is the one it keeps (model.KeptVersionCount). A
+// document with no version is absent, as it is from GET /api/v1/issues/{key}/references
+// (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
-	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
-	from artifacts
+	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + model.KeptVersionCount + `
+	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
-	cross join lateral (select count(*) as versions from artifact_versions v where v.artifact_id = artifacts.id) counted
-	where id = any($1::uuid[])`
+	where artifacts.id = any($1::uuid[])`
 
 // loadReferenceRowsV2 reads the documents ids name as referenceRowsV2Statement does, keyed by id.
 func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[string]artifactV2, error) {
@@ -454,16 +476,12 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var number, count int
-		var writtenAt time.Time
-		var size *int
-		artifact, err := docs.ScanArtifact(rows, &number, &writtenAt, &size, &count)
+		var head artifactHead
+		artifact, err := docs.ScanArtifact(rows, &head.number, &head.writtenAt, &head.size, &head.count)
 		if err != nil {
 			return nil, err
 		}
-		row := newArtifactV2(artifact)
-		row.LatestVersion, row.LatestVersionAt, row.LatestVersionSize, row.VersionCount = &number, &writtenAt, size, count
-		documents[artifact.ID] = row
+		documents[artifact.ID] = newArtifactV2(artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -537,14 +555,14 @@ type issueChecksV2Query struct {
 	At string `query:"at"`
 }
 
-// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: model.CheckBlock, its
+// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: displaymodel.CheckBlock, its
 // compared_nothing naming which of the kinds of nothing stopped a check that compared with
 // nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
 // /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
 // (R3).
 type checkV2 struct {
-	model.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	displaymodel.CheckBlock
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -629,6 +647,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 		login = actor.ID
 	}
+	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -671,19 +690,49 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
-	listQuery := listIssuesV2Query
+	// The project route carries its project in the path, and ref= supplies keys outside the
+	// query's membership filter. Neither can use the single-priority statement.
+	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
+		// The decoder records only the keys the request gave, including false and empty values.
+		decoded, _ := decodedV2(r)
+		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
+			if source, served := s.priorityPageSource(r.Context()); served {
+				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
+				if !ok {
+					return
+				}
+				WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+				return
+			}
+		}
+	}
+	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
+	var listed *routeRoster
+	var argument []byte
 	switch {
-	case filters.Pinned && inSQL:
-		listQuery = listPinnedIssuesV2PageQuery
-	case filters.Pinned:
-		listQuery = listPinnedIssuesV2Query
-	case inSQL:
-		listQuery = listIssuesV2PageQuery
+	case filters.Sort.Field == issuelist.SortRank:
+		scope := rankScopeOf(len(projects))
+		if scope == rankScopeOneProject {
+			arguments[0] = projects[0]
+		}
+		var ok bool
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus); !ok {
+			return
+		}
+		if listed != nil { // the page is cut in SQL with the filter (rankListing)
+			inSQL, routeStatus = true, ""
+		}
+	case filters.Sort.Descending:
+		listQuery = reverseStatusListingsV2.query(filters.Pinned, inSQL, source)
 	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	if argument != nil {
+		arguments = append(arguments, argument)
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}
@@ -700,27 +749,38 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	s.createIssueFrom(w, r, v2Body[createIssueInput](r))
+	s.createIssueFrom(w, r, v2Body[createIssueInput](r), nil)
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
-// reads it (readIssueParts), its artifacts unless exclude= names them, and each member include=
+// reads it (readIssueParts) but with its progress, which counts the issue's children, only where
+// include= names progress, its artifacts unless exclude= names them, and each member include=
 // names, each read only where it is answered. exclude=artifacts with no include reads the row
 // alone, in one round trip of the row's statement and its external links', but for the one read
 // every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
 // an issue whose components attachment gives a reason for touching none
 // (Components.Mode == "none"), also reads that reason's stored display tree
-// (components_reason_tree, readDisplayTrees).
+// (components_reason_tree, readDisplayTrees). Its access line names its exclude= and include=
+// members (readShape), so the boot read, exclude=artifacts alone, is told apart from the other
+// reads of the route.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
 	query := v2Query[issueReadV2Query](r)
+	var shape readShape
+	shape.list("exclude", query.Exclude)
+	shape.list("include", query.Include)
+	noteReadShape(r.Context(), shape)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
+	artifacts := issueArtifactsUnread
+	if readsArtifacts {
+		artifacts = issueArtifactsWithHeads
+	}
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
+		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
 	})
@@ -734,7 +794,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := issueReadV2{Issue: parts.issue}
 	if readsArtifacts {
-		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}); err != nil {
+		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -806,17 +866,17 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
 }
 
 // patchIssueV2 answers PATCH /api/v2/issues/{key}: the write PATCH /api/v1/issues/{key} makes
-// (patchIssueAs), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in the
-// same transaction where the body names them; a body setting a status option or dry_run to true
-// makes the status change POST /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom)
-// instead.
+// (answerIssueWrite), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in
+// the same transaction where the body names them; a body setting a status option or dry_run to
+// true makes the status change POST /api/v1/issues/{key}/status-change makes
+// (changeIssueStatusFrom) instead.
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -833,14 +893,14 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
-		valid, err := validDesignGates(*body.DesignGates)
+		valid, err := validDesignGates(r, *body.DesignGates)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		gates = valid
 	}
-	s.patchIssueAs(w, r, body.updateIssueInput, gates)
+	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 }
 
 // releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE
@@ -927,8 +987,11 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueDecisionsV2 answers GET /api/v2/issues/{key}/decisions: one page of the decisions GET
-// /api/v1/issues/{key}/decisions reads (issueDecisionsOf), and with include=open_questions the
-// spec's open asks as ask rows.
+// /api/v1/issues/{key}/decisions answers in its decisions member, read from the store
+// (decisionEntries), its document member beside them (standingDecisionsDocument), and with
+// include=open_questions the spec's open asks as ask rows. The page is of displaymodel.Decision, which
+// the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
+// route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -944,7 +1007,12 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	document, decisions, err := s.issueDecisionsOf(r.Context(), s.requestReader(r), key, spec, specFound, reader)
+	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	document, err := s.standingDecisionsDocument(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -965,10 +1033,12 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // putDecisionStateV2 answers PUT /api/v2/issues/{key}/decisions/{block_id}/state: the keep POST
-// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision the
-// block opens in the issue's decisions document, once the no-op rule of dispatch://INFRA-4071/spec
-// R8 has found the body is a change: a keep of the same text_sha256 by the person who kept it
-// answers the keep as it stands and writes nothing (putChangesNothing).
+// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision at
+// that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
+// dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
+// the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
+// A document its delete marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as the
+// /api/v1 keep refuses it by its id.
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -983,18 +1053,13 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, found, err := s.issueDecisionsDocument(r.Context(), key)
+	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !found {
-		writeError(w, r, apicode.BlockNotFound, fmt.Sprintf("issue %s has no decisions document holding a decision %q", key, blockID))
-		return
-	}
-	decision, err := s.keptDecision(r.Context(), actor, document, blockID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	if refusal := artifactDeletedError(document); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if decision.TextSHA256 != body.TextSHA256 {
@@ -1011,7 +1076,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	keep, err := s.writeDecisionKeep(r.Context(), actor, document, blockID, decision)
+	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision, onNode)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1083,12 +1148,12 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueChecksV2Query](r)
-	if query.At != noCommitNamed && !resultCommitSHA.MatchString(query.At) {
-		writeError(w, r, apicode.InvalidQuery, "at must be a commit of 40 lowercase hex characters")
+	if query.At != noCommitNamed && !commitid.Valid(query.At) {
+		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, trees)
+	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1111,7 +1176,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 // issue that resolves to one and holds no pull request. Which it is the reader that compared the
 // check already holds (comparisonReader.repositoryOf, read once per issue), so the parting reads
 // nothing more.
-func comparedNothingV2(ctx context.Context, reader *comparisonReader, check model.CheckBlock) string {
+func comparedNothingV2(ctx context.Context, reader *comparisonReader, check displaymodel.CheckBlock) string {
 	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
 		return check.ComparedNothing
 	}
@@ -1140,16 +1205,15 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
-// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist first.
+// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held first to exist and to be of
+// a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
+	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
@@ -1157,19 +1221,36 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 }
 
 // unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
-// unsubscribe DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held to exist first; the {session_id} keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
+// removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
+// issue held first to exist for a caller that removes as a person (subscriberIssueProject), and
+// to exist and be of a project the caller sees for every other caller (requireSeenIssue), by the
+// writer subscriptionRemover resolves from the body the decoder read, a
+// body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	r = s.withResolvedCaller(r)
+	key := r.PathValue("key")
+	person, ok := s.removesAsPerson(w, r)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	var project string
+	if person {
+		project, ok = s.subscriberIssueProject(w, r, key)
+		if ok && project == "" {
+			s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+			return
+		}
+	} else {
+		project, ok = s.requireSeenIssue(w, r, key)
+	}
+	if !ok {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
+	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	if !ok {
+		return
+	}
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
 // requireResultV2 answers whether the check result id names exists, and where it does not writes
@@ -1198,15 +1279,20 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body.Reason = strings.TrimSpace(body.Reason)
+	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
+	// is, read so before it is trimmed, as POST /api/v1/results/{id}/retract reads it.
+	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
 	if body.Reason == "" {
 		writeError(w, r, apicode.RetractionInput,
 			"reason says why the result is wrong, and the retraction keeps it for every later reader")
 		return
 	}
 	unchanged := func(standing model.CheckResultRetracted) bool {
+		// The standing reason is compared with line feeds alone too, as every reader of it reads
+		// it, so a reason an earlier write stored with its carriage returns is still the reason
+		// sent again.
 		present := body
-		present.Reason = standing.Reason
+		present.Reason = pmdoc.LineFeeds(standing.Reason)
 		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
 	}
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
@@ -1244,17 +1330,22 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plan, err := workflowstore.NewestPlan(r.Context(), s.deps.Store.Pool, key)
+	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return issueStepTasks(key, plan, steps).Tasks, true
+	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET
-// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order.
+// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order. Its access
+// line names its page size (readShape).
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[issueStepsV2Query](r)
+	var shape readShape
+	shape.page(query.pageQuery)
+	noteReadShape(r.Context(), shape)
 	tasks, ok := s.readIssueStepTasksV2(w, r)
 	if !ok {
 		return
@@ -1267,7 +1358,7 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	for _, task := range tasks {
 		records = append(records, task.Steps...)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(records, v2Query[issueStepsV2Query](r).pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
 }
 
 // listIssueStepTasksV2 answers GET /api/v2/issues/{key}/step-tasks: one page of the tasks GET
@@ -1291,9 +1382,11 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[stepRecordInput](r)
+	body := v2Body[stepWriteInput](r)
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return putChangesNothing(body, stepHeld(body, stored), noSetterRecorded, "")
+		held := body
+		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }
 
@@ -1301,13 +1394,18 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // member sent leaves out, or sends null or "", states nothing (stepRecordInput), and stands as
 // sent, and so does its actor, which is no field of the record. answers sent, [] included, stands
 // as the record's answers, null where the record holds none, since [] states a run whose agent
-// made no call.
+// made no call. A body that states either half of the pull request stands as the record's pair,
+// both null where the record holds none, since the two are one value (stepRecordInput.write). The
+// step write's end_commit is no member of the shared body: its no-op rule asks only of the daemon's
+// write, which takes no end_commit (putIssueStepFrom), so it stands as sent there, and a person's
+// write never takes the rule (writeIssueStep).
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
+	held.Profile = heldText(sent.Profile, stored.Profile)
 	held.Result = heldText(sent.Result, stored.Result)
 	held.Report = heldText(sent.Report, stored.Report)
 	if sent.StartedAt != nil {
@@ -1327,6 +1425,12 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 				answers[index] = stepAnswerInput(answer)
 			}
 			held.Answers = &answers
+		}
+	}
+	if deref(sent.Repo) != "" || sent.PullRequest != nil {
+		held.Repo, held.PullRequest = nil, nil
+		if stored.PullRequest != nil {
+			held.Repo, held.PullRequest = &stored.PullRequest.Repo, &stored.PullRequest.Number
 		}
 	}
 	return held
@@ -1371,6 +1475,9 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[stepRatingInput](r)
+	// The reason is compared as the write stores it, with line feeds alone
+	// (putIssueStepRatingFrom), with the record's reason read the same way (ratingHeld).
+	body.RatingReason = lineFeedsOf(body.RatingReason)
 	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		return putChangesNothing(body, ratingHeld(body, stored), noSetterRecorded, "")
 	})
@@ -1378,13 +1485,16 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 
 // ratingHeld is the record stored in the rating body's own type, as stepHeld writes a step body:
 // the run's fields as stepHeld holds them, and the rating and its reason, which the body always
-// sends, as the record holds them, none where it holds no rating.
+// sends, as the record holds them, none where it holds no rating. The reason is read with line
+// feeds alone (pmdoc.LineFeeds), as the write stores it, so a reason an earlier write stored with
+// its carriage returns is still the reason sent again.
 func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
-		held.Rating, held.RatingReason = &stored.Rating.Rating, &stored.Rating.Reason
+		reason := pmdoc.LineFeeds(stored.Rating.Reason)
+		held.Rating, held.RatingReason = &stored.Rating.Rating, &reason
 	}
 	return held
 }

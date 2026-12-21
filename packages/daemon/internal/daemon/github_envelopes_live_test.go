@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The GitHub envelopes the whole-daemon live proofs publish alike, merge_wait_readable_live_test.go's,
-// review_range_live_test.go's and conflict_merger_live_test.go's among them: the review App's review
+// review_range_live_test.go's and conflict_merger_live_test.go's among them: a review App review
 // of a pull request, the implementer's push, GitHub's events of a pull request, its synchronize
 // among them, and CI's settlement of a head, each published on the ENVOY_NOTIFICATIONS stream as
 // Envoy relays it (liveProof's publish) and, where the proof reads what the daemon made of it next,
@@ -19,32 +19,25 @@ import (
 )
 
 // publishReviewAs publishes a review of the pull request numbered number at head, as Envoy relays
-// a GitHub pull-request review (intake's decodeReview reads it). It is the review App's own, its
-// body ending with footer, the Legion footer the caller writes: legionFooter naming a session and
-// head, which is what lets it decide the round at all (workflow's refusesRound) when the head is
-// the pull request's current head, or legionEntryFooter naming the entry of its round too. The
-// session is held to the one the claims record holds for the claim the daemon starts the reviewer
-// under, in the first round as in every later one (workflow's byReviewer): only a review naming
-// that session decides the round, and while that claim records no session the review waits and
-// decides nothing (workflow's RefusedWhileNoSession). Of the reviewer's own reviews, only one whose
-// footer names the entry the reviewer's phases row stands at moves the commit the reviewer read
-// (workflow's review); no time is compared. seq numbers the envelope and reviewID the review: each
-// review a run publishes carries an id above the one before it, and its submitted_at is the moment
-// of the publish to the second, as GitHub's is, so none is ordered behind a review already applied
-// (record.ReviewOrder, which orders two reviews of one second by their ids).
-func (p *liveProof) publishReviewAs(number int, state, head, footer string, seq, reviewID int64) {
+// a GitHub pull-request review (intake's decodeReview reads it): a review by the review App's login
+// that the daemon holds no record of, as one posted under that login other than through the
+// daemon's review submission route is. It is nobody's review (workflow's byReviewer reads the
+// record, not the body), so it decides no round. seq numbers the envelope and reviewID the review:
+// each review a run publishes carries an id above the one before it, and its submitted_at is the
+// moment of the publish to the second, as GitHub's is.
+func (p *liveProof) publishReviewAs(number int, state, head string, seq, reviewID int64) {
 	p.t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "action": "submitted",
 		"state": state, "commit_id": head, "head_sha": head, "author": reviewAppLogin,
-		"body":           "the reviewer's " + state + " of " + head + footer,
+		"body":           "the review App's " + state + " of " + head,
 		"body_truncated": "false", "review_id": strconv.FormatInt(1000+reviewID, 10),
 		"submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		p.t.Fatalf("encode the review payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", p.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d.review", p.githubSubjectPrefix(), number)
 	p.waitProcessed(p.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, seq), string(payload)))
 }
 
@@ -62,7 +55,7 @@ func (p *liveProof) publishPushOf(issue, from, to string) {
 	if err != nil {
 		p.t.Fatalf("encode the push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", p.subjectRepo(), claim.IssueBranch(issue))
+	subject := fmt.Sprintf("%s.push.branch.%s", p.githubSubjectPrefix(), claim.IssueBranch(issue))
 	p.waitProcessed(p.publish(subject, "github", fmt.Sprintf("push-%s-%s", issue, to[:8]), string(payload)))
 }
 
@@ -104,6 +97,6 @@ func (p *liveProof) publishSettlementOf(number int, head string, seq int64, pass
 	if err != nil {
 		p.t.Fatalf("encode the checks payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.checks", p.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d.checks", p.githubSubjectPrefix(), number)
 	p.waitProcessed(p.publish(subject, "github", fmt.Sprintf("checks-%d-%d", number, seq), string(payload)))
 }

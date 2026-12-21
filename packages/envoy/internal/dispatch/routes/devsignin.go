@@ -104,7 +104,7 @@ func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record person")
 		return
 	}
-	if !r.issueSession(w, req, email, "") {
+	if !r.issueSession(w, req, email, "", "") {
 		return
 	}
 	slog.Warn("dispatch: dev sign-in minted a session cookie", "email", email, "remote_addr", req.RemoteAddr)

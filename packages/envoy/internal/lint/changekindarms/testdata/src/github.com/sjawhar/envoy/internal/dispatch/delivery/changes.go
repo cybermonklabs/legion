@@ -18,6 +18,7 @@ const (
 	ChangeKindNested       = "nested"
 	ChangeKindRunKindArm   = "run_kind_arm"
 	ChangeKindOtherFile    = "other_file"
+	ChangeKindLiteral      = "literal"
 )
 
 // RunKindDeploy is the kind of a run, no kind of change, so no arm need name it.

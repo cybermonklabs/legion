@@ -27,6 +27,14 @@ func plantedUse(exec func(string, ...any), id string) {
 
 var plantedCopy = pgx.Identifier{"asks"} // want `^formgate: plantedCopy in internal/dispatch/api/planted\.go writes a statement that opens an ask`
 
+func plantedMerge(exec func(string, ...any)) { // want `^formgate: plantedMerge in internal/dispatch/api/planted\.go writes a statement that opens an ask`
+	exec(`merge into asks using incoming on asks.id = incoming.id when not matched then insert (id, state) values (incoming.id, 'open')`)
+}
+
+func plantedCopyStatement(exec func(string, ...any)) { // want `^formgate: plantedCopyStatement in internal/dispatch/api/planted\.go writes a statement that opens an ask`
+	exec(`copy public.asks (id, state) from stdin`)
+}
+
 // plantedNarrow writes statements that open no ask.
 func plantedNarrow(exec func(string, ...any), id string) {
 	exec(`update asks set state = 'answered' where id = $1`, id)        // allowed: an update that writes no open state
@@ -45,7 +53,7 @@ func plantedLedgerApprove(ledger *docs.Ledger) error {
 }
 
 func plantedRestoreAll(ids []string) {
-	docs.WriteRestoredAsks(ids) // want `^formgate: the calls the form gate's census rests on moved: docs\.WriteRestoredAsks is called from plantedRestoreAll, prepareRestoration, prepareRestoration; formgate\.ApprovalCallers says prepareRestoration, prepareRestoration`
+	docs.WriteRestoredAsks(ids) // want `^formgate: the calls the form gate's census rests on moved: docs\.WriteRestoredAsks is called from openRestoredRequests, plantedRestoreAll, prepareRestoration; formgate\.ApprovalCallers says openRestoredRequests, prepareRestoration`
 }
 
 func plantedPlanReview() error {

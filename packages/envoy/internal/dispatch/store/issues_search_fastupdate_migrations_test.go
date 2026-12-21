@@ -4,8 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // 20261108015800 takes the pending list off issues_search, the index the keyword search's issue
@@ -119,36 +117,5 @@ func TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits(t *testing.T) {
 	migrateAbove(t, store, issuesSearchFastupdate-1, issuesSearchFastupdate)
 	if pages := issuesSearchPending(t, ctx, store); pages != 0 {
 		t.Errorf("issues_search still held %d pages of pending entries after the migration, want none", pages)
-	}
-}
-
-// What the migration locks above ACCESS SHARE, read as the census reads it: issues, and nothing
-// else. It names no table of its own - both its statements name the index - so the reading is
-// CensusTables', which resolves an index to the table it belongs to, where TouchedTables reads
-// the text alone and answers no table at all. Both statements work on the index: the alter
-// writes one catalog row and the flush moves the pending entries into the index, so neither
-// reads or rewrites a row of issues.
-func TestTheIssuesSearchFastupdateMigrationTouchesOnlyIssues(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, issuesSearchFastupdate)
-	const file = "20261108015800_issues_search_fastupdate.up.sql"
-	sql, err := migrationFiles.ReadFile("migrations/" + file)
-	if err != nil {
-		t.Fatalf("read %s: %v", file, err)
-	}
-	if touched := pgmigrate.TouchedTables(string(sql)); len(touched) != 0 {
-		t.Fatalf("%s names the tables %v in its own text, want none: it names the index", file, touched)
-	}
-	reading, err := pgmigrate.CensusTables(ctx, store.Pool, string(sql))
-	if err != nil {
-		t.Fatalf("read %s's census tables: %v", file, err)
-	}
-	var names []string
-	for _, table := range reading {
-		names = append(names, table.Name)
-	}
-	if !slices.Equal(names, []string{"issues"}) {
-		t.Fatalf("%s touches %v, want issues alone", file, names)
 	}
 }

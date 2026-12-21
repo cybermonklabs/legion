@@ -14,8 +14,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -153,6 +158,9 @@ type postingDispatch struct {
 	noArtifacts
 	mu     sync.Mutex
 	posted map[string][]string
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *postingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -164,11 +172,17 @@ func (d *postingDispatch) ListChildren(context.Context, string) ([]dispatch.Issu
 func (d *postingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
+func (d *postingDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *postingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, errors.New("postingDispatch takes no status")
 }
 func (d *postingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+func (d *postingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("postingDispatch takes no hand-over")
@@ -176,7 +190,7 @@ func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) erro
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
-func (d *postingDispatch) PostMessage(_ context.Context, key, body string) error {
+func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.posted == nil {
@@ -191,10 +205,16 @@ func (d *postingDispatch) MessageBodiesSince(context.Context, string, time.Time)
 func (d *postingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }
+func (d *postingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "postingDispatch", key, id)
+}
+func (d *postingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "postingDispatch", project, id)
+}
 func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *postingDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *postingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -203,8 +223,8 @@ func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, er
 func (d *postingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *postingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *postingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *postingDispatch) PutGatedSteps(context.Context, string, []string) error {
 	return nil
@@ -221,7 +241,7 @@ func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dis
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -241,6 +261,9 @@ type laneBoard struct {
 	status   string
 	failures int
 	landed   []string
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *laneBoard) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -253,6 +276,9 @@ func (d *laneBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, err
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return dispatch.Issue{Key: key, Status: d.status}, nil
+}
+func (d *laneBoard) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *laneBoard) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
@@ -268,30 +294,41 @@ func (d *laneBoard) SetStatusAt(_ context.Context, _ dispatch.Issue, status stri
 func (d *laneBoard) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
+func (d *laneBoard) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("laneBoard takes no hand-over")
 }
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
 }
-func (d *laneBoard) PostMessage(context.Context, string, string) error { return nil }
+func (d *laneBoard) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *laneBoard) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 func (d *laneBoard) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }
+func (d *laneBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "laneBoard", key, id)
+}
+func (d *laneBoard) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "laneBoard", project, id)
+}
 func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *laneBoard) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *laneBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *laneBoard) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *laneBoard) ApprovedVersionBefore(context.Context, string, int) (int, error)   { return 0, nil }
+func (d *laneBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
+}
 func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error             { return nil }
 func (d *laneBoard) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }
 func (d *laneBoard) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
@@ -301,7 +338,7 @@ func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.
 	return nil
 }
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -454,11 +491,14 @@ func startLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	tree.runner = &outbox{
 		pool: tree.pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), dispatch: tree.client, notices: tree.publisher, log: log,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			tree.provisions.Add(1)
-			return workspace.Workspace{}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				tree.provisions.Add(1)
+				return workspace.Workspace{}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	tree.records = wakingRecords(tree.runner)
 	runLanes(t, tree.runner, tree.clock, tree.spawn.gate.open)
@@ -504,7 +544,7 @@ func TestACommittedRowRunsOnItsLaneWithoutASweep(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	// The unwoken row goes first, so the woken row's post is the lanes running while it waited.
@@ -550,7 +590,7 @@ func TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	row := mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "committed with its id"}, clock.Now())
@@ -622,7 +662,7 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, wakingRecords(runner), "later", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due in an hour"}, clock.Now().Add(time.Hour)))
@@ -646,6 +686,106 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	}
 }
 
+// A close read the test hold defers stays unleased, so a read ask made while it is held reuses it
+// and queues no second row. The hold reads the row's stored lease and applies the ask inside its
+// own call, so no timing decides what either sees. The held row keeps its queued generation and
+// one attempt, due again outboxHoldRecheck later, and once released it runs on its lane's recheck
+// timer as the same row, its reply naming the issue's generation when the read began rather than
+// the queued one.
+func TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	clock := microClock()
+	records := record.NewStore()
+	issue := waitingIssue(t, clock.Now(), record.StoredWait{Entered: clock.Now()})
+	putOutboxIssue(t, pool, records, issue)
+	queuedGeneration := issue.Generation - 1
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: queuedGeneration}, clock.Now()))
+	ids := outboxIDs(t, pool)
+	if len(ids) != 1 {
+		t.Fatalf("queued reads = %v, want one original row", ids)
+	}
+	id := ids[0]
+	held := &outboxHold{}
+	held.hold(issue.Key, record.OutboxKindCloseRead)
+	handler := &outboxFactHandler{}
+	board := &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board,
+		handlers: []intake.Handler{handler}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	engine := workflow.New(wakingRecords(runner), workflow.Config{Project: "LEGION", Clock: clock.Now}, quietLogger(), workflowtest.Core)
+	type observation struct {
+		row    record.OutboxRow
+		state  rowState
+		result intake.Result
+		err    error
+	}
+	observed := make(chan observation, 1)
+	var once sync.Once
+	runner.hold = func(row record.OutboxRow) bool {
+		if !held.holds(row) {
+			return false
+		}
+		once.Do(func() {
+			read := observation{row: row}
+			read.err = pool.QueryRow(context.Background(), `select lease_token, lease_until, attempts, next_at from outbox where id = $1`, row.ID).
+				Scan(&read.state.leaseToken, &read.state.leaseUntil, &read.state.attempts, &read.state.nextAt)
+			if read.err == nil {
+				read.result, read.err = intake.ApplyFact(context.Background(), pool, "lanes-test", "ask-held-read",
+					intake.DispatchResultChanged{Key: issue.Key, Seq: 1}, engine)
+			}
+			observed <- read
+		})
+		return true
+	}
+	runLanes(t, runner, clock)
+	read := testwait.Receive(t, "the hold observed the row and applied the read ask", observed)
+	if read.err != nil || read.result.Duplicate || read.result.Unspent || read.result.Refusal != nil {
+		t.Fatalf("the read ask during the hold = %+v, %v, want an applied fact", read.result, read.err)
+	}
+	if read.row.ID != id || read.row.Issue != issue.Key || read.row.Kind != record.OutboxKindCloseRead ||
+		read.row.LeaseToken != "" || read.row.LeaseUntil != nil || read.state.leaseToken != "" || read.state.leaseUntil != nil {
+		t.Fatalf("at the observation and read ask: listed row %+v, stored lease %+v; want original row %d unleased", read.row, read.state, id)
+	}
+	testwait.Eventually(t, "the held read armed its lane's recheck", func() bool {
+		live, total := clock.armed(outboxHoldRecheck)
+		return live == 1 && total == 1
+	})
+	if ids := outboxIDs(t, pool); len(ids) != 1 || ids[0] != id {
+		t.Fatalf("rows after the read ask = %v, want original row %d alone", ids, id)
+	}
+	var generation uint64
+	if err := pool.QueryRow(context.Background(), `select (payload->>'generation')::bigint from outbox where id = $1`, id).Scan(&generation); err != nil {
+		t.Fatalf("read the held row's queued generation: %v", err)
+	}
+	state := rowStateOf(t, pool, id)
+	if generation != queuedGeneration || state.leaseToken != "" || state.leaseUntil != nil ||
+		state.attempts != 1 || !state.nextAt.Equal(clock.Now().Add(outboxHoldRecheck)) {
+		t.Fatalf("held row %d: generation %d, state %+v; want queued generation %d, one unleased deferral to the recheck", id, generation, state, queuedGeneration)
+	}
+	if facts := handler.facts(); len(facts) != 0 {
+		t.Fatalf("held read applied %v, want no reply before release", facts)
+	}
+
+	held.releaseRow(id)
+	clock.advance(outboxHoldRecheck)
+	if fired := clock.fire(outboxHoldRecheck); fired != 1 {
+		t.Fatalf("recheck timers fired = %d, want the original row's lane", fired)
+	}
+	testwait.Eventually(t, "the released original read applied its reply and finished", func() bool {
+		return len(handler.facts()) == 1 && outboxRows(t, pool) == 0
+	})
+	facts := handler.facts()
+	reply, ok := facts[0].(intake.CloseChecksRead)
+	if !ok || reply.Generation != issue.Generation || !reply.ReadAt.Equal(clock.Now()) || reply.Answer == nil || reply.Failure != "" {
+		t.Fatalf("the released read's reply = %#v, want a successful read at generation %d and time %s", facts, issue.Generation, clock.Now())
+	}
+	var applied bool
+	eventID := fmt.Sprintf("close-read:%s:%d:2", issue.Key, id)
+	if err := pool.QueryRow(context.Background(), `select exists(select 1 from processed_events where source = 'outbox' and event_id = $1)`, eventID).Scan(&applied); err != nil || !applied {
+		t.Fatalf("the original row's reply %s was applied = %t, %v", eventID, applied, err)
+	}
+}
+
 // A notice waiting for a later attempt is released by its architect's ready (releaseWaiting): the
 // expedite that makes it due wakes its lane as it commits, and the notice is published with no
 // timer fired — neither the lane's wait for the hour it was due at nor the sweep.
@@ -657,12 +797,12 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := microClock()
 	publisher := &holderPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion"}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, runner.records, "held-notice", mustOutboxRow(t, "LEGION-2",
-		record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, clock.Now().Add(time.Hour)))
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now().Add(time.Hour)))
 	testwait.Eventually(t, "the lane armed its wait for the hour", func() bool {
 		live, _ := clock.armed(time.Hour)
 		return live == 1
@@ -680,8 +820,8 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 		return len(delivered) == 1 && outboxRows(t, pool) == 0 && live == 0
 	})
 	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pr-blocked to LEGION-1]" {
-		t.Fatalf("delivered %v, want the held pr-blocked at the root architect", got)
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pull-request-missing to LEGION-1]" {
+		t.Fatalf("delivered %v, want the held pull-request-missing at the root architect", got)
 	}
 	_, hours := clock.armed(time.Hour)
 	_, sweeps := clock.armed(outboxLease)
@@ -737,6 +877,89 @@ func TestProjectRecordsExpediteWakesOnlyWhenItMovedARow(t *testing.T) {
 	expedite(false)
 	if len(wakes) != 0 {
 		t.Fatalf("wakes after a no-op expedite = %v, want none", wakes)
+	}
+}
+
+// An unlabelled todo event creates a held intent through admission's real waking store. A
+// no-controller paying pass consumes it, and that commit must wake its lane so the empty lane
+// retires and stops its far-future timer. A rolled-back payment leaves both the row and its
+// existing timer held. Neither the future timer nor the sweep is fired in this proof.
+func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	clock := microClock()
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	records := wakingRecords(runner)
+	runner.records = records
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
+	admission.UseClock(clock.Now)
+	runLanes(t, runner, clock)
+
+	const issue = "LEGION-208"
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "held-todo", intake.DispatchIssue{Key: issue, Seq: 1,
+		Type: "issue.updated", Status: "todo", Title: "An unlabelled todo", ResolvedRepo: "acme/widgets"}, admission); err != nil {
+		t.Fatalf("commit the todo event: %v", err)
+	}
+	heldWait := record.TodoHeldAt.Sub(clock.Now())
+	testwait.Eventually(t, "the todo lane armed its held-row timer", func() bool {
+		live, total := clock.armed(heldWait)
+		return liveLanes(runner) == 1 && live == 1 && total == 1
+	})
+	var heldID int64
+	var next time.Time
+	if err := pool.QueryRow(ctx, `select id, next_at from outbox
+		where kind = 'controller_notice' and issue = $1 and payload->>'kind' = 'todo'`, issue).Scan(&heldID, &next); err != nil {
+		t.Fatalf("read the held intent: %v", err)
+	}
+	if !next.Equal(record.TodoHeldAt) {
+		t.Fatalf("todo row is due %s, want held at %s", next, record.TodoHeldAt)
+	}
+	abort := errors.New("abort the paying pass")
+	if _, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission,
+		applyFunc(func(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+			var left bool
+			if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", heldID).Scan(&left); err != nil {
+				return intake.Result{}, err
+			}
+			if left {
+				t.Fatal("the paying pass did not consume its held intent before the rollback")
+			}
+			return intake.Result{}, abort
+		})); !errors.Is(err, abort) {
+		t.Fatalf("aborted payment returned %v, want %v", err, abort)
+	}
+	var afterID int64
+	if err := pool.QueryRow(ctx, `select id, next_at from outbox
+		where kind = 'controller_notice' and issue = $1 and payload->>'kind' = 'todo'`, issue).Scan(&afterID, &next); err != nil {
+		t.Fatalf("read the held intent after rollback: %v", err)
+	}
+	if afterID != heldID || !next.Equal(record.TodoHeldAt) {
+		t.Fatalf("rollback left todo row %d due %s, want original row %d still held", afterID, next, heldID)
+	}
+	if live, total := clock.armed(heldWait); live != 1 || total != 1 || liveLanes(runner) != 1 {
+		t.Fatalf("rollback left %d live held timers of %d armed and %d lanes, want the original timer and lane", live, total, liveLanes(runner))
+	}
+	if owed, paid, _ := admission.OwedPasses(); owed != 1 || paid != 0 {
+		t.Fatalf("rollback left owed=%d paid=%d, want 1, 0", owed, paid)
+	}
+
+	if result, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission); err != nil || result.Duplicate {
+		t.Fatalf("commit the paying pass: %+v, %v; want a new committed payment", result, err)
+	}
+	testwait.Eventually(t, "the consumed todo's lane retired and stopped its held timer", func() bool {
+		live, _ := clock.armed(heldWait)
+		return liveLanes(runner) == 0 && live == 0 && outboxRowsOf(t, pool, issue) == 0
+	})
+	if owed, paid, _ := admission.OwedPasses(); owed != 1 || paid != 1 {
+		t.Fatalf("committed payment left owed=%d paid=%d, want 1, 1", owed, paid)
+	}
+	if _, total := clock.armed(heldWait); total != 1 {
+		t.Fatalf("the held timer was armed %d times, want once and stopped without firing", total)
+	}
+	if live, total := clock.armed(runner.sweepInterval()); live != 1 || total != 1 {
+		t.Fatalf("sweep timers: %d live of %d armed, want the original unfired sweep", live, total)
 	}
 }
 
@@ -814,10 +1037,10 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
 	board := &laneBoard{status: "in_progress", failures: 1}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
-	backoff := record.RetryBackoff(0)
+	backoff := fault.Backoff(0)
 	testwait.Eventually(t, "the older row failed and its lane armed its backoff", func() bool {
 		live, _ := clock.armed(backoff)
 		return live == 1
@@ -848,15 +1071,15 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := microClock()
 	publisher := &gatedPublisher{holderPublisher: &holderPublisher{}, gate: newGate()}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion"}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock, publisher.gate.open)
 
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	commitRows(t, pool, runner.records, "older", mustOutboxRow(t, "LEGION-2", notice, clock.Now()))
 	testwait.Eventually(t, "the older notice reached the publisher", func() bool { return publisher.gate.entries() == 1 })
 	commitRows(t, pool, runner.records, "newer", mustOutboxRow(t, "LEGION-3", notice, clock.Now()))
-	backoff := record.RetryBackoff(0)
+	backoff := fault.Backoff(0)
 	testwait.Eventually(t, "the newer notice waited and its lane armed the backoff", func() bool {
 		live, _ := clock.armed(backoff)
 		return live == 1
@@ -943,7 +1166,7 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	var released sync.Once
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, entered: entered, release: release}
 	logs := &testlog.Buffer{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil))}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	runLanes(t, runner, clock, func() { released.Do(func() { close(release) }) })
 	<-entered
@@ -998,7 +1221,7 @@ func TestTheSweepAfterALeasesLapseStartsItsLaneAgainWithoutARestart(t *testing.T
 	records := record.NewStore()
 	clock := microClock()
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
@@ -1030,7 +1253,7 @@ func TestRunSweepsAtTheOutboxsOwnInterval(t *testing.T) {
 	records := record.NewStore()
 	clock := microClock()
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), sweepEvery: every}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), sweepEvery: every, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 	if _, armed := clock.armed(outboxLease); armed != 0 {
 		t.Fatalf("sweep timers armed for outboxLease = %d, want none: the outbox names an interval of its own", armed)
@@ -1061,7 +1284,7 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	entered, release := make(chan struct{}), make(chan struct{})
 	var released sync.Once
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, entered: entered, release: release, fail: errors.New("dispatch: context canceled")}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: clock.Now, clock: clock, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: clock.Now, clock: clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -1090,9 +1313,9 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	released.Do(func() { close(release) })
 	<-done
 	retried := rowStateOf(t, pool, id)
-	if retried.leaseToken != "" || retried.attempts != 1 || !retried.nextAt.Equal(clock.Now().Add(record.RetryBackoff(0))) {
+	if retried.leaseToken != "" || retried.attempts != 1 || !retried.nextAt.Equal(clock.Now().Add(fault.Backoff(0))) {
 		t.Fatalf("after Run returned the row is leased %q with %d attempts, due %v; want it retried unleased on its first backoff, due %v",
-			retried.leaseToken, retried.attempts, retried.nextAt, clock.Now().Add(record.RetryBackoff(0)))
+			retried.leaseToken, retried.attempts, retried.nextAt, clock.Now().Add(fault.Backoff(0)))
 	}
 	if got := client.count(); got != 1 {
 		t.Fatalf("status writes = %d, want the one the stop interrupted", got)
@@ -1182,5 +1405,63 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 			tree.spawn.gate.open()
 			testwait.Eventually(t, "both starts ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 		})
+	}
+}
+
+// The daemon's outbox (workflowRuntime.newOutbox) lists the core-point lane on the daemon's one
+// clock and every other lane on the wall clock, which the store writes those rows due by: a
+// pause's stops and releases are due at the database's now() (store's insertOutboxRow). The
+// daemon's clock here stands an hour behind the wall, as a test's clock that stands still falls
+// behind it. A notice written due at the database's now() is due on its lane at once; on the
+// core-point lane a point due on the daemon's clock is due, and one due on the wall clock is not.
+// Each lane's moment is the one its drain lists at (outbox.drain), read on an issue with no rows,
+// so nothing runs.
+func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const issue, empty = "LEGION-208", "LEGION-209"
+	behind := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
+	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(),
+		log: quietLogger(), now: func() time.Time { return behind }}
+	out := w.newOutbox(nil, nil, nil, nil, false)
+
+	notice := mustOutboxRow(t, issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, behind)
+	var noticeID int64
+	if err := pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, 0, now(), '', '') returning id`, string(notice.Kind), issue, string(notice.Payload)).Scan(&noticeID); err != nil {
+		t.Fatalf("write the notice due at the database's now(): %v", err)
+	}
+	point := func(id int64, due time.Time) record.OutboxRow {
+		return mustOutboxRow(t, issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: id, Due: due.UnixMilli(),
+			Obligation: record.ObligationRef{Kind: "step", Subject: issue + "/default/1/implementer/1", Episode: 1}, Point: "work"}, due)
+	}
+	enqueueOutbox(t, pool, records, point(1, behind.Add(-time.Minute)))
+	enqueueOutbox(t, pool, records, point(2, time.Now().UTC()))
+
+	due := func(lane record.OutboxLane) []record.OutboxRow {
+		t.Helper()
+		kinds := record.LaneKinds(lane)
+		drained, at := out.drain(ctx, empty, kinds)
+		if !drained {
+			t.Fatalf("the %s lane of %s, which has no rows, did not drain", lane, empty)
+		}
+		rows, err := out.listDue(ctx, issue, kinds, at)
+		if err != nil {
+			t.Fatalf("list the %s lane of %s at %s: %v", lane, issue, at, err)
+		}
+		return rows
+	}
+	if rows := due(record.LaneOf(record.OutboxKindNotice)); len(rows) != 1 || rows[0].ID != noticeID {
+		t.Fatalf("the notice lane lists %+v, want the notice %d written due at the database's now(): the lane reads the wall clock", rows, noticeID)
+	}
+	rows := due(record.LaneCorePoint)
+	if len(rows) != 1 {
+		t.Fatalf("the core-point lane lists %+v, want the one point due on the daemon's clock: the lane reads the daemon's clock", rows)
+	}
+	decoded, err := record.DecodeOutboxPayload(rows[0])
+	if p, ok := decoded.(record.CorePoint); err != nil || !ok || p.ID != 1 {
+		t.Fatalf("the core-point lane lists %+v (%v), want point 1, due on the daemon's clock, and not point 2, due on the wall clock", decoded, err)
 	}
 }

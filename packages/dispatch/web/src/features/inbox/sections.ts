@@ -1,9 +1,9 @@
 import type { AskTurn } from "../../api/types";
 import { askTurn } from "./ask-turn";
-import { askWaitingOnPerson, type InboxListRow } from "./list-row";
+import { answeredWaitingOn, askWaitingOnPerson, type InboxListRow } from "./list-row";
 import { isSnoozed } from "./snooze";
 
-/** Where a row sits: whose turn it is, or the Later band the reader deferred it into. */
+/** Where a row sits: whose turn it is, or the Snoozed band (`later`) the reader deferred it into. */
 export type InboxSection = AskTurn | "later";
 
 /**
@@ -20,14 +20,15 @@ export const INBOX_SECTIONS = ["human", "agent", "later"] as const;
 const SECTION_TITLES: Record<InboxSection, string> = {
   agent: "Waiting on agents",
   human: "Waiting on you",
-  later: "Later",
+  later: "Snoozed",
 };
 
 /** The viewer's own rows: asks the server says wait on their lowercase login
  *  (`askWaitingOnPerson`), and every thread row, which the route answers for the reader
- *  alone. */
+ *  alone, as every answered ask of Done is the reader's own record. */
 export function isMine(row: InboxListRow, viewer: string): boolean {
-  return row.kind === "thread" || askWaitingOnPerson(row.ask) === viewer;
+  if (row.kind !== "ask") return true;
+  return askWaitingOnPerson(row.ask) === viewer;
 }
 
 /** Rows nobody waits on: asks the server resolved no person for. Who a question reaches is three
@@ -48,6 +49,14 @@ export function isUnassigned(row: InboxListRow): boolean {
 export const UNASSIGNED_FILTER_VALUE = "unassigned";
 export const EVERYONE_FILTER_VALUE = "everyone";
 
+/** Whether an assignee selection keeps the reader's thread rows. A thread row is the reader's own
+ *  and nobody else's, so it survives the cleared filter (the empty selection) and a selection
+ *  naming the reader, and no other: `unassigned` names nobody and any other login names somebody
+ *  else, so a selection of those alone lists no thread row whatever the thread read answers. */
+export function selectionKeepsThreads(selection: readonly string[], viewer: string): boolean {
+  return selection.length === 0 || selection.includes(viewer);
+}
+
 /**
  * Whether a row survives the assignee filter, the one place that decides what a filtered list
  * holds. An empty selection is the cleared filter and keeps everything; otherwise an ask is
@@ -56,16 +65,22 @@ export const EVERYONE_FILTER_VALUE = "everyone";
  * nothing is unheld, so `unassigned` is a selection that keeps nothing.
  *
  * A thread row is the reader's own and nobody else's, so it survives a selection naming them
- * and no other: `unassigned` names nobody, so it drops the threads too.
+ * and no other (`selectionKeepsThreads`): `unassigned` names nobody, so it drops the threads too.
+ *
+ * An answered ask of Done is the reader's own record as well, so a selection naming the reader
+ * keeps it whoever it waits on now; a selection naming only other people keeps it as an open
+ * ask is kept, by the person it waits on now (`answeredWaitingOn`).
  */
 export function inAssigneeFilter(
   row: InboxListRow,
   selection: readonly string[],
   viewer: string
 ): boolean {
+  if (row.kind === "thread") return selectionKeepsThreads(selection, viewer);
   if (selection.length === 0) return true;
-  if (row.kind === "thread") return selection.includes(viewer);
-  const person = askWaitingOnPerson(row.ask);
+  if (row.kind === "answered" && selection.includes(viewer)) return true;
+  const person =
+    row.kind === "answered" ? answeredWaitingOn(row.answered) : askWaitingOnPerson(row.ask);
   if (person === null) return selection.includes(UNASSIGNED_FILTER_VALUE);
   return selection.includes(person);
 }
@@ -94,15 +109,15 @@ export function sectionTitles(
 /**
  * Which **Waiting on** band a row belongs to. A snooze the reader set wins over everything: the
  * whole point of deferring an ask is that the agent answering it does not pull it back onto the
- * list, so a row inside its snooze window is in Later whatever its turn, its assignee, or how
+ * list, so a row inside its snooze window is in Snoozed whatever its turn, its assignee, or how
  * recently anyone replied. Every other ask sits under whose turn it is, whoever the filter
  * listed it for; an ask the inbox lists without a turn belongs to no band.
  *
  * A thread row is a write nobody but the reader can deal with, so it waits on them: `human`.
- * Nothing snoozes a thread, so none of them is ever in Later.
+ * Nothing snoozes a thread, so none of them is ever in Snoozed, and nor is an answered ask.
  */
 export function sectionOf(row: InboxListRow, now: number): InboxSection | undefined {
-  if (row.kind === "thread") return "human";
+  if (row.kind !== "ask") return "human";
   if (isSnoozed(row.ask, now)) return "later";
   return askTurn(row.ask.waiting_on);
 }

@@ -24,7 +24,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -39,7 +38,7 @@ import (
 // /api/v2 route.
 var Analyzer = &analysis.Analyzer{
 	Name:      "routefacts",
-	Doc:       "reports a key of a composite literal in a file of internal/dispatch/api that is no route file, whose value names an /api/v2 route",
+	Doc:       "reports a key of a composite literal in a non-test file of internal/dispatch/api that is no route file, whose value names an /api/v2 route",
 	Requires:  []*analysis.Analyzer{sqltext.Analyzer},
 	Run:       run,
 	FactTypes: []analysis.Fact{new(methodText)},
@@ -146,10 +145,10 @@ func (k *keyReader) text(key ast.Expr) (string, bool) {
 			return "", false
 		}
 		if !leftOK {
-			left = " " + literalsWithin(node.X) + " "
+			left = " " + sqltext.LiteralsWithin(node.X) + " "
 		}
 		if !rightOK {
-			right = " " + literalsWithin(node.Y) + " "
+			right = " " + sqltext.LiteralsWithin(node.Y) + " "
 		}
 		return left + right, true
 	}
@@ -175,20 +174,4 @@ func (k *keyReader) named(name *ast.Ident) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// literalsWithin is every string literal inside an expression that has no text, joined by a
-// space, as package sqltext splices it into a + chain.
-func literalsWithin(expression ast.Expr) string {
-	var parts []string
-	ast.Inspect(expression, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if ok && literal.Kind == token.STRING {
-			if text, err := strconv.Unquote(literal.Value); err == nil {
-				parts = append(parts, text)
-			}
-		}
-		return true
-	})
-	return strings.Join(parts, " ")
 }

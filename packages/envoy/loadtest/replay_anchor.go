@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The branches chooseAnchor takes, by name, as replay-fetch counts them, the seed records them
@@ -276,22 +279,24 @@ func padOverhead(baseLen int) int {
 var atxHeading = regexp.MustCompile(`^#{1,6} `)
 
 // sectionStarts are the offsets in text where a removable run may start or end: 0 and each ATX
-// heading line that follows a blank line outside code fences and directive blocks.
+// heading line that follows a blank line outside code blocks (text.CodeBlockLines) and directive
+// blocks.
 func sectionStarts(text string) []int {
 	starts := []int{0}
-	fence, directive, pos, prevBlank := false, 0, 0, true
-	for _, line := range strings.Split(text, "\n") {
+	code := dispatchtext.CodeBlockLines(text)
+	directive, pos, prevBlank := 0, 0, true
+	for i, line := range strings.Split(text, "\n") {
 		s := strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~"):
-			fence = !fence
-		case !fence && strings.HasPrefix(s, ":::"):
+		case code[i]:
+			// A line of code is no section start, and opens and closes no directive block.
+		case strings.HasPrefix(s, ":::"):
 			if s == ":::" {
 				directive = max(0, directive-1)
 			} else {
 				directive++
 			}
-		case !fence && directive == 0 && pos > 0 && prevBlank && atxHeading.MatchString(line):
+		case directive == 0 && pos > 0 && prevBlank && atxHeading.MatchString(line):
 			starts = append(starts, pos)
 		}
 		prevBlank = s == ""
@@ -300,11 +305,12 @@ func sectionStarts(text string) []int {
 	return starts
 }
 
-// chooseRun picks the run of whole sections to remove. It considers the runs that hold no typed ask
-// block and whose markdown, JSON-encoded, takes at most maxJSON bytes (the restore edit re-inserts
-// the run whole, in one body): the shortest one of at least need bytes, else (none is long enough)
-// the longest one. Both ends are section starts (the end may be the text's end). It returns 0, 0
-// when need <= 0 or no run qualifies.
+// chooseRun picks the run of whole sections to remove. It considers the runs that hold no opener of
+// a block of a type that waits on a person (pmdoc.HoldsWaitingOpener) and whose markdown,
+// JSON-encoded, takes at most maxJSON bytes (the restore edit re-inserts the run whole, in one
+// body): the shortest one of at least need bytes, else (none is long enough) the longest one. Both
+// ends are section starts (the end may be the text's end). It returns 0, 0 when need <= 0 or no
+// run qualifies.
 func chooseRun(text string, need, maxJSON int) (int, int) {
 	if need <= 0 {
 		return 0, 0
@@ -314,7 +320,7 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 	bestS, bestE, longS, longE := 0, 0, 0, 0
 	for i := 0; i < len(starts)-1; i++ {
 		for j := i + 1; j < len(starts); j++ {
-			if strings.Contains(text[starts[i]:starts[j]], ":::ask") || enc[starts[j]]-enc[starts[i]] > maxJSON {
+			if pmdoc.HoldsWaitingOpener(text[starts[i]:starts[j]]) || enc[starts[j]]-enc[starts[i]] > maxJSON {
 				break
 			}
 			n := starts[j] - starts[i]
@@ -464,48 +470,72 @@ func planHistory(text string, sizes []int, final int, steps []askStep, versions 
 	return p, nil
 }
 
-var (
-	askDirective = regexp.MustCompile(`^:::ask\{#([^ }]+)([^}]*)\}`)
-	answerAttr   = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer)="[^"]*"`)
-	// servedAttr is a server-owned attribute of an ask block's directive: the eight the text route
-	// takes off every ask block it serves. A version this build writes keeps only some of them,
-	// and the ask's state and answer are served from its node (servedAnswersQuery).
-	servedAttr = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
-)
-
 // stripAnswers is text with the typed ask blocks named in ids written as this build stores an
-// open block: no state, answered_by, answered_at, selected or answer (an answered or a resolved
-// block alike).
+// open block: it keeps neither the answer's state and authorship nor its words and selection.
 func stripAnswers(text string, ids map[string]bool) string {
 	if len(ids) == 0 {
 		return text
 	}
-	return rewriteAskDirectives(text, func(id, attrs string) (string, bool) {
-		return answerAttr.ReplaceAllString(attrs, ""), ids[id]
+	return rewriteAskDirectives(text, func(_, id string, attrs *pmdoc.BlockValues) bool {
+		if !ids[id] {
+			return false
+		}
+		view := pmdoc.AskOfValues(attrs)
+		changed := view.ClearState()
+		changed = view.ClearAnsweredBy() || changed
+		changed = view.ClearAnsweredAt() || changed
+		changed = view.ClearSelected() || changed
+		return view.ClearAnswer() || changed
 	})
 }
 
-// servedText is markdown as the text route serves it: every ask block's directive without a
-// server-owned attribute (servedAttr). Two texts that agree so are the same document whatever
-// state each wrote into its ask blocks; the answers are compared apart, as the asks' nodes hold
-// them (servedAnswers).
+// servedText is markdown as the text route serves it: every directive of a block of a type that
+// waits on a person without a server-owned attribute of its type. Two texts that agree so are the
+// same document whatever state each wrote into its ask blocks; the answers are compared apart, as
+// the asks' nodes hold them (servedAnswers).
 func servedText(markdown string) string {
-	return rewriteAskDirectives(markdown, func(_, attrs string) (string, bool) {
-		return servedAttr.ReplaceAllString(attrs, ""), true
+	return rewriteAskDirectives(markdown, func(kind, _ string, attrs *pmdoc.BlockValues) bool {
+		changed := false
+		for _, name := range pmdoc.ServerAttributes(kind) {
+			if _, present := (*attrs)[name]; present {
+				delete(*attrs, name)
+				changed = true
+			}
+		}
+		return changed
 	})
 }
 
-// rewriteAskDirectives is text with each typed ask block's directive given the attributes rewrite
-// answers for its id and its attributes, where rewrite says to rewrite that block.
-func rewriteAskDirectives(text string, rewrite func(id, attrs string) (string, bool)) string {
+// rewriteAskDirectives rewrites the attributes of the opener of each question block in text (a
+// block of a type that waits on a person, whose id askBlockIDs reads), only when rewrite, given the
+// block's type and id, changes them. An opener whose id no question block holds, such as an
+// example of a block in indented or fenced code, is left as written; one that repeats a question
+// block's id is rewritten with it. A waiting block with no id is left too, and no stored text holds
+// one: every write stamps an id on each block (pmdoc.EnsureBlockIDs).
+func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdoc.BlockValues) bool) string {
+	blocks := map[string]bool{}
+	for _, id := range askBlockIDs(text) {
+		blocks[id] = true
+	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		m := askDirective.FindStringSubmatch(line)
-		if m == nil {
+		if !strings.Contains(line, ":::") {
 			continue
 		}
-		if attrs, changed := rewrite(m[1], m[2]); changed {
-			lines[i] = ":::ask{#" + m[1] + attrs + "}" + line[len(m[0]):]
+		opener := withoutBlockMarkers(strings.TrimLeft(line, " \t"))
+		start := len(line) - len(opener)
+		opener = strings.TrimRight(opener, " \t\r")
+		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
+		if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
+			continue
+		}
+		id, _ := attrs[pmdoc.BlockIDAttr].(string)
+		if !blocks[id] {
+			continue
+		}
+		if rewrite(kind, id, &attrs) {
+			brace := strings.IndexByte(opener, '{')
+			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
 		}
 	}
 	return strings.Join(lines, "\n")

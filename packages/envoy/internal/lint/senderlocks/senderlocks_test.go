@@ -35,3 +35,9 @@ func TestAGoneCensusSenderOrLockIsReported(t *testing.T) {
 		linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), tree), senderlocks.Analyzer, apiPackage)
 	}
 }
+
+// A census that names every lock site, park among them as a lane's, is reported nowhere.
+func TestACensusThatNamesParkAsALanesPasses(t *testing.T) {
+	t.Parallel()
+	linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), "lanepark"), senderlocks.Analyzer, apiPackage)
+}

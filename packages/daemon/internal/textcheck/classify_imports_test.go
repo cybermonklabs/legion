@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/daemon/internal/classify/*.go !**/*_test.go TestClassifyImportsArePure globs ../classify/*.go, and parses each file it finds but the test files
-
 import (
 	"go/parser"
 	"go/token"
@@ -15,7 +13,11 @@ import (
 // record: it is the vocabulary of the phases themselves, a package of words that imports
 // internal/claim alone, so it carries no transport, no clock, no database and no workflow, and a
 // decision whose question is which phase an issue stands in (RoundWaitsOnMergeState) must name
-// the phase in that vocabulary rather than restate its spelling here.
+// the phase in that vocabulary rather than restate its spelling here. envoy's commitid is allowed
+// for the same reason: it is the one rule of a whole commit id and of GitHub's zero commit
+// (Valid, Zero), pure functions of a string, and the record imports it already, so the classifier
+// gains no dependency by naming GitHub's zero commit through it (decisions.go) rather than
+// restating 40 or 64 zeros here.
 func TestClassifyImportsArePure(t *testing.T) {
 	packageDirectory := filepath.Join("..", "classify")
 	files, err := filepath.Glob(filepath.Join(packageDirectory, "*.go"))
@@ -37,8 +39,9 @@ func TestClassifyImportsArePure(t *testing.T) {
 		}
 	}
 	allowed := map[string]bool{
-		"sort": true,
-		"time": true,
+		"sort":                              true,
+		"time":                              true,
+		"github.com/sjawhar/envoy/commitid": true,
 		"github.com/sjawhar/legion/daemon/internal/phase":  true,
 		"github.com/sjawhar/legion/daemon/internal/record": true,
 	}

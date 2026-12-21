@@ -220,8 +220,8 @@ func TestAFigureTheRowMissesFailsOnlyItsTimedTwin(t *testing.T) {
 // The generic plan's EXECUTE takes each argument as a literal of the type the statement is
 // prepared with, so the generic plan is read for the values the plan for its values binds: a quote
 // in a string is doubled, an array keeps its order and may be empty, a time keeps its
-// microseconds, in UTC, and a time that is nil is null of the type a time takes. A value of any
-// other type is refused rather than written as a guess.
+// microseconds, in UTC, a time that is nil is null of the type a time takes, and an int64 is a
+// bigint. A value of any other type, an int among them, is refused rather than written as a guess.
 func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 	at := time.Date(2026, 12, 29, 1, 2, 3, 456789000, time.FixedZone("", 3600))
 	for _, want := range []struct {
@@ -238,6 +238,8 @@ func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 		{false, "boolean", `false`},
 		{[]int16{0, 3}, "smallint[]", `array[0, 3]::smallint[]`},
 		{[]int16{}, "smallint[]", `array[]::smallint[]`},
+		{int64(-7), "bigint", `-7::bigint`},
+		{int64(6586), "bigint", `6586::bigint`},
 	} {
 		parameter, value, err := sqlLiteral(want.argument)
 		if err != nil || parameter != want.parameter || value != want.value {
@@ -246,5 +248,79 @@ func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 	}
 	if _, _, err := sqlLiteral(42); err == nil {
 		t.Error("sqlLiteral(42) answers a literal, want a refusal of an int")
+	}
+}
+
+// sampleExplainJSON is an EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) answer as Postgres writes one,
+// cut to the fields this package reads: a top Sort node over an index scan, whose buffers and rows
+// differ, so a reading of the wrong node shows.
+const sampleExplainJSON = `[
+  {
+    "Plan": {
+      "Node Type": "Sort",
+      "Actual Rows": 12.00,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 7,
+      "Shared Read Blocks": 3,
+      "Plans": [
+        {
+          "Node Type": "Index Scan",
+          "Parent Relationship": "Outer",
+          "Relation Name": "events",
+          "Index Name": "events_issue_ask_turns",
+          "Actual Rows": 5.00,
+          "Actual Loops": 1,
+          "Index Cond": "(issue_key = ANY ('{A-1}'::text[]))",
+          "Shared Hit Blocks": 6,
+          "Shared Read Blocks": 2
+        }
+      ]
+    },
+    "Planning Time": 0.181,
+    "Execution Time": 1.250
+  }
+]`
+
+// A plan's reading is its top node's: the node's shared buffers, hit and read, the rows it answered
+// and the plan's execution time, with the planning time left out. A child's buffers or rows read
+// instead would be a statement's part and not its answer.
+func TestAPlanReadingCarriesTheTopNodesBuffersRowsAndExecutionTime(t *testing.T) {
+	reading := planBuffersOf(t, "readAskTurns", planForValues, []byte(sampleExplainJSON))
+	if reading.Hit != 7 || reading.Read != 3 || reading.Shared() != 10 {
+		t.Errorf("the top node's buffers are %d hit and %d read (%d shared), want 7 hit and 3 read (10 shared)", reading.Hit, reading.Read, reading.Shared())
+	}
+	if reading.Rows != 12 {
+		t.Errorf("the top node's rows are %d, want 12", reading.Rows)
+	}
+	if want := 1250 * time.Microsecond; reading.Execution != want {
+		t.Errorf("the execution time is %v, want %v", reading.Execution, want)
+	}
+	if reading.Mode != planForValues {
+		t.Errorf("the reading is of %q, want %q", reading.Mode, planForValues)
+	}
+}
+
+// An explain answer with no execution time is what EXPLAIN without ANALYZE answers, and a reading
+// of it must be refused for the reason a plan with no time is (TestPlanTimeRefusesAPlanMissingATime):
+// a missing time read as zero would be the fastest there is.
+func TestAnExplainAnswerWithNoExecutionTimeIsRefused(t *testing.T) {
+	withoutExecution := strings.Replace(sampleExplainJSON, `,
+    "Execution Time": 1.250`, "", 1)
+	if withoutExecution == sampleExplainJSON {
+		t.Fatal("the sample still carries its Execution Time, so the refusal below proves nothing")
+	}
+	for _, answer := range []struct{ name, text string }{
+		{"no execution time", withoutExecution},
+		{"no plan", `[]`},
+		{"not json", `Seq Scan on events`},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			if took, err := executionTime([]byte(answer.text)); err == nil {
+				t.Fatalf("read an execution time of %v from an answer carrying %s", took, answer.name)
+			}
+		})
+	}
+	if took, err := executionTime([]byte(sampleExplainJSON)); err != nil || took != 1250*time.Microsecond {
+		t.Fatalf("the sample's execution time is %v, %v, want 1.25ms", took, err)
 	}
 }

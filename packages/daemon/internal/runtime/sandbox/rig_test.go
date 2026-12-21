@@ -2,25 +2,33 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,6 +41,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/util/flowcontrol"
 
@@ -43,6 +52,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -145,7 +155,7 @@ var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 // defines no role of its own); a role it does not define fails the test.
 func appOf(t testing.TB, role claim.Role) appauth.AppRole {
 	t.Helper()
-	app, err := appauth.AppRoleFor(role, nil)
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +165,7 @@ func appOf(t testing.TB, role claim.Role) appauth.AppRole {
 // legionApp is appOf for a helper with no test to fail: it panics on a role the deployment does
 // not define, which only a test of a role Legion does not have reaches.
 func legionApp(role claim.Role) appauth.AppRole {
-	app, err := appauth.AppRoleFor(role, nil)
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
 		panic(err)
 	}
@@ -180,8 +190,8 @@ func staticOwnerToken(role claim.Role, owner string) string {
 // staticControllerCredential builds the controller's — holding the role's App's token for that
 // owner (appauth.AppRoleFor), and acme holding acme's own, rendered as gh's files with a fixed
 // expiry; repo's owner is the default.
-func staticCredential(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := appauth.AppRoleFor(role, nil)
+func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -201,7 +211,7 @@ func staticCredential(_ context.Context, role claim.Role, repo ghrepo.Repository
 // it is asked for none, which is what the controller's launch asks for, as
 // appauth.ControllerCredential answers one.
 func staticControllerCredential(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-	bundle, err := staticCredential(ctx, claim.RoleController, ghrepo.Repository{})
+	bundle, err := staticCredential(ctx, "", claim.RoleController, ghrepo.Repository{})
 	if err != nil || defaultOwner == "" {
 		return bundle, err
 	}
@@ -242,8 +252,8 @@ var servedDirs = slices.Sorted(slices.Values(append(slices.Clone(staticDirs), ad
 // owner and never will (movedGhDirs).
 func servingAddedOwner(o *Options) {
 	o.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return servedDirs }
-	credential := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		bundle, err := staticCredential(ctx, role, repo)
+	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		bundle, err := staticCredential(ctx, issue, role, repo)
 		if err != nil {
 			return bundle, err
 		}
@@ -252,7 +262,7 @@ func servingAddedOwner(o *Options) {
 	}
 	o.GitHubBundles = appauth.BundlesOf(credential)
 	o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-		bundle, err := credential(ctx, claim.RoleController, ghrepo.Repository{})
+		bundle, err := credential(ctx, "", claim.RoleController, ghrepo.Repository{})
 		if err != nil || defaultOwner == "" {
 			return bundle, err
 		}
@@ -327,7 +337,7 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, nil, nil)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, nil)
 		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -361,6 +371,11 @@ func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 	if _, err := r.gitHubBundles(context.Background(), &l); err != nil {
 		t.Fatal(err)
 	}
+	if _, isController := l.kind.(controllerPod); isController && r.gatewayClassBoot.Load() <= 0 {
+		l.gatewayMark = gatewayMark{high: true, seq: testGatewayClassBoot}
+	} else if _, err := r.readGatewayMark(context.Background(), &l); err != nil {
+		t.Fatal(err)
+	}
 	return l
 }
 
@@ -378,6 +393,58 @@ type fakeStore struct {
 	claims    []supervise.Claim
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
+	planReads int
+	// gatewayClasses holds each issue's recorded gateway class and fencing counter; an unset key
+	// reads as unrecorded (Recorded false, High false, Seq 0).
+	gatewayClasses  map[string]runtime.GatewayClass
+	gatewayClassErr error
+	gatewayRaises   []gatewayClassRaise
+	// read is each claims read the runtime made, in order, as `<read>(<arguments>)`: what a test
+	// holds a caller to beside its answer (claimsReads).
+	read []string
+}
+
+// gatewayClassRaise records one call to fakeStore.RaiseGatewayClass.
+type gatewayClassRaise struct {
+	project      string
+	issue        string
+	templateSeq  int64
+	templateHigh bool
+}
+
+// testGatewayClassBoot is the fixed daemon boot id the test rig sets on its Runtime so controller
+// launches carry a positive fencing counter.
+const testGatewayClassBoot int64 = 1
+
+// claimsReads is every claims read the runtime made of the store since the last call, and
+// forgets them.
+func (s *fakeStore) claimsReads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.read
+	s.read = nil
+	return read
+}
+
+// issueClaimsOf is the claims of project's issues in claims, in their order.
+func issueClaimsOf(claims []supervise.Claim, project string, issues ...string) []supervise.Claim {
+	var of []supervise.Claim
+	for _, c := range claims {
+		if c.Project == project && slices.Contains(issues, c.Issue) {
+			of = append(of, c)
+		}
+	}
+	return of
+}
+
+// claimOfToken is token's claim in claims, and false where none holds it.
+func claimOfToken(claims []supervise.Claim, token claim.Token) (supervise.Claim, bool) {
+	for _, c := range claims {
+		if c.Token == token {
+			return c, true
+		}
+	}
+	return supervise.Claim{}, false
 }
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
@@ -387,16 +454,89 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
 		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		gatewayClasses: map[string]runtime.GatewayClass{},
 	}
+}
+
+func (s *fakeStore) GatewayClass(_ context.Context, _, issue string) (runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gatewayClassErr != nil {
+		return runtime.GatewayClass{}, s.gatewayClassErr
+	}
+	return s.gatewayClasses[issue], nil
+}
+
+func (s *fakeStore) GatewayClasses(_ context.Context, _ string) (map[string]runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gatewayClassErr != nil {
+		return nil, s.gatewayClassErr
+	}
+	return maps.Clone(s.gatewayClasses), nil
+}
+
+func (s *fakeStore) RaiseGatewayClass(_ context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gatewayRaises = append(s.gatewayRaises, gatewayClassRaise{
+		project: project, issue: issue, templateSeq: templateSeq, templateHigh: templateHigh,
+	})
+	if s.gatewayClassErr != nil {
+		return runtime.GatewayClass{}, s.gatewayClassErr
+	}
+	gc, ok := s.gatewayClasses[issue]
+	if !ok || !gc.Recorded {
+		return runtime.GatewayClass{}, nil
+	}
+	if gc.Seq < templateSeq || (gc.Seq == templateSeq && gc.High != templateHigh) {
+		gc.Seq = templateSeq + 1
+		s.gatewayClasses[issue] = gc
+	}
+	return gc, nil
+}
+
+// setGatewayClass sets issue's recorded gateway class and fencing counter; an unrecorded value
+// removes any record for issue.
+func (s *fakeStore) setGatewayClass(issue string, gc runtime.GatewayClass) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !gc.Recorded {
+		delete(s.gatewayClasses, issue)
+		return
+	}
+	s.gatewayClasses[issue] = gc
+}
+
+// failGatewayClass makes every later gateway-class read or raise fail with err; nil clears it.
+func (s *fakeStore) failGatewayClass(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gatewayClassErr = err
+}
+
+// gatewayClassRaises returns every RaiseGatewayClass call recorded so far, in order.
+func (s *fakeStore) gatewayClassRaises() []gatewayClassRaise {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.gatewayRaises)
 }
 
 func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Agent]claim.Role, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.planReads++
 	if s.planErr != nil {
 		return nil, s.planErr
 	}
 	return maps.Clone(s.agents[issue]), nil
+}
+
+// planReadCount is how many reads of a plan's agents the store has answered or failed.
+func (s *fakeStore) planReadCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.planReads
 }
 
 // failPlan makes every later read of a plan's agents fail with err; nil clears it.
@@ -418,10 +558,41 @@ func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, 
 	defer s.mu.Unlock()
 	return s.unretired[token], nil
 }
-func (s *fakeStore) Claims(context.Context) ([]supervise.Claim, error) {
+
+func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.claims), nil
+	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("IssuesClaims(%s, %s)", project, strings.Join(issues, ",")))
+	return issueClaimsOf(s.claims, project, issues...), nil
+}
+
+func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("ReadClaim(%s)", token))
+	c, found := claimOfToken(s.claims, token)
+	return c, found, nil
+}
+
+func (s *fakeStore) LongClaimIssues(_ context.Context, project string, atLeast int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("LongClaimIssues(%s, %d)", project, atLeast))
+	var keys []string
+	for _, c := range s.claims {
+		if c.Project == project && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
+			keys = append(keys, c.Issue)
+		}
+	}
+	slices.Sort(keys)
+	return keys, nil
 }
 
 // admit records token's claim as stored and unretired, as the supervisor writes it before its
@@ -469,7 +640,9 @@ func (s *fakeStore) close(tree string) {
 	s.closed[tree] = true
 }
 
-// testSpec is a launch of the claim on the tree, with its prompt files under dir.
+// testSpec is a launch of the claim on the tree, with its prompt files under dir. It carries the
+// answer of whether role commits in its phase that a claim's machine gives a role no plan defines
+// (builtinCommits).
 func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) runtime.SpawnSpec {
 	t.Helper()
 	dir := t.TempDir()
@@ -492,7 +665,17 @@ func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) ru
 		},
 		Repository:    ghrepo.MustParse("sjawhar/legion-smoke"),
 		DefaultBranch: "main",
+		PhaseCommits:  builtinCommits(role),
 	}
+}
+
+// builtinCommits is the answer of whether role commits in its phase that supervise's
+// Machine.spawnSpec writes into the spec of a launch of role on a deployment that defines no role
+// of its own and an issue whose plan defines none: that of Legion's built-in roles
+// (plan.Deployment.CommitsInPhase). A test of a role the deployment or the plan defines sets the
+// answer of that definition instead.
+func builtinCommits(role claim.Role) runtime.PhaseCommits {
+	return runtime.PhaseCommits{Known: true, Commits: plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
 
 func rootSpec(t *testing.T) runtime.SpawnSpec {
@@ -550,9 +733,8 @@ func (a action) String() string {
 }
 
 // rig is a runtime over client-go's dynamic and typed fakes, with a stand-in for the Agent
-// Sandbox controller: while a Sandbox is Running and holds no pod it creates one it owns, and
-// while it is Suspended it deletes the pod it owns — the two behaviours of v1.0.3's reconcilePod
-// the runtime depends on (sandbox_controller.go:1256-1287, 1380-1453).
+// Sandbox v1.0.3 controller. It creates a pod in Running mode, deletes its own pod in Suspended
+// mode, and reports Suspended=True for the generation it reconciled without a pod.
 type rig struct {
 	t             *testing.T
 	ctx           context.Context
@@ -590,6 +772,13 @@ type rig struct {
 	suspendDelay atomic.Int64
 	// noController leaves every object as the test wrote it.
 	noController bool
+	// beforePodCreate runs after the controller has chosen to create a pod but before the API write.
+	beforePodCreate func(*sandbox)
+	// trackerEdits serializes the edits of a Sandbox that bypass the fake client, each a read, a
+	// change and a write of the whole object: the controller stand-in's status report
+	// (reportSuspended) and a test's own write of a template's mark (writeTemplateMark). Either
+	// landing between the other's read and its write would be lost under the other's write.
+	trackerEdits sync.Mutex
 	// hooks, when set, sees the runtime's Sandbox gets and deletes (withSandboxHooks).
 	hooks *sandboxHooks
 	// podReads, when set, runs before each pod Get the runtime sends (withPodReads).
@@ -636,15 +825,20 @@ type rig struct {
 	resumesBySession bool
 	// readsWorkspace is what every fake launcher's hello says of reading the issue workspace
 	// (shimwire.LauncherHello.ReadsWorkspace, withWorkspaceRead), and workspaceAnswer is what each
-	// such launcher answers a workspace-work request with, its ID set to the request's.
-	readsWorkspace  bool
-	workspaceAnswer shimwire.WorkspaceWorkResult
+	// such launcher answers a workspace-work request with, its ID set to the request's; where
+	// workspaceReading is set (withWorkspaceReading), it answers what that reads for the request.
+	readsWorkspace   bool
+	workspaceAnswer  shimwire.WorkspaceWorkResult
+	workspaceReading func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	// heldStops, when set, holds every fake launcher's answer to a stop until it is closed
 	// (withHeldStops), as a launcher whose child takes its grace to exit holds it.
 	heldStops <-chan struct{}
 	// cacheDial, when set, is the runtime's cacheDial, installed before the runtime starts
 	// (withCacheDial).
 	cacheDial func(ctx context.Context, network, address string) (net.Conn, error)
+	// marks is the transport of the runtime's mark client (markClient), and of its holds
+	// (holdMarkWrite).
+	marks *markTransport
 }
 
 type rigOption func(*rig, *Options)
@@ -749,7 +943,17 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
 // of a pod no role process reads through (R6 of #5285).
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
+	if answer.OK {
+		answer.SideHeads = true
+	}
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
+}
+
+// withWorkspaceReading is withWorkspaceRead whose launcher answers each workspace-work request
+// with what read answers for it: a read of a real workspace, which leaves out the request's merged
+// heads.
+func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
+	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceReading = true, read }
 }
 
 // withHeldStops has every fake launcher of this rig receive a stop and answer it only once release
@@ -1007,7 +1211,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.autoStart.Store(true)
 	start := rigNow
 	g.now.Store(&start)
-	g.dyn.PrependReactor("patch", "sandboxes", k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()}))
+	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
 	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
 		client.PrependReactor("*", "*", g.record)
 	}
@@ -1034,6 +1238,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	t.Cleanup(stop)
 	g.ctx, g.stop = ctx, stop
 	g.store, _ = opts.Store.(*fakeStore)
+	if opts.MarkClient == nil {
+		opts.MarkClient = g.rigMarkClient()
+	}
 	g.opts = opts
 	var dyn dynamic.Interface = g.dyn
 	var kube kubernetes.Interface = g.kube
@@ -1060,6 +1267,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if err != nil {
 			t.Fatal(err)
 		}
+		r.gatewayClassBoot.Store(testGatewayClassBoot)
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
@@ -1162,26 +1370,64 @@ func newDynamic(t *testing.T, objects ...*unstructured.Unstructured) *dynamicfak
 
 // generationTracker stores what a Sandbox patch leaves as the API server does for a CRD with a
 // status subresource, as the Sandbox's is: with metadata.generation bumped when the patch changed
-// its spec, in the same write, hence one watch event, and left alone when it changed only metadata
-// (an annotation). The fake's tracker leaves the generation alone.
+// its spec, and metadata.resourceVersion moved when it changed anything at all, in the same write,
+// hence one watch event; a patch that changed nothing leaves both as they were. The fake's tracker
+// moves neither.
 type generationTracker struct{ k8stesting.ObjectTracker }
 
 func (t generationTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns string, opts ...metav1.PatchOptions) error {
-	if object, err := metaOf(obj); err == nil && gvr == sandboxGVR && t.specChanged(gvr, obj, ns, object.GetName()) {
-		object.SetGeneration(object.GetGeneration() + 1)
+	if object, err := metaOf(obj); err == nil && gvr == sandboxGVR {
+		specChanged, changed := t.changed(gvr, obj, ns, object.GetName())
+		if specChanged {
+			object.SetGeneration(object.GetGeneration() + 1)
+		}
+		if changed {
+			object.SetResourceVersion(nextRigVersion())
+		}
 	}
 	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
 }
 
-// specChanged is whether obj, a patch's result, holds another spec than the stored object.
-func (t generationTracker) specChanged(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns, name string) bool {
+// changed is whether obj, a patch's result, holds another spec than the stored object, and whether
+// it holds anything other than the stored object apart from its resourceVersion.
+func (t generationTracker) changed(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns, name string) (spec, any bool) {
 	stored, err := t.ObjectTracker.Get(gvr, ns, name)
 	if err != nil {
-		return true
+		return true, true
 	}
 	before, isBefore := stored.(*unstructured.Unstructured)
 	after, isAfter := obj.(*unstructured.Unstructured)
-	return !isBefore || !isAfter || !reflect.DeepEqual(before.Object["spec"], after.Object["spec"])
+	if !isBefore || !isAfter {
+		return true, true
+	}
+	before, after = before.DeepCopy(), after.DeepCopy()
+	unstructured.RemoveNestedField(before.Object, "metadata", "resourceVersion")
+	unstructured.RemoveNestedField(after.Object, "metadata", "resourceVersion")
+	return !reflect.DeepEqual(before.Object["spec"], after.Object["spec"]), !reflect.DeepEqual(before.Object, after.Object)
+}
+
+// rigVersions counts the resourceVersions the rig's fakes give the Sandboxes they write
+// (nextRigVersion), across every rig of the package, so no two writes share one.
+var rigVersions atomic.Int64
+
+// nextRigVersion is a resourceVersion no Sandbox the rig's fakes hold has held, as the API server
+// gives each write.
+func nextRigVersion() string { return fmt.Sprintf("rig-rv-%d", rigVersions.Add(1)) }
+
+// applySandboxPatches applies a Sandbox patch to tracker as the fake does
+// (k8stesting.ObjectReaction), but answers a JSON patch whose test operation fails as the API
+// server does: 422 Invalid (fenceRefused), not json-patch's ErrTestFailed, which the fake returns
+// as it is and which no apierrors predicate reads. Either way the patch writes nothing. Every other
+// answer, error or not, is the fake's own. docs/testing.md says which reactions apply through it.
+func applySandboxPatches(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
+	apply := k8stesting.ObjectReaction(tracker)
+	return func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		handled, object, err := apply(a)
+		if patch, ok := a.(k8stesting.PatchAction); ok && errors.Is(err, jsonpatch.ErrTestFailed) {
+			return handled, nil, fenceRefused(patch.GetName())
+		}
+		return handled, object, err
+	}
 }
 
 // advance moves the present the runtime reads ages against (now, Options.Now), not the clock its
@@ -1217,7 +1463,7 @@ func awaitArmedAt(t testing.TB, fc *clocktest.Fake, what string, at time.Time, e
 }
 
 // record logs every request, and gives what a create makes the uid and creation time an API
-// server would: the fakes set neither.
+// server would, and a Sandbox it makes a resourceVersion: the fakes set none of them.
 func (g *rig) record(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 	entry := action{verb: a.GetVerb(), resource: a.GetResource().Resource, subresource: a.GetSubresource()}
 	switch typed := a.(type) {
@@ -1229,6 +1475,9 @@ func (g *rig) record(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 			}
 			if created := object.GetCreationTimestamp(); created.IsZero() {
 				object.SetCreationTimestamp(metav1.NewTime(*g.now.Load()))
+			}
+			if entry.resource == sandboxGVR.Resource && object.GetResourceVersion() == "" {
+				object.SetResourceVersion(nextRigVersion())
 			}
 			entry.object = typed.GetObject().DeepCopyObject()
 		}
@@ -1323,9 +1572,7 @@ func (g *rig) control() {
 	}
 }
 
-// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set. It
-// makes or ends a pod only while the Sandbox the pass listed is still in the mode its list read
-// (stillMode).
+// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set.
 func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) {
 	list, err := g.dyn.Tracker().List(sandboxGVR, sandboxGVR.GroupVersion().WithKind("Sandbox"), testNamespace)
 	if err != nil {
@@ -1371,7 +1618,15 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 				terminating[pod.UID] = time.Now()
 				g.update(pod, func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
 			}
+		case s.mode() == modeSuspended && pod == nil:
+			g.reportSuspended(s, items.GetResourceVersion())
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
+			if g.beforePodCreate != nil {
+				g.beforePodCreate(s)
+				if g.ctx.Err() != nil {
+					return
+				}
+			}
 			g.createPod(s)
 		}
 	}
@@ -1383,12 +1638,67 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 	}
 }
 
-// stillMode is whether the Sandbox the pass listed as s is, as the API holds it now, still that
-// Sandbox in mode: the pass decides to make or to end a pod on the Sandbox as it stands, not as its
-// list found it a pass earlier, which a launch may since have suspended or set Running.
+// stillMode rereads the Sandbox before the controller changes a pod. The mode can change again
+// before the pod write, as with the real controller's separate API requests.
 func (g *rig) stillMode(s *sandbox, mode string) bool {
 	current := g.sandbox(s.Name)
 	return current != nil && current.UID == s.UID && current.DeletionTimestamp == nil && current.mode() == mode
+}
+
+// reportSuspended publishes the controller's acknowledgement after a Suspended pass found no pod.
+// The fake tracker replaces whole objects, so take the fake client's lock before editing status
+// to avoid overwriting a simultaneous spec patch, and trackerEdits to avoid overwriting a test's
+// own edit of the tracker. A reactor can hold the client's lock while it waits for a pod action;
+// leave the status write for the next pass rather than blocking the controller.
+func (g *rig) reportSuspended(s *sandbox, listVersion string) {
+	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
+		return
+	}
+	if !g.dyn.TryLock() {
+		return
+	}
+	defer g.dyn.Unlock()
+	g.trackerEdits.Lock()
+	defer g.trackerEdits.Unlock()
+	tracker := g.dyn.Tracker()
+	object, err := tracker.Get(sandboxGVR, testNamespace, s.Name)
+	if err != nil {
+		return
+	}
+	u := object.(*unstructured.Unstructured)
+	if u.GetUID() != s.UID || u.GetGeneration() != s.Generation || u.GetDeletionTimestamp() != nil {
+		return
+	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
+	if mode != modeSuspended {
+		return
+	}
+	var status sandboxStatus
+	if fields, ok := u.Object["status"].(map[string]any); ok {
+		if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(fields, &status); err != nil {
+			g.t.Errorf("read Sandbox %s status: %v", s.Name, err)
+			return
+		}
+	}
+	if !meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: conditionSuspended, Status: metav1.ConditionTrue, ObservedGeneration: s.Generation,
+		LastTransitionTime: metav1.NewTime(*g.now.Load()), Reason: "PodTerminated",
+		Message: "Pod has been terminated. Sandbox is suspended",
+	}) {
+		return
+	}
+	fields, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(&status)
+	if err != nil {
+		g.t.Errorf("encode Sandbox %s status: %v", s.Name, err)
+		return
+	}
+	u.Object["status"] = fields
+	// The tracker versions lists but not objects. Give the status event a different version
+	// so the informer delivers the update to waiters instead of treating it as a resync.
+	u.SetResourceVersion(listVersion)
+	if err := tracker.Update(sandboxGVR, u, testNamespace); err != nil && !apierrors.IsNotFound(err) {
+		g.t.Errorf("report Sandbox %s suspended: %v", s.Name, err)
+	}
 }
 
 // setHold has the controller stand-in create no pod while on is set, and returns once a pass of
@@ -1434,18 +1744,24 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	// A new pod's role launchers are new processes, bound to its exact UID. The runtime waits
 	// for their first state instead of treating the previous pod's connection as current.
-	g.commandsMu.Lock()
-	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == s.Name {
-			reconnect = append(reconnect, token)
-		}
-	}
-	g.commandsMu.Unlock()
+	reconnect := g.wantedRolesOf(s.Name)
 	_ = g.kube.Tracker().Add(pod)
 	for _, token := range reconnect {
 		g.connect(token)
 	}
+}
+
+// wantedRolesOf returns a snapshot of the launcher tokens the rig wants in the named pod.
+func (g *rig) wantedRolesOf(name string) []claim.Token {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var reconnect []claim.Token
+	for token := range g.wanted {
+		if SandboxName(token) == name {
+			reconnect = append(reconnect, token)
+		}
+	}
+	return reconnect
 }
 
 // runningStatus is a Running issue pod's status: workspace-init done and its one container running.
@@ -1631,9 +1947,15 @@ func nextGeneration(spec runtime.SpawnSpec, generation uint64) runtime.SpawnSpec
 // recreatePod has the controller stand-in make the Sandbox name's pod again outside any launch, as
 // Agent Sandbox does after an eviction or a node loss: the pod with uid bound goes, and the
 // controller creates one from the template the Sandbox stores, under the same name, a new uid and
-// the same owner. It returns the new pod's uid once the pod store holds it.
+// the same owner. The stand-in then connects again, on its own goroutine, the fake launcher of each
+// role the rig wants in that pod (createPod). recreatePod snapshots those roles with wantedRolesOf
+// before it deletes the pod. It returns the new pod's uid once the pod store holds that pod and
+// launchers.state reports a ready, open session of that uid for every snapshotted role.
+// A reconnect that came after the return would close the session the caller had made for that
+// role since (redial), because the newest accept replaces the one before it.
 func (g *rig) recreatePod(name, bound string) string {
 	g.t.Helper()
+	reconnect := g.wantedRolesOf(name)
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		g.t.Fatal(err)
 	}
@@ -1644,6 +1966,14 @@ func (g *rig) recreatePod(name, bound string) string {
 			return false
 		}
 		recreated = string(pod.UID)
+		return true
+	})
+	g.eventually(fmt.Sprintf("a ready, open launcher session from the recreated pod %s for each of %v", recreated, reconnect), func() bool {
+		for _, token := range reconnect {
+			if _, ready := g.r.launchers.state(token, recreated); !ready {
+				return false
+			}
+		}
 		return true
 	})
 	return recreated
@@ -1719,7 +2049,7 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 // connectRunning is a fake launcher connection for token whose launcher already runs generation
 // running (0 for none), as one that survived a daemon restart reports its child at once. It returns
 // once the runtime has read the launcher's first state, so the session is ready: a read of the
-// pod's workspace takes only a ready launcher and waits for none (launchers.workspaceReader), and a
+// pod's workspace takes only a ready launcher and waits for none (launchers.podLaunchers), and a
 // launch that read before the server goroutine had read that state found no launcher connected.
 // The rig calls it from the fake controller's goroutine too (createPod), so a launcher that never
 // gets ready is an error of the test, not a stop of the goroutine.
@@ -1797,6 +2127,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 			case shimwire.WorkspaceWork:
 				answer := g.workspaceAnswer
+				if g.workspaceReading != nil {
+					answer = g.workspaceReading(command)
+				}
 				answer.ID = command.ID
 				_ = writer.WriteFrame(answer)
 			}
@@ -1859,6 +2192,24 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()
 	return slices.Clone(g.commands[token])
+}
+
+// workspaceReadsSent is every workspace read any fake launcher of the rig received, each
+// launcher's in the order it received them, the launchers in their tokens' order: which launcher
+// of a pod a read goes to is the runtime's choice (launchers.podLaunchers), and a test of what a
+// read carries reads it wherever it went.
+func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var reads []shimwire.WorkspaceWork
+	for _, token := range slices.Sorted(maps.Keys(g.commands)) {
+		for _, frame := range g.commands[token] {
+			if read, ok := frame.(shimwire.WorkspaceWork); ok {
+				reads = append(reads, read)
+			}
+		}
+	}
+	return reads
 }
 
 // sandboxObject is a Sandbox as the API would hold it, for a test's starting state: an issue
@@ -2179,4 +2530,253 @@ func (g *rig) refuseFeeds(refusal error) int {
 		}
 	}
 	return refused
+}
+
+// rigMarkClient is the runtime's mark client over the rig (Options.MarkClient): a REST client built
+// as New builds one (markClient over requestConfig), whose transport is the rig's (markTransport),
+// so each read and write of the mark reaches the rig's dynamic fake.
+func (g *rig) rigMarkClient() rest.Interface {
+	g.marks = newMarkTransport(g.dyn)
+	return markClientOver(g.t, g.marks)
+}
+
+// newMarkTransport is a mark transport (markTransport) that applies each request through dyn.
+func newMarkTransport(dyn *dynamicfake.FakeDynamicClient) *markTransport {
+	return &markTransport{dyn: dyn, mutations: map[string][]string{}}
+}
+
+// markClientOver is a mark client built as New builds one (markClient over requestConfig), whose
+// transport is marks.
+func markClientOver(t testing.TB, marks *markTransport) rest.Interface {
+	t.Helper()
+	client, err := markClient(requestConfig(&rest.Config{Host: "https://sandbox-rig.invalid", Transport: marks}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// markTransport is the http.RoundTripper of the rig's mark client. It decodes each request the
+// runtime's mark client sends, a GET, a JSON patch or a create of a Sandbox, and applies it through
+// the rig's dynamic fake, so the tracker, the action log (record) and every reactor a test installs
+// see it as they see the runtime's other requests. It answers as the API server does: the object
+// as JSON, or the Status of the fake's error at its code (with Retry-After where the Status asks
+// for one). A JSON patch whose test failed is answered with the 422 Invalid the rig's patch
+// reactions give for it, as the API server does (applySandboxPatches). An error that is no Status
+// is a request that got no answer, which the client returns as its error.
+//
+// A hold stops a named create or patch before it enters g.dyn and lets it go when the test says
+// (holdMarkWrite): a reactor that blocked would hold g.dyn's lock, which client-go's fake keeps
+// while it calls a reactor (testing/fake.go, Fake.Invokes), and every other request of the rig with
+// it.
+type markTransport struct {
+	dyn *dynamicfake.FakeDynamicClient
+	mu  sync.Mutex
+	// mutations are the bodies of the creates and patches sent, in order, by Sandbox name, every
+	// one the transport was sent whatever became of it; holds are the ones to hold.
+	mutations map[string][]string
+	holds     []*markHold
+}
+
+// markWrites are the bodies of the creates and patches the runtime's mark client sent for the
+// Sandbox name, in order, each counted once as it reached the transport, whatever became of it.
+func (g *rig) markWrites(name string) []string {
+	g.marks.mu.Lock()
+	defer g.marks.mu.Unlock()
+	return slices.Clone(g.marks.mutations[name])
+}
+
+// markHold is the nth create or patch (from 1, counting every one the runtime's mark client sent
+// for the Sandbox) of the Sandbox named sandbox, which the mark transport holds: reached closes once
+// it arrives, and it enters g.dyn once release is closed (letGo).
+type markHold struct {
+	sandbox          string
+	nth              int
+	reached, release chan struct{}
+}
+
+// holdMarkWrite holds the nth create or patch of the Sandbox named sandbox the runtime's mark
+// client sends (markTransport).
+func (g *rig) holdMarkWrite(sandbox string, nth int) *markHold {
+	h := &markHold{sandbox: sandbox, nth: nth, reached: make(chan struct{}), release: make(chan struct{})}
+	g.marks.mu.Lock()
+	defer g.marks.mu.Unlock()
+	g.marks.holds = append(g.marks.holds, h)
+	return h
+}
+
+// awaitReached waits until the held request has arrived at the transport.
+func (h *markHold) awaitReached(t *testing.T) {
+	t.Helper()
+	testwait.Receive(t, fmt.Sprintf("mark write %d of %s to reach the rig's transport", h.nth, h.sandbox), h.reached)
+}
+
+// letGo sends the held request on into g.dyn.
+func (h *markHold) letGo() { close(h.release) }
+
+func (m *markTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	parts := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
+	if len(parts) < 6 || parts[0] != "apis" || parts[3] != "namespaces" || parts[5] != sandboxGVR.Resource {
+		return nil, fmt.Errorf("the rig's mark transport serves Sandboxes alone, not %s %s", req.Method, req.URL.Path)
+	}
+	name := ""
+	if len(parts) > 6 {
+		name = parts[6]
+	}
+	var body []byte
+	if req.Body != nil {
+		read, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		body = read
+	}
+	sandboxes := m.dyn.Resource(sandboxGVR).Namespace(parts[4])
+	code := http.StatusOK
+	var object *unstructured.Unstructured
+	var err error
+	switch {
+	case req.Method == http.MethodGet && name != "":
+		object, err = sandboxes.Get(req.Context(), name, metav1.GetOptions{})
+	case req.Method == http.MethodPatch && name != "":
+		if err := m.hold(req.Context(), name, body); err != nil {
+			return nil, err
+		}
+		object, err = sandboxes.Patch(req.Context(), name, types.PatchType(req.Header.Get("Content-Type")), body, metav1.PatchOptions{})
+	case req.Method == http.MethodPost && name == "":
+		var created unstructured.Unstructured
+		if err := created.UnmarshalJSON(body); err != nil {
+			return nil, err
+		}
+		if err := m.hold(req.Context(), created.GetName(), body); err != nil {
+			return nil, err
+		}
+		object, err = sandboxes.Create(req.Context(), &created, metav1.CreateOptions{})
+		code = http.StatusCreated
+	default:
+		return nil, fmt.Errorf("the rig's mark transport serves no %s %s", req.Method, req.URL.Path)
+	}
+	if err != nil {
+		return m.refusal(req, err)
+	}
+	raw, err := object.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return markResponse(req, code, nil, raw), nil
+}
+
+// hold keeps body as a create or patch of the Sandbox name and, where a test holds it, waits until
+// the test lets it go, or until the request's own context ends, when it goes nowhere.
+func (m *markTransport) hold(ctx context.Context, name string, body []byte) error {
+	m.mu.Lock()
+	m.mutations[name] = append(m.mutations[name], string(body))
+	var held *markHold
+	for _, h := range m.holds {
+		if h.sandbox == name && h.nth == len(m.mutations[name]) {
+			held = h
+		}
+	}
+	m.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	close(held.reached)
+	select {
+	case <-held.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// refusal is the API server's answer to a request the fake answered with err (markTransport): the
+// Status err holds, at its code. A failed test of a JSON patch is one, the 422 Invalid
+// applySandboxPatches gives for it.
+func (m *markTransport) refusal(req *http.Request, err error) (*http.Response, error) {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return nil, err
+	}
+	answer := status.Status()
+	answer.Kind, answer.APIVersion = "Status", "v1"
+	header := http.Header{}
+	if answer.Details != nil && answer.Details.RetryAfterSeconds > 0 {
+		header.Set("Retry-After", strconv.Itoa(int(answer.Details.RetryAfterSeconds)))
+	}
+	raw, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	return markResponse(req, cmp.Or(int(answer.Code), http.StatusInternalServerError), header, raw), nil
+}
+
+// markResponse is an HTTP answer to req of code, header (Content-Type application/json unless it
+// names another) and body.
+func markResponse(req *http.Request, code int, header http.Header, body []byte) *http.Response {
+	if header == nil {
+		header = http.Header{}
+	}
+	if header.Get("Content-Type") == "" {
+		header.Set("Content-Type", "application/json")
+	}
+	return &http.Response{
+		Status: fmt.Sprintf("%d %s", code, http.StatusText(code)), StatusCode: code, Header: header,
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Request: req,
+	}
+}
+
+// patchAnswer is one answer a real API server gave a write of the mark, captured on kind
+// (testdata/patch-answers/README.md): its code, the Retry-After and Content-Type it sent where it
+// sent them, and its body, JSON or the text it was.
+type patchAnswer struct {
+	Code    int               `json:"code"`
+	Headers map[string]string `json:"headers"`
+	Body    json.RawMessage   `json:"body"`
+}
+
+// capturedAnswer is the captured answer of that name (testdata/patch-answers/<name>.json).
+func capturedAnswer(t testing.TB, name string) patchAnswer {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "patch-answers", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer patchAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("decode the captured answer %s: %v", name, err)
+	}
+	return answer
+}
+
+// header is the answer's headers.
+func (a patchAnswer) header() http.Header {
+	header := http.Header{}
+	for key, value := range a.Headers {
+		header.Set(key, value)
+	}
+	return header
+}
+
+// payload is the answer's body as the API server sent it: the JSON, or the text a JSON string
+// holds.
+func (a patchAnswer) payload() []byte {
+	var text string
+	if json.Unmarshal(a.Body, &text) == nil {
+		return []byte(text)
+	}
+	return a.Body
+}
+
+// statusError is the error client-go makes of the answer, a Kubernetes Status, at its code
+// (apierrors.FromObject): what a rig's reactor returns to stand for it.
+func (a patchAnswer) statusError(t testing.TB) error {
+	t.Helper()
+	var status metav1.Status
+	if err := json.Unmarshal(a.Body, &status); err != nil || status.Kind != "Status" {
+		t.Fatalf("the captured answer %s is no Kubernetes Status: %v", a.Body, err)
+	}
+	return apierrors.FromObject(&status)
 }

@@ -8,7 +8,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,7 +16,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -47,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -196,7 +195,7 @@ const (
 // is never called for it.
 //
 // What this test reaches of the google-service-account type, and what it does not:
-// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets}
+// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts}
 // with no BaseURL and no HTTP client, so the one BROKER_* setting the minter reads binds each
 // secret to its account and none points the compiled binary at another IAM endpoint, and this
 // test adds none of the latter. It reaches one instead through seams every Go program already
@@ -265,7 +264,7 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		t.Fatalf("the broker refused one of this run's secrets at boot; every one of them must be served:\n%s", broker.Boot)
 	}
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 	// The access review below reads a period whose end is at least an hour old, which the route
 	// requires because an audit id is not commit order: a row of a period still open could be
@@ -648,21 +647,14 @@ func (s requesterSession) actor() string {
 }
 
 // run runs the real agent-secrets binary as this session and answers its exit code and both
-// streams. It fails t only when the process could not be run at all: a nonzero exit is an answer
-// this test reads, not a failure of the harness.
+// streams. A nonzero exit is an answer this test reads; a command still running when the test's
+// waits give up fails the test.
 func (s requesterSession) run(t *testing.T, cli, brokerURL string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	cmd := exec.Command(cli, args...)
-	cmd.Env = agentSecretsEnv(brokerURL, s.keyDir)
-	var out, errs strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errs
-	var exit *exec.ExitError
-	if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
-		t.Fatalf("agent-secrets %s as %s: %v", strings.Join(args, " "), s.actor(), err)
-	}
+	ran := runAtStart(t, "agent-secrets "+strings.Join(args, " ")+" as "+s.actor(), cli, agentSecretsEnv(brokerURL, s.keyDir), args...)
 	t.Logf("$ agent-secrets %s (as %s on %s)\n< exit %d\n< stdout: %s\n< stderr: %s",
-		strings.Join(args, " "), s.actor(), s.name, cmd.ProcessState.ExitCode(), out.String(), errs.String())
-	return cmd.ProcessState.ExitCode(), out.String(), errs.String()
+		strings.Join(args, " "), s.actor(), s.name, ran.exit, ran.stdout, ran.stderr)
+	return ran.exit, ran.stdout, ran.stderr
 }
 
 // enrolCLISession is one agent session as its launcher makes one: the real client's own keygen
@@ -969,7 +961,7 @@ func (s *requesterStore) reread(t *testing.T, broker *brokerProcess, databaseURL
 // Service Account Credentials API.
 //
 // The IAM endpoint has to be reached by name, because the compiled binary holds that name:
-// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets}
+// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts}
 // with no BaseURL, so the one BROKER_* setting the minter reads binds each secret to its account
 // and none points the minter anywhere else, and this test adds none of the latter. It is reached instead through
 // seams every Go program already honours and a deployment may already set — HTTPS_PROXY for the
@@ -1104,8 +1096,10 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 		if strings.Contains(r.URL.Path, requesterGCPAdminAccount) {
 			minted = requesterGCPAdminToken
 		}
+		// An expireTime as IAM answers one: the group reader's and the cluster reader's token
+		// sources refuse a mint with none.
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted})
+		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted, "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
 	}))
 	iam.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
 	iam.StartTLS()

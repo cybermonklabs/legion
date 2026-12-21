@@ -43,3 +43,9 @@ const (
 
 // latestVar is a variable, which the rule does not read.
 var latestVar = "select id from artifact_reviews where artifact_id = $1 limit 1" // allowed: a variable, not a constant
+
+// inlineNewest declares its one-row read inside its body.
+func inlineNewest() string {
+	const inlineQuery = "select id from artifact_reviews where artifact_id = $1 limit 1" // allowed: a constant declared in a function is no package-level constant
+	return inlineQuery
+}

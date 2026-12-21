@@ -1,4 +1,5 @@
-/** Answer, Ask back and Reply are writes the rows re-read, the picked session's message is read
+/** @stack real
+ *  Answer, Ask back and Reply are writes the rows re-read, the picked session's message is read
  *  back from the fake Envoy, and the decision-block rows answer inside the live document. */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -6,6 +7,7 @@ import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/re
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
+import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { drawer } from "./inbox-drawer";
@@ -14,7 +16,8 @@ import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { openRefPicker, pickReference } from "./ref-picker";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
+import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
@@ -70,15 +73,25 @@ function postedComments(page: Page, issueKey: string): KeyedWrite<unknown>[] {
   return watchWrites(page, "POST", `/api/v1/issues/${issueKey}/comments`);
 }
 
-/** Opens `path` once every write the page shows has landed. While one is still out the page asks
- *  the browser to confirm leaving (`features/writes/write-storage.ts`), which Playwright answers
- *  by staying, so the navigation ends `net::ERR_ABORTED`; an answer's response reaches the network
- *  a few milliseconds before the page takes it (CI run 46036933044, this file's Inbox row on the
- *  iPhone: the answer's 200 at 410134 ms, the goto at 410136 ms, `beforeunload` at 410143 ms).
- *  The page lets go of a write's kept copy as it takes the answer, so none kept is the page
- *  ready to leave. */
-async function gotoOnceWritesLand(page: Page, path: string): Promise<void> {
+/** Opens `path` once the page is done with the answer to `askId` it sent from the Inbox: every
+ *  write the page shows has landed, and the Inbox has moved off the row the answer took out of
+ *  it. While a write is still out the page asks the browser to confirm leaving
+ *  (`features/writes/write-storage.ts`), which Playwright answers by staying, so the navigation
+ *  ends `net::ERR_ABORTED`; an answer's response reaches the network a few milliseconds before
+ *  the page takes it (CI run 46036933044, this file's Inbox row on the iPhone: the answer's 200
+ *  at 410134 ms, the goto at 410136 ms, `beforeunload` at 410143 ms). The page lets go of a
+ *  write's kept copy as it takes the answer, so none kept is the page ready to leave. The Inbox
+ *  re-reads its rows after that, and the answered row leaves them: below the column's width the
+ *  reading view steps back to the list, and at it the column moves the selection off the row.
+ *  Either is a navigation of the page's own, and one made while a goto is under way cancels the
+ *  goto, which also ends `net::ERR_ABORTED` (CI run 47925657550, this file's Inbox Ask back row
+ *  on the iPhone: no write kept by 654150 ms, the goto at 654182 ms, the page at `/` by
+ *  654244 ms). An address that no longer names the answered row is the Inbox done moving. */
+async function gotoOnceAnswerSettles(page: Page, askId: string, path: string): Promise<void> {
   await expect.poll(() => keptWrites(page), { message: "a write the page shows is out" }).toBe(0);
+  await expect(page, "the Inbox is still on the answered row").not.toHaveURL(
+    new RegExp(`[?&]item=${askId}(&|$)`)
+  );
   await page.goto(path);
 }
 
@@ -110,8 +123,21 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  The time's words are the form the place draws at its own width (`Timestamp`'s `shortUnder`:
  *  the card's short form under 32rem of body), so the places compare the instant, and each
  *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
- *  of that instant in the form the place draws, at the page's own clock. */
+ *  of that instant in the form the place draws, at the page's own clock.
+ *
+ *  A session asker's name comes from the agent registry (`GET /api/v1/agents/states`), which a fresh
+ *  page reads once a session name is drawn (`SessionName.tsx`). Until the page has taken that
+ *  read's answer, the name is the session's short id and its mark inside the header carries
+ *  `data-agent-state="unknown"`, so each place is read once no session its headers draw is
+ *  unknown. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
+  const drawnHeaders = place.locator("[data-ask-header]");
+  // A header first, so the count below reads a drawn header and not a place still empty.
+  await expect(drawnHeaders.first()).toBeAttached();
+  await expect(
+    drawnHeaders.locator('[data-agent-state="unknown"]'),
+    "a session the header names is unknown until the page takes the agent registry's answer"
+  ).toHaveCount(0);
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the header is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {
@@ -335,7 +361,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     await pickPlanner(field, "Ask ");
 
     // Ask back posts it as a comment that names the session, and the session gets it.
-    await card.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await sendAskBack(card);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
@@ -352,7 +378,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
       .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
 
     // The recorded answer reads the session as a link to it.
-    await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
+    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const answered = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
     const link = answered.locator(`a[data-dispatch-ref="dispatch://agent/${planner.session_id}"]`);
     await expect(link).toHaveText("@Planner");
@@ -379,11 +405,12 @@ test("a decision block's answer area picks a session the same way and asks back 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     const card = await expectHosted(block);
-    // The answer box stands in place under the options.
-    const field = card.getByLabel("Your answer");
+    // The answer box stands in place under the options, named for the question back it holds
+    // while none is picked.
+    const field = card.getByLabel("Ask a question back");
     await pickPlanner(field, "Ask ");
 
-    await card.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await sendAskBack(card);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: blockAsk.id, body: `Ask ${plannerMention}` }]);
@@ -412,7 +439,7 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     // place under its options.
     const openCard = conversation.getByTestId(`ask-${ask.id}`);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
-    await openCard.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await sendAskBack(openCard);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
@@ -485,14 +512,12 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
     const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    // Each refused press's half second is spent on the page's clock at once (`spendPageClock`):
+    // installed before the page's first load, so every timer the page sets is the clock's.
+    await page.clock.install();
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const answer = card.getByRole("button", { exact: true, name: "Answer" });
-    const askBack = card.getByRole("button", { exact: true, name: "Ask back" });
-    for (const [button, reason] of [
-      [answer, EMPTY_ANSWER_REFUSAL],
-      [askBack, EMPTY_DRAFT_REFUSAL],
-    ] as const) {
+    const expectRefused = async (button: Locator, reason: string) => {
       // A refused button keeps its place in the tab order, so the reader can reach and hold it;
       // pressing it anyway does nothing. The press is read after it as well as the reach before
       // it: a forced press lands on whatever the page leaves at that point, and the Reply half
@@ -512,13 +537,40 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       await expect(card.getByText(reason, { exact: true })).toBeVisible();
       await expect(card.getByText(reason, { exact: true })).not.toHaveClass(/\bsr-only\b/);
       await expect(button).toHaveAccessibleDescription(reason);
-    }
-    // Nothing being sent cannot be awaited: half a second is the window either press would have
-    // reached the server in, and every write this row makes lands well inside it.
-    await page.waitForTimeout(500);
+    };
+    await expectRefused(
+      card.getByRole("button", { exact: true, name: "Answer" }),
+      EMPTY_ANSWER_REFUSAL
+    );
+    // The menu's Ask back refuses the same empty box, and its press sends nothing.
+    await card.locator("[data-ask-menu-button]").click();
+    const askBackItem = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
+    await expect(askBackItem).toHaveAttribute("aria-disabled", "true");
+    await expect(askBackItem).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
+    // A refused item keeps the focus and its menu on both Enter and a pointer press. Playwright
+    // treats aria-disabled as disabled, so force the pointer press to exercise its handler.
+    await askBackItem.focus();
+    await expect(askBackItem).toBeFocused();
+    await askBackItem.press("Enter");
+    await expect(askBackItem).toBeFocused();
+    await askBackItem.click({ force: true });
+    await expect(askBackItem).toBeFocused();
+    await expect(page.locator("[data-ask-menu]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    // Nothing being sent cannot be awaited: half a second of the page's clock is the window either
+    // press would have reached the server in, and every write this row makes lands well inside
+    // it. The round trip after it has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      500,
+      () => JSON.stringify({ answers, comments }),
+      JSON.stringify({ answers: [], comments: [] }),
+      "a refused Answer or Ask back sent a write"
+    );
     expect(answers).toEqual([]);
     expect(comments).toEqual([]);
 
+    await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
     // And the same card, given words, answers: `answers` is the list this page's answers land
     // in, so its empty read above is Answer's refusal and not a watch on an address the page
     // never posts to. The answer is waited for as well as its request, so the page below loads
@@ -537,7 +589,7 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       .toEqual([{ expected_edited_at: null, selected: [], text: "Ship it." }]);
     await landed;
 
-    await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
+    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const turn = conversationTurn(page, decided.id);
     await turn.getByRole("button", { name: "Write a reply" }).click();
     const reply = turn.getByRole("button", { exact: true, name: "Reply" });
@@ -568,9 +620,16 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     );
     await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     await turn.getByLabel("Reply").press("ControlOrMeta+Enter");
-    // Nothing being sent cannot be awaited: half a second is the window a press that was going
-    // to post this reply would have posted it in.
-    await page.waitForTimeout(500);
+    // Nothing being sent cannot be awaited: half a second of the page's clock is the window a
+    // press that was going to post this reply would have posted it in. The round trip after it
+    // has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      500,
+      () => JSON.stringify(comments),
+      JSON.stringify([]),
+      "a refused Reply sent a write"
+    );
     expect(comments).toEqual([]);
 
     // And the box, given words, posts its reply: `comments` is the list this page's comments
@@ -610,7 +669,7 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
       .poll(() => answers.map((write) => write.input))
       .toEqual([{ expected_edited_at: null, selected: [], text: `See ${line}` }]);
 
-    await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
+    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const turn = conversationTurn(page, decided.id);
     await turn.getByRole("button", { name: "Write a reply" }).click();
     const replyField = turn.getByLabel("Reply");

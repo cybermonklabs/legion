@@ -26,7 +26,7 @@ const (
 // function's name (cmCaller) and parkGate reads park's the same way (lockCaller, parkLockSite),
 // so this list must name those functions as their frames name them: the code-rule analyzer
 // senderlocks (internal/lint/senderlocks) holds it to the package's source in every vet run,
-// where the model itself runs only in its own job (envoy-go-claim-model).
+// where the model itself runs only in a target of its own (api_claim_model_test).
 var mentionSenderLockSites = map[string]lockSite{
 	"next": lockSiteLane, "claimKnown": lockSiteLane, "markTrying": lockSiteLane, "claimedDuring": lockSiteLane,
 	"park": lockSiteLane, "reportLate": lockSiteLane,

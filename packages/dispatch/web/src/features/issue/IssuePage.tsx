@@ -1,26 +1,43 @@
+import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  Navigate,
+  NavigationType,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 
-import { ApiError } from "../../api/client";
-import type { Artifact, IssuePriority } from "../../api/types";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
+import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
+import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
+import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -28,21 +45,23 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
-import { IssueHeader } from "./IssueHeader";
+import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
+import { PRIORITY_TRIGGER_SELECTOR } from "./PriorityControl";
 import { stateForIssue } from "./pins";
-import { SpecRequirements } from "./SpecRequirements";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
@@ -64,8 +83,13 @@ export function IssuePage(): ReactNode {
   if (unknownToShell(pathname)) return <NotFoundPage />;
   // key={route.key}: switching to a different issue remounts IssueDetail
   // fresh (discarding any unsaved local drafts); switching tabs within the
-  // same issue keeps route.key unchanged, so it only re-renders.
-  return <IssueDetail key={route.key} route={route} />;
+  // same issue keeps route.key unchanged, so it only re-renders. The following's watch stands
+  // above it, so the move to the issue that owns an item goes on with it (`ContinuedRedirect`).
+  return (
+    <FollowingReaderActsProvider>
+      <IssueDetail key={route.key} route={route} />
+    </FollowingReaderActsProvider>
+  );
 }
 
 const itemNoun: Record<ItemRoute["kind"], string> = {
@@ -96,7 +120,10 @@ function ItemLandingFailure({
   }
   return (
     <section>
-      <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
+      <h1
+        className={`text-xl font-semibold ${textPrimaryOnCanvas}`}
+        {...{ elementtiming: PAGE_ERROR }}
+      >
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
@@ -115,21 +142,22 @@ function ItemLandingFailure({
 const HEADER = "[data-issue-header]";
 const LABELS_TRIGGER = 'button[aria-label="Edit labels"]';
 const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin issue"]';
-const PRIORITY_SELECT = 'select[aria-label^="Priority of "]';
-const STATUS_SELECT = 'select[aria-label="Status"]';
-const TITLE_HEADING = 'h1[tabindex="0"]';
+const TITLE_BUTTON = 'button[aria-label="Edit title"]';
 
-/** The header control `selector` names, or `null` when it is absent or refuses input (a closed
- *  issue, a save in flight): the one fact both the key's `run` and the `when` that offers it read,
- *  so a shortcut is listed exactly while its control would take a click. */
+/** The header control `selector` names, or `null` when it is absent or refuses input: disabled,
+ *  or held with `aria-disabled` (the status's and the priority's triggers on a closed issue or
+ *  while a save is in flight, the labels' trigger while their save is out, `IssueLabels`). It is
+ *  the one fact both the key's `run` and the `when` that offers it read, so a shortcut is listed
+ *  exactly while its control would take a click. */
 function usableControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
   if (node == null) {
     return null;
   }
-  const disabled =
-    (node instanceof HTMLButtonElement || node instanceof HTMLSelectElement) && node.disabled;
-  return disabled ? null : node;
+  const refused =
+    node.getAttribute("aria-disabled") === "true" ||
+    (node instanceof HTMLButtonElement && node.disabled);
+  return refused ? null : node;
 }
 
 /**
@@ -172,6 +200,11 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
   { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
 
+/** The Element Timing marks of a panel's first-screen content, and of a page that draws an error
+ *  in place of the issue: their paint is the tab's first screen (`lib/first-load.ts`). */
+const PANEL_CONTENT = "issue-panel-content";
+const PAGE_ERROR = "issue-page-error";
+
 /** One of the two role-document tab panels, Verification and Plan. They differ only in the tab
  *  they name and the component that frames the document; the panel itself, the lazy-mount guard
  *  and the `ArtifactDocument` under it are one thing, written once. */
@@ -185,11 +218,7 @@ function RoleDocumentPanel({
   onVersionChange,
   tab,
 }: {
-  Tab: (props: {
-    artifact: Artifact | undefined;
-    children?: ReactNode;
-    issueKey: string;
-  }) => ReactNode;
+  Tab: (props: RoleDocumentTabProps) => ReactNode;
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
@@ -198,6 +227,7 @@ function RoleDocumentPanel({
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
 }): ReactNode {
+  const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
     <div
       aria-hidden={!active}
@@ -207,10 +237,12 @@ function RoleDocumentPanel({
       role="tabpanel"
     >
       {activated ? (
-        <Tab artifact={artifact} issueKey={issueKey}>
+        <Tab artifact={artifact} documentHasWords={documentHasWords} issueKey={issueKey}>
           {artifact === undefined ? null : (
             <ArtifactDocument
               artifact={artifact}
+              firstTextTiming={PANEL_CONTENT}
+              onFirstText={setDocumentHasWords}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               onVersionChange={(version) => onVersionChange(artifact, version)}
@@ -221,6 +253,75 @@ function RoleDocumentPanel({
         </Tab>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The Spec panel's document: the spec, with the coverage read of its requirements
+ * (`GET /api/v1/issues/{key}/coverage`), read once for each mount of the panel. While the panel
+ * draws the live spec, each requirement's block carries its own marks
+ * (`features/doc/requirement-marks.tsx`), and one line under the document says when the read
+ * failed or found no requirement. A past version draws neither, and nothing is drawn for the read
+ * while it is out.
+ */
+function SpecDocument({
+  issueKey,
+  ...documentProps
+}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+  issueKey: string;
+}): ReactNode {
+  const coverage = useQuery(issueCoverageQuery(issueKey));
+  // The marks follow the state of the read and not its data alone: a refetch that fails keeps the
+  // data of the answer before it, and an `artifact.version` event refetches this read
+  // (`api/event-refresh.ts`).
+  const requirements =
+    coverage.isError || coverage.data === undefined
+      ? undefined
+      : (coverage.data.requirements ?? []);
+  const live = documentProps.version === undefined;
+  // The tab's first screen is the spec's first words; a spec with none paints its requirements'
+  // empty state in their place (`lib/first-load.ts`). Element Timing reports an element only if it
+  // carries its mark when it paints, so the empty state is drawn anew once the editor says the
+  // spec holds no words (`key`).
+  const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
+  return (
+    <div className="space-y-4">
+      <ArtifactDocument
+        {...documentProps}
+        firstTextTiming={PANEL_CONTENT}
+        onFirstText={setDocumentHasWords}
+        requirementCoverage={{ requirements }}
+      />
+      {live && coverage.isError ? (
+        <p className={dangerText}>Could not load the requirement coverage.</p>
+      ) : null}
+      {live && requirements?.length === 0 ? (
+        <EmptyState
+          elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
+          key={documentHasWords === false ? "marked" : "unmarked"}
+          label="Requirements empty state"
+          message="This spec marks no requirements."
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** The issue's documents as the Conversation reads them (`IssueDocumentAddress`), selected out of
+ *  the issue read, whose answers are shared structurally. An answer that moves none of them - a
+ *  new version of a document, the new sequence every event of the issue brings - hands back the
+ *  list as it was, and the Conversation draws none of its cards again. */
+function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
+  return (issue.artifacts ?? []).map(
+    ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
+      id,
+      issue_key,
+      kind,
+      primary,
+      project,
+      session_id,
+      slug,
+    })
   );
 }
 
@@ -239,6 +340,42 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
+  // Each tab's first load is recorded here, by today's page and only by it (`lib/first-load.ts`):
+  // the record reads its first screen from the active tab panel, which the new outline page does
+  // not draw. Where the load starts is read as the address changes, so a load an address moved to
+  // with no press starts at that change, and the record counts every read since, the issue's own
+  // among them. The record itself starts once the issue's read has answered, as the tab is only
+  // known then (a document's address names Spec or Artifacts by the issue's documents). A change
+  // of tab or issue stops the record before and starts the next; an address replaced on the same
+  // tab keeps it, and spends the start read for that address, so a later change of tab with no
+  // change of address starts from then.
+  const { pathname } = usePageAddress();
+  const pushed = useNavigationType() === NavigationType.Push;
+  const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
+  useEffect(() => {
+    loadTrigger.current = firstLoadTrigger(pathname, { pushed });
+  }, [pathname]);
+  const answered = issue.data !== undefined || issue.isError;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
+  useEffect(() => {
+    if (!answered) return;
+    const trigger = loadTrigger.current ?? firstLoadTrigger(pathname);
+    loadTrigger.current = undefined;
+    return startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, trigger);
+  }, [answered, route.key, activeTab]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
+  useEffect(() => {
+    // After the effect above: an address the issue's answer met that started no record spends
+    // its start.
+    if (answered) loadTrigger.current = undefined;
+  }, [answered, pathname]);
+  // Keep the margin's opening reads with the document while this page still waits to mount it:
+  // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An
+  // error or an item landing has no document to wait for.
+  usePageReadsPending(
+    !issue.isError && !state.isError && (issue.isPending || state.isPending) && activeTab in drawn
+  );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
@@ -255,6 +392,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const [routeDocumentHasWords, setRouteDocumentHasWords] = useState<boolean | undefined>(
+    undefined
+  );
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {
@@ -289,22 +429,25 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
+  // Quote reply and Define on words of a comment, a message or an ask on the page
+  // (`threads/quote-reply.ts`).
+  useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
       effect: "moves the reader",
       id: "status",
       keys: "s",
       label: "Focus the status",
-      run: () => usableControl(STATUS_SELECT)?.focus(),
-      when: () => usableControl(STATUS_SELECT) !== null,
+      run: () => usableControl(STATUS_TRIGGER_SELECTOR)?.focus(),
+      when: () => usableControl(STATUS_TRIGGER_SELECTOR) !== null,
     },
     {
       effect: "moves the reader",
       id: "priority",
       keys: "p",
       label: "Focus the priority",
-      run: () => usableControl(PRIORITY_SELECT)?.focus(),
-      when: () => usableControl(PRIORITY_SELECT) !== null,
+      run: () => usableControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
+      when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
     {
       effect: "moves nothing",
@@ -312,7 +455,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       keys: ["0", "1", "2", "3"],
       label: "Set priority P0–P3",
       run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
-      when: () => usableControl(PRIORITY_SELECT) !== null && outsideInputsAndAskCards(),
+      when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null && outsideInputsAndAskCards(),
     },
     {
       effect: "moves the reader",
@@ -323,14 +466,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(LABELS_TRIGGER) !== null,
     },
     {
-      // The heading takes focus only while the issue is open: closed, its `tabIndex` is -1 and
-      // `onFocus` does not open the editor, so the key is offered exactly while it edits.
+      // The header draws its Edit title button only while the issue is open, so the key is
+      // offered exactly while the title can be edited. The key presses that button, which opens
+      // the editor when it is activated and not when it takes the focus.
       effect: "moves the reader",
       id: "title",
       keys: "e",
       label: "Edit the title",
-      run: () => usableControl(TITLE_HEADING)?.focus(),
-      when: () => usableControl(TITLE_HEADING) !== null,
+      run: () => usableControl(TITLE_BUTTON)?.click(),
+      when: () => usableControl(TITLE_BUTTON) !== null,
     },
     {
       effect: "moves nothing",
@@ -341,11 +485,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
     },
     {
-      // `s` and `p` put focus in a native select, where every single-key binding is suspended
-      // and the next keystroke is the select's own type-ahead - `t` would pick Todo or Testing
-      // rather than start the tab chord. Escape is the way back out, as it is on the Inbox
-      // rows, the board's cards and the architecture rows. The blur takes the focus off the
-      // control and back to the page, which moves the reader.
+      // `s` and `p` put the focus on an option list's trigger, the status's or the priority's.
+      // There every single-key binding is suspended, and the next keystroke is the control's own:
+      // the list's search, which a character typed on its closed trigger opens. So `t` opens the
+      // list with `t` in its text box rather than start the tab chord. Escape is the way back
+      // out, as it is on the Inbox rows, the board's cards and the architecture rows. Each
+      // trigger keeps the focus while it is held (`aria-disabled`), so Escape leaves it then too.
+      // The blur takes the focus off the control and back to the page, which moves the reader.
       effect: "moves the reader",
       id: "back",
       inEditable: true,
@@ -354,7 +500,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       run: () => (document.activeElement as HTMLElement | null)?.blur(),
       when: () => {
         const active = document.activeElement;
-        return active === usableControl(STATUS_SELECT) || active === usableControl(PRIORITY_SELECT);
+        const header = document.querySelector(HEADER);
+        return (
+          active === header?.querySelector(STATUS_TRIGGER_SELECTOR) ||
+          active === header?.querySelector(PRIORITY_TRIGGER_SELECTOR)
+        );
       },
     },
     ...tabChords.map(({ keys, label, tab }) => ({
@@ -394,9 +544,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
+  const documentAddresses = useQuery({
+    ...issueQuery(route.key),
+    select: documentAddressesOf,
+  }).data;
   const issueArtifacts = useMemo(
-    () => new Map((issue.data?.artifacts ?? []).map((artifact) => [artifact.id, artifact])),
-    [issue.data?.artifacts]
+    () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
+    [documentAddresses]
   );
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
@@ -409,44 +563,34 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
   if (issue.isError || state.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message="Couldn't load this issue."
-              onRetry={() => {
-                void issue.refetch();
-                void state.refetch();
-              }}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueLoadError
+        elementTiming={PAGE_ERROR}
+        error={issue.error}
+        issueKey={route.key}
+        onRetry={() => {
+          void issue.refetch();
+          void state.refetch();
+        }}
+      />
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending") {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
-    return <p className={dangerText}>Could not load this issue.</p>;
+    return (
+      <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
+        Could not load this issue.
+      </p>
+    );
   }
   // The rewrite replaces the address with the whole id rather than adding to the reader's
-  // history, so Back still leaves the page they came from.
+  // history, so Back still leaves the page they came from. The move to the issue that owns the
+  // item is replaced too, as the same following of the address (`ContinuedRedirect`).
+  if (landing?.kind === "redirect" && landing.owner !== undefined) {
+    return <ContinuedRedirect to={landing.to} />;
+  }
   if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
     return <Navigate replace to={landing.to} />;
   }
@@ -462,7 +606,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const spec = drawn.spec;
   const routeDocument = drawn.artifacts;
   if (spec === undefined) {
-    return <p className={dangerText}>Could not load this issue&apos;s primary document.</p>;
+    return (
+      <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
+        Could not load this issue&apos;s primary document.
+      </p>
+    );
   }
 
   const issueState = stateForIssue(state.data, issue.data.key);
@@ -528,24 +676,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <div className="space-y-4">
-            <ArtifactDocument
-              artifact={spec}
-              askId={askId}
-              commentId={commentId}
-              highlightTerm={highlightTerm}
-              isClosed={isClosed}
-              onToolbarChange={handleSpecToolbarChange}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              showDiff={specShowDiff}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-            />
-            <SpecRequirements issueKey={issueKey} />
-          </div>
+          <SpecDocument
+            artifact={spec}
+            askId={askId}
+            commentId={commentId}
+            highlightTerm={highlightTerm}
+            isClosed={isClosed}
+            issueKey={issueKey}
+            onToolbarChange={handleSpecToolbarChange}
+            owner={{ key: issueKey, kind: "issue" }}
+            onVersionChange={(version) => {
+              setSpecShowDiff(false);
+              selectDocumentVersion(spec, version);
+            }}
+            showDiff={specShowDiff}
+            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+          />
         ) : null}
       </div>
       <RoleDocumentPanel
@@ -606,12 +752,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-children-panel"
         role="tabpanel"
       >
-        {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+        {activatedTabs.children ? (
+          <ChildrenTab issue={issue.data} visible={activeTab === "children"} />
+        ) : null}
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
         artifact={routeDocument}
         artifactRoute={artifactRoute}
+        documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}
         isPrimaryArtifactRoute={isPrimaryArtifactRoute}
         mounted={activatedTabs.artifacts}
@@ -625,6 +774,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             artifact={routeDocument}
             askId={askId}
             commentId={commentId}
+            firstTextTiming={PANEL_CONTENT}
+            onFirstText={setRouteDocumentHasWords}
             highlightTerm={highlightTerm}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
@@ -657,7 +808,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.decisions ? (
           <DecisionsPanel
             artifacts={issue.data?.artifacts ?? []}
-            decisionsDocument={drawn.decisions}
             isClosed={isClosed}
             issueKey={issueKey}
           />

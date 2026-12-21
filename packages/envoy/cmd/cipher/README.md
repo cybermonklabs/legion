@@ -62,9 +62,10 @@ machine in
 login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
 session's grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
-store (AWS Secrets Manager or GCP Secret Manager, or, on a local stack, the memory store's file the
-broker's settings name as `memory_secrets_file`) under whatever credential its environment gives
-it - the store's own IAM decides what that credential may do; the memory store takes none - and
+store (AWS Secrets Manager, GCP Secret Manager or a 1Password vault, or, on a local stack, the
+memory store's file the broker's settings name as `memory_secrets_file`) under whatever credential
+its environment gives it - the store's own permissions decide what that credential may do; the
+memory store takes none - and
 then asks the broker to reread each secret written, so the change
 is served at once; those forms need no helper and no session. On GCP, `secret create` makes the
 secret, empty and with its tags, before it asks for the value, so a store that refuses the create
@@ -117,7 +118,7 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
+is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
 or `anthropic-federation`, or `none` for a stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
@@ -217,7 +218,9 @@ this order, and needs no registered agent session:
    signed with the sign-in's key, answers not live. That read is made only for such a sign-in.
    The command then says so on stderr, in one line ending `; using the <source> source` where a
    later source serves, or `; tried the <source> source next` before that source's own refusal.
-   `renew` never passes a sign-in over: it reports the ended enrollment (exit 76).
+   `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no
+   renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where
+   the sign-in's record names no enrollment, it registers one first.
 3. `helper`: `agent-secrets-helper`, asked first whether the caller is in a session it registered.
    Absent when there is no socket and no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset, no
    helper unit installed), or the helper answers `NOT_A_SESSION`, as it does for a process that
@@ -256,7 +259,8 @@ it, so a grant a person approved lasts to its own end and a request waits for it
 long the session waits between commands. It records its use, and a request it leaves waiting for a
 person, in the sign-in's renewal directory beside its record (a 0700 `<hash>.renewal` in the
 sign-in store), and starts `agent-secrets renew --sign-in` where no renewer holds that directory's
-`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there. It
+`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there and
+naming itself by its pid in `renewers` there while it runs. It
 renews at a third of the lease while a command used the sign-in less than one lease ago, a recorded
 request is still pending, or a grant of the enrollment that has an end is still live, and stops
 once none holds, once the record names no enrollment or is gone, once the broker refuses the
@@ -275,6 +279,18 @@ while none does; a helper that finds no record of its boxes keeps the sign-in on
 until that sign-in leaves the box.
 A command that cannot keep the sign-in renewed says so on stderr, for each enrollment it keeps,
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
+
+Every session of a sign-in signs with its one enrollment, and the broker keeps one pending
+request for each name of an enrollment, so while one session's request waits for its person the
+broker refuses another session's ask for the same name for another `--ttl` (`REQUEST_PENDING`).
+The note a command leaves in the renewal directory's `pending/` for each request names what it
+asked for, the enrollment it signed as and a hash of the broker address it asked, and the use form
+reads the notes of its own enrollment and broker address before it asks: a pending request that
+asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
+approval runs the command with that request's grant, and if it ends expired or cancelled the
+command asks once for its own; one that holds one of its names and asked for anything else, or
+that the broker names in a `REQUEST_PENDING` refusal with no such note, is waited out with no ask,
+and the command asks for its own once it is decided. Both waits count against the one `--wait`.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,
@@ -304,11 +320,11 @@ and the line ends `(a helper from before this release; its binary is /proc/<pid>
 
 A Kubernetes pod an operator launches by hand needs no credential a person installs and no machine
 login a person approves: it logs in and enrols itself with the projected ServiceAccount token its
-own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, and the token
-must be the pod's own projection, not one `kubectl create token` minted, since a login bound to no
-pod enrols nothing. It then holds a session key and its enrollment id in its key dir, as a box
-does, and a machine login, which Dispatch's machine-login page lists; each `enroll --pod` run logs
-in again with a launcher key it keeps only in memory.
+own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, or a person's
+pod's (below), and the token must be the pod's own projection, not one `kubectl create token`
+minted, since a login bound to no pod enrols nothing. It then holds a session key and its
+enrollment id in its key dir, as a box does, and a machine login, which Dispatch's machine-login
+page lists; each `enroll --pod` run logs in again with a launcher key it keeps only in memory.
 
 ```sh
 export AGENT_SECRETS_URL=https://broker.example AGENT_SECRETS_KEY_DIR=/run/agent-secrets
@@ -335,12 +351,30 @@ refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enroll
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
 
+A broker that cannot check the pod's token, because the discovery document or the key set of the
+token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod`
+waits that wait out and asks again, on its login, its enrolment and the renewal of an enrollment
+its key already holds, reading a wait above 60 s as 60 s, for at most two minutes from its start
+across all three; it then exits 1 with a line naming the outage and how long it tried, which it
+records in `<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits
+the larger of its own backoff (2 s, doubling to 10 s) and that wait before its next renewal.
+
 A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person acts for that person, and
 names its Dispatch projects as that person's session does: `enroll --pod` sends the list
 `AGENT_SECRETS_PROJECTS` holds, or `--projects` over it. The broker takes the list only when
 Dispatch says the person may see every project on it. A restricted member's pod enrols nothing,
 whatever it names (`RESTRICTED_MEMBER_ENROLLS_NOTHING`). Any other pod names no project: the
 broker refuses its list `PROJECTS_NEED_A_PERSON`.
+
+A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names, running as an
+account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
+`person`, and acts as above for the person its `agent-session/owner` label names, while the
+namespace's roster group lists them, under a session the broker names for the pod's UID
+(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
+`PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
+which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
+`ACCOUNT_NOT_LISTED`, and the line says to name its service with `--service`.
 
 **Nothing in the pod ends its enrollment.** `unenroll` goes through the machine's
 `agent-secrets-helper`, which a pod has not, so a pod cannot end its own; and the broker is never
@@ -373,8 +407,11 @@ the job the same way, with `dispatch result --issue KEY --check c1 --verdict pas
 placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
 proving the trade with a key it makes in memory and never writes. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
-`AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, and
-nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
+`AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
+when the placeholder it answers is not of the form the broker mints a result grant's in
+(`agent-secrets-placeholder-result-` and 32 letters and digits), since it goes into the child's
+environment and, in a GitHub job, into the job's log, and nothing when `DISPATCH_URL` names a host
+the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
 child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
 (`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`
@@ -604,14 +641,16 @@ agent-secrets grant revoke <grant_id>
 agent-secrets-helper sessions
 ```
 
-`machine list` shows your machines' logins and your pods' logins, `grant list` the live grants of
-your sessions and those you approved, and `agent-secrets-helper sessions` the sessions this
+`machine list` shows your machines' logins and your pods' logins, `grant list` your live grants
+(each grant, on any session, whose recorded approver is you or a group that lists you, and each
+grant of a session that acts for you now), and `agent-secrets-helper sessions` the sessions this
 machine's helper holds.
-`grant revoke` ends a grant: from your own shell it is the operator's revoke of any of these
-grants, and from inside a session it ends a grant given to the broker identity (enrollment) the
-session signs as; a grant of another enrollment is refused `was given to another broker identity
-(enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that one
-enrollment, and so its grants.
+`grant revoke` takes a grant's id, whether or not `grant list` shows it: from your own shell it is
+the operator's revoke, which the broker allows by the same rule as **Revoke** on Dispatch's **Live
+grants** page, and from inside a session it ends a grant given to the broker identity (enrollment)
+the session signs as; a grant of another enrollment is refused `was given to another broker
+identity (enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that
+one enrollment, and so its grants.
 
 Owners manage the secrets themselves, with no helper, under the credential of the first source
 the command finds: on AWS, the AWS SDK's own order, in the broker's account (access keys in
@@ -620,9 +659,14 @@ the command finds: on AWS, the AWS SDK's own order, in the broker's account (acc
 Cloud, `CLOUDSDK_AUTH_ACCESS_TOKEN`, else the credentials file `GOOGLE_APPLICATION_CREDENTIALS`
 names, else the gcloud configuration or login `CLOUDSDK_ACTIVE_CONFIG_NAME` or
 `CLOUDSDK_CORE_ACCOUNT` names, else the well-known credentials file, else the active gcloud
-account, else the metadata server. The memory store of a local stack takes no sign-in: the forms
+account, else the metadata server; on 1Password, a service account's token in
+`OP_SERVICE_ACCOUNT_TOKEN`, through the 1Password SDK, else whatever your own `op` is signed in as
+(`OP_ACCOUNT` chooses among its accounts), every value given to `op` on its standard input and
+never among its arguments. The memory store of a local stack takes no sign-in: the forms
 write the file the broker's settings name, which names no person, so `--owner me` is refused
-there and the owner is named outright. Each store opens through the store registry, and a broker
+there and the owner is named outright. On 1Password `secret delete` moves the item to the vault's
+Archive, and `secret restore` refuses, since neither the SDK nor `op` has a call that restores an
+item: restore it from the 1Password app's Archive. Each store opens through the store registry, and a broker
 whose settings name a store this build does not hold is refused before any store is called. A
 source that is present but broken stops the command, and so
 does a profile variable that names a profile the AWS config does not hold; every form prints the

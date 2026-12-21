@@ -1,9 +1,10 @@
-/** The preview card a `dispatch://` reference opens: what it draws, when it opens and closes,
+/** @stack stub
+ *  The preview card a `dispatch://` reference opens: what it draws, when it opens and closes,
  *  and which pointer gestures must not take it away.
  *
  *  Every row reads the card and the page around it against one fixed answer for the issue it
  *  previews, so each runs against a recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"). The phone row stayed in
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The phone row stayed in
  *  `hover-preview.e2e.ts`: the `iphone` project runs no stubbed row.
  */
 import { expect, type Page } from "@playwright/test";
@@ -51,7 +52,7 @@ async function centreInBoard(page: Page, key: string): Promise<void> {
   }, key);
 }
 
-test("hovering a dispatch:// reference in a comment previews the target issue; Escape closes it @pr", async ({
+test("hovering a dispatch:// reference in a comment previews the target issue; Escape closes it", async ({
   page,
   scene,
 }, testInfo) => {
@@ -92,7 +93,7 @@ test("hovering a dispatch:// reference in a comment previews the target issue; E
   await expect(card).toHaveCount(0);
 });
 
-test("hovering a board card previews the issue and moving onto the card keeps it open @pr", async ({
+test("hovering a board card previews the issue and moving onto the card keeps it open", async ({
   page,
   scene,
 }, testInfo) => {
@@ -162,7 +163,7 @@ test("hovering a board card previews the issue and moving onto the card keeps it
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 });
 
-test("a card survives a held-button drag that leaves its reference and comes back @pr", async ({
+test("a card survives a held-button drag that leaves its reference and comes back", async ({
   page,
   scene,
 }) => {
@@ -224,7 +225,7 @@ test("a card survives a held-button drag that leaves its reference and comes bac
   await page.mouse.up();
 });
 
-test("a card survives a held-button move from the card back onto its reference @pr", async ({
+test("a card survives a held-button move from the card back onto its reference", async ({
   page,
   scene,
 }) => {

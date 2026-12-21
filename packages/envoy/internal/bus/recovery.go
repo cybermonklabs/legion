@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,11 +17,10 @@ import (
 
 // callbacks are what the client tells each of its connections to report its events to. nats.go
 // runs them one at a time, in the order of the events, on the connection's own dispatcher
-// goroutine, so each of them returns at once: the connected flag's moves are the stores and
-// clears of noteConnection, the event is reported to the callers waiting on one
-// (connectionChanged), the disconnect hooks a KV cache registers to stop following its bucket are
-// run in place (onDisconnect), and a connection event's work is handed to a goroutine of the
-// client's (queueReconnect).
+// goroutine. noteConnection records the connected flag and the advertised payload limit;
+// connectionChanged wakes callers waiting on the event. Disconnect hooks run in place
+// (onDisconnect); the reconnect's subscriptions and hooks run on a goroutine of the client's
+// (queueReconnect).
 func (c *Client) callbacks() connectCallbacks {
 	return connectCallbacks{
 		reconnected:  c.queueReconnect,
@@ -66,9 +66,9 @@ func (c *Client) queueReconnect(nc *nats.Conn) {
 // the publish denials and the refusal of the core subscription are the connection's past, the core
 // subscription is recorded as sent on this session (sentOn, sentReconnects), and a refusal of
 // what nats.go re-sent is reported after this callback and marks the subscription again
-// (onAsyncError, where the order is what keeps the mark from outliving its refusal). It runs on
-// nats.go's callback goroutine, so it takes the client's locks and nothing else: no request, no
-// wait.
+// (onAsyncError, where the order keeps the mark from outliving its refusal). It reads the NATS
+// reconnect count before taking the client's locks, so a stalled write cannot hold up a publish's
+// reads of the connection, the JetStream context or the denial record through those locks.
 //
 // nc is the connection already in c.Conn, reconnected in place, and the JetStream context taken
 // from it keeps working, so neither field is reassigned here. A callback nats.go delivers late
@@ -79,9 +79,10 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	if c.stopped() {
 		return
 	}
+	reconnects := reconnectsOf(nc)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if nc != c.Conn {
+	if nc != c.Conn || c.stopped() {
 		return
 	}
 	c.markHooksDueLocked()
@@ -94,7 +95,7 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	c.subscriptionsMu.Lock()
 	core := &c.subscriptions[coreSubscription]
 	core.refused = false
-	core.sentOn, core.sentReconnects = nc, nc.Stats().Reconnects
+	core.sentOn, core.sentReconnects = nc, reconnects
 	c.subscriptionsMu.Unlock()
 }
 
@@ -215,14 +216,18 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 // the connection is closed rather than hand deliveries to a process that is exiting. A reconnect
 // that came before Drain stopped the client is the drain's: nats.go can run its callback only once
 // the drain is under way, and by then the drain itself is draining what nats.go re-sent, so closing
-// there would cut off the deliveries still in their handlers.
+// there would cut off the deliveries still in their handlers. nats.go's Stats waits for its
+// connection lock, which nats.go holds through a reconnect's dial and handshake, so it is read with
+// c.mu let go: the current connection and the count Drain took under c.mu are read in one hold of
+// it, and a held handshake then keeps no caller of c.mu waiting behind this callback.
 func (c *Client) closeStopped(nc *nats.Conn) {
 	c.mu.Lock()
+	current, drained := nc == c.Conn, c.drainedReconnects
+	c.mu.Unlock()
 	// A callback reports at least one reconnect, and a client stopped by Close alone leaves the
 	// count at 0, so only a reconnect Drain counted at its stop matches.
-	reconnectedBeforeTheDrain := nc == c.Conn && nc.Stats().Reconnects == c.drainedReconnects
-	c.mu.Unlock()
-	if !reconnectedBeforeTheDrain {
+	if !current || nc.Stats().Reconnects != drained {
+		markClosing(nc)
 		nc.Close()
 	}
 }
@@ -243,7 +248,9 @@ func (c *Client) closeStopped(nc *nats.Conn) {
 // only until it ends. A request sent on a connection that then drops gets no answer, and one that
 // waited out its own bound (10 s for most) there would keep the next reconnect's run behind this
 // one (TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest). A hook whose context
-// has ended returns, with the context's error or its request's.
+// has ended returns, with the context's error or its request's. Under that context Reconnected
+// answers false for a loss of a call on a bucket handle a hook has yet to move (inHookRun), rather
+// than wait for the end of the run it is part of.
 func (c *Client) AddReconnectHook(hook func(ctx context.Context, conn *nats.Conn) error) {
 	if hook == nil {
 		return
@@ -285,11 +292,15 @@ func (c *Client) onDisconnect() {
 
 // AddDrainHook registers an end Drain gives to state attached to NATS that the client does not
 // subscribe for itself, such as KV watchers, while the connection still carries requests. Drain
-// runs each hook once, in the order they were added, after the delivery subscriptions have drained
-// or run out their share of the timeout, and before the connection's own drain, with ctx ending at
-// Drain's deadline, or as soon as the connection is lost, with ErrConnectionLost as its cause. A
-// drain of a connection that is reconnecting runs every hook on a context that has already ended
-// that way, then closes the connection at once, since nothing it sent would reach the server.
+// runs every hook once, all at once, after the delivery subscriptions have drained or run out
+// their share of the timeout, and waits for every one to return before the connection's own
+// drain, with ctx ending at Drain's deadline, or as soon as the connection is lost, with
+// ErrConnectionLost as its cause. The hooks have no order of execution, whatever the order they
+// were added in: a hook that waits, such as a KV watcher's end on a read of its bucket's stream
+// still in flight, holds back none of the others' requests, and a hook whose steps must come in
+// an order holds both steps itself. A drain of a connection that is reconnecting runs every hook
+// on a context that has already ended that way, then closes the connection at once, since nothing
+// it sent would reach the server.
 //
 // The connection's own drain cannot end a KV watcher cleanly. nats.go deletes the ordered
 // consumer it created for the watcher once it has removed the watcher's subscription
@@ -312,9 +323,14 @@ func (c *Client) AddDrainHook(hook func(ctx context.Context)) {
 // deleted by its inactive threshold.
 var ErrConnectionLost = errors.New("bus: the connection was lost during the drain")
 
-// runDrainHooks runs the drain hooks one after another on conn, each bounded by deadline, a moment
-// on the client's clock (WithClock) whose deadline a call into nats.go still reads
-// (clock.WithShownDeadline), and by conn staying connected.
+// runDrainHooks runs the drain hooks on conn, each on a goroutine of its own and all at once, and
+// returns once every one has returned, so no hook waits for another and the connection's drain or
+// close, which its caller does next, follows the last of them. They share one context, bounded by
+// deadline, a moment on the client's clock (WithClock) whose deadline a call into nats.go still
+// reads (clock.WithShownDeadline), and by conn staying connected. A connection already lost ends
+// the base context before the deadline contexts are built from it, so every hook finds it ended
+// on every clock: on a fake or held clock, the shown deadline's context learns of a later end of
+// its parent only on a goroutine.
 func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.drainHooks)
@@ -324,15 +340,15 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	ctx, cancelDeadline := c.ownClock().WithDeadline(ctx, deadline)
-	defer cancelDeadline()
-	ctx, cancelShown := clock.WithShownDeadline(ctx)
-	defer cancelShown()
 	lost := conn.StatusChanged(nats.DISCONNECTED, nats.RECONNECTING, nats.CLOSED)
 	defer conn.RemoveStatusListener(lost)
 	if !conn.IsConnected() {
 		cancel(ErrConnectionLost)
 	}
+	ctx, cancelDeadline := c.ownClock().WithDeadline(ctx, deadline)
+	defer cancelDeadline()
+	ctx, cancelShown := clock.WithShownDeadline(ctx)
+	defer cancelShown()
 	go func() {
 		select {
 		case _, ok := <-lost:
@@ -342,9 +358,11 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 		case <-ctx.Done():
 		}
 	}()
+	var running sync.WaitGroup
 	for _, hook := range hooks {
-		hook(ctx)
+		running.Go(func() { hook(ctx) })
 	}
+	running.Wait()
 }
 
 // rewatch runs the reconnect hooks on the current connection while they are due (hooksDue), one
@@ -355,7 +373,8 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 // counted since. A run superseded by its connection's loss or the client's stop (errRunSuperseded)
 // is neither: it keeps no error and covers nothing, so the hooks stay due and the run the next
 // connection event brings moves every piece of state again, whatever this one moved before it was
-// cancelled.
+// cancelled. Every run's end, after what it kept, ends the waits for a handle's move
+// (endHookRun).
 func (c *Client) rewatch() error {
 	c.rewatchMu.Lock()
 	defer c.rewatchMu.Unlock()
@@ -366,6 +385,7 @@ func (c *Client) rewatch() error {
 	if !due {
 		return nil
 	}
+	defer c.endHookRun()
 	if err := c.runReconnectHooks(conn); err != nil {
 		if errors.Is(err, errRunSuperseded) {
 			return err
@@ -504,9 +524,10 @@ var (
 // not CONNECTED as the run begins, or when the client stops. nats.go answers no request sent on a
 // connection that then drops, and fails none of them at the drop (it clears its waiting requests
 // only at a close), so a request under this context is what lets a run end when its connection is
-// gone rather than at the request's own bound.
+// gone rather than at the request's own bound. It is marked as a run's (hookRunKey), so a hook's
+// own Reconnected does not wait for the end of the run it is part of.
 func (c *Client) whileConnected(conn *nats.Conn) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancelCause(context.Background())
+	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), hookRunKey{}, true))
 	if conn == nil {
 		cancel(errRunConnectionLost)
 		return ctx, func() {}

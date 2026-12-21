@@ -30,3 +30,18 @@ func (p *Pool) Begin(ctx context.Context) error { return p.pool.Begin(ctx) }
 func (p *Pool) BeginTx(ctx context.Context, options pgxpool.TxOptions) error {
 	return p.pool.BeginTx(ctx, options)
 }
+
+// OwnerLocker is what an owner lock is taken through.
+type OwnerLocker interface {
+	Exec(ctx context.Context, sql string, args ...any) error
+}
+
+// LockOwners takes the owners' lock.
+func LockOwners(ctx context.Context, q OwnerLocker) error {
+	return q.Exec(ctx, "select pg_advisory_xact_lock(1)")
+}
+
+// LockOwnersShared takes the owners' lock shared; no keyed path calls it any longer.
+func LockOwnersShared(ctx context.Context, q OwnerLocker) error {
+	return q.Exec(ctx, "select pg_advisory_xact_lock_shared(1)")
+}

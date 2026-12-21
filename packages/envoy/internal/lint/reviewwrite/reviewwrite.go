@@ -39,7 +39,7 @@ import (
 // number of inserts or updates than WriterInserts and WriterUpdates.
 var Analyzer = &analysis.Analyzer{
 	Name:     "reviewwrite",
-	Doc:      "reports a write of artifact_reviews outside docs.QueueReview's file, internal/dispatch/docs/approval_review.go",
+	Doc:      "reports a write of artifact_reviews in a non-test file outside docs.QueueReview's file, internal/dispatch/docs/approval_review.go, and that file holding another number of inserts or updates of the table than the rule's",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -56,9 +56,7 @@ const (
 	WriterUpdates = 2
 )
 
-// reviewTable names artifact_reviews as a statement may write it: bare, schema-qualified, quoted,
-// or both.
-const reviewTable = `(?:"?public"?\.)?(?:"artifact_reviews"|artifact_reviews\b)`
+var reviewTable = sqltext.TablePattern("artifact_reviews")
 
 // The writes of the table, their words apart by \s+ so this source folds to no write of its own.
 var (

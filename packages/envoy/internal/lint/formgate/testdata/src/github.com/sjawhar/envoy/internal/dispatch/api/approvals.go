@@ -30,11 +30,17 @@ func (s *server) carryBreaksForm() error { return s.approvalDocuments() }
 // approvalDocuments judges each document an approval covers.
 func (s *server) approvalDocuments() error { return s.refuseSpecForm() }
 
-// prepareRestoration opens withdrawn asks again, twice, beside the form's judgment.
-func (s *server) prepareRestoration(ids []string) {
+// prepareRestoration opens withdrawn asks that are no approval request again, and hands the
+// requests to openRestoredRequests.
+func (s *server) prepareRestoration(ids, requests []string) {
 	docs.WriteRestoredAsks(ids)
+	s.openRestoredRequests(requests)
+}
+
+// openRestoredRequests opens withdrawn approval requests again, beside the form's judgment.
+func (s *server) openRestoredRequests(requests []string) {
 	_ = s.specFormOf()
-	docs.WriteRestoredAsks(ids)
+	docs.WriteRestoredAsks(requests)
 }
 
 func (s *server) getArtifactSpecForm() error { return s.specFormOf() }

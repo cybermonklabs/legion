@@ -2,18 +2,18 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,7 +52,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps := rig.deps
 	callDeps.Store = call
 	routes := http.NewServeMux()
-	t.Cleanup(Register(routes, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(routes, t.Context(), callDeps).Wait)
 	backend := singleConnectionBackend(t, ctx, call)
 
 	// Neither node is in the store before this: the person has written nothing, and the broker's
@@ -61,7 +61,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 		{graphstore.KindPerson, brokerTestPerson},
 		{graphstore.KindSession, brokerTestSession},
 	} {
-		if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, absent.kind, absent.id); err != nil || held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, absent.kind, absent.id); err != nil || held {
 			t.Fatalf("the store already holds %s %s: %t (err %v), so two new nodes are not what this races",
 				absent.kind, absent.id, held, err)
 		}
@@ -135,9 +135,8 @@ func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.St
 // orderDeadlockNote names a 40P01 in a failure, the answer this test exists to keep out of the
 // comment path.
 func orderDeadlockNote(err error) string {
-	var failure *pgconn.PgError
-	if errors.As(err, &failure) && failure.Code == "40P01" {
-		return " (40P01: the two writes took the author's two nodes in opposite orders)"
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		return " (" + pgerrcode.DeadlockDetected + ": the two writes took the author's two nodes in opposite orders)"
 	}
 	return ""
 }

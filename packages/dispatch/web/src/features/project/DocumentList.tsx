@@ -20,13 +20,14 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { formatArtifactBytes, versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
+import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -42,7 +43,8 @@ function documentUpdatedAt(document: Artifact): string {
  *  Issue (the issue it belongs to, when it has one) and Updated. From `sm` they are the four
  *  columns of a grid whose first column shrinks, the name truncating with its whole text as its
  *  title; on a phone Name takes a line of its own and the other three share the line under it,
- *  each moving to the next line whole when that line is too narrow. */
+ *  each moving to the next line whole when that line is too narrow. A project's document is not
+ *  removed (`removalIsOffered`), so the row offers no Delete. */
 function DocumentRow({ document }: { document: Artifact }): ReactNode {
   // The latest version's stored size (its markdown's bytes), so a document near the size cap
   // shows in the list without being opened.
@@ -108,7 +110,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery({
     queryKey: ["project", project, "artifacts"],
-    queryFn: () => api.listProjectArtifacts(project, true),
+    queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
   });
 
   if (documents.isPending) {

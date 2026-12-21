@@ -1,18 +1,17 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
 
-import type { IssueDecisions } from "../web/src/api/types";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
-  baseUrl,
   createAsk,
   createIssue,
   createIssueArtifact,
   createProject,
   getIssue,
   patchIssue,
-  userHeaders,
 } from "./api";
+import { listTrigger } from "./filters";
+import { functionInPage } from "./function-in-page";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
@@ -22,9 +21,12 @@ export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typefa
 
 declare global {
   interface Window {
-    /** `holdClipboard`'s clipboard: how many writes were made, and the resolve of each write
-     *  still held. */
-    __dispatchHeldClipboard?: { held: (() => void)[]; writes: number };
+    /** `holdClipboard`'s clipboard: how many writes were made, and the answers of each write
+     *  still held, its resolve and its reject. */
+    __dispatchHeldClipboard?: {
+      held: { reject: (reason: unknown) => void; resolve: () => void }[];
+      writes: number;
+    };
     /** `holdFrames`' release: hands every held animation frame to the browser's next frame and
      *  puts the page's own `requestAnimationFrame` back. */
     __dispatchReleaseFrames?: () => void;
@@ -44,8 +46,9 @@ declare global {
  *   `[data-identity-block]`, with `data-condensed` on the header once the page has scrolled more
  *   than 40 px (`IssueHeader.tsx`).
  * - **The properties line** `[data-testid="issue-state-actions"]`: the status
- *   (`select[aria-label="Status"]`), the priority and the assignee (each a `select` named
- *   `Priority of <key>` and `Assignee of <key>`, drawn over an `aria-hidden` badge), the
+ *   (`select[aria-label="Status"]`), the priority and the assignee (each the shared list's single
+ *   pick: a button named `Priority of <key>` or `Assignee of <key>` and then the value it draws,
+ *   `priorityTrigger` and `assigneeTrigger`), the
  *   children's progress `[data-testid="issue-progress-children"]` and
  *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, the
  *   approval control, the route's marker `[data-testid="issue-route-unreachable"]`, the labels
@@ -89,7 +92,7 @@ export const TWENTY_LABELS = [
   "presets",
   "contents",
   "composer",
-  "decisions",
+  "revisions",
   "verification",
   "plan",
   "children",
@@ -328,18 +331,6 @@ export function waitingCount(page: Page): Locator {
   return issueHeader(page).getByTestId("issue-whose-turn");
 }
 
-/** The issue's decisions as the server reads them for alice, each with `waiting_review`
- *  (`GET /api/v1/issues/{key}/decisions`). `e2e/api.ts` wraps no read of the route, so this is a
- *  plain fetch with her sign-in, as `e2e/bare-references.e2e.ts` reads an issue. */
-export async function issueDecisions(key: string): Promise<IssueDecisions> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/decisions`;
-  const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders("alice") });
-  if (!response.ok) {
-    throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()) as IssueDecisions;
-}
-
 /** Details, the drawer over the right of the page. */
 export function details(page: Page): Locator {
   return page.locator("aside[data-details]");
@@ -369,13 +360,18 @@ function cssValue(value: string): string {
   return value;
 }
 
-/** The value a badge-and-select control shows a reader: the badge drawn under the `select`
- *  named `label` (`web/src/features/issue/badge-select.ts`). The badge is hidden from assistive
- *  technology, because the select carries the name. */
-export function badgeValue(page: Page, label: string): Locator {
-  return issueHeader(page).locator(
-    `:has(> select[aria-label="${cssValue(label)}"]) > [aria-hidden="true"]`
-  );
+/** The header's priority: the trigger of the shared list's single pick (`MultiSelect`), named
+ *  `Priority of <key>` and then the priority it draws, and drawing that priority's words as the
+ *  value a reader reads (`listTrigger`). */
+export function priorityTrigger(page: Page, key: string): Locator {
+  return listTrigger(issueHeader(page), `Priority of ${key}`);
+}
+
+/** The header's assignee: the trigger of the shared list's single pick (`MultiSelect`), named
+ *  `Assignee of <key>` and then the person it draws, and drawing that person's words as the
+ *  value a reader reads (`listTrigger`). */
+export function assigneeTrigger(page: Page, key: string): Locator {
+  return listTrigger(issueHeader(page), `Assignee of ${key}`);
 }
 
 /** The header's approval chip of the document `artifactId`: the issue's own chip, or the chip of
@@ -452,7 +448,9 @@ export async function holdReviewReads(
 /**
  * Every element the header draws that a reader reads or presses, by what it is: its test id, or
  * its tag with the name a reader hears; and every run of words drawn outside those, as
- * `text <its words>`. Words count as drawn outside them where an element holds a text of its own
+ * `text <its words>`. The name is the element's `aria-label`, else the words of the elements its
+ * `aria-labelledby` names, as the shared list's single pick is named (`Assignee of <key> alice`),
+ * else its own words. Words count as drawn outside them where an element holds a text of its own
  * and no part that holds no other part - a control, the title, a test id around words alone -
  * holds that element: the project, the key and a pill are text in a span, and a property added
  * that way is named too. A part that holds others, as the properties line does, names nothing
@@ -460,6 +458,20 @@ export async function holdReviewReads(
  */
 export function headerParts(page: Page): Promise<string[]> {
   return issueHeader(page).evaluate((header) => {
+    const wordsOf = (element: Element | null) =>
+      (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const nameOf = (part: Element) => {
+      const labelledBy = part.getAttribute("aria-labelledby");
+      return (
+        part.getAttribute("aria-label") ??
+        (labelledBy === null
+          ? wordsOf(part)
+          : labelledBy
+              .split(/\s+/)
+              .map((id) => wordsOf(document.getElementById(id)))
+              .join(" "))
+      );
+    };
     const all = [...header.querySelectorAll("a, button, select, h1, textarea, [data-testid]")];
     const leaves = all.filter(
       (part) => !all.some((other) => other !== part && part.contains(other))
@@ -468,8 +480,7 @@ export function headerParts(page: Page): Promise<string[]> {
       .filter((part) => part.checkVisibility())
       .map(
         (part) =>
-          part.getAttribute("data-testid") ??
-          `${part.tagName.toLowerCase()} ${part.getAttribute("aria-label") ?? (part.textContent ?? "").replace(/\s+/g, " ").trim()}`
+          part.getAttribute("data-testid") ?? `${part.tagName.toLowerCase()} ${nameOf(part)}`
       );
     const texts = [...header.querySelectorAll("*")].filter(
       (element) =>
@@ -483,7 +494,7 @@ export function headerParts(page: Page): Promise<string[]> {
     // their own - a number in a sentence - are one run and not two.
     const words = texts
       .filter((element) => !texts.some((other) => other !== element && other.contains(element)))
-      .map((element) => `text ${(element.textContent ?? "").replace(/\s+/g, " ").trim()}`);
+      .map((element) => `text ${wordsOf(element)}`);
     return [...parts, ...words];
   });
 }
@@ -516,20 +527,28 @@ export function undersizedTargets(page: Page): Promise<string[]> {
   });
 }
 
-/** The controls the header holds to 24 px tall at every width: the status, the priority, the
- *  assignee, the count, Approve (`Approve v3` on a stale approval), Request changes, the labels'
- *  count and the control that copies the key, 24 by 24 px as row one's other controls are, each
- *  as `<name>: <height>` where it is drawn shorter. The two actions are the buttons whose words
- *  are an action's (`ACTION_WORDS`), the patterns the header itself finds them by. */
+/** The controls the header holds to 24 px tall at every width: the status, the priority's and
+ *  the assignee's triggers, the count, Approve (`Approve v3` on a stale approval), Request
+ *  changes, the labels' count and the control that copies the key, 24 by 24 px as row one's
+ *  other controls are, each as `<name>: <height>` where it is drawn shorter. The two actions are
+ *  the buttons whose words are an action's (`ACTION_WORDS`), the patterns the header itself
+ *  finds them by. A list's trigger is the button whose `aria-labelledby` names first the hidden
+ *  element that holds `Priority of <key>` or `Assignee of <key>` (`MultiSelect`). */
 export function shortControls(page: Page, key: string): Promise<string[]> {
   const actionWords = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return issueHeader(page).evaluate(
     (header, { actionWords, key }) => {
       const actions = actionWords.map((source) => new RegExp(source));
+      const trigger = (name: string) =>
+        [...header.querySelectorAll("button[aria-labelledby]")].find(
+          (button) =>
+            document.getElementById(button.getAttribute("aria-labelledby")?.split(" ")[0] ?? "")
+              ?.textContent === name
+        ) ?? null;
       const named: [string, Element | null][] = [
         ["the status", header.querySelector('select[aria-label="Status"]')],
-        ["the priority", header.querySelector(`select[aria-label="Priority of ${key}"]`)],
-        ["the assignee", header.querySelector(`select[aria-label="Assignee of ${key}"]`)],
+        ["the priority", trigger(`Priority of ${key}`)],
+        ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
         ["the labels' count", header.querySelector('[data-testid="issue-labels-left"]')],
         ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
@@ -559,11 +578,13 @@ interface HeaderReading {
  * The header's band and the lines drawn in it. A line is a run of drawn text: every text node of
  * the page inside the band and inside the header's own column, one box per line the text wraps
  * to, and a form control's value as a box of its own font size at the control's middle, since a
- * select draws its value without a text node. Boxes that overlap vertically are one line. Text a
- * box of at most a pixel clips away, or that is invisible or transparent, is not drawn. Null when
- * the page draws no header or no view row.
+ * select draws its value without a text node. Each box is cut by each box that clips it in the
+ * browser, so text partly inside a clip counts only its visible part, and boxes whose cut parts
+ * overlap vertically are one line. Text wholly outside a clip, in a clipping box of at most a
+ * pixel, invisible, or inside a transparent box is not drawn. Null when the page draws no header
+ * or no view row.
  */
-function headerReading(page: Page): Promise<HeaderReading | null> {
+export function headerReading(page: Page): Promise<HeaderReading | null> {
   return page.evaluate(() => {
     const root = document.querySelector("[data-issue-page]");
     const header = root?.querySelector("header[data-issue-header]") ?? null;
@@ -579,19 +600,102 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
     };
     const top = column.top;
     const bottom = row.getBoundingClientRect().top;
-    const inBand = (box: DOMRect): boolean =>
-      box.width > 0 &&
-      box.height > 0 &&
+    interface Box {
+      readonly bottom: number;
+      readonly left: number;
+      readonly right: number;
+      readonly top: number;
+    }
+    const inBand = (box: Box): boolean =>
+      box.right > box.left &&
+      box.bottom > box.top &&
       box.bottom > top &&
       box.top < bottom &&
       box.right > column.left &&
       box.left < column.right;
-    const drawn = (element: Element): boolean => {
+    const open: Box = { bottom: Infinity, left: -Infinity, right: Infinity, top: -Infinity };
+    const cut = (rect: Box, clip: Box): Box => ({
+      bottom: Math.min(rect.bottom, clip.bottom),
+      left: Math.max(rect.left, clip.left),
+      right: Math.min(rect.right, clip.right),
+      top: Math.max(rect.top, clip.top),
+    });
+    // The clips follow the browser's rules, as `e2e/foot-probe.ts`'s `clipOf` reads them: a box
+    // clips what it holds to its padding box on each axis whose overflow is not `visible`, but an
+    // inline, `contents` or table-row box takes no overflow, and the root's overflow (the body's
+    // where the root's is `visible`) clips the screen, which holds the band. A box is held by its
+    // parent, but an absolute one by the nearest box that is positioned or holds a fixed one, and
+    // a fixed one by the nearest box that holds a fixed one, else by the screen; so an
+    // `overflow: hidden` box that does not hold a box leaves it drawn.
+    const rootStyle = getComputedStyle(document.documentElement);
+    const screenClips = new Set<Element>([document.documentElement]);
+    if (rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible") {
+      screenClips.add(document.body);
+    }
+    const holdsFixed = (style: CSSStyleDeclaration): boolean =>
+      [
+        style.transform,
+        style.translate,
+        style.rotate,
+        style.scale,
+        style.perspective,
+        style.filter,
+        style.backdropFilter,
+      ].some((value) => value !== "none") ||
+      /layout|paint|strict|content/.test(style.contain) ||
+      /size/.test(style.containerType) ||
+      /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
+    // The part of the screen `box` leaves what it holds, or null where a box that clips it is at
+    // most a pixel. Each box is read once a reading.
+    const rooms = new Map<Element, Box | null>();
+    const roomIn = (box: Element): Box | null => {
+      if (rooms.has(box)) return rooms.get(box) ?? null;
+      const style = getComputedStyle(box);
+      const clipsX = style.overflowX !== "visible";
+      const clipsY = style.overflowY !== "visible";
+      let room = roomOf(box);
+      if (
+        room !== null &&
+        (clipsX || clipsY) &&
+        box instanceof HTMLElement &&
+        !screenClips.has(box) &&
+        !/^(inline|contents)$|^table-(row|column|header|footer)/.test(style.display)
+      ) {
+        const { height, left, top, width } = box.getBoundingClientRect();
+        const x = left + box.clientLeft;
+        const y = top + box.clientTop;
+        room =
+          width <= 1 || height <= 1
+            ? null
+            : cut(room, {
+                bottom: clipsY ? y + box.clientHeight : Infinity,
+                left: clipsX ? x : -Infinity,
+                right: clipsX ? x + box.clientWidth : Infinity,
+                top: clipsY ? y : -Infinity,
+              });
+      }
+      rooms.set(box, room);
+      return room;
+    };
+    // The room `element`'s own box is drawn in: that of the box that holds it.
+    const roomOf = (element: Element): Box | null => {
+      const { position } = getComputedStyle(element);
+      let holder = element.parentElement;
+      if (position === "absolute" || position === "fixed") {
+        while (holder !== null) {
+          const style = getComputedStyle(holder);
+          if (holdsFixed(style) || (position === "absolute" && style.position !== "static")) break;
+          holder = holder.parentElement;
+        }
+      }
+      return holder === null ? open : roomIn(holder);
+    };
+    // Visibility is inherited, so an element's own value holds its ancestors'; opacity is not,
+    // and a transparent box hides all it holds in the DOM, whatever holds its boxes.
+    const shown = (element: Element): boolean => {
+      if (getComputedStyle(element).visibility !== "visible") return false;
       for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        const style = getComputedStyle(at);
-        if (style.visibility !== "visible" || style.opacity === "0") return false;
-        const box = at.getBoundingClientRect();
-        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return false;
+        if (getComputedStyle(at).opacity === "0") return false;
       }
       return true;
     };
@@ -601,18 +705,23 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
       const content = node.textContent ?? "";
       const element = node.parentElement;
       if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
+      const room = shown(element) ? roomIn(element) : null;
+      if (room === null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      const boxes = [...range.getClientRects()].filter(inBand);
-      if (boxes.length === 0 || !drawn(element)) continue;
+      const rects = [...range.getClientRects()];
+      const boxes = rects.map((rect) => cut(rect, room)).filter(inBand);
+      if (boxes.length === 0) continue;
       // A text that wraps is one box per line; each line is given the characters drawn in it,
       // so a failure names the words of each line rather than the whole text on each.
-      const words = boxes.length === 1 ? [content] : boxes.map(() => "");
-      for (let at = 0; boxes.length > 1 && at < content.length; at += 1) {
+      const words = rects.length === 1 ? [content] : boxes.map(() => "");
+      for (let at = 0; rects.length > 1 && at < content.length; at += 1) {
         range.setStart(node, at);
         range.setEnd(node, at + 1);
-        const glyph = range.getClientRects()[0];
-        if (glyph === undefined) continue;
+        const rect = range.getClientRects()[0];
+        if (rect === undefined) continue;
+        const glyph = cut(rect, room);
+        if (!inBand(glyph)) continue;
         const line = boxes.findIndex(
           (box) => glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1
         );
@@ -624,15 +733,21 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
       });
     }
     for (const control of root.querySelectorAll("select, input:not([type='hidden']), textarea")) {
+      const room = shown(control) ? roomIn(control) : null;
+      if (room === null) continue;
       const box = control.getBoundingClientRect();
-      if (!inBand(box) || !drawn(control)) continue;
       const size = Number.parseFloat(getComputedStyle(control).fontSize);
       const middle = (box.top + box.bottom) / 2;
+      const kept = cut(
+        { bottom: middle + size / 2, left: box.left, right: box.right, top: middle - size / 2 },
+        room
+      );
+      if (!inBand(kept)) continue;
       const text =
         control instanceof HTMLSelectElement
           ? (control.selectedOptions[0]?.textContent ?? "").trim()
           : (control as HTMLInputElement).value;
-      pieces.push({ bottom: middle + size / 2, left: box.left, text, top: middle - size / 2 });
+      pieces.push({ bottom: kept.bottom, left: kept.left, text, top: kept.top });
     }
     pieces.sort((a, b) => a.top - b.top);
     const lines: (typeof pieces)[] = [];
@@ -660,13 +775,85 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
 }
 
 /**
+ * Attaches the header's labels row as `headerReading` meets it: `<name>.json` holds each label's
+ * text rectangles and the boxes of the ancestors that clip it, the reading and the label count's
+ * geometry, and `<name>.png` the page. A caller attaches it just before it asserts a limit, so a
+ * failure there carries the state the reader read.
+ */
+export async function attachHeaderLabels(page: Page, name: string): Promise<void> {
+  const geometry = await page.evaluate(() => {
+    const root = document.querySelector("[data-issue-page]");
+    const header = root?.querySelector("header[data-issue-header]") ?? null;
+    const row = root?.querySelector("[data-filter-row]") ?? null;
+    const labels = header?.querySelector('[data-testid="issue-header-labels"]') ?? null;
+    if (header === null || row === null || labels === null) {
+      throw new Error("the header draws no labels or no view row");
+    }
+    const style = getComputedStyle(labels);
+    return {
+      band: {
+        bottom: row.getBoundingClientRect().top,
+        parts: [...header.children].map((part) => part.getBoundingClientRect().toJSON()),
+      },
+      labels: {
+        box: labels.getBoundingClientRect().toJSON(),
+        chips: [...labels.querySelectorAll("[data-header-label]")].map((chip) => {
+          const clips: {
+            box: DOMRectInit;
+            element: string;
+            overflowX: string;
+            overflowY: string;
+          }[] = [];
+          for (let at: Element | null = chip; at !== null; at = at.parentElement) {
+            const clipping = getComputedStyle(at);
+            if (clipping.overflowX === "visible" && clipping.overflowY === "visible") continue;
+            clips.push({
+              box: at.getBoundingClientRect().toJSON(),
+              element: at.getAttribute("data-testid") ?? at.tagName,
+              overflowX: clipping.overflowX,
+              overflowY: clipping.overflowY,
+            });
+          }
+          const range = document.createRange();
+          range.selectNodeContents(chip);
+          return {
+            box: chip.getBoundingClientRect().toJSON(),
+            clips,
+            rects: [...range.getClientRects()].map((rect) => rect.toJSON()),
+            text: chip.textContent,
+          };
+        }),
+        overflowX: style.overflowX,
+        overflowY: style.overflowY,
+      },
+    };
+  });
+  await test.info().attach(`${name}.json`, {
+    body: JSON.stringify(
+      {
+        geometry,
+        reading: await headerReading(page),
+        labelsAgainstTheCount: await labelsAgainstTheCount(page),
+      },
+      null,
+      2
+    ),
+    contentType: "application/json",
+  });
+  await test.info().attach(`${name}.png`, {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+}
+
+/**
  * The header's height limit at `width`: at 1440 px 3 lines and 130 px, and 4 lines and 130 px
- * where the issue's project gates two or three steps, since the header then draws one approval
- * entry for each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
+ * where the issue's project gates two steps, since the header then draws one approval entry for
+ * each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
  * 8 lines and 250 px while no approval request waits on the reader and 9 lines and 280 px while
  * one does. No other width has a limit.
  */
-function headerLimit(
+export function headerLimit(
   width: number,
   requestWaiting: boolean,
   gatedSteps: number
@@ -809,7 +996,7 @@ export interface LabelsAgainstTheCount {
 
 /** Reads `LabelsAgainstTheCount` off the header's properties line `line`, inside the page.
  *  Playwright sends the page a page function's own source and nothing it closes over, so this
- *  closes over nothing, and a page function builds it there from `LABELS_READING`. */
+ *  closes over nothing, and a page function takes it as a handle (`labelsReading`) and calls it. */
 function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   const box = line.querySelector('[data-testid="issue-header-labels"]');
   if (box === null) throw new Error("the header draws no labels' box");
@@ -838,11 +1025,14 @@ function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
 }
 
-/** The source of `readLabelsAgainstTheCount`, which a page function turns back into the reading
- *  with `new Function`, as `labelsAgainstTheCount` does. A row whose one page function reads the
- *  line at many widths reads with it too, so the two read a chip the same way. Dispatch sends no
- *  Content-Security-Policy, so the page may build a function from a string. */
-export const LABELS_READING = String(readLabelsAgainstTheCount);
+/** `readLabelsAgainstTheCount` in `page`, as a handle a page function takes in its argument and
+ *  calls (`functionInPage`), as `labelsAgainstTheCount` does. A row whose one page function reads
+ *  the line at many widths takes the same handle, so the two read a chip the same way. */
+export function labelsReading(
+  page: Page
+): Promise<JSHandle<(line: Element) => LabelsAgainstTheCount>> {
+  return functionInPage(page, readLabelsAgainstTheCount);
+}
 
 /**
  * Reads `LabelsAgainstTheCount` on the header's properties line. With `narrowBy`, it reads the
@@ -851,19 +1041,19 @@ export const LABELS_READING = String(readLabelsAgainstTheCount);
  * much under its width and the chips are then read. The line keeps the inline width; the row
  * takes it off.
  */
-export function labelsAgainstTheCount(
+export async function labelsAgainstTheCount(
   page: Page,
   narrowBy?: number
 ): Promise<LabelsAgainstTheCount> {
+  const read = await labelsReading(page);
   return propertiesLine(page).evaluate(
-    (line, { narrowBy, reading }) => {
+    (line, { narrowBy, read }) => {
       if (narrowBy !== undefined) {
         line.style.maxWidth = `${line.getBoundingClientRect().width - narrowBy}px`;
       }
-      const read = new Function(`return ${reading}`)() as (line: Element) => LabelsAgainstTheCount;
       return read(line);
     },
-    { narrowBy, reading: LABELS_READING }
+    { narrowBy, read }
   );
 }
 
@@ -880,64 +1070,84 @@ export function holdLabelsAtTheirChips(page: Page): Promise<void> {
   });
 }
 
-/** A title of `lines` lines at the header's width: words added until the heading, drawn whole,
- *  takes that many lines of its own line height. */
-export async function titleOfLines(page: Page, lines: number): Promise<string> {
-  const words = ["The", "header", "keeps", "the", "press", "that", "ends", "a", "title", "edit"];
-  let title = "Edit";
-  for (let index = 0; index < 400; index += 1) {
-    title = `${title} ${words[index % words.length]}`;
-    // The caller waits for the header drawn first, and each call lays out and measures its own
-    // hidden copy within the call.
-    const drawn = await page.evaluate((text) => {
-      const heading = document.querySelector<HTMLElement>(
-        "[data-issue-page] [data-issue-header] h1"
-      );
-      if (heading === null) return 0;
-      const probe = heading.cloneNode() as HTMLElement;
-      probe.textContent = text;
-      probe.style.display = "block";
-      probe.style.webkitLineClamp = "unset";
-      probe.style.width = `${heading.getBoundingClientRect().width}px`;
-      probe.style.position = "absolute";
-      probe.style.visibility = "hidden";
-      heading.parentElement?.append(probe);
+/** For each count of `lines`, the first title that takes that many lines at the header's width:
+ *  words added until the heading, drawn whole, takes that many lines of its own line height. One
+ *  page function adds the words and measures each title on one hidden copy of the heading, laid
+ *  out at the heading's width, so a word costs a layout and no round trip, and every count is
+ *  read off the same walk of titles. It waits for the document's fonts first, so a title is
+ *  measured in the face the header draws it in and not in the fallback a typeface still loading
+ *  leaves. The caller waits for the header drawn first. */
+export function titlesOfLines(page: Page, lines: readonly number[]): Promise<string[]> {
+  return page.evaluate(async (lines) => {
+    await document.fonts.ready;
+    const heading = document.querySelector<HTMLElement>("[data-issue-page] [data-issue-header] h1");
+    if (heading === null) throw new Error("the header draws no title");
+    const words = ["The", "header", "keeps", "the", "press", "that", "ends", "a", "title", "edit"];
+    const probe = heading.cloneNode() as HTMLElement;
+    probe.style.display = "block";
+    probe.style.webkitLineClamp = "unset";
+    probe.style.width = `${heading.getBoundingClientRect().width}px`;
+    probe.style.position = "absolute";
+    probe.style.visibility = "hidden";
+    heading.parentElement?.append(probe);
+    const wanted = new Set(lines);
+    const found = new Map<number, string>();
+    try {
       const lineHeight = Number.parseFloat(getComputedStyle(probe).lineHeight);
-      const count = Math.round((probe.getBoundingClientRect().height - 2) / lineHeight);
+      let title = "Edit";
+      for (let index = 0; index < 400 && found.size < wanted.size; index += 1) {
+        title = `${title} ${words[index % words.length]}`;
+        probe.textContent = title;
+        const drawn = Math.round((probe.getBoundingClientRect().height - 2) / lineHeight);
+        if (wanted.has(drawn) && !found.has(drawn)) found.set(drawn, title);
+      }
+    } finally {
       probe.remove();
-      return count;
-    }, title);
-    if (drawn === lines) return title;
-  }
-  throw new Error(`no title takes ${lines} lines`);
+    }
+    return lines.map((count) => {
+      const title = found.get(count);
+      if (title === undefined) throw new Error(`no title takes ${count} lines`);
+      return title;
+    });
+  }, lines);
+}
+
+/** The first title that takes `lines` lines at the header's width (`titlesOfLines`). */
+export async function titleOfLines(page: Page, lines: number): Promise<string> {
+  const [title] = await titlesOfLines(page, [lines]);
+  return title;
 }
 
 /** The page's clipboard, as `holdClipboard` replaces it. */
 export interface HeldClipboard {
   /** Lets every held write land: each `writeText` promise still out resolves. */
   land(): Promise<void>;
+  /** Refuses every held write: each `writeText` promise still out rejects, as a browser's
+   *  clipboard rejects a write the page may not make (`NotAllowedError`), so `copyText` copies
+   *  through its fallback (`web/src/lib/clipboard.ts`). */
+  refuse(): Promise<void>;
   /** How many writes the page has made to the clipboard. */
   writes(): Promise<number>;
 }
 
 /**
  * Replaces the page's clipboard, before the page loads, with one that counts each
- * `navigator.clipboard.writeText` and holds the promise it returns until the row calls `land`,
- * so a row can press a copy control while its write is out. Called before the row's first
- * navigation, as `recordClipboard` (`clipboard.ts`) is. It lives in this file, not beside
+ * `navigator.clipboard.writeText` and holds the promise it returns until the row calls `land` or
+ * `refuse`, so a row can press a copy control while its write is out. Called before the row's
+ * first navigation, as `recordClipboard` (`clipboard.ts`) is. It lives in this file, not beside
  * `recordClipboard`, because this part changes no browser file of the suite but its own.
  */
 export async function holdClipboard(page: Page): Promise<HeldClipboard> {
   await page.addInitScript(() => {
-    const state = { held: [] as (() => void)[], writes: 0 };
+    const state: NonNullable<Window["__dispatchHeldClipboard"]> = { held: [], writes: 0 };
     window.__dispatchHeldClipboard = state;
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
         writeText: () => {
           state.writes += 1;
-          const { promise, resolve } = Promise.withResolvers<void>();
-          state.held.push(resolve);
+          const { promise, reject, resolve } = Promise.withResolvers<void>();
+          state.held.push({ reject, resolve });
           return promise;
         },
       },
@@ -946,7 +1156,13 @@ export async function holdClipboard(page: Page): Promise<HeldClipboard> {
   return {
     land: () =>
       page.evaluate(() => {
-        for (const resolve of window.__dispatchHeldClipboard?.held.splice(0) ?? []) resolve();
+        for (const write of window.__dispatchHeldClipboard?.held.splice(0) ?? []) write.resolve();
+      }),
+    refuse: () =>
+      page.evaluate(() => {
+        for (const write of window.__dispatchHeldClipboard?.held.splice(0) ?? []) {
+          write.reject(new DOMException("Write permission denied.", "NotAllowedError"));
+        }
       }),
     writes: () => page.evaluate(() => window.__dispatchHeldClipboard?.writes ?? 0),
   };

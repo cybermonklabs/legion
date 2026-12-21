@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -82,7 +83,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 		}
 
 		// The fact api's recordOwnStatusWrite applies for a write Dispatch answered at a sequence.
-		event := intake.OwnStatusWrite(written)
+		event := intake.OwnStatusWrite(written, "", "")
 		fact := intake.ObservedIssue(written)
 		fact.Delivered = &event
 		applyCopyFact(t, w, "api", "status/own-write", fact)
@@ -240,7 +241,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}
 	// A person's approval of the root's spec opens its gate (admit's openGate).
 	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
@@ -277,8 +278,8 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 	cfg := config.Config{Project: "CAPTURE", DispatchURL: dispatchBoard(t, board.serve(t)), AdmissionCap: slots,
 		Projects: map[string]config.Project{"CAPTURE": {}}}
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-	w, err := openWorkflow(ctx, cfg, st, "project-id", dispatch.BearerTransport(workflowDispatchToken, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
+	w, err := openWorkflow(ctx, cfg, st, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -287,10 +288,11 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 }
 
 // copyBoard is Dispatch as a copyRuntime reads it, through the daemon's own client: the calls
-// every boot makes (servedBootCall), the project's listing, and each issue it serves by key, to the
-// daemon's read of that issue's row (dispatch.Client.IssueRow) and to the daemon's status write on
-// it, which it answers with the issue as the write leaves it. A test fills it before the runtime
-// reads it and never changes it after. Any other request fails the test.
+// every boot makes (servedBootCall), the project's listing, an empty event-log page for each
+// listed issue, and each issue it serves by key, to the daemon's read of that issue's row
+// (dispatch.Client.IssueRow) and to the daemon's status write on it, which it answers with the
+// issue as the write leaves it. A test fills it before the runtime reads it and never changes it
+// after. Any other request fails the test.
 type copyBoard struct {
 	listing []map[string]any
 	issues  map[string]map[string]any
@@ -309,6 +311,10 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = b.listing
+		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
+			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
+			// An empty page supplies no new status-change authority for a listed issue.
+			body = []json.RawMessage{}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
 		case r.Method == http.MethodPatch && !v2 && issue != nil:
@@ -411,6 +417,7 @@ func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact int
 	if result.Refusal != nil {
 		t.Fatalf("apply %s: refused %#v", id, result.Refusal)
 	}
+	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
 }
 
 // copiedValues is a row of the copy of Dispatch's issues as these tests read it by SQL: each of

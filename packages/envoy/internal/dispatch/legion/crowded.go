@@ -16,11 +16,10 @@ import (
 // stateMaxWaiting is how many messages one project keeps waiting on its runner, the one running
 // included (Intake.waiting). A message that arrives while that many wait does not wait: it runs on
 // its project's crowded key (crowdedKey), where judgeCrowded finishes it or has it owe a read. A
-// read the daemon does not answer holds the runner for RequestTimeout, and every message that
-// waits holds one message of the durable's window (stateMaxAckPending) until it is acknowledged, a
-// message handed back with a delay included. So a project in such a read holds stateMaxWaiting
-// messages that wait and one that holds the owed read, 17 of the 256, and 15 projects can be in
-// such a read at once before the window is full.
+// read the daemon does not answer holds the runner for RequestTimeout. During that read, one
+// project occupies at most 17 of the durable's 256 acknowledgement slots (stateMaxAckPending):
+// 16 on its runner and one for the holder of its next owed read. With no read in flight, the
+// owed read itself holds only its holder's slot. This leaves room for other projects' messages.
 const stateMaxWaiting = 16
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so
@@ -36,25 +35,34 @@ func crowdedKey(project string) string {
 }
 
 // waitingCounts is, for one subscription of the durable, how many messages of each project are
-// keyed to the project's runner and not yet finished (projects), and the project of each such
-// message (keyed). messageKey counts a message up as it keys it to its project's runner, and
-// deliver counts it down as it returns for it (finished). A message the stop of a subscription
-// hands back never reaches deliver, so each subscription starts new counts at 0 before the server
-// can deliver it a message (subscribing), and a message keyed under the counts before is counted
-// down in none.
+// keyed to the project's runner and not yet finished (projects), the project of each such message
+// (keyed), and each project for which a message of a store its cursor drops has queued a call for
+// the owed read on the project's runner, until that call has run (calling), so a burst of such
+// messages queues one call (Intake.callRead). messageKey counts a message up as it keys it to its
+// project's runner, and deliver counts it down as it returns for it (finished). A message the stop
+// of a subscription hands back never reaches deliver, and a call that still waited at the stop is
+// dropped and never runs (delivery.HeldDurable.Queue), so each subscription starts new counts at 0,
+// with no call, in one assignment, before the server can deliver it a message (subscribing). A
+// message keyed under the counts before is counted down in none, and a call queued under them
+// takes its mark out of their calling alone (callRead). A connection the bus client replaces binds
+// the same subscription again with no new subscribe, so the counts and the calls go on: every
+// message and call of it still waits on its runner.
 type waitingCounts struct {
 	projects map[string]int
 	keyed    map[*natsgo.Msg]string
+	calling  map[string]bool
 }
 
-// newWaitingCounts is a subscription's counts before any message is keyed.
+// newWaitingCounts is a subscription's counts before any of its messages is keyed or any call is
+// queued.
 func newWaitingCounts() waitingCounts {
-	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}}
+	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}, calling: map[string]bool{}}
 }
 
 // finished counts msg down among the messages that wait on its project's runner, where messageKey
-// counted it under the counts of the subscription the durable delivers on now (waiting). deliver
-// calls it as it returns for msg.
+// counted it under the counts of the subscription the durable delivers on now (waiting); a message
+// keyed under the counts of an earlier subscription is counted down in none. deliver calls it as
+// it returns for msg.
 func (in *Intake) finished(msg *natsgo.Msg) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -86,13 +94,12 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 // events may be past the snapshot of the read in flight. The read rule decides the rest as for a
 // delivery that has made its read already, with the read in flight that inFlight answers
 // (cursor.readFor), so it never makes the read now: which message holds the read and goes back to
-// the stream, and which is acknowledged unapplied (outcomeCrowded). A message that goes back is
-// keyed to the runner at its redelivery once fewer messages wait there, and makes the read there
-// once it is due. A message the rule does not send back leaves its sequence as the highest the
-// cursor skipped in its store (cursor.skips, writeSkipped), for the read in flight to judge
-// (cursor.afterRead). A project with no cursor yet, whose starting read is queued and has not
-// begun, is given one that follows no daemon (lockCursor), so the read it owes is recorded; a read
-// gives its project a cursor before it calls the daemon (Intake.readWhole).
+// the stream and which is acknowledged unapplied (outcomeCrowded). The first overflow since
+// the current read started may replace the holder for the next read (readInFlight.pastCap).
+// Its redelivery reads only after it gets onto the runner and the next read is due. Other
+// overflow records the highest skipped sequence for its store (writeSkipped, maxSkippedStores)
+// so cursor.afterRead can compare it to the snapshot. When no cursor exists, lockCursor and
+// the whole read's record create it before modifying it and serialize both writes on its row.
 func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	message := attempt.message
 	project := message.Project
@@ -125,7 +132,7 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 	attempt.reason = reason
 	// made: a message on the crowded key never makes a read, as a delivery that made one already.
 	flight := in.inFlight(project, attempt.seq)
-	answer := current.readFor(reason, in.now(), attempt.seq, true, flight)
+	answer := current.readFor(reason, in.clock.Now(), attempt.seq, true, flight)
 	if err := owe(ctx, tx, project, answer, attempt.seq); err != nil {
 		return outcomeDone, err
 	}

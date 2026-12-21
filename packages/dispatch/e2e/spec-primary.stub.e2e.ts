@@ -1,8 +1,9 @@
-/** The issue landing at both widths: Spec primary with the open asks in Needs you at a desktop
+/** @stack stub
+ *  The issue landing at both widths: Spec primary with the open asks in Needs you at a desktop
  *  width, and the review panel toggle the phone layout draws instead. Each reads only what the
  *  page draws, so each runs against a recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"). The phone row runs under `stub-phone`,
- *  which is the one project that takes the ` @phone-only` tag it carries. */
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The phone row runs under
+ *  `stub-phone`, which is the one project that takes the ` @phone-only` tag it carries. */
 import { expect } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
@@ -33,7 +34,7 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("issue landing keeps Spec primary and puts open asks in Needs you @pr", async ({
+test("issue landing keeps Spec primary and puts open asks in Needs you", async ({
   page,
   scene,
 }, testInfo) => {
@@ -58,7 +59,7 @@ test("issue landing keeps Spec primary and puts open asks in Needs you @pr", asy
 // phone layout alone renders, and opening it has to bring the open asks up without pushing the
 // page sideways. The screen is the project's own, so the claim is read at the width a phone
 // actually gives it.
-test("on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only @pr", async ({
+test("on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only", async ({
   page,
   scene,
 }, testInfo) => {

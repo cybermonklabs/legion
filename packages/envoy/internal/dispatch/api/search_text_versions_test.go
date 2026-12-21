@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -301,11 +302,13 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 // (textversions.Run, its process serving) beside the handler of a server whose log holds 2,000
 // earlier events, and once the fill has begun catching them up, runs rounds of requests that write
 // issues, comments, asks and messages and read them, until the fill has caught up. Once a batch of
-// the fill has committed, each later batch waits at its first statement until a round runs
-// (keywordBatchTurns). A second server, with the same log and no fill, answers the same rounds:
-// each request answers alike, status and body, but for the ids and times each server draws. At the
-// end every event has its rows: each earlier event the rows it starts, and the table is the one a
-// fill run on the quiet database from no row writes.
+// the fill has committed, each later batch, of the fill or of its spec vector pass, waits at its
+// first statement until a round runs (keywordBatchTurns). A second server, with the same log and no
+// fill, answers the same rounds: each request answers alike, status and body, but for the ids and
+// times each server draws. At the end every event has its rows: each earlier event the rows it
+// starts, and the table, swept to its end (textversions.SweepToEnd) whatever the live pass had
+// reached when the fill stopped, is the one a fill run on the quiet database from no row, swept to
+// its end too, writes.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t, nil), newKeywordServer(t, nil)
@@ -363,15 +366,24 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	keywordAwaitCursor(t, filled.database, newest, fill.Wake)
 	fill.Stop(t)
 	textversionstest.RequireRowsOf(t, filled.database, backlog)
-	written := keywordTableRows(t, filled.database, newest)
-	if _, err := filled.database.Pool.Exec(t.Context(), `delete from search_text_versions`); err != nil {
-		t.Fatalf("empty the keyword table: %v", err)
+	if _, err := textversions.SweepToEnd(t.Context(), filled.database); err != nil {
+		t.Fatalf("sweep the keyword table the fill beside the requests wrote: %v", err)
 	}
-	if _, err := filled.database.Pool.Exec(t.Context(), `delete from search_text_versions_fill`); err != nil {
-		t.Fatalf("empty the keyword fill's cursor: %v", err)
+	written := keywordTableRows(t, filled.database, newest)
+	for _, statement := range []string{
+		`delete from search_text_versions_spec`,
+		`delete from search_text_versions`,
+		`delete from search_text_versions_fill`,
+	} {
+		if _, err := filled.database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("empty the keyword table, its marks and its cursor (%s): %v", statement, err)
+		}
 	}
 	if err := textversions.FillToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool)); err != nil {
 		t.Fatalf("fill the keyword table again on the quiet database: %v", err)
+	}
+	if _, err := textversions.SweepToEnd(t.Context(), filled.database); err != nil {
+		t.Fatalf("sweep the keyword table filled again from no row: %v", err)
 	}
 	again := keywordTableRows(t, filled.database, newest)
 	if len(written) != len(again) {
@@ -416,9 +428,9 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	// begins its first batch, which the gate holds at its first statement.
 	gate := newKeywordBatchGate(t)
 	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, storetest.Traced(t, server.database.Pool, gate, nil)))
-	t.Cleanup(gate.release)
+	testcleanup.Add(t, gate.release)
 	testwait.Receive(t, "the keyword fill's first batch to send its first statement", gate.reached)
-	pause := newKeywordFillClock(t, fake)
+	pause := newKeywordFillClock(t, fake, server.database)
 	wrote := len(fill.Lines(t, ""))
 
 	holder, _ := textversionstest.BeginTransaction(t, server.database)
@@ -621,7 +633,7 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 	deps.AnswersLatency = latency
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return keywordServer{handler: mux, database: database, deps: deps, served: served, latency: latency, fillClock: fillClock}
 }
 
@@ -671,9 +683,10 @@ const (
 
 // keywordBatchFirstStatement is how the first statement each batch of the keyword fill sends after
 // its BEGIN begins: textversions' batchBoundsQuery, which sets the batch's lock, idle and statement
-// timeouts. keywordBatchGate matches this text of an unexported constant of textversions, so a
-// change of that statement leaves the gate shut and fails the test at the wait for it, which names
-// the batch's first statement.
+// timeouts, and so does the bounds statement of each batch of the fill's spec vector pass
+// (sweepBoundsQuery). keywordBatchGate matches this text of an unexported constant of
+// textversions, so a change of that statement leaves the gate shut and fails the test at the wait
+// for it, which names the batch's first statement.
 const keywordBatchFirstStatement = "select set_config('lock_timeout'"
 
 // keywordBatchGate is a tracer (storetest.Traced) that holds the first batch of the keyword fill
@@ -832,9 +845,12 @@ func (k *keywordBatchTurns) overlapping() int {
 // reaches the hold's next renewal waits until that renewal is confirmed, which moves the loss
 // deadline on, before the test goes on. The hold's renewal interval and the span from a renewal to
 // the loss deadline it sets are read from the two timers the hold arms as it is taken, so the test
-// repeats none of textversions' hold options.
+// repeats none of textversions' hold options. The hold's row expires on the database's clock,
+// which no move reaches, so the clock keeps the row live a day ahead from the take and after each
+// renewal (keepRowLive).
 type keywordFillClock struct {
-	fake *clocktest.Fake
+	fake     *clocktest.Fake
+	database *store.Store
 	// renew is the hold's renewal interval and lossSpan the span from the moment a renewal took
 	// its tick to the loss deadline it sets (duty.HoldOptions Renew, and TTL less Margin); renewal
 	// is the hold's next renewal tick, and loss its loss deadline.
@@ -842,18 +858,37 @@ type keywordFillClock struct {
 	renewal, loss   time.Time
 }
 
-// newKeywordFillClock is the keywordFillClock of a fill on fake that took its hold at the fake's
-// present, which has not moved since, and has armed no timer of its own: a fill whose first batch
-// keywordBatchGate holds. It waits for the hold's two timers, its first renewal tick and its loss
-// deadline, and fails the test when the fake holds any other.
-func newKeywordFillClock(t *testing.T, fake *clocktest.Fake) *keywordFillClock {
+// newKeywordFillClock is the keywordFillClock of a fill on fake, against database, that took its
+// hold at the fake's present, which has not moved since, and has armed no timer of its own: a fill
+// whose first batch keywordBatchGate holds. It waits for the hold's two timers, its first renewal
+// tick and its loss deadline, and fails the test when the fake holds any other.
+func newKeywordFillClock(t *testing.T, fake *clocktest.Fake, database *store.Store) *keywordFillClock {
 	t.Helper()
 	took := fake.Now()
 	armed := fake.AwaitArmed(t, "the keyword fill's hold to arm its first renewal and its loss deadline", 2)
 	if len(armed) != 2 {
 		t.Fatalf("with its first batch held at its first statement, the keyword fill has armed %v on the fake clock, which stands at %s; want its hold's first renewal and loss deadline alone", armed, took)
 	}
-	return &keywordFillClock{fake: fake, renew: armed[0].Sub(took), lossSpan: armed[1].Sub(took), renewal: armed[0], loss: armed[1]}
+	c := &keywordFillClock{fake: fake, database: database, renew: armed[0].Sub(took), lossSpan: armed[1].Sub(took), renewal: armed[0], loss: armed[1]}
+	c.keepRowLive(t)
+	return c
+}
+
+// keepRowLive sets the expiry of the fill's hold's row (textversions' fillHoldName) a day past the
+// database's now(), as the renewals would keep it live on the wall clock. The hold renews only
+// where the test moves the fake, and a renewal renews only a row that is still live on the
+// database's clock, so the row must outlive whatever span of the wall clock a loaded machine puts
+// between the take, or a renewal, and the next renewal.
+func (c *keywordFillClock) keepRowLive(t *testing.T) {
+	t.Helper()
+	tag, err := c.database.Pool.Exec(t.Context(),
+		`update duty_holds set expires_at = now() + interval '1 day' where name = 'search-text-versions-fill'`)
+	if err != nil {
+		t.Fatalf("keep the keyword fill's hold's row live: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("keep the keyword fill's hold's row live: the update changed %d rows, want the fill's hold's one (textversions' hold name, search-text-versions-fill)", tag.RowsAffected())
+	}
 }
 
 // next waits until the fill has armed a timer of its own beside its hold's two, and answers its
@@ -879,7 +914,8 @@ func (c *keywordFillClock) next(t *testing.T, what string) time.Time {
 // moveTo moves the fake to at without reaching an unconfirmed loss deadline.
 // Stop at each renewal tick and wait for confirmation before moving farther.
 // The renewal reads the fake when it takes the tick, which fixes its loss deadline
-// at lossSpan after that tick, regardless of how far the test intends to move.
+// at lossSpan after that tick, regardless of how far the test intends to move. Each confirmed
+// renewal stamped the row's expiry its TTL past the database's now(), so the row is kept live again.
 func (c *keywordFillClock) moveTo(t *testing.T, at time.Time) {
 	t.Helper()
 	if !at.Before(c.loss) {
@@ -890,6 +926,7 @@ func (c *keywordFillClock) moveTo(t *testing.T, at time.Time) {
 		c.fake.Set(c.renewal)
 		c.loss = c.renewal.Add(c.lossSpan)
 		c.fake.AwaitArmedAt(t, "the keyword fill's hold to confirm its renewal and move its loss deadline", c.loss)
+		c.keepRowLive(t)
 		c.renewal = c.renewal.Add(c.renew)
 		c.fake.AwaitArmedAt(t, "the keyword fill's hold to arm its next renewal", c.renewal)
 	}

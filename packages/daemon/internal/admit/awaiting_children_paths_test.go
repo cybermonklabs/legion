@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The task a parent of these tests held when it entered awaiting_children, and the reason its
@@ -32,6 +33,7 @@ const (
 // one judgement of the pass (blockers.ChildRows), so what the controller is told and what
 // `legion state` shows agree. A child already done is no part of the row.
 func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, nil)
@@ -41,7 +43,9 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	var held []record.HeldIssue
 	var blocked []record.BlockedIssue
 	inTx(t, pool, func(tx pgx.Tx) {
-		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+		})
 		if err != nil {
 			t.Fatalf("read the tick's rows: %v", err)
 		}
@@ -56,14 +60,15 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	}
 }
 
-// The repair of a role behind the entry its phases row names (owedEntryRoles, which the entry
+// The repair of a role behind the entry it stands on (owedEntryRoles, which the entry
 // sweep and every admission pass send through resumeSlottedWorkers) starts no role of a parent
 // waiting in awaiting_children (dispatch://INFRA-3320 R11): that phase has no worker
 // (workflow.OpenStepsOf), so the selection passes over it. The parent here even holds a slot
 // row, which puts it among the repair's candidates, and its implementer's claim stands behind the
-// entry its phases row names. The control is the same record in implementing, whose implementer
+// entry its run stands on. The control is the same record in implementing, whose implementer
 // the sweep sends that entry's work.
 func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase
@@ -84,8 +89,8 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 			})
 			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry-1)
-			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token, Entry: seededEntry,
-				EntryTask: seededEntryTask(spParent), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token},
+				seededEntry, seededEntryTask(spParent), fixedNow.Add(-time.Hour))
 
 			var owes bool
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -131,6 +136,7 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 // The case of a line that moves, because a claim of another tree is at work, is a subtest of
 // TestParentWaitsHoldsNoSlotAndComesBack, over the same seed.
 func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
+	t.Parallel()
 	const (
 		root  = "LEGION-950"
 		child = "LEGION-951"
@@ -175,10 +181,11 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 // first phase waits on its still open child under the children-first rule, as any re-admitted
 // root's does.
 func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
@@ -199,9 +206,9 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 }
 
 // R11's root that the controller moved to the backlog while it waited on its children: the
-// controller sets it back to todo once an open child stands under it, which is the controller
-// skill's rule (skills/legion-controller), outside this package. From that todo the daemon's half
-// follows: the root waits in the admission line at todo for a slot, as any re-admitted root does,
+// controller sets it back to todo once an open child stands under it, an action outside this
+// package. From that todo the daemon's half follows: the root waits in the admission line at todo
+// for a slot, as any re-admitted root does,
 // and holds that slot only until its design gate opens and its first phase waits on its open
 // child. The cap's one slot is another tree's issue's when the todo is applied, so the re-admitted
 // root stands in the line holding none; once that issue leaves the workflow the next pass admits
@@ -209,10 +216,11 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 // it, and with the child still open the root starts no phase, gives the slot back and stands in
 // admission.blocked with its child.
 func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedStarted(t, pool, spFiller, phase.Implementing, nil)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
@@ -249,7 +257,7 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	// root starts no phase and gives the slot back.
 	seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "artifact-300", LatestVersion: 1})
 	applyFact(t, pool, admission, "gate-approved", intake.DispatchArtifact{Key: spParent, ArtifactID: "artifact-300",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 	if root := issue(t, pool, spParent); root.Phase != phase.Admitted || holdsSlot(t, pool, spParent) {
 		t.Fatalf("the root at its gate's opening = phase %s, holding a slot %t; want admitted holding none while %s is open",
 			root.Phase, holdsSlot(t, pool, spParent), spChild)
@@ -265,6 +273,7 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 // held start with it — starts its new generation at admitted with nothing held, rather than
 // failing the record's shape, which refuses a held start beside any other phase.
 func TestAReadmissionClearsTheHeldStart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	until := fixedNow.Add(time.Hour)
@@ -288,12 +297,12 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 // database, as a restart builds them, read the parent back exactly as the move wrote it, and the
 // first pass after the child is done takes it back to the start it held with the task it held.
 func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-		EntryTask: given, EntryRaisedAt: fixedNow.Add(-time.Hour)})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	spPass(t, pool, quiet(t, 2))

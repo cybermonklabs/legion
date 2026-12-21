@@ -64,10 +64,34 @@ type CallSite struct {
 	Name string
 	// Named is what the call names runs: the function's body, the literal's, or the method of
 	// each type of the closure that implements the interface. Stored is what the variable or
-	// field it runs through holds. Passed is each function passed to it as an argument.
+	// field it runs through holds. Passed is each function passed to it as an argument, and
+	// Handed each function the closure stores in a variable or field of a function type passed to
+	// it as an argument.
 	Named  []*Func
 	Stored []*Func
 	Passed []*Func
+	Handed []*Func
+	// Arguments is each argument that passes a function, by its index, with the functions it
+	// passes: written in place, or stored in the variable or field it names; sorted by index.
+	Arguments []Argument
+	// Field is the key of the struct field a method call selects its receiver from
+	// (Call.Field); empty for any other call.
+	Field string
+}
+
+// Argument is one argument of a call, by its index, and the functions it passes.
+type Argument struct {
+	Index int
+	Funcs []*Func
+}
+
+// argument adds funcs to what the argument at index passes, keeping Arguments sorted by index.
+func (c *CallSite) argument(index int, funcs []*Func) {
+	at, found := slices.BinarySearchFunc(c.Arguments, index, func(argument Argument, index int) int { return argument.Index - index })
+	if !found {
+		c.Arguments = slices.Insert(c.Arguments, at, Argument{Index: index})
+	}
+	c.Arguments[at].Funcs = appendNew(c.Arguments[at].Funcs, funcs...)
 }
 
 // Site is where c is.
@@ -188,8 +212,18 @@ func newProgram(packages []*Package) *Program {
 			if c.Var > 0 {
 				site.Stored = p.stored[pkg.Strings[c.Var-1]]
 			}
-			for _, passed := range c.Passed {
-				site.Passed = appendNew(site.Passed, p.resolve(pkg, passed)...)
+			for at, passed := range c.Passed {
+				resolved := p.resolve(pkg, passed)
+				site.Passed = appendNew(site.Passed, resolved...)
+				site.argument(c.PassedAt[at], resolved)
+			}
+			for at, handed := range c.Handed {
+				stored := p.stored[pkg.Strings[handed-1]]
+				site.Handed = appendNew(site.Handed, stored...)
+				site.argument(c.HandedAt[at], stored)
+			}
+			if c.Field > 0 {
+				site.Field = pkg.Strings[c.Field-1]
 			}
 			fn.Calls[index] = site
 		}
@@ -391,12 +425,16 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>, bodies
 // <Bodies, each less the module's path>): <function>; …", then each type of Types as "type <name>
 // {<the names of the methods a call runs something through>}" and each store as "store <variable
-// or field> {<what it holds>}". A
-// function is "<name> {<effects and calls>}", a literal named "<declaring name>.func@<line>". A
-// call is "<index> <what it names>"; then, for a call of an interface method or through a
-// variable or field, "-> <what it runs>"; then "after <the calls that can come before it>",
-// "passes <what it is passed>", "go" or "defer", and "arg <index> <text>" for each argument Args
-// reads, where they apply.
+// or field> {<what it holds>}". A function is "<name> {<effects, parameters and calls>}", a
+// literal named "<declaring name>.func@<line>"; a statement sent through an interface is "iface
+// <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
+// <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>" and
+// "unfollowed" are its parameters (Function.Assigned, Function.Uses). A call is "<index> <what it
+// names>"; then, for a call of an interface method or through a variable or field, "-> <what it
+// runs>"; then "after <the calls that can come before it>", "passes <what it is passed>", "hands
+// <what the variables or fields it is handed hold>", "field <the receiver's field>", "go" or
+// "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>" and "holds
+// <argument> as <parameter>", where they apply.
 func (p *Program) String() string {
 	parts := make([]string, 0, len(p.Packages))
 	for _, pkg := range p.Packages {
@@ -471,19 +509,46 @@ func (p *Program) render(fn *Func) string {
 			}
 		}
 	}
+	sql := func(statement SQL) string {
+		switch {
+		case statement.Param >= 0:
+			return fmt.Sprintf(" param %d", statement.Param)
+		case statement.Known:
+			return " " + strconv.Quote(statement.Text)
+		}
+		return " unread"
+	}
 	for _, pool := range f.Pools {
 		item := "pool " + pool.Receiver[strings.LastIndex(pool.Receiver, "/")+1:] + "." + pool.Method
 		if pool.ReadOnly {
 			item += " readonly"
 		}
-		switch {
-		case pool.SQL == nil:
-		case pool.SQL.Param >= 0:
-			item += fmt.Sprintf(" param %d", pool.SQL.Param)
-		case pool.SQL.Known:
-			item += " " + strconv.Quote(pool.SQL.Text)
-		default:
-			item += " unread"
+		if pool.SQL != nil {
+			item += sql(*pool.SQL)
+		}
+		items = append(items, item)
+	}
+	for _, statement := range f.Interfaces {
+		method := fn.Package.Strings[statement.Method]
+		item := "iface " + method[strings.LastIndex(method, "/")+1:]
+		if statement.Receiver >= 0 {
+			item += fmt.Sprintf(" recv %d", statement.Receiver)
+		}
+		items = append(items, item+sql(statement.SQL))
+	}
+	if len(f.Assigned) > 0 {
+		items = append(items, "assigns "+strings.Trim(fmt.Sprint(f.Assigned), "[]"))
+	}
+	for _, use := range f.Uses {
+		item := fmt.Sprintf("uses %d", use.Param)
+		if len(use.Calls) > 0 {
+			item += " calls " + strings.Trim(fmt.Sprint(use.Calls), "[]")
+		}
+		for _, hand := range use.Hands {
+			item += fmt.Sprintf(" hands %d:%d", hand.Call, hand.Arg)
+		}
+		if !use.Followed {
+			item += " unfollowed"
 		}
 		items = append(items, item)
 	}
@@ -504,9 +569,6 @@ func (p *Program) render(fn *Func) string {
 	}
 	for range f.DecisionChecks {
 		items = append(items, "decisioncheck")
-	}
-	for range f.SpecChecks {
-		items = append(items, "speccheck")
 	}
 	for index, site := range fn.Calls {
 		name := site.Name
@@ -545,6 +607,16 @@ func (p *Program) render(fn *Func) string {
 			}
 			item += " passes " + strings.Join(passed, " ")
 		}
+		if len(site.Handed) > 0 {
+			var handed []string
+			for _, target := range site.Handed {
+				handed = append(handed, short(target))
+			}
+			item += " hands " + strings.Join(handed, " ")
+		}
+		if site.Field != "" {
+			item += " field " + strings.TrimPrefix(site.Field, report.ModulePath+"/")
+		}
 		if site.Call.Flags&InGo != 0 {
 			item += " go"
 		}
@@ -557,6 +629,12 @@ func (p *Program) render(fn *Func) string {
 				text = strconv.Quote(argument.Text)
 			}
 			item += fmt.Sprintf(" arg %d %s", argument.Index, text)
+		}
+		for _, inside := range site.Call.Inside {
+			item += fmt.Sprintf(" inside %d", inside)
+		}
+		for _, held := range site.Call.Holds {
+			item += fmt.Sprintf(" holds %d as %d", held.Arg, held.Param)
 		}
 		items = append(items, item)
 	}

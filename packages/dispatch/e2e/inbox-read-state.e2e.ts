@@ -1,3 +1,4 @@
+/** @stack real reading writes the read mark and the row is re-read */
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, listMyReplies } from "./api";
 import { selectedRow, selectRow } from "./inbox-pane";
@@ -29,8 +30,7 @@ const LONG_REPLY = Array.from(
   (_, index) => `Line ${index + 1} of the replay answer.`
 ).join("\n\n");
 
-// @pr: The read mark's own row: reading a reply taller than the pane marks it read and leaves its row in the list.
-test("a reply taller than the reading pane is marked read by reading it, and its row stays @pr", async ({
+test("a reply taller than the reading pane is marked read by reading it, and its row stays", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);

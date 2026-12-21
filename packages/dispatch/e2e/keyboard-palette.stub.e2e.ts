@@ -1,11 +1,12 @@
-/** The command palette as the page draws it: which rows a route offers, where the arrows go,
+/** @stack stub
+ *  The command palette as the page draws it: which rows a route offers, where the arrows go,
  *  what a filtered list holds, which dialog a row opens, and how the list fits a short or
  *  shrinking window.
  *
  *  Every row here reads what the browser does with one fixed answer - the listing, the focus,
  *  the address a row navigates to, the panels a chord toggles - so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
  */
 import { expect } from "@playwright/test";
 
@@ -18,8 +19,9 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
-import { openIssue } from "./keyboard-palette";
+import { modKey, openIssue } from "./keyboard-palette";
 import { searchPath } from "./search";
 import { stubbed } from "./stub/stub-test";
 
@@ -105,7 +107,7 @@ const nestedArchitectureTest = stubbed(async () => {
   return { project: "CORE" };
 });
 
-test("a failed palette search keeps its Retry action @pr", async ({ page, scene }) => {
+test("a failed palette search keeps its Retry action", async ({ page, scene }) => {
   let searches = 0;
   await page.route(searchPath, async (route) => {
     searches += 1;
@@ -119,7 +121,7 @@ test("a failed palette search keeps its Retry action @pr", async ({ page, scene 
   // timers, which the page's own clock fires.
   await page.clock.install();
   await openIssue(page, scene.failedSearch, "Failed palette search");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const dialog = page.getByRole("dialog", { name: "Search" });
   const input = page.getByRole("combobox", { name: "Search" });
   await input.fill("astrolabe");
@@ -143,7 +145,7 @@ test("a failed palette search keeps its Retry action @pr", async ({ page, scene 
   await expect.poll(() => searches).toBeGreaterThan(searchesBeforeRetry);
 });
 
-test("g d opens the route's project Documents, from an issue key or a project path, and g p picks a project @pr", async ({
+test("g d opens the route's project Documents, from an issue key or a project path, and g p picks a project", async ({
   page,
   scene,
 }) => {
@@ -180,7 +182,7 @@ test("g d opens the route's project Documents, from an issue key or a project pa
   await expect(page).toHaveURL(/\/projects\/OPS\/documents$/);
 });
 
-test("Shift+S and Shift+M toggle the sidebar and the margin, and the choice survives a reload @pr", async ({
+test("Shift+S and Shift+M toggle the sidebar and the margin, and the choice survives a reload", async ({
   page,
   scene,
 }) => {
@@ -205,7 +207,7 @@ test("Shift+S and Shift+M toggle the sidebar and the margin, and the choice surv
   await expect(page.getByTestId("margin-rail")).toHaveCount(0);
 });
 
-test("the rail's Search control shows the same actions as the keyboard palette @pr", async ({
+test("the rail's Search control shows the same actions as the keyboard palette", async ({
   page,
   scene,
 }) => {
@@ -219,7 +221,7 @@ test("the rail's Search control shows the same actions as the keyboard palette @
 });
 
 inboxTest(
-  "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette @pr",
+  "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   async ({ page, scene }) => {
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
@@ -229,7 +231,7 @@ inboxTest(
     // and the movement rows are still absent while the row's own action is offered.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.askId);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
 
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
@@ -255,7 +257,7 @@ inboxTest(
 );
 
 boardTest(
-  "a board card's row runs on the card that opened the palette @pr",
+  "a board card's row runs on the card that opened the palette",
   async ({ page, scene }) => {
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/projects/${scene.project}/issues`);
@@ -266,7 +268,7 @@ boardTest(
     await page.keyboard.press("j");
     await expect(card).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -287,7 +289,7 @@ boardTest(
   }
 );
 
-test("a fresh open starts on an empty query, so it lists the new page's actions @pr", async ({
+test("a fresh open starts on an empty query, so it lists the new page's actions", async ({
   page,
   scene,
 }) => {
@@ -298,7 +300,7 @@ test("a fresh open starts on an empty query, so it lists the new page's actions 
   await page.goto(`/projects/${scene.project}/issues`);
   await expect(page.getByRole("heading", { level: 1, name: "Core" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await input.fill("astrolabe");
   await expect(dialog.getByRole("option")).toHaveCount(1);
   await page.keyboard.press("Escape");
@@ -316,13 +318,13 @@ test("a fresh open starts on an empty query, so it lists the new page's actions 
       .getByRole("heading", { level: 1, name: "Astrolabe calibration" })
   ).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(input).toHaveValue("");
   await expect(actions.getByRole("option", { name: "Close issue" })).toBeVisible();
 });
 
 listTest(
-  "a List row's own row runs on the row that opened the palette, and its movement keys are no rows @pr",
+  "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/issues`);
     const row = page
@@ -333,7 +335,7 @@ listTest(
     await page.keyboard.press("j");
     await expect(row).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -349,7 +351,7 @@ listTest(
 );
 
 inboxTest(
-  "the Inbox offers the selection's snooze but not the keys that mark and clear it @pr",
+  "the Inbox offers the selection's snooze but not the keys that mark and clear it",
   async ({ page, scene }) => {
     await page.goto("/");
     const row = page.locator("[data-inbox-row]");
@@ -362,7 +364,7 @@ inboxTest(
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.askId);
     await row.focus();
     await page.keyboard.press("x");
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
 
     const dialog = page.getByRole("dialog", { name: "Search" });
@@ -370,7 +372,7 @@ inboxTest(
     const snooze = actions.getByRole("option", {
       name: "Snooze the focused ask, or every selected ask",
     });
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(snooze).toHaveCount(1);
     await expect
       .soft(actions.getByRole("option", { name: "Select or deselect the selected ask" }))
@@ -384,19 +386,19 @@ inboxTest(
     await page.keyboard.press("Escape");
     await expect(row).not.toBeFocused();
     await expect(bar).toContainText("1 selected");
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(snooze).toHaveCount(1);
     await expect.soft(actions.getByRole("option", { name: "Clear the selection" })).toHaveCount(0);
 
     // It runs on the page the palette opened over: the bulk picker takes focus, the mark kept.
     await snooze.click();
     await expect(dialog).toHaveCount(0);
-    await expect(bar.getByRole("combobox", { name: "Snooze selected asks" })).toBeFocused();
+    await expect(listTrigger(bar, "Snooze selected asks")).toBeFocused();
     await expect(bar).toContainText("1 selected");
   }
 );
 
-test("below xl the margin is the route's own sheet, so Shift+M and its row change nothing @pr", async ({
+test("below xl the margin is the route's own sheet, so Shift+M and its row change nothing", async ({
   page,
   scene,
 }) => {
@@ -405,7 +407,7 @@ test("below xl the margin is the route's own sheet, so Shift+M and its row chang
   const stored = () => page.evaluate(() => localStorage.getItem("dispatch.shell.margin:alice"));
   const before = await stored();
 
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const dialog = page.getByRole("dialog", { name: "Search" });
   const actions = dialog.getByRole("group", { name: "Actions" });
   await expect(actions.getByRole("option", { name: "Create issue" })).toBeVisible();
@@ -419,15 +421,16 @@ test("below xl the margin is the route's own sheet, so Shift+M and its row chang
   await page.locator("body").focus();
   await page.keyboard.press("Shift+M");
   // Below xl the margin is the route's own sheet, so Shift+M stores nothing, and a write that
-  // never happens marks nothing to wait on: this window is the check. The keymap writes
-  // `localStorage` in the task of the keypress it acts on, so 300 ms of real time is many frames
-  // past where the read below would see one.
-  await page.waitForTimeout(300);
+  // never happens marks nothing to wait on. The keymap writes `localStorage` in the task of the
+  // keypress it acts on (`useUserPreference`'s setter), so a key pressed after it that the keymap
+  // draws - the palette's own - says that task has run, and anything it stored is there to read.
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  await expect(dialog).toBeVisible();
   expect(await stored()).toBe(before);
 });
 
 architectureTest(
-  "the Architecture tab offers its focused component's Open row, and not its movement keys @pr",
+  "the Architecture tab offers its focused component's Open row, and not its movement keys",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/architecture`);
     const row = page.locator('[data-component-row="platform"]');
@@ -436,7 +439,7 @@ architectureTest(
     await page.keyboard.press("j");
     await expect(row).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -453,7 +456,7 @@ architectureTest(
   }
 );
 
-test("Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself @pr", async ({
+test("Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself", async ({
   page,
   scene,
 }) => {
@@ -463,7 +466,7 @@ test("Keyboard shortcuts is a row that opens its own dialog, and a project is a 
 
   // `Go to project…` is no row of its own: its key opens this same bar, where the projects
   // are rows the reader types their way to, and Enter opens the one they chose.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(actions.getByRole("option", { name: "Go to project…" })).toHaveCount(0);
   await page.getByRole("combobox", { name: "Search" }).fill("operations");
   await dialog.getByRole("group", { name: "Projects" }).getByRole("option").click();
@@ -472,18 +475,18 @@ test("Keyboard shortcuts is a row that opens its own dialog, and a project is a 
 
   // A row runs once the bar has closed, so a row that opens another dialog opens it.
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await actions.getByRole("option", { name: "Keyboard shortcuts" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
 });
 
-test("the arrows keep the highlighted row in view when the list is longer than the palette @pr", async ({
+test("the arrows keep the highlighted row in view when the list is longer than the palette", async ({
   page,
   scene,
 }) => {
   await openIssue(page, scene.longList, "Long list");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const input = page.getByRole("combobox", { name: "Search" });
   const rows = page
     .getByRole("dialog", { name: "Search" })
@@ -505,7 +508,7 @@ test("the arrows keep the highlighted row in view when the list is longer than t
 });
 
 nestedArchitectureTest(
-  "a nested Architecture level offers Up one level, and not the keys that move into children @pr",
+  "a nested Architecture level offers Up one level, and not the keys that move into children",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/architecture?component=platform`);
     const row = page.locator('[data-component-row="web"]');
@@ -514,7 +517,7 @@ nestedArchitectureTest(
     await page.keyboard.press("j");
     await expect(row).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -530,7 +533,7 @@ nestedArchitectureTest(
   }
 );
 
-test("on a short window the palette fits the screen and each highlighted row shows whole @pr", async ({
+test("on a short window the palette fits the screen and each highlighted row shows whole", async ({
   page,
   scene,
 }) => {
@@ -547,7 +550,7 @@ test("on a short window the palette fits the screen and each highlighted row sho
   ] as const) {
     await page.setViewportSize({ height, width });
     await page.locator("body").focus();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(dialog.getByRole("group", { name: "Actions" })).toBeVisible();
     await expect.soft(dialog, `${width}x${height}`).toBeInViewport({ ratio: 1 });
     // The input names a row as the palette opens, and each ArrowDown moves it on. Each move is
@@ -569,13 +572,13 @@ test("on a short window the palette fits the screen and each highlighted row sho
   }
 });
 
-test("a window that shrinks under an open palette keeps the highlighted row in view @pr", async ({
+test("a window that shrinks under an open palette keeps the highlighted row in view", async ({
   page,
   scene,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await openIssue(page, scene.shrinkingWindow, "Shrinking window");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const input = page.getByRole("combobox", { name: "Search" });
   await expect(
     page.getByRole("dialog", { name: "Search" }).getByRole("group", { name: "Actions" })

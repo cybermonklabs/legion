@@ -1,8 +1,8 @@
 // Package testdb gives a test a Postgres database of its own on the devbox and CI Postgres that
-// LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
-// reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
-// reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). A test is skipped without that Postgres: there is nothing to run against.
+// LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; a proxy
+// that holds or cuts a commit's reply (CommitFaults); and a pool whose transactions are cancelled
+// between two statements (CancelAfterScan). Without that Postgres there is nothing to run against:
+// a test is skipped, and on GitHub Actions, whose targets start the server, failed (ServerDSN).
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -17,7 +17,7 @@
 // back would be a cycle. Keeping the schema-free half apart is what lets internal/store's own
 // tests take the same fixture every other package's tests take.
 //
-// DatabaseURL, Delayed, CommitFaults and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
+// DatabaseURL, CommitFaults, Outage and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
 // binary of this module makes, each through rewriteDSN; DatabaseURL's comment says which callers
 // make them and what the check refuses.
 package testdb
@@ -46,17 +46,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// SkipMessage is what a test is skipped with when there is no Postgres to run it against. It is
-// exported for the packages whose own skip says the same thing (internal/daemon's testDSN). It
-// names the pgvector image CI's Postgres services run (.github/ci-images.yaml, its pgvector row):
-// PostgreSQL 18, the major version CI's daemon Go jobs run (.github/workflows/ci-job-daemon-go.yaml)
-// and the version envoy-infra gives a new Cloud SQL instance, with the vector extension that
-// Dispatch's migrations need, which the daemon tests that boot a scratch Dispatch run
-// (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
-const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against. In a Legion pod, read skill://legion-worker/references/tools.md, \"The database your tests use\"; never the sessions database. Elsewhere, start one and set it:\n" +
-	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11\n" +
+// SkipMessage is what a test is skipped with when there is no Postgres to run it against, and
+// failed with on GitHub Actions (ServerDSN). It is exported for the packages whose own check says
+// the same thing (internal/daemon's state fixtures). It names the PostgreSQL 18 image with
+// pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+// The daemon's CI services use the same image, and its extensions are available to the migrations
+// that run in a scratch Dispatch (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
+const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
+	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
+	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
+	"Elsewhere, start one and set the variable:\n" +
+	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
+
+// RequireUnderBazel fails t where it runs as a Bazel test (TEST_SRCDIR, which Bazel sets for every
+// test it runs) and LEGION_TEST_PG_DSN is unset; anywhere else it does nothing, and Template.Clone
+// and PlainDatabase skip without the variable, or fail on GitHub Actions (ServerDSN). A test may
+// call it first when its Bazel target gives it a Postgres server: one with services = ["postgres"]
+// starts one, which sets the variable, so a run without it is a target that lost its server, and
+// the skip would report the target passed with the test not run.
+func RequireUnderBazel(t testing.TB) {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" && os.Getenv(dsnName) == "" {
+		t.Fatalf("%s is unset in a Bazel test: its target gives it a Postgres server (services = [\"postgres\"] in the BUILD.bazel), so the target has lost that server, and a skip would report this test passed with nothing run", dsnName)
+	}
+}
 
 // Database is the URL of a new, empty database named <prefix>_<random>, dropped at the test's end,
 // for a pgx pool to open: store.Open, pgxpool, or a daemon's postgres_dsn. A pool opened on it
@@ -79,10 +94,7 @@ func Database(t testing.TB, prefix string) string {
 // pool reads (Database says which).
 func PlainDatabase(t testing.TB, prefix string) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := ServerDSN(t)
 	database, drop, err := create(dsn, prefix)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +293,7 @@ func RandomName(prefix string) (string, error) {
 // readers that are no pool, and PoolBounded puts the pool keys back for a pool. Every database a
 // test binary of this module names from LEGION_TEST_PG_DSN is named here — create above and
 // Template — so one place reads each rewrite back, and no caller checks
-// itself. The proxy URLs of Delayed and CommitFaults and PoolBounded's pool URL are the other
+// itself. The proxy URLs of CommitFaults and Outage and PoolBounded's pool URL are the other
 // rewrites of a DSN this package makes, and they take the same check (rewriteDSN below). dsn is
 // what LEGION_TEST_PG_DSN holds, which every caller read from that variable, and a refusal names
 // it.
@@ -380,8 +392,8 @@ func PoolBounded(server, dsn string) (string, error) {
 }
 
 // rewrite is what a caller of rewriteDSN changes about the DSN it was given: the database the
-// rewrite must name (DatabaseURL), the address it must send the connection to (Delayed,
-// CommitFaults, Outage), the pool keys of its query, and whether TLS is off. With pools set, the
+// rewrite must name (DatabaseURL), the address it must send the connection to (CommitFaults,
+// Outage), the pool keys of its query, and whether TLS is off. With pools set, the
 // poolRead: none for DatabaseURL, the server's own or pool_max_conns=testpool.PoolConns for
 // PoolBounded.
 // With plain set, it appends sslmode=disable, which pgx reads over an sslmode the query already
@@ -439,7 +451,7 @@ type reading struct {
 // the connect timeout, the TLS each attempt makes (sslmode and the files and checks it names), the
 // attempts it falls back to, and the authentication and protocol options. The server name a TLS
 // attempt verifies, and the host and port of each fallback, follow the host, which reading compares
-// on its own and Delayed moves.
+// on its own and the proxies move.
 type settings struct {
 	connectTimeout           time.Duration
 	tls                      tlsReading

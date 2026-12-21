@@ -49,7 +49,7 @@ func newWindowRig(t *testing.T) *windowRig {
 	}
 	t.Cleanup(client.Close)
 	clock := clocktest.New(time.Now())
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(windowBucketAge), session.WithSessionClock(clock.Now))
+	consumers := newSessionConsumerRigAt(t, client, url, clock.Now, session.WithSessionTTL(windowBucketAge))
 	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -207,7 +207,7 @@ func TestARoleHolderInsideTheLiveWindowReadsLiveOnEveryRoleRoute(t *testing.T) {
 	awaitNoRelaySubscriber(t, rig.url, holder)
 	// The claim lands after the subscriber stopped. It renews the holder's record, as the claim
 	// route refreshes its claimant's registration, and starts the handover of the role's kept
-	// lane (runKeptRoleDrain), which the first row reads.
+	// lane (runTakenRoleDrain), which the first row reads.
 	rig.claimRole(t, holder, role)
 	entry := rig.entry(t, holder)
 	if entry.Delivery != session.DeliveryConsumer {

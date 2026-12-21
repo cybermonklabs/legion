@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * Two server processes over one database must agree on the installed block schema, and the one
  * that has not read a supertag migration yet must refuse what its schema cannot hold rather than
  * take it and drop the block.
@@ -49,7 +49,7 @@ import {
   pinnedTo,
   processPinCookie,
 } from "./harness-processes";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 test.beforeEach(async () => {

@@ -9,15 +9,14 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { modSocketPath } from "../hooks/mod-protocol"
-import {
-  codexSessionRecordFile,
-  processStarted,
-  writeCodexSessionRecord,
-} from "../src/codex/codex-session-record"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
+import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { type NatsGate, natsGate } from "./nats-gate"
 import { collected } from "./row-deadline"
 import { socketOwner } from "./socket-owner"
@@ -25,11 +24,13 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-/** The last-resort bound of a `waitFor` on a whole server process. Every such wait ends
- *  the moment its fact holds; the bound only names the step of a row that is stuck. A row that took
- *  25.8 s alone took longer than an earlier 15 s bound beside other suites at a load of thousands. */
+/** The last-resort bound of a race against a whole server process's exit (`Bun.sleep`, "still
+ *  running") and of a request's `AbortSignal` to one: it only names the step of a row that is
+ *  stuck. A row that took 25.8 s alone took longer than an earlier 15 s bound beside other suites at
+ *  a load of thousands. */
 export const PROCESS_WAIT_MS = 120_000
-/** Each row's: above its chain of waits, so a stuck wait names its step before the runner does. */
+/** Each row's guard, which its waits end by (`useRowGuard`), so a stuck wait names its step before
+ *  the runner does. */
 export const ROW_TIMEOUT_MS = 600_000
 
 /** The fake mod of `run`'s session `sessionId`, once the server's mod socket answers its hello.
@@ -39,8 +40,7 @@ export async function startSessionMod(
   run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
   sessionId: string,
 ): Promise<FakeMod> {
-  const socketPath = modSocketPath(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-  if (socketPath === undefined) throw new Error("the session names no mod socket")
+  const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
   return await startFakeMod(socketPath, {
     sessionId,
     exited: run.server.exited,
@@ -106,9 +106,7 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
   }
 }
 
-/** A secrets broker stand-in for a session that presents its broker token (`sessionBroker`). */
 export interface SessionBroker {
-  /** Every token the broker minted, in order. */
   readonly minted: readonly string[]
   /** The variables that make a server present the session's broker token, traded here. */
   readonly env: Readonly<Record<string, string>>
@@ -122,9 +120,12 @@ export interface SessionBroker {
  */
 export async function sessionBroker(): Promise<SessionBroker> {
   const minted: string[] = []
+  // An address of its own, out of reach on Linux of a client of another test that still dials its
+  // port at 127.0.0.1 (`loopbackHost`), so `minted` counts only this server's trades. It reads no
+  // body: a trade is a form POST, which `readStandinBody` would refuse.
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -143,7 +144,7 @@ export async function sessionBroker(): Promise<SessionBroker> {
     minted,
     env: {
       NATS_AUTH: "broker",
-      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_URL: server.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
@@ -164,7 +165,6 @@ export interface ReopenServerOptions {
   /** The loopback address the hub and its gate listen on (fake-nats-server.ts's fakeHost), else
    *  one of the hub's own that the fake picks. */
   readonly brokerHost?: string
-  /** The host's variables and the credential's, given the server's state directory. */
   readonly env: (stateDirectory: string) => Readonly<Record<string, string>>
   /** Writes what the server reads before it registers into its state directory (a Codex
    *  session's record), before it starts. */
@@ -180,8 +180,8 @@ export interface ReopenServerOptions {
    *  (the default), or once the server has written its first stderr line: a row that stops the
    *  server while it starts never sees the registration. */
   readonly awaitRegistration?: boolean
-  /** The wait for the start's two facts: the shared `until`, for a row on the command's guard;
-   *  left out, `waitFor` at `PROCESS_WAIT_MS` each. */
+  /** The wait for the start's two facts: left out, the harness's `waitFor`, which also names the
+   *  server's state when it gives up at the row's deadline. */
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   /** Whether the gate in front of the hub starts open (the default), or shut: the server's first
    *  dial is then refused, and dialed again, until the row opens it. */
@@ -193,23 +193,14 @@ export interface ReopenServer {
   readonly gate: NatsGate
   readonly server: Bun.Subprocess<"pipe", "ignore", "pipe">
   readonly stateDirectory: string
-  /** Every listener call, as `METHOD path`. */
   readonly requests: readonly string[]
-  /** Each registration's session id and delivery request, in arrival order. */
   readonly sessions: readonly string[]
   readonly deliveries: readonly DeliveryRequest[]
   stderr(): string
-  /** Settles once the server's stderr has ended: what a row reads after the process exits. */
   readonly stderrEnded: Promise<void>
-  /** How many times the session's relay subject has been subscribed, over every connection. */
   relaySubscriptions(): number
-  /** What a wait that timed out reports: the process, its relay, its connections, its stderr. */
   state(): string
-  /** Each CONNECT the hub saw: its connection name, whether it presented a token, the port its
-   *  client dialed the gate from, and the process that owns that connection to the gate. */
   describeConnects(): Promise<string>
-  /** Fails naming every CONNECT the hub saw and the process each came from, unless `held`: a
-   *  CONNECT check that fails says whose CONNECT it read. */
   checkConnects(held: boolean, what: string): Promise<void>
   /** Closed for good: the hub refuses the session twice and nats.js gives up, and every redial is
    *  refused until the gate opens again. */
@@ -217,8 +208,6 @@ export interface ReopenServer {
   stop(): Promise<void>
 }
 
-/** Starts the server, and resolves once its session has registered and subscribed its relay, or
- *  once it has written its first stderr line (`awaitRegistration`). */
 export async function startReopenServer(options: ReopenServerOptions): Promise<ReopenServer> {
   const relay = deliverSubject(options.sessionId)
   const broker = new FakeNatsServer({
@@ -243,14 +232,21 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
   const requests: string[] = []
   const sessions: string[] = []
   const deliveries: DeliveryRequest[] = []
+  // The stand-in listener listens at an address of its own, out of reach on Linux of a client of
+  // another test that still dials its port at 127.0.0.1, and refuses by name a POST body that is
+  // no JSON object before it records the request or hands it on (`loopbackHost`,
+  // `readStandinBody`).
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
+      const read = await readStandinBody(request)
+      if (read.refusal !== undefined) return read.refusal
       const url = new URL(request.url)
       requests.push(`${request.method} ${url.pathname}`)
       await options.onRequest?.(request.method, url.pathname, broker)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const body = (await request.json()) as {
+        const body = read.body as {
           session_id: string
           topics: string[]
           delivery: DeliveryRequest
@@ -269,8 +265,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       return Response.json({ error: "not found" }, { status: 404 })
     },
   })
-  // A short root keeps the mod socket's path under its 100-byte limit whatever TMPDIR is.
-  const stateDirectory = await mkdtemp("/tmp/ce-reopen-")
+  const stateDirectory = await modSocketScratch("ce-reopen-")
   const cleanUp = async (): Promise<void> => {
     listener.stop(true)
     gate.stop()
@@ -289,7 +284,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       PATH: process.env["PATH"] ?? "",
       HOME: stateDirectory,
       ENVOY_NATS_URL: gate.url,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       // Several heartbeats register while the connection is down, so "told once" is told once
       // over several refusals.
       ENVOY_HEARTBEAT_MS: "200",
@@ -326,8 +321,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     )
     return `this server is pid ${server.pid}; ${seen.join("; ")}`
   }
-  const waitForStart =
-    options.waitForStart ?? ((what, probe) => waitFor(probe, what, state, PROCESS_WAIT_MS))
+  const waitForStart = options.waitForStart ?? ((what, probe) => waitFor(probe, what, state))
   const serving = { server, stderrEnded, state }
   try {
     // A server that ends first is named with its exit and stderr. A server writing Bun's

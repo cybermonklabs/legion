@@ -3,21 +3,23 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type server struct {
-	pool  *store.Pool
-	other *pgxpool.Pool
-	work  backgroundWork
+	pool   *store.Pool
+	other  *pgxpool.Pool
+	conn   *pgxpool.Conn
+	dialed *pgx.Conn
+	serverDeliveryState
+	lanes  duty.Work
+	sender *mentionSender
 }
-
-// backgroundWork is the server's background tracker.
-type backgroundWork struct{}
-
-func (b *backgroundWork) goDetached(work func()) { go work() }
 
 // group stands in for an errgroup.
 type group struct{}
@@ -54,7 +56,7 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	_ = s.optionalActor(ctx)
 	s.writeComment(ctx)
 	s.persistSuggestions(ctx)
-	s.work.goDetached(func() { _ = s.pool.Exec(ctx, "update issues set seen = true") }) // allowed: goDetached runs after the commit step
+	s.detached.Go(func() { _ = s.pool.Exec(ctx, "update issues set seen = true") }) // allowed: the server's detached work runs after the commit step
 	var g group
 	g.Go(func() error { return s.pool.Exec(ctx, "insert into reads (id) values ($1)") })
 	go func() { _ = s.pool.Exec(ctx, "delete from drafts where id = $1") }()
@@ -72,6 +74,11 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	s.resolveBroadcastSessions(ctx)
 	s.deliverResolvedCommentMention(ctx)
 	s.recordCommentDeliveryResolution(ctx)
+	s.lanes.Go(func() { s.sender.serve(ctx) })
+	defer func() { _ = s.pool.Exec(ctx, "delete from pending where id = $1") }()
+	time.AfterFunc(time.Second, func() { _ = s.pool.Exec(ctx, "update timers set fired = true") })
+	_ = s.conn.Exec(ctx, "update conns set used = true")
+	_ = s.dialed.Exec(ctx, "update dials set used = true")
 }
 
 func (s *server) writeComment(ctx context.Context) { _ = s.pool.Begin(ctx) }
@@ -101,6 +108,22 @@ func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	_ = s.other.Exec(r.Context(), "update notes set body = $2 where id = $1")
 }
 
+func (s *server) patchNote(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "update notes set title = $2 where id = $1")
+}
+
+func (s *server) deleteNote(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "delete from notes where id = $1")
+}
+
+func (s *server) setClock(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "update clock set now = $1") // allowed: a test hook's PUT is no keyed route
+}
+
+func (s *server) clearClock(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "delete from clock") // allowed: a test hook's DELETE is no keyed route
+}
+
 func (s *server) deleteMark(w http.ResponseWriter, r *http.Request) {
 	_ = s.pool.Exec(r.Context(), "delete from marks where id = $1") // allowed: a row of the INFRA-979 tree is no keyed route
 }
@@ -123,3 +146,14 @@ func (s *server) recordPendingMessageDelivery(ctx context.Context) { _ = s.pool.
 func (s *server) messageDeliveryRoute(ctx context.Context) (string, error) {
 	return "", s.pool.QueryRow(ctx, "select route from messages where id = $1")
 }
+
+// mentionSender sends a comment's mentions on lanes of its own, which a keyed handler starts.
+type mentionSender struct{ pool *store.Pool }
+
+func (m *mentionSender) serve(ctx context.Context) {
+	_ = m.pool.Exec(ctx, "update lanes set served = true")
+}
+
+// serverDeliveryState is a struct server embeds, which declares the field detached as the
+// server's own does.
+type serverDeliveryState struct{ detached duty.Work }

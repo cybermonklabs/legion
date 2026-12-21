@@ -1,20 +1,20 @@
 package issueroute_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 )
 
 // A statement that writes an issue's route (the plant in lockCommentOwner, an update over several
 // lines, an insert, a copy and updates under an alias, only and a schema, one built from a
-// constant and one around a call) and a set("route", ...) call outside the PATCH, in api or
-// another package, are reported; the PATCH's one call, another column, a read of the route, a test
-// file, a method named set and the rule's own pattern are not.
+// constant and one around a call), in api, in the PATCH's own file and in another package, and a
+// set("route", ...) call outside the PATCH are reported; the PATCH's one call, another column, a
+// read of the route, a test file, a method named set and the rule's own pattern are not.
 func TestAWriteOfTheRouteOutsideThePatchIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), issueroute.Analyzer,
@@ -35,7 +35,5 @@ func TestAPatchOfAnotherCountIsReported(t *testing.T) {
 // fails here rather than leaving the rule a file it never reads.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(issueroute.Writer))); err != nil {
-		t.Errorf("issueroute.Writer names %s, which is no file of the module: %v", issueroute.Writer, err)
-	}
+	linttest.RequireFiles(t, "issueroute.Writer", issueroute.Writer)
 }

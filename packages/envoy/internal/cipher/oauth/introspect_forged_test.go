@@ -19,6 +19,7 @@ import (
 // The control is the check removed from Introspect: the wrong-MAC token then reaches the closed
 // store and answers its error, and this test fails (run by hand for the record of this change).
 func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
+	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
@@ -39,7 +40,7 @@ func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 		"two random halves":                            "forged-key-half.forged-signature-half",
 		"empty":                                        "",
 	} {
-		answer, err := f.provider.Introspect(ctx, forged)
+		answer, err := f.provider.IntrospectAs(ctx, forged, testReader)
 		if err != nil {
 			t.Fatalf("%s: Introspect answered %v with the store closed: the forged token reached the store", name, err)
 		}
@@ -47,7 +48,7 @@ func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 			t.Fatalf("%s: a forged token was answered live", name)
 		}
 	}
-	if _, err := f.provider.Introspect(ctx, token); err == nil {
+	if _, err := f.provider.IntrospectAs(ctx, token, testReader); err == nil {
 		t.Fatal("the real token was answered with no error on a closed store: the store was never read, so the forged rows prove nothing")
 	}
 }

@@ -1,3 +1,5 @@
+/** @stack real the draw and drawing-age rows read the wall clock against last_seen, which a
+ *  recording freezes */
 import { setLiveSessions } from "./agents";
 import {
   assertPaneProportions,
@@ -126,7 +128,7 @@ test.describe("@machines-draw", () => {
       // server, so a bare `@2` would name a window on each server of this machine.
       await expect
         .poll(() => new URL(page.url()).searchParams.get("window"))
-        .toBe(`${PERSON_SOCKET}:4242:@2`);
+        .toBe(`${[DRAW_HOST, PERSON_SOCKET, "4242"].map(encodeURIComponent).join(":")}:@2`);
       await expect(drawn).toHaveAttribute("data-window", "@2");
       await expect(drawn).toHaveAttribute("data-window-name", "builds");
       await expect(strip.nth(1)).toHaveAttribute("data-picked", "true");

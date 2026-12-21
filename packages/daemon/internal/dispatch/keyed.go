@@ -3,6 +3,7 @@ package dispatch
 import (
 	"errors"
 	"net/http"
+	"strconv"
 )
 
 // AcceptanceWrite is one keyed acceptance write: the status the daemon writes on Issue, fenced on
@@ -15,6 +16,16 @@ type AcceptanceWrite struct {
 	Issue    string
 	Status   string
 	Sequence int64
+}
+
+// statusWriteKey is the Idempotency-Key of one request of a marked status write
+// (HTTPClient.SetStatusMarked): legion:status-write:<writeID>:<readSeq>:<keyRound>. A request at
+// another sequence, or after a refusal that wrote nothing (keyRound), is another request with a
+// key of its own, and every retry of one request carries the same key and the same body. With a
+// UUID, a sequence and a round of the store's integer it is at most 87 characters, well inside
+// IdempotencyKeyMax.
+func statusWriteKey(writeID string, readSeq int64, keyRound int) string {
+	return "legion:status-write:" + writeID + ":" + strconv.FormatInt(readSeq, 10) + ":" + strconv.Itoa(keyRound)
 }
 
 // Verdict is how Dispatch's keyed layer settled one keyed write, read from one answer
@@ -69,7 +80,7 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 		return Committed
 	case replayed:
 		return Refused
-	case !storedKeyStatus(status):
+	case !storedKeyAnswer(status, code):
 		return Unsettled
 	case code == IdempotencyKeyReused:
 		return Refused
@@ -81,23 +92,33 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 	}
 }
 
-// retriesUnderKey is the contracts' rule of the same name (packages/contracts/src/dispatch-api-limits.ts):
-// an answer Dispatch does not store, a 5xx, a 408 or a 429, or a key whose first request still runs.
+// retriesUnderKey is the contracts' rule of the same name
+// (packages/contracts/src/dispatch-api-constants.ts): an answer Dispatch does not store, a 5xx but
+// 503 CheckStatesUnsettled, a 408 or a 429, or a key whose first request still runs.
 func retriesUnderKey(status int, code string) bool {
+	if status == http.StatusServiceUnavailable && code == CheckStatesUnsettled {
+		return false
+	}
 	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
 		status == http.StatusConflict && code == IdempotencyKeyInFlight
 }
 
-// storedKeyStatus is a status the keyed layer stores as the key's answer: a 4xx but a 401, a 408
-// and a 429 (dispatch-http.ts, isStoredKeyStatus).
+// storedKeyAnswer is whether the keyed layer stores an answer of this status and code as the
+// key's answer on every route: a 4xx but a 401, a 408 and a 429, and 503 CheckStatesUnsettled
+// (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer). A route whose run keeps its
+// failure stores its other 5xx too (storedAnswer), which no write of the daemon's is.
+func storedKeyAnswer(status int, code string) bool {
+	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
+}
+
 func storedKeyStatus(status int) bool {
 	return status >= 400 && status < 500 && status != http.StatusUnauthorized &&
 		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
 }
 
-// VerdictOf is the verdict of err, the error a keyed write answered (HTTPClient.SetAcceptanceStatus):
-// nil is Landed, a *Error carries its answer's verdict, and every other error, a transport
-// failure among them, is Unsettled.
+// VerdictOf is the verdict of err, the error a keyed write answered (HTTPClient.SetAcceptanceStatus,
+// HTTPClient.SetStatusAtKeyed): nil is Landed, a *Error carries its answer's verdict, and every
+// other error, a transport failure among them, is Unsettled.
 func VerdictOf(err error) Verdict {
 	if err == nil {
 		return Landed
@@ -107,4 +128,16 @@ func VerdictOf(err error) Verdict {
 		return Unsettled
 	}
 	return KeyedVerdict(answer.Status, answer.Code, answer.Echoed, answer.Replayed)
+}
+
+// Unlanded says whether err, the answer to one unkeyed write (HTTPClient.SetStatusAt,
+// HTTPClient.HandOver), is Dispatch's own refusal of that very request, which never lands: a 4xx
+// carrying one of Dispatch's codes, but a 401, a 408 and a 429, the statuses Dispatch's keyed
+// layer stores no verdict for (storedKeyStatus). A 5xx, a transport failure and a codeless 4xx of
+// whatever stands in front of Dispatch say nothing of whether the write landed. It says nothing of
+// any earlier request either: a write sent again after an answer that settled nothing may meet
+// the refusal its own first request's landing caused (ISSUE_CHANGED).
+func Unlanded(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Code != "" && storedKeyStatus(refusal.Status)
 }

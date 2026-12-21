@@ -26,6 +26,13 @@ func cteWrite(exec func(string, ...any)) {
 	exec(`with gone as (delete from asks where id = $1 returning id) select count(*) from gone`) // want `^itemwriters: internal/dispatch/api/handoff_bodies\.go cteWrite writes an item row`
 }
 
+// owe writes the block-state row of an ask, of a message and of a comment alone, each an item row.
+func owe(exec func(string, ...any)) {
+	exec(`update ask_block_state set owed_at = now() where ask_id = $1`) // want `^itemwriters: internal/dispatch/api/handoff_bodies\.go owe writes an item row.*"update ask_block_state set owed_at = now\(\) where ask_id = \$1"`
+	exec(`delete from message_block_state where message_id = $1`)        // want `^itemwriters: internal/dispatch/api/handoff_bodies\.go owe writes an item row.*"delete from message_block_state where message_id = \$1"`
+	exec(`insert into comment_block_state (comment_id) values ($1)`)     // want `^itemwriters: internal/dispatch/api/handoff_bodies\.go owe writes an item row.*"insert into comment_block_state`
+}
+
 // formattedWrite writes tables a format verb fills, which the rule cannot read.
 func formattedWrite(exec func(string, ...any), table string, took time.Duration) error {
 	exec(fmt.Sprintf("update %s as target set body = $2 where id = $1", table)) // want `^itemwriters: internal/dispatch/api/handoff_bodies\.go formattedWrite writes an item row, or a table the rule cannot read`

@@ -28,8 +28,9 @@
 -- credential, so the function judges the session as one whose listener sent no list
 -- (access.TestAnExpiredListenerRecordListsNoProjectsForTheContentRule).
 --
--- This creates a function. It neither reads, rewrites nor refuses any row. The census answers 0,
--- and rollback is an image rollback alone: the release before this one does not call it.
+-- This creates a function. It neither reads, rewrites nor refuses any row.
+-- Rollback is an image rollback alone: the release before this one does not call it.
+-- replaces: 20261121151307_session_content_visible.up.sql sha256:ca1998f9b1a76acea6fa104fbea9b28d6a4e6ef6a6821b66c69353ede1ca4896
 create function session_content_visible(session_id text, viewer jsonb) returns boolean
 language sql stable cost 0.0001
 as $$

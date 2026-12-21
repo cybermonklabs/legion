@@ -9,11 +9,15 @@
 package cmdtest
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +27,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // builds is the directory Run made for this test process's binaries, empty outside Run.
@@ -68,9 +74,9 @@ func Run(run func() int) int {
 	return code
 }
 
-// Build builds the main package in the test's working directory, its own command's, into a binary
-// named name, with the build tags tags when any are given (a test of two builds builds one binary
-// with a tag and one without).
+// Build builds the main package of the test's own directory (testcheckout.Dir), its own
+// command's, into a binary named name, with the build tags tags when any are given (a test of two
+// builds builds one binary with a tag and one without).
 func Build(t testing.TB, name string, tags ...string) string {
 	t.Helper()
 	var flags []string
@@ -95,9 +101,9 @@ func StampedCommand(name, commit string) Command {
 }
 
 // Command is a binary to build: Name is what the binary is called, Dir the directory go build
-// runs in (the test's working directory when empty), Target what it builds ("." when empty), Flags
-// the flags before the target, and Env the whole environment of the go command (the process's
-// when nil).
+// runs in (the checkout's directory of the test's own package, testcheckout.Dir, when empty; a
+// relative Dir is from it), Target what it builds ("." when empty), Flags the flags before the
+// target, and Env the whole environment of the go command (the process's when nil).
 type Command struct {
 	Name   string
 	Dir    string
@@ -129,13 +135,113 @@ var buildCount struct {
 	n int
 }
 
-// BuildCommand builds c and returns the binary's path, which every test of this process that
-// asks for the same build shares and none may change. ENVOY_TEST_GO_OVERLAY, when set, is passed
-// to go build -overlay, so a probe can build it from changed sources without editing the tree.
-// The build is the same when the command's name, absolute directory, target, flags, environment
-// and overlay are; the environment is the process's at the call when c.Env is nil.
+// prebuiltFlag rejects JSON null instead of decoding it as an empty Go string.
+type prebuiltFlag string
+
+func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fmt.Errorf("a prebuilt flag must be a string")
+	}
+	return json.Unmarshal(raw, (*string)(f))
+}
+
+// prebuiltEntry is one command's declared binaries in ENVOY_TEST_BINARIES: the command's name and,
+// for each set of build flags a test asks for, the runfile Bazel built with them.
+type prebuiltEntry struct {
+	Command  string `json:"command"`
+	Binaries []struct {
+		Flags []prebuiltFlag `json:"flags"`
+		Path  string         `json:"path"`
+	} `json:"binaries"`
+}
+
+// prebuiltEntries parses ENVOY_TEST_BINARIES: one command's entry, or a JSON array of entries
+// that names each command at most once.
+func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
+	text := bytes.TrimSpace([]byte(raw))
+	var entries []prebuiltEntry
+	if bytes.HasPrefix(text, []byte("[")) {
+		if err := json.Unmarshal(text, &entries); err != nil {
+			return nil, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
+		}
+	} else {
+		entries = make([]prebuiltEntry, 1)
+		if err := json.Unmarshal(text, &entries[0]); err != nil {
+			return nil, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
+		}
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.Command == "" {
+			return nil, fmt.Errorf("ENVOY_TEST_BINARIES has an entry that names no command")
+		}
+		if seen[entry.Command] {
+			return nil, fmt.Errorf("ENVOY_TEST_BINARIES names command %q more than once", entry.Command)
+		}
+		seen[entry.Command] = true
+	}
+	return entries, nil
+}
+
+// prebuiltCommand resolves a declared command and its flag-to-runfile variants from
+// ENVOY_TEST_BINARIES (prebuiltEntries), by the command's name. A configured manifest with no entry
+// for the name, or no binary for its flags, is a failure, not permission to build from the host
+// checkout. The entry stands for the command whatever its Dir and Target, which only say where the
+// host go finds the package: the test target's BUILD file names the go_binary instead. An
+// environment or an overlay changes how the package is built, which no declared binary records, so
+// either is refused.
+func prebuiltCommand(c Command) (string, bool, error) {
+	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
+	if !configured {
+		return "", false, nil
+	}
+	if c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
+		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit environment or overlay", c.Name)
+	}
+	entries, err := prebuiltEntries(raw)
+	if err != nil {
+		return "", true, err
+	}
+	at := slices.IndexFunc(entries, func(entry prebuiltEntry) bool { return entry.Command == c.Name })
+	if at < 0 {
+		return "", true, fmt.Errorf("no declared binaries for command %q", c.Name)
+	}
+	var path string
+	found := false
+	for _, binary := range entries[at].Binaries {
+		if binary.Flags == nil {
+			return "", true, fmt.Errorf("declared binary for %s has no flag list", c.Name)
+		}
+		if !slices.EqualFunc(binary.Flags, c.Flags, func(flag prebuiltFlag, requested string) bool {
+			return string(flag) == requested
+		}) {
+			continue
+		}
+		if found {
+			return "", true, fmt.Errorf("multiple declared binaries for %s with flags %q", c.Name, c.Flags)
+		}
+		path, found = binary.Path, true
+	}
+	if !found || !filepath.IsLocal(filepath.FromSlash(path)) {
+		return "", true, fmt.Errorf("no declared binary for %s with flags %q", c.Name, c.Flags)
+	}
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" {
+		return "", true, fmt.Errorf("ENVOY_TEST_BINARIES requires TEST_SRCDIR")
+	}
+	return filepath.Join(root, filepath.FromSlash(path)), true, nil
+}
+
+// BuildCommand returns a declared binary when configured; otherwise it builds c once per
+// command, flags, environment and ENVOY_TEST_GO_OVERLAY, and shares the result.
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
+	if path, configured, err := prebuiltCommand(c); configured {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
 		t.Fatalf("build %s: %v", c.Name, err)
@@ -154,6 +260,10 @@ func BuildCommand(t testing.TB, c Command) string {
 // or Run removes the build directory. Outside those harnesses, StartBuild logs the refusal
 // and returns a function that does nothing.
 func StartBuild(c Command) func() {
+	if _, configured, _ := prebuiltCommand(c); configured {
+		// BuildCommand reports a missing or refused declared binary to the test that asks for it.
+		return func() {}
+	}
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
@@ -187,11 +297,16 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 		return c, "", nil, fmt.Errorf("the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, " +
 			"which make the directory the binary is written into")
 	}
-	dir, err := filepath.Abs(c.Dir)
-	if err != nil {
-		return c, "", nil, fmt.Errorf("the directory %q: %w", c.Dir, err)
+	if !filepath.IsAbs(c.Dir) {
+		// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
+		// the working directory is the package's directory of the runfiles tree, which holds no module
+		// (testcheckout), so filepath.Abs would name that one.
+		source, err := testcheckout.Find()
+		if err != nil {
+			return c, "", nil, err
+		}
+		c.Dir = filepath.Join(source, c.Dir)
 	}
-	c.Dir = dir
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
@@ -237,10 +352,33 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 			name, args = nice, append([]string{"-n", "19", "go"}, args...)
 		}
 	}
-	cmd := exec.Command(name, args...)
+	ctx := context.Background()
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v\n%s", err, out)
+	procgroup.Prepare(cmd)
+	cmd.WaitDelay = testwait.CleanupShare
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	// A parent-death signal follows the thread that starts the child. Keep it until Wait
+	// returns, then end any compiler or linker left in the owned process group.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	err := cmd.Start()
+	if err == nil {
+		pid := cmd.Process.Pid
+		err = cmd.Wait()
+		procgroup.KillLeft(pid)
+	}
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("build canceled: %w", ctx.Err())
+	}
+	if err != nil {
+		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out.Bytes())
 	}
 	return binary, ""
 }
@@ -257,7 +395,10 @@ type Process struct {
 }
 
 // Start starts cmd, which failures call name, with its standard output and error captured in
-// Output, and kills it when the test ends if it is still running. It closes every file in
+// Output, and kills it when the test ends if it is still running. A process that leads a process
+// group of its own (procgroup.Leads) ends with what is left in its group, such as a child a killed
+// parent left writing into the test's directories, when it exits and at the test's end, and it ends
+// with the test process however that ends (procgroup.EndWithParent). It closes every file in
 // cmd.ExtraFiles once cmd.Start returns, whether the process started or not (CloseExtraFiles).
 func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 	t.Helper()
@@ -272,19 +413,55 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
-	err := cmd.Start()
-	CloseExtraFiles(cmd)
-	if err != nil {
-		t.Fatalf("start %s: %v", name, err)
+	// A process that leads a group of its own (procgroup.Leads) ends with that group, whose id is
+	// its pid, which names nothing else until the process is reaped. So the group is killed only
+	// under mu while the leader is not released, and the waiter releases it under mu before its
+	// wait reaps it: on Linux it first holds the exited leader unreaped (procgroup.HoldExit) and
+	// kills the group then, which ends what the leader left in it. Where a wait cannot hold the
+	// leader, the waiter releases it at once. The leader's parent-death signal follows the thread
+	// that started it, so the waiter starts it and keeps that thread until it has reaped it.
+	leads := procgroup.Leads(cmd)
+	if leads {
+		procgroup.EndWithParent(cmd)
 	}
+	var mu sync.Mutex
+	released := !leads
+	started := make(chan error, 1)
 	go func() {
+		if leads {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+		}
+		err := cmd.Start()
+		CloseExtraFiles(cmd)
+		started <- err
+		if err != nil {
+			return
+		}
+		if leads {
+			held := procgroup.HoldExit(cmd.Process.Pid)
+			mu.Lock()
+			released = true
+			if held {
+				procgroup.Kill(cmd.Process.Pid)
+			}
+			mu.Unlock()
+		}
 		_ = cmd.Wait()
 		if afterExit != nil {
 			afterExit()
 		}
 		close(exited)
 	}()
+	if err := <-started; err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
 	t.Cleanup(func() {
+		mu.Lock()
+		if !released {
+			procgroup.Kill(cmd.Process.Pid)
+		}
+		mu.Unlock()
 		_ = cmd.Process.Kill()
 		<-exited
 	})
@@ -326,11 +503,14 @@ func (p *Process) WaitExit(t testing.TB, after string) {
 }
 
 // WaitForOutput waits through the shared wait for each of lines to appear in the process's
-// output, and fails the test at once when the process exits before one has.
+// output, and fails the test at once when the process exits before one has. That failure is
+// WaitForOutput's own, so it names the caller's line, as a helper's failure does: the read inside
+// the wait only notes the exit, since a t.Fatalf there would name this file instead.
 func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 	t.Helper()
 	for _, line := range lines {
-		testwait.Until(t, fmt.Sprintf("%s to log %q", p.name, line), func() (string, bool) {
+		exited := false
+		read := testwait.Until(t, fmt.Sprintf("%s to log %q", p.name, line), func() (string, bool) {
 			output := p.Output.String()
 			if strings.Contains(output, line) {
 				return "", true
@@ -341,11 +521,15 @@ func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 				if output = p.Output.String(); strings.Contains(output, line) {
 					return "", true
 				}
-				t.Fatalf("%s exited before it logged %q:\n%s", p.name, line, output)
+				exited = true
+				return output, true
 			default:
 			}
 			return output, false
 		})
+		if exited {
+			t.Fatalf("%s exited before it logged %q:\n%s", p.name, line, read)
+		}
 	}
 }
 

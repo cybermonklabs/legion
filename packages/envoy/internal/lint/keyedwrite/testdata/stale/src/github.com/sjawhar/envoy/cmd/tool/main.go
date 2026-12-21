@@ -1,12 +1,8 @@
-// Command tool is a root that holds api and the test helper horizontest.
+// Command tool is a root that holds api.
 package main
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api"
 
 func main() {
 	api.Deliver(nil)
-	_ = horizontest.Dialed("postgres://")
 }

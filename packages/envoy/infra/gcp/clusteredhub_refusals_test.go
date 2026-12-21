@@ -93,6 +93,7 @@ func standaloneListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerAr
 // The resolver refuses every invalid plain input, naming it, with no engine; the constructor's own
 // test shows a refusal stops it before anything registers.
 func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
+	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
 	// limit is the measured streamMaxBytes, for the sizing rows.
@@ -384,6 +385,12 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
+		}},
+		{"websocket.tlsSecretName", "websocket.tlsSecretName", "websocket.tlsSecretName", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: s}
+		}},
 		{"a user's machine id", "users[0].machineId", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
 		{"a user's Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *A, s string) {
 			a.Users[2].DispatchMachineID = str(splitSeed(s, " "))
@@ -483,6 +490,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 // that input could quote it: the hub's own check runs first over every plain string input it
 // carries, and core refuses one in a user's name or nkey.
 func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, row := range clusteredSeedRows() {
 		t.Run(row.name, func(t *testing.T) {
@@ -503,6 +511,7 @@ func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 // so a new input cannot go unchecked. A user's and the session user's fields are core's, so those
 // inputs need a row each, not one per field.
 func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
+	t.Parallel()
 	var stringFields func(typ reflect.Type, prefix string) []string
 	stringFields = func(typ reflect.Type, prefix string) []string {
 		var names []string
@@ -513,7 +522,7 @@ func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
 			case reflect.TypeFor[int](), reflect.TypeFor[*int](), reflect.TypeFor[bool](), reflect.TypeFor[*bool]():
 				continue
 			case reflect.TypeFor[*gcp.ClusteredHubTailnetArgs](), reflect.TypeFor[*gcp.ClusteredHubListenerArgs](), reflect.TypeFor[*nats.AuthCalloutArgs](),
-				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs]():
+				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs](), reflect.TypeFor[*gcp.ClusteredHubWebsocketArgs]():
 				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
 				continue
 			}

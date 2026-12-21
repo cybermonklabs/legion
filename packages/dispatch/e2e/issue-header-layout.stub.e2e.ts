@@ -1,9 +1,10 @@
-/** Today's issue page on the layout layer's stress issue (`e2e/layout-seed.ts`), read for two facts
+/** @stack stub
+ *  Today's issue page on the layout layer's stress issue (`e2e/layout-seed.ts`), read for two facts
  *  the layout rule's own rows (`e2e/layout-rule.stub.e2e.ts`) do not read: how tall the header is
  *  below its title with Details closed, and whether every tab of the issue is whole and opens its
  *  panel. Each row reads what the page draws from its answers and its sockets, so each runs
- *  against its recording (packages/dispatch/README.md, "The stubbed layer"); re-record after a
- *  change to the stress layer or to what the page reads:
+ *  against its recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record
+ *  after a change to the stress layer or to what the page reads:
  *  `bun run e2e:stub:record -- issue-header-layout.stub`. */
 import { expect, type Page } from "@playwright/test";
 
@@ -45,7 +46,7 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   );
 }
 
-test("today's issue header below its title, with Details closed, is at most 360 px tall at 1280 px and 560 at 360 @pr", async ({
+test("today's issue header below its title, with Details closed, is at most 360 px tall at 1280 px and 560 at 360", async ({
   page,
   scene,
 }, testInfo) => {
@@ -108,7 +109,7 @@ test("today's issue header below its title, with Details closed, is at most 360 
   }
 });
 
-test("every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px @pr", async ({
+test("every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px", async ({
   page,
   scene,
 }, testInfo) => {

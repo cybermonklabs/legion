@@ -1,7 +1,9 @@
-// Package pmdoctest swaps the block schema for Dispatch tests in more than one package, and holds
-// the schema numbers of the release before that they register. It is an ordinary package rather
-// than a _test.go file because api and docs cannot import one another's test helpers, and keeping
-// it out of pmdoc keeps package testing out of the server binary.
+// Package pmdoctest swaps the block schema for Dispatch tests in more than one package, holds the
+// schema numbers of the earlier releases that they register, and checks that a stored text holds
+// no raw lone carriage return and reads as the text it stands for (RequireStoredWithoutLoneCR). It
+// is an ordinary package rather than a _test.go file because api and docs cannot import one
+// another's test helpers, and keeping it out of pmdoc keeps package testing out of the server
+// binary.
 package pmdoctest
 
 import (
@@ -12,16 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// ReleaseBeforeSchemaVersion and ReleaseBeforeSchemaCreatable are the schema numbers a process of
-// the release before the one that took an ask's answer out of the markdown registers
-// (processes.Register): the version its pmdoc/schema/blocks.json reads, one below the `decision`
-// type's since, and the highest version it creates. A test registers a process with them so that
-// the fleet guard (docs' anotherBuildServes) is driven at its real boundary: the guard counts a
-// process below the `decision` type's since (docs' answersLeftTheMarkdown) as another build, and
-// that since does not move when this build's version does.
+// MarkdownAnswersSchemaVersion and MarkdownAnswersSchemaCreatable are the schema numbers a process
+// of the last release whose build still reads an ask's answer from its markdown registers
+// (processes.Register): version 11, creating 8, one below the `decision` type's since (docs'
+// answersLeftTheMarkdown). A test that drives the ask roll-window guard (docs'
+// anotherBuildServes) with a build that counts as a second build registers these. They do not
+// move with a later bump of this build's schema, since the `decision` type keeps its since.
 const (
-	ReleaseBeforeSchemaVersion   = 11
-	ReleaseBeforeSchemaCreatable = 8
+	MarkdownAnswersSchemaVersion   = 11
+	MarkdownAnswersSchemaCreatable = 8
 )
 
 // UseBlockSchema makes schema the block schema for the rest of t, as if the server had been built
@@ -64,5 +65,26 @@ func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema
 	schema.Types = append(schema.Types,
 		pmdoc.BlockTypeSchema{Name: "claim", Content: pmdoc.BlockContentParagraphs, Render: "host", Attributes: claimAttributes},
 	)
+	return schema
+}
+
+// WaitingCopySchema is the block schema in use with a type of the given name, a copy of the one
+// type that schema makes wait on a person (ask, in the shipped one), waiting on a person in its
+// place, and the copied type waiting on nobody. A code path that finds the blocks that wait on a
+// person by a type name it holds, rather than through the installed manifest (pmdoc.WaitingTypes,
+// pmdoc.TypeWaitsOnPerson), finds the wrong block under it.
+func WaitingCopySchema(name string) pmdoc.BlockSchema {
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		panic("pmdoctest: decode the block schema: " + err.Error())
+	}
+	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.WaitsOnPerson })
+	if at < 0 || slices.ContainsFunc(schema.Types[at+1:], func(typ pmdoc.BlockTypeSchema) bool { return typ.WaitsOnPerson }) {
+		panic("pmdoctest: the block schema in use does not make exactly one type wait on a person")
+	}
+	waiting := schema.Types[at]
+	waiting.Name, waiting.WaitsOnPerson = name, true
+	schema.Types[at].WaitsOnPerson = false
+	schema.Types = append(schema.Types, waiting)
 	return schema
 }

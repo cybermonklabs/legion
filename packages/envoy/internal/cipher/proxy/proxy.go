@@ -47,6 +47,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -234,9 +236,9 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
-	// GitHubAPIHost is the lower-case host name, with no port, to which the proxy may send
-	// the App's JSON Web Token. An empty value uses api.github.com; a local stack can name
-	// its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching
+	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
+	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
@@ -304,6 +306,8 @@ type Server struct {
 	// forwards, a socket of its own for each (New).
 	upstream *http.Transport
 	forward  *http.Transport
+	// githubCache is shared by every connection and stream, after the credential swap.
+	githubCache githubConditionalCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
@@ -587,7 +591,9 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	defer endReads()
 	grant, err := s.grants.AirlockConnection(reads, placeholder)
 	if err != nil {
-		s.refuseRead(reads, w, r, call{host: requestHost(r)}, "connection", err)
+		// No grant to name, so the refusal names the password by the start of its hash
+		// (presentedPlaceholder).
+		s.refuseRead(reads, w, r, call{host: requestHost(r), presented: s.presentedPlaceholder(placeholder)}, "connection", err)
 		return
 	}
 	// The person the grant's session acts for, asked of the hold before anything else of the
@@ -669,11 +675,18 @@ func (s *Server) grantReads(ctx context.Context) (context.Context, context.Cance
 // failure says the grant has ended.
 const grantUnreadable = "the broker could not read this grant just now; make the call again"
 
+// policyStale is what a command is told when the broker process that read its grant could not
+// use the committed policy revision (policy.ErrPolicyStale): nothing of the grant was decided or
+// released, and the call can be made again. It names no revision or digest, which the WARN line
+// holds.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was released; make the call again shortly"
+
 // The codes of a grant read's answers (grantRefusal): the API port's own code where it answers
 // the same refusal of a grant's release (api's grantValues), and one of this port's own for a
 // refusal the API port names no code for and for a read that did not happen.
 const (
 	codeGrantNotLive       = "GRANT_NOT_LIVE"
+	codeRosterUnavailable  = "ROSTER_UNAVAILABLE"
 	codeAirlockNoNames     = "AIRLOCK_NO_NAMES"
 	codeGrantChain         = "GRANT_CHAIN_INVALID"
 	codeSecretNotInStore   = "SECRET_NOT_IN_STORE"
@@ -685,6 +698,7 @@ const (
 	codeMintedOnly         = "MINTED_ONLY"
 	codeGrantRefused       = "GRANT_REFUSED"
 	codeGrantUnreadable    = "GRANT_UNREADABLE"
+	codePolicyStale        = "POLICY_STALE"
 )
 
 // grantRefusal is the status, the code and the words one failed grant read is answered with,
@@ -715,6 +729,12 @@ const (
 //     session's person a restricted member (*projectaccess.MemberKindUncheckable) is 503 in its
 //     own fixed words under the code the API port answers it with: nothing is released while
 //     that cannot be told, and the call can be made again.
+//   - A read of a broker process that could not use the committed policy revision, after the one
+//     catch-up load it may take (policy.ErrPolicyStale), is 503 POLICY_STALE, the API port's
+//     code, in fixed words, with the error in a WARN line: nothing about the grant was decided or
+//     released, and the call can be made again, on this process once it has the revision or on
+//     another. It is no refusal of the grant (requests.IsRefusal leaves it out), so it is never
+//     the 403 a refusal is.
 //   - Everything left is a read that did not happen - a database that did not answer, most of
 //     them - and is 503 and grantUnreadable, with the error itself in the log, where it is
 //     wanted: a failed read is no proof that a grant ended, and a database failover must not
@@ -737,6 +757,13 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 				"read", read, "person", uncheckable.Person, "error", uncheckable.Err)
 		}
 		return http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()
+	case errors.Is(err, policy.ErrPolicyStale):
+		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
+		return http.StatusServiceUnavailable, codePolicyStale, policyStale
+	case errors.Is(err, podperson.ErrRosterUnavailable):
+		// The grant's session is a person's pod whose roster group has no fresh read: nothing is
+		// carried meanwhile, and the grant stays live for the read that recovers.
+		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):

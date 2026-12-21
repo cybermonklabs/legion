@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(storetest.MainEagerFrom(m, []storetest.From{beforeIssueSessionsFrom()}, readBoundsBaselineTemplate))
+}
 
 // day is the fixture corpus's first moment, and `after` a whole number of hours past it.
 var day = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
@@ -246,7 +248,7 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
 		values ('INFRA', 'INFRA-7', $1, '"INFRA-8"'::jsonb, $2)`, legion.FieldTree, after(2))
 
-	population, err := ReadIssues(ctx, database.Pool, "INFRA", []string{"INFRA-2"}, nil, after(24))
+	population, err := ReadIssues(ctx, database.Pool, "INFRA", []string{"INFRA-2"}, nil, after(24), nil)
 	if err != nil {
 		t.Fatalf("read the population: %v", err)
 	}

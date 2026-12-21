@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The two tests below hold the role routes' hand-off to a stopped Legion agent's daemon to the
@@ -40,9 +44,14 @@ type sessionTakenRole struct {
 // through claimant, then its session record goes and its claim stands, as a Legion agent that
 // stopped leaves them; next, whose stand-in the test hears, then registers and claims the role
 // through claimant. behind puts the copy observer's direct gets reach behind next's registration.
+// claimant's routes run on a clock that stands still (onStillClock): they only lay the two claims
+// down, and on the wall clock a loaded runner spent a claim's route budget first and the row
+// failed at its setup with "the message bus did not answer: context deadline exceeded". The
+// observer, whose routes the rows judge, keeps the wall clock.
 func takeRoleThroughAnotherListener(t *testing.T, stopped, next string, behind bool) sessionTakenRole {
 	t.Helper()
 	claimant, observer := trailingListeners(t)
+	onStillClock(claimant, clocktest.New(time.Now()))
 	observer.confirmed = newConfirmedRecord(t)
 	entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")
 	withLegionAgent(t, observer, entry)
@@ -123,13 +132,13 @@ func TestARolePublishReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheSe
 // Dispatch marks a send with a Legion role and aims it at the role's stopped agent, after another
 // session took the role over through another listener. The send route reads the claim from the
 // leader before the send's target (answerRoleSend) and finds that session, and its resolution of
-// that holder (handOffOrKeepRoleSend) reads the holder's record from the session bucket stream's
-// leader. So, on a session bucket copy behind that session's registration, the send is kept for
-// that session, 202 kept, the kept lane's handover gives it to the session, and the stopped
-// agent's daemon is handed nothing. When the resolution read the record with a direct get, the
-// copy answered it absent, the holder read lapsed, and the send was handed to the stopped agent's
-// daemon, 200: the session that took the role never received it. Control: with a current copy the
-// same send is kept for that session and reaches it.
+// that holder (resolveRoleHolderFromLeaders, in answerRoleSend) reads the holder's record from the
+// session bucket stream's leader. So, on a session bucket copy behind that session's
+// registration, the send is kept for that session, 202 kept, the kept lane's handover gives it
+// to the session, and the stopped agent's daemon is handed nothing. When the resolution read the
+// record with a direct get, the copy answered it absent, the holder read lapsed, and the send was
+// handed to the stopped agent's daemon, 200: the session that took the role never received it.
+// Control: with a current copy the same send is kept for that session and reaches it.
 func TestAMarkedSendReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheSessionsCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -156,4 +165,27 @@ func TestAMarkedSendReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheSes
 			taken.requireReachedNext(t, next, got.EventID)
 		})
 	}
+}
+
+// TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind checks
+// that a leader-confirmed live target receives an ordinary send, not a kept copy.
+func TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind(t *testing.T) {
+	t.Parallel()
+	const stopped, target = "ses_marked_keep_behind_stopped", "ses_marked_keep_behind_target"
+	taken := takeRoleThroughAnotherListener(t, stopped, target, true)
+	if _, state := taken.observer.sessions.Lookup(target); state == session.Live {
+		t.Fatalf("the observer already sees %s live in its cache", target)
+	}
+	post := keepFrameRoutes(t, taken.observer)
+	response := post("send", map[string]any{
+		"role": taken.role, "target_session": target, "source": "dispatch",
+		"message": "what did the review find?", "keep_for": "3h",
+	})
+	var answer listenerwire.SendResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||
+		answer.Recipient != target || answer.RecipientState != session.Live {
+		t.Fatalf("marked send to %s: status %d, body %s (%v); want 200 naming the live recipient", target, response.Code, response.Body.String(), err)
+	}
+	taken.requireReachedNext(t, target, answer.EventID)
+	taken.requireNoHandoff(t, stopped, target)
 }

@@ -146,7 +146,8 @@ func seedBound(t *testing.T, handler http.Handler, database *store.Store) *bound
 	fitBoundRows(t, shape, second, "asks", "&thread=1", boundSecondAskBytes, secondAsks)
 	settleBoundItems(t, database)
 	// A freshly loaded table has no all-visible page, so the planner avoids an index-only scan on
-	// it however good its statistics are (cmd/dispatch's README, "A large test database").
+	// it however good its statistics are (docs/site/src/content/docs/dispatch/server/large-test-database.md,
+	// "A large test database").
 	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum the seed: %v", err)
 	}
@@ -346,8 +347,10 @@ func writeBoundMessages(t *testing.T, database *store.Store, issue string, items
 }
 
 // writeBoundAsks inserts asks in batches, each batch in one transaction with the ask.opened event
-// of each ask, which every read of an ask resolves (events.OpenedEventIDs). The events take their
-// sequences from issues.last_seq, as events.Append does, so the issue's counter stays the highest.
+// of each ask, which every read of an ask resolves: api's loadAsk in the ask's own row statement
+// (events.AskOpenedEventIDSQL), and every other read by events.OpenedEventIDs's statement. The
+// events take their sequences from issues.last_seq, as events.Append does, so the issue's counter
+// stays the highest.
 func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	ctx := context.Background()

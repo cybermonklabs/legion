@@ -6,14 +6,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// indexOwedDocument is a listed pass that writes by a statement of its own.
-func indexOwedDocument(exec func(string, ...any)) {
+// indexStoredVersion is a listed pass that writes by a statement of its own.
+func indexStoredVersion(exec func(string, ...any)) {
 	exec(`insert into document_blocks (artifact_id, block_id) values ($1, $2)`) // allowed: a listed pass
 }
 
-// stampVersionEvent is a listed pass that writes through the store's writer.
+// stampVersionEvent calls the store's writer, and the register names it no more.
 func stampVersionEvent() {
-	graphstore.QueueCaused() // allowed: a listed pass
+	graphstore.QueueCaused() // want `^indexwriters: docs/block_index\.go#stampVersionEvent writes "graphstore\.QueueCaused" and is in no register of the index passes \(indexwriters\.IndexPasses\); it reads neither side of a projection`
+}
+
+// settler runs a settlement's passes.
+type settler struct{}
+
+// settleBlocks is a method that writes through the store's writer, keyed by its own name.
+func (s *settler) settleBlocks() {
+	graphstore.Write() // want `^indexwriters: docs/block_index\.go#settleBlocks writes "graphstore\.Write" and is in no register of the index passes`
 }
 
 // plantedIndexWrite is the plant: a pass in no register.
@@ -38,6 +46,12 @@ func callsAMethod(batch *graphstore.Batch) {
 	batch.Write() // allowed: a method of another type of a writer's name
 }
 
+// datesTheWrite calls a function of graphstore that graphstoretest.WriteFunctions does not list,
+// which is no writer of the store.
+func datesTheWrite() {
+	graphstore.StatementTime() // allowed: a function of graphstore the writers' list leaves out
+}
+
 // readsAndWritesElsewhere reads a projected table and writes another table.
 func readsAndWritesElsewhere(exec func(string, ...any)) {
 	exec(`select body from document_blocks where artifact_id = $1`)                  // allowed: a read
@@ -46,9 +60,9 @@ func readsAndWritesElsewhere(exec func(string, ...any)) {
 	// A comment that spells out an update of comments is no statement.
 }
 
-// purgeRefs is a statement declared outside any function, which is no pass; the function that
-// runs it is.
-const purgeRefs = "DELETE FROM block_refs WHERE artifact_id = $1" // allowed: a declaration outside any function is no pass
+// purgeRefs is a statement a constant holds outside any function, which is no pass; the function
+// that runs it is.
+const purgeRefs = "DELETE FROM block_refs WHERE artifact_id = $1" // allowed: a constant is no pass
 
 // purge runs it, in another case and over a line break.
 func purge(exec func(string, ...any)) {
@@ -67,4 +81,17 @@ var writers = []func(){graphstore.Write} // want `^indexwriters: docs/block_inde
 // projectedWritePattern returns the rule's own pattern, its words apart by \s+.
 func projectedWritePattern() *regexp.Regexp {
 	return regexp.MustCompile(`(?is)\b(?:insert\s+into|update|delete\s+from)\s+(?:document_blocks|block_refs|comments|graph_nodes|graph_tuples)\b`) // allowed: the pattern folds to no write of a projected table or the store
+}
+
+// purgeStatements holds a statement a function runs through a range, which folds no text, so the
+// variable is the pass, keyed by its own name.
+var purgeStatements = []string{
+	"insert into graph_tuples (from_id) select id from comments", // want `^indexwriters: docs/block_index\.go#purgeStatements writes "insert into graph_tuples" and is in no register of the index passes \(indexwriters\.IndexPasses\); it reads comments \(a projected table\): say what it reads`
+}
+
+// purgeAll runs them, and is no pass of its own.
+func purgeAll(exec func(string, ...any)) {
+	for _, statement := range purgeStatements { // allowed: the statement is purgeStatements', reported where it holds it
+		exec(statement)
+	}
 }

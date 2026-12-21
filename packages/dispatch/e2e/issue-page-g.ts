@@ -14,6 +14,7 @@ import {
   NODE_TYPE_NAMES,
   type NodeType,
 } from "../web/src/features/issue-page/page-words";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
   answerAsk,
@@ -31,7 +32,6 @@ import {
   recordCheckResult,
   userHeaders,
 } from "./api";
-import { blockId } from "./editor";
 import { withIssuePage } from "./issue-page-option";
 import type { Box } from "./layout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -71,6 +71,7 @@ const SELECTORS = {
   answerAuthor: "[data-answer-author]",
   answerLine: "[data-node-answer]",
   answerText: "[data-answer-text]",
+  branchMore: "[data-branch-more] button",
   gap: "[data-gap]",
   issuePage: "[data-issue-page]",
   nodeAuthor: "[data-node-author]",
@@ -211,6 +212,34 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
 }
 
 /**
+ * Waits until the view a chord or a press has just opened has taken the focus (`ViewStage`,
+ * `slots/stage.tsx`): onto its tree's tab-stop row, or a failed read's Retry where it draws no
+ * row, or, for the outline, the row its opening lands on (`expectOpeningLanded`). A view takes the
+ * focus once the reads its tree comes from have answered, a frame or several after it mounts, and
+ * while nothing holds the focus it takes it again, so a row that leaves the focus for the page
+ * after opening a view (`focusThePage`) waits for this first. Like `expectOpeningLanded`, it has no
+ * clock of its own: the row's own timeout ends the wait.
+ */
+export async function expectViewTookFocus(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          ({ nodeRow, retry, row }) => {
+            const active = document.activeElement;
+            return (
+              active !== null &&
+              (active.matches(row) || active.matches(retry) || active.closest(nodeRow) !== null)
+            );
+          },
+          { nodeRow: SELECTORS.nodeRow, retry: FAILED_READ_RETRY, row: TAB_STOP_ROW }
+        ),
+      { message: "the view took no focus onto its row or its Retry", timeout: 0 }
+    )
+    .toBe(true);
+}
+
+/**
  * Leaves whatever control holds the focus, for the page itself. `body.focus()` does not do it:
  * `body` takes no focus and the control keeps it. The page places a focus of its own a frame
  * after it decides to - the outline's opening (`landOnRow`), a view's take of its row or Retry
@@ -218,7 +247,8 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
  * made before that frame is undone. So the blur waits two frames, for a focus the page has
  * already asked of the next one, and the focus is read two frames after it, failing the row with
  * the element that holds it then. A focus the page has not decided on yet is not one the frames
- * see: after a load, wait for the page's opening first (`expectOpeningLanded`).
+ * see: after a load, wait for the page's opening first (`expectOpeningLanded`), and after a chord
+ * or a press that opens a view, for the view's take (`expectViewTookFocus`).
  */
 export async function focusThePage(page: Page): Promise<void> {
   const holder = await page.evaluate(async () => {
@@ -250,10 +280,13 @@ function cssValue(value: string): string {
   return value;
 }
 
-/** How many presses `unfoldEveryBranch` makes before it gives up: well past the branches the
- *  seed holds, so a tree that draws the control whatever is pressed fails here rather than at
- *  the row's deadline. */
+/** How many branches `unfoldEveryBranch` and `unfoldInPage` open before they give up: well past
+ *  the branches the seed holds, so a tree that draws the control whatever is pressed fails here
+ *  rather than at the row's deadline. */
 const BRANCHES_OPENED_AT_MOST = 200;
+
+/** What both fail with when a branch is still shut after `BRANCHES_OPENED_AT_MOST` openings. */
+const STILL_FOLDED = `the tree still draws a folded branch after ${BRANCHES_OPENED_AT_MOST} openings`;
 
 /**
  * Opens every branch a fold left shut, as a reader does to read past one: these rows were drawn
@@ -268,7 +301,7 @@ const BRANCHES_OPENED_AT_MOST = 200;
 export async function unfoldEveryBranch(page: Page): Promise<void> {
   const controls = nodeRows(page)
     .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
-    .or(issuePage(page).locator("[data-branch-more] button"));
+    .or(issuePage(page).locator(SELECTORS.branchMore));
   for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
     const first = controls.first();
     // A caller waits for the tree it opens first - a settled load, or an expect.poll that reads
@@ -279,10 +312,46 @@ export async function unfoldEveryBranch(page: Page): Promise<void> {
     }
     await first.click();
   }
-  expect(
-    await controls.count(),
-    `the tree still draws a folded branch after ${BRANCHES_OPENED_AT_MOST} openings`
-  ).toBe(0);
+  expect(await controls.count(), STILL_FOLDED).toBe(0);
+}
+
+/**
+ * Opens every branch a fold left shut, as `unfoldEveryBranch` does, by a click inside the page on
+ * each control in turn until none is drawn, at most `BRANCHES_OPENED_AT_MOST` times, and leaves
+ * the focus on no row as that helper does. A pointer's press also focuses the row it lands on and
+ * scrolls the control into view, and Playwright's click first waits until the control stands
+ * still and takes the pointer: fifteen of those cost three seconds of the row in
+ * `issue-page-i.e2e.ts` that reads each node under the parent the model stores. A row that reads
+ * where each node is drawn - its level, its id and type, the words that name its other parent,
+ * and its chips - reads nothing a press's focus or scroll changes, so the controls' own click is
+ * all it needs. A row that reads what a press focuses keeps `unfoldEveryBranch`.
+ */
+export async function unfoldInPage(page: Page): Promise<void> {
+  const left = await issuePage(page).evaluate(
+    async (root, { branchMore, label, nodeRow, openings }) => {
+      const controls = `${nodeRow} button[aria-label="${label}"], ${branchMore}`;
+      for (let opened = 0; opened < openings; opened += 1) {
+        const shut = [...root.querySelectorAll<HTMLElement>(controls)].find((control) =>
+          control.checkVisibility()
+        );
+        if (shut === undefined) return 0;
+        shut.click();
+        // The branch the click opens is drawn by the next frame, with any control it holds.
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        await drawn.promise;
+      }
+      return root.querySelectorAll(controls).length;
+    },
+    {
+      branchMore: SELECTORS.branchMore,
+      label: CONTROL_LABELS.unfold,
+      nodeRow: SELECTORS.nodeRow,
+      openings: BRANCHES_OPENED_AT_MOST,
+    }
+  );
+  expect(left, STILL_FOLDED).toBe(0);
+  await focusThePage(page);
 }
 
 /** How long `expectSeedDrawn` waits for the seed's rows and the names their chips read. */
@@ -294,8 +363,8 @@ const SEED_DRAWN_MS = 30_000;
  * questions, decisions, results and blocks arrive after it, and the batched names last
  * (`useIssueTree.ts`), so a reading taken as soon as the tree exists may find a row, or a chip's
  * name, not drawn yet. The needs chip of `t2` draws nothing until the names have come
- * (`NodeRow.tsx`'s `Chip`), so it stands for them. Each poll first opens every branch a fold
- * left shut (`unfoldEveryBranch`), since a node that arrives late may arrive folded.
+ * (`NodeRow.tsx`'s `NodeReference`), so it stands for them. Each poll first opens every branch a
+ * fold left shut (`unfoldEveryBranch`), since a node that arrives late may arrive folded.
  */
 export async function expectSeedDrawn(page: Page, seeded: RowSeed): Promise<void> {
   const ids = [
@@ -1031,10 +1100,9 @@ export const ONE_LINE_WORDS = "The page draws one row per node.";
 /** What the seed wrote, by the ids the page draws its rows under. */
 export interface RowSeed {
   readonly key: string;
-  /** The slug of each document the issue holds: its spec, its notes, its plan, its
-   *  Verification document and its decisions. */
+  /** The slug of each document the issue holds: its spec, its notes, its plan and its
+   *  Verification document. */
   readonly slugs: {
-    readonly decisions: string;
     readonly notes: string;
     readonly plan: string;
     readonly spec: string;
@@ -1061,13 +1129,13 @@ export interface RowSeed {
   /** The open question with two options that waits on the reader, and an answered one. */
   readonly openQuestion: string;
   readonly answered: string;
-  /** The decision that shaped a statement and waits for review, the decision a person asked to
-   *  change, and the comment that asks it. */
+  /** The decision of the spec that shaped a statement and waits for review, the decision of the
+   *  spec a person asked to change, and the comment that asks it. */
   readonly shaping: string;
   readonly changed: string;
   readonly change: string;
-  /** The decision the seed marks unsure, whose words cite `t1` by its address, and the one that
-   *  quotes a typed block and cites `r-one` by its address. */
+  /** The decision of the spec the seed marks unsure, whose words cite `t1` by its address, and
+   *  the plan's decision that holds a typed block and cites `r-one` by its address. */
   readonly unsure: string;
   readonly raw: string;
   /** The result the untitled session recorded against `c1`. */
@@ -1100,10 +1168,15 @@ async function uploadPicture(key: string, name: string): Promise<string> {
  * `blocks.json`); a one-line statement `r-one`; the statement `r-ties`, whose words cite `r-one`'s
  * block by its address (a requirement takes no attribute, so the citation is the tie);
  * a plan task that needs one opening "**1\. Stand"; a check, with a result an untitled session
- * recorded; a decision that shaped a statement, one opening "Unsure:" that cites `t1`, one
- * holding `:::requirement{#r1}` and a block's address, and one a person asked to change; a
+ * recorded; the planner's `decision` blocks in the spec's `## Decisions` part - one that shaped
+ * a statement, one the seed marks of high uncertainty that cites `t1`, and one a person asked to
+ * change - and its `decision` block of the plan holding `:::requirement{#r1}` and a block's
+ * address, so `r1` is a requirement of a document other than the spec (decision 246); a
  * picture; an open question with two options waiting on the reader, an answered one, and the
  * long texts c-cut reads. It is at most three levels deep (`DRAWN_LEVELS`).
+ *
+ * A decision is a `decision` block of the document that holds it, which the seed names by the
+ * id it writes on it: Dispatch refuses a document of decisions (409 `DECISIONS_ARE_NODES`).
  */
 export async function seedRows(): Promise<RowSeed> {
   await createProject({ key: PROJECT, name: "Rows" });
@@ -1208,26 +1281,69 @@ export async function seedRows(): Promise<RowSeed> {
     asPlanner
   );
 
-  const headings = {
-    changed: "Name every node from one read",
-    raw: "Keep the source out of the rows",
-    shaping: "Draw a statement on one line",
-    unsure: "Fold to the frontier and not to a depth",
+  // The planner's decisions, each a `decision` block it writes: three in the spec's `## Decisions`
+  // part, and one of the plan whose typed block is a requirement of a document other than the
+  // spec. A decision is tied to the statement it shaped by its `shaped` attribute, and its
+  // uncertainty is its own attribute.
+  const ids = {
+    changed: "d-changed",
+    raw: "d-raw",
+    shaping: "d-shaping",
+    unsure: "d-unsure",
   };
-  const decisions = await createIssueArtifact(key, {
-    content: [
-      `## ${headings.shaping}\n\nShapes ${spec("r-one")}.`,
-      `## ${headings.changed}\n\n${CHANGED_DECISION_WORDS} Shapes ${spec("r-cites")}.`,
-      `## ${headings.unsure}\n\nUnsure: a reader who never finds the newest question would change this. ` +
-        `It follows dispatch://${key}/artifact/${plan.artifact.slug}#b-t1.`,
-      `## ${headings.raw}\n\nIt names ${spec("r-one")}.\n\n:::requirement{#r1}\nThe page draws no raw source.\n:::`,
-    ].join("\n\n"),
-    name: "decisions.md",
-  });
-  // A person asks to change one decision, by a comment anchored to its words after they last
-  // changed (decision 45: the anchor names the document by its id).
+  const decisionBlock = (id: string, attributes: string, heading: string, words: string) =>
+    `:::decision{#${id}${attributes}}\n### ${heading}\n\n${words}\n:::\n`;
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: [
+            "## Decisions\n",
+            decisionBlock(
+              ids.shaping,
+              ` shaped="${spec("r-one")}"`,
+              "Draw a statement on one line",
+              `Shapes ${spec("r-one")}.`
+            ),
+            decisionBlock(
+              ids.changed,
+              ` shaped="${spec("r-cites")}"`,
+              "Name every node from one read",
+              `${CHANGED_DECISION_WORDS} Shapes ${spec("r-cites")}.`
+            ),
+            decisionBlock(
+              ids.unsure,
+              ' uncertainty="high"',
+              "Fold to the frontier and not to a depth",
+              "A reader who never finds the newest question would change this. " +
+                `It follows dispatch://${key}/artifact/${plan.artifact.slug}#b-t1.`
+            ),
+          ].join("\n"),
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  await editArtifact(
+    plan.artifact.id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: `::::decision{#${ids.raw}}\n### Keep the source out of the rows\n\nIt names ${spec("r-one")}.\n\n:::requirement{#r1}\nThe page draws no raw source.\n:::\n::::\n`,
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  // A person asks to change one decision, by a comment anchored to its words in the spec after
+  // they last changed (decision 45: the anchor names the document by its id).
   const change = await createComment(key, {
-    anchor: { artifact: decisions.artifact.id, quote: CHANGED_DECISION_WORDS },
+    anchor: { artifact: issue.primary_artifact_id, quote: CHANGED_DECISION_WORDS },
     body: "Name them from the tree instead.",
   });
 
@@ -1251,18 +1367,13 @@ export async function seedRows(): Promise<RowSeed> {
   const pictured = await createComment(key, {
     body: `The layout at 1440 px:\n\n![The layout at 1440 px](dispatch://${key}/artifact/${picture})`,
   });
-
-  const decisionsSlug = decisions.artifact.slug;
-  // A decision is addressed by its heading block, whose id the server gives.
-  const decision = async (heading: string) =>
-    blockNode(decisionsSlug, await blockId(decisions.artifact.id, `## ${heading}`));
   return {
     answered: answered.id,
     answeredLong: answeredLong.id,
     answerWords,
     blocker: blocker.key,
     change: change.id,
-    changed: await decision(headings.changed),
+    changed: blockNode(specSlug, ids.changed),
     child: child.key,
     childTitle,
     comment: comment.id,
@@ -1273,18 +1384,17 @@ export async function seedRows(): Promise<RowSeed> {
     openQuestion: openQuestion.id,
     picture,
     pictured: pictured.id,
-    raw: await decision(headings.raw),
+    raw: blockNode(plan.artifact.slug, ids.raw),
     replies,
     result: recorded.result.id,
-    shaping: await decision(headings.shaping),
+    shaping: blockNode(specSlug, ids.shaping),
     slugs: {
-      decisions: decisionsSlug,
       notes: notes.artifact.slug,
       plan: plan.artifact.slug,
       spec: specSlug,
       verification: verification.artifact.slug,
     },
-    unsure: await decision(headings.unsure),
+    unsure: blockNode(specSlug, ids.unsure),
     waitingLong: waitingLong.id,
   };
 }
@@ -1371,6 +1481,19 @@ export async function seedLongRows(): Promise<LongRowsSeed> {
  *  that no line breaks, far more than the width of a row's words. */
 export const WIDE_NOTE_COLUMNS = 16;
 
+/** A markdown table of `WIDE_NOTE_COLUMNS` columns, as a note of `seedWideNote` holds it: a line
+ *  of heads, `column1` on, and a line of values, `value1` on, its first cell `first` where one is
+ *  given (`scroll-box-names.e2e.ts` puts a link there). */
+export function wideNoteTable(first = "value1"): string {
+  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
+  const columns = Array.from({ length: WIDE_NOTE_COLUMNS }, (_unused, at) => at + 1);
+  return [
+    line(columns.map((column) => `column${column}`)),
+    line(columns.map(() => "---")),
+    line(columns.map((column) => (column === 1 ? first : `value${column}`))),
+  ].join("\n");
+}
+
 /** What `seedWideNote` wrote: the issue, and its note's node id. */
 export interface WideNoteSeed {
   readonly key: string;
@@ -1397,16 +1520,9 @@ export async function seedWideNote(): Promise<WideNoteSeed> {
     project: PROJECT,
     title: "A note holds a table wider than a phone",
   });
-  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
-  const columns = Array.from({ length: WIDE_NOTE_COLUMNS }, (_unused, at) => at + 1);
-  const table = [
-    line(columns.map((column) => `column${column}`)),
-    line(columns.map(() => "---")),
-    line(columns.map((column) => `value${column}`)),
-  ].join("\n");
   const summary =
     ':::callout{#summary kind="note"}\nWhat the issue is about, in a sentence.\n:::\n';
-  const note = `:::callout{#n-wide kind="note"}\n${table}\n:::\n`;
+  const note = `:::callout{#n-wide kind="note"}\n${wideNoteTable()}\n:::\n`;
   await editArtifact(issue.primary_artifact_id, {
     ops: [{ after: "end", markdown: `${summary}\n${note}`, op: "insert" }],
   });

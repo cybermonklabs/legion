@@ -32,18 +32,19 @@ import (
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
-// client's (Phase 5, connectListenerBus), an owning client's or, on an edge listener, the client
-// bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer connection's
-// (startSessionDelivery), each on a connection of its own and each ending the start when it fails.
-// wait is the credential wait of the whole start, counted from began, the first connect's first
-// try (options), and refusal the last refusal of the credential a connect is waiting out: nil
-// before the first refusal and from the moment that connect gets in (admitted), whatever the step
-// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
-// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
-// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
-// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
-// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
-// the start asks for, and the read's deadline.
+// client's (Phase 5, connectListenerBus), an owning client's or, on an edge or a host's listener,
+// the client bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer
+// connection's (startSessionDelivery), each on a connection of its own and each ending the start
+// when it fails. wait is the credential wait of the whole start, counted from began, the first
+// connect's first try (options), and refusal the last refusal of the credential a connect is
+// waiting out: nil before the first refusal and from the moment that connect gets in (admitted),
+// whatever the step it belongs to does after. clock is the clock the start counts its bound by, and
+// on which an edge or a host's listener's read of the stream arms its deadline
+// (streamReader.present), and extra the options each of its connects takes after its wait:
+// clock.Real and none in main's start (newNATSStart). A test of the start gives it a
+// clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
+// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for, and
+// the read's deadline.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once
@@ -68,10 +69,19 @@ func newNATSStart(wait time.Duration) *natsStart {
 // same bound. A connect made once the bound has passed gets no wait (a bound of zero or less): it
 // tries ten times, a second apart, whatever the error, as every connect did before the wait. A
 // dial that fails for another reason than a refusal gets those ten tries whatever is left of the
-// bound.
+// bound. Each connect takes storeRequestWait too, before the extra options, as its connection's
+// request wait (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang
+// guard of each bucket opened on its connection, its stream's ensure and its keeper's steps
+// (bus.WithStartHangGuard), and as the bound of each bucket read the bus bounds itself on it
+// (bus.WithBucketReadTimeout): a test build's wait (storeRequestWaitBuild), and 0 in every deployed
+// build, which keeps the bus's own waits: the defaults bus.WithRequestWait's doc names for the
+// request wait, 36 s for the start's hang guard and 10 s for the bucket reads; in a build whose
+// route budget is above production, listenerRequestWaitOptions' scaled bus.WithRequestWait comes
+// later in s.extra and wins over it for the request wait.
 func (s *natsStart) options() []bus.ConnectOption {
 	s.once.Do(func() { s.began = s.clock.Now() })
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted)}, s.extra...)
+	wait := storeRequestWait()
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
 }
 
 // refused records err as the last refusal of the credential.
@@ -173,7 +183,9 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 //
 // /healthz is always reachable, before NATS setup as well as after it: start's answer while the
 // start waits out a refusal of the credential (natsStart.healthz), and healthzHandler's otherwise,
-// over deps. Every answer carries what issuers sets, the identity token issuers' fields
+// over deps and the copied buckets the listener last found missing, and before deps is set over
+// the client starting holds once it connects, whose selection state a fresh naming mode's start
+// reports (startingSelectionHealth). Every answer carries the identity token issuer fields
 // (issuerHealthFields), which never decide its status.
 //
 // /livez answers 204 and touches nothing: no flush to NATS, no cache ping and no read of the
@@ -182,7 +194,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 // whose credential is refused waits for the hub to admit it, and a restart would only drop its
 // warm caches. /healthz stays the readiness route, the one that reads the bus, because its HTTP
 // status is what tells a starting pod from a serving one.
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], start *natsStart, issuers func(*listenerwire.Health)) {
-	mux.Handle("/healthz", start.healthz(healthzHandler(deps, issuers), issuers))
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
+	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, starting, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

@@ -1,13 +1,12 @@
 package issuecolumns_test
 
 import (
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 )
 
@@ -29,10 +28,10 @@ func TestAWriteOutsideTheJudgedWritersIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest")
 }
 
-// A named writer in which the rule finds no write (a file, a directory, a file gone), a judged
-// writer that names the plan's check in no call of it, and a check whose first statement is
-// another check, are reported.
-func TestAWriterThatWritesNothingOrSkipsTheGuardIsReported(t *testing.T) {
+// A named writer in which the rule finds no write (a file, a directory, a file gone), and a
+// judged writer that names the plan's check in no call of it (a mention in a string, its function
+// value, a call of another name), are reported.
+func TestAWriterThatWritesNothingOrSkipsTheCheckIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "stale"), issuecolumns.Analyzer,
 		"github.com/sjawhar/envoy/cmd/dispatch-seed",
@@ -41,20 +40,10 @@ func TestAWriterThatWritesNothingOrSkipsTheGuardIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest")
 }
 
-// Each shape of refuseIssueWritePlan that does not open with the Legion status guard is reported:
-// the guard as a statement with no if, its refusal dropped, another error returned, another
-// function called first, an empty body, and the guard first in another function.
-func TestACheckThatDoesNotOpenWithTheGuardIsReported(t *testing.T) {
+// A call of parentStatusConflictOf through a selector is a call of the check, as a plain call is.
+func TestACallOfTheCheckThroughASelectorIsACall(t *testing.T) {
 	t.Parallel()
-	for _, shape := range []string{"noif", "dropped", "othererror", "otherfunction", "empty", "elsewhere"} {
-		analysistest.Run(t, filepath.Join(analysistest.TestData(), "guard", shape), issuecolumns.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
-	}
-}
-
-// A call of refuseIssueWritePlan as a function is a call of the check, as a method's is.
-func TestAPlainCallOfTheCheckIsACall(t *testing.T) {
-	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "plaincall"), issuecolumns.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "selectorcall"), issuecolumns.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
 }
 
 // Each writer issuecolumns.Writers names is a file or a directory of the module, packages/envoy,
@@ -63,8 +52,6 @@ func TestAPlainCallOfTheCheckIsACall(t *testing.T) {
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for _, writer := range issuecolumns.Writers {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(strings.TrimSuffix(writer.Path, "/")))); err != nil {
-			t.Errorf("issuecolumns.Writers names %s, which is no file of the module: %v", writer.Path, err)
-		}
+		linttest.RequireFiles(t, "issuecolumns.Writers", writer.Path)
 	}
 }

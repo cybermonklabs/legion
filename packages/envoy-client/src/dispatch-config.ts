@@ -15,6 +15,7 @@ import {
   type BrokerSessionName,
   brokerCredential,
   brokerRouteConfigured,
+  brokerTradesDeviceLogin,
 } from "./broker-credential";
 import {
   type CheckoutEnvoyConfig,
@@ -75,6 +76,11 @@ export interface ActiveDispatchConfig {
    * present half of it.
    */
   readonly credential: RequestCredential;
+  /**
+   * Set where `credential` is the secrets broker's (`brokerCredential`): whether its trade spends
+   * this machine's device login (`brokerTradesDeviceLogin`).
+   */
+  readonly broker?: { readonly deviceLogin: boolean };
   readonly publicUrl?: string;
   /**
    * Set where the link base (`publicUrl`, else `url`) is not a plain http(s) URL, so every link
@@ -269,6 +275,7 @@ export async function dispatchSettings(
     enabled: true,
     url,
     credential,
+    ...(source.kind === "broker" ? { broker: { deviceLogin: brokerTradesDeviceLogin(env) } } : {}),
     ...(publicUrl === undefined ? {} : { publicUrl: withoutTrailingSlashes(publicUrl) }),
     ...(linkNotice === undefined ? {} : { linkNotice }),
   };
@@ -469,7 +476,7 @@ const ZERO_TIME = Date.parse("0001-01-01T00:00:00.000Z");
 /** Whether `text` is a cut the broker takes: {@link CUT_FORM}, naming a day its month has and a
  *  time of day and an offset that exist, and not the zero time under any offset
  *  ({@link ZERO_TIME}). */
-function isCut(text: string): boolean {
+export function isCut(text: string): boolean {
   const parts = CUT_FORM.exec(text);
   if (parts === null) return false;
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts

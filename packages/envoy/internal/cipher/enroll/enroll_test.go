@@ -25,36 +25,42 @@ import (
 
 const testAudience = "broker"
 
+// RequestsPendingEnder is the requests package's PendingEnder, the writer of an ended enrollment's
+// pending requests, which serviceOn builds its Service with. pending_ender_test.go's TestMain, in
+// package enroll_test, sets it before any test runs: a test in this package cannot import
+// requests, which imports this package.
+var RequestsPendingEnder PendingEnder
+
 // newService opens a store on a fresh schema (params are extra connection parameters) and returns
 // a Service on it (serviceOn).
 func newService(t *testing.T, params ...string) *Service {
 	t.Helper()
-	return serviceOn(storetest.Open(t, params...))
+	return serviceOn(t, storetest.Open(t, params...))
 }
 
 // serviceOn returns a Service on st with no pod verifier configured, wired to the real
-// session-name binder and the identity registry as cmd/cipherd/main.go wires them, so every
-// enrollment these tests make is held to the rule that a session name belongs to one principal,
-// and every subject and principal is read and spelled by its identity provider. The registry lists
-// no machine; a test that needs one listed sets Policy (fleets). Tests that need a pod verifier
-// call withPodVerifier.
-func serviceOn(st *store.Store) *Service {
+// session-name binder, the identity registry and the requests package's PendingEnder as
+// cmd/cipherd/main.go wires them, so every enrollment these tests make is held to the rule that a
+// session name belongs to one principal, every subject and principal is read and spelled by its
+// identity provider, and every end cancels its pending requests as the broker's does. The registry
+// lists no machine; a test that needs one listed sets Policy (fleets). Tests that need a pod
+// verifier call withPodVerifier.
+func serviceOn(t testing.TB, st *store.Store) *Service {
+	t.Helper()
 	registry := registryOf(nil)
-	return &Service{Store: st, Lease: time.Hour, Sessions: oauthstore.New(st.Pool), Subjects: registry, Policy: registry.Policy()}
+	svc, err := New(&Service{Store: st, Lease: time.Hour, Sessions: oauthstore.New(st.Pool), Subjects: registry, Policy: registry.Policy()}, RequestsPendingEnder)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return svc
 }
 
-// withPodVerifier wires svc to the kubernetes identity provider's pod verifier, backed by a fresh
-// local OIDC issuer, and returns the issuer and its published signing key so a test can mint pod
-// tokens.
 func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -460,6 +466,56 @@ func TestReplayReportsFreshOnceThenSeen(t *testing.T) {
 	fresh, err = svc.Replay(ctx, jti, expires)
 	if err != nil || fresh {
 		t.Fatalf("Replay(second, same jti) = fresh=%v err=%v, want fresh=false", fresh, err)
+	}
+}
+
+// TestReplayPrunesTheExpiredJTIsOnceAnInterval pins that a process prunes proof_jtis at its first
+// Replay on the pool and then at most once a jtiPruneEvery: every DPoP proof the broker verifies
+// records its jti, so a prune at each one would read the table's expired entries several times a
+// second. A jti that expired after the prune stays until the next one, and once the interval has
+// passed the next Replay prunes it.
+func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
+	svc := newService(t)
+	ctx := context.Background()
+	expired := func(jti string) {
+		t.Helper()
+		if _, err := svc.Store.Pool.Exec(ctx, `insert into proof_jtis (jti, expires_at) values ($1, now() - interval '1 minute')`, jti); err != nil {
+			t.Fatalf("record the expired jti %s: %v", jti, err)
+		}
+	}
+	kept := func(jti string) bool {
+		t.Helper()
+		var present bool
+		if err := svc.Store.Pool.QueryRow(ctx, `select exists (select 1 from proof_jtis where jti = $1)`, jti).Scan(&present); err != nil {
+			t.Fatalf("read the jti %s: %v", jti, err)
+		}
+		return present
+	}
+	replay := func() {
+		t.Helper()
+		if fresh, err := svc.Replay(ctx, uuid.New().String(), time.Now().Add(time.Hour)); err != nil || !fresh {
+			t.Fatalf("Replay(a new jti) = fresh=%v err=%v, want fresh=true", fresh, err)
+		}
+	}
+
+	expired("expired-before-the-first")
+	replay()
+	if kept("expired-before-the-first") {
+		t.Fatal("the first Replay of the process left an expired jti; want it pruned")
+	}
+	expired("expired-within-the-interval")
+	for range 5 {
+		replay()
+	}
+	if !kept("expired-within-the-interval") {
+		t.Fatal("a Replay within jtiPruneEvery of the last prune pruned again; want one prune an interval")
+	}
+	svc.jtiPruneMu.Lock()
+	svc.jtiPruneAfter = time.Now().Add(-time.Second)
+	svc.jtiPruneMu.Unlock()
+	replay()
+	if kept("expired-within-the-interval") {
+		t.Fatal("the first Replay after the interval left the expired jti; want it pruned")
 	}
 }
 
@@ -937,7 +993,7 @@ func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 	const cachePodAccount = "system:serviceaccount:legion:legion-cache"
 	r := newPodRig(t)
-	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon"}
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker", cachePodAccount: "legion-cache"}
 	daemon := r.login(t, launcherAccount, "pod-uid-daemon")
 
@@ -970,18 +1026,18 @@ func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 
 // TestADaemonLoginEndsTheWorkerPodsItEnrolled pins BROKER_SERVICE_ENROLLERS at a revoke: a pod a
 // login enrols under the setting is a pod it ends, since launches is the one lookup Create and
-// sameLauncher both read. On the per-pod schema (newPerPodRig) a replaced daemon pod holds a
-// credential of its own, so its end of a worker pod its predecessor enrolled goes through
-// sameLauncher, and with legion-daemon=legion-worker listed it ends that pod at once. Another
-// service's login, which the setting lists for nothing, enrols no worker pod (ErrPodNotLaunched)
-// and ends none (ErrNotEnrollingCredential), leaving it live. The two negative controls it
+// sameLauncher both read. A replaced daemon pod holds a credential of its own, so its end of a
+// worker pod its predecessor enrolled goes through sameLauncher, and with
+// legion-daemon=legion-worker listed it ends that pod at once. Another service's login, which the
+// setting lists for nothing, enrols no worker pod (ErrPodNotLaunched) and ends none
+// (ErrNotEnrollingCredential), leaving it live. The two negative controls it
 // catches: a launches that reads the setting at an enrolment but not in sameLauncher (the second
 // login's end is refused), and a launches that admits any pair (the other-launcher login enrols
 // the worker pod).
 func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
-	r := newPerPodRig(t)
+	r := newPodRig(t)
 	ctx := context.Background()
-	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon", otherLauncherAccount: "other-launcher"}
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}, otherLauncherAccount: {Service: "other-launcher"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker"}
 	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
 

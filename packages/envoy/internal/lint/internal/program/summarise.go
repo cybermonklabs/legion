@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,12 +30,10 @@ const (
 	// graphstorePackage is the package of the store's writers (graphstoretest.WriteFunctions).
 	graphstorePackage = report.ModulePath + "/internal/dispatch/graphstore"
 	// DecisionBlockRefusal over a call of DecisionBlockCheck is the shared check of a body's
-	// decision block, and SpecWriterCheck the check of a spec's writer, each named as a Func's
-	// Name names a function: its package's name, then its own. The summaries keep the three
-	// functions, so a rule can tell one gone.
+	// decision block, each named as a Func's Name names a function: its package's name, then its
+	// own. The summaries keep both functions, so a rule can tell one gone.
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
-	SpecWriterCheck      = "api.refuseSpecWriter"
 )
 
 // Each pattern writes the space between two words of SQL as \s+, so this package's own source
@@ -42,8 +41,11 @@ const (
 // matches the one space it holds.
 var (
 	pendingRowWrite = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
-	// EventInsertStatement is an insert into the table events (EventInsert).
-	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b`)
+	// EventInsertStatement is an insert into the table events (EventInsert). A name that events.
+	// qualifies, such as events.legion_schema_versions, is a table of a schema or a database named
+	// events (the ClickHouse event store's, internal/dispatch/telemetry), not the event log, so the
+	// match stops at the dot.
+	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
 )
 
 // AdvisoryLockWord is the word every statement that takes an advisory lock holds (AdvisoryLock):
@@ -70,10 +72,10 @@ type builder struct {
 	fold    *sqltext.Result
 	pkg     *Package
 	sources []*ast.File
-	// live is each function of the closure that holds a call or an effect; carriers each one
-	// that runs a pool statement whose SQL is one of its parameters.
+	// live is each function of the closure that holds a call or an effect; carriers each one's
+	// parameters whose value may be the SQL of a statement it sends (Function.Carries).
 	live     map[Ref]bool
-	carriers map[Ref]bool
+	carriers map[Ref][]int
 	nodes    []*node
 	declared map[*types.Func]*node
 	literals map[*ast.FuncLit]*node
@@ -113,6 +115,15 @@ type node struct {
 	receiver  string
 	declaring *node // a literal's declared function; nil for a literal of a package-level declaration
 	calls     []*call
+	// assigned is each parameter of a declared function its body assigns or takes the address of
+	// (Function.Assigned), and uses how it uses each of its parameters of a function type.
+	assigned map[int]bool
+	uses     []parameterUse
+	// carries is each parameter whose value may be the SQL of a statement the body sends
+	// (Function.Carries).
+	carries map[int]bool
+	// interfaceMethods is the method of each of function.Interfaces, which record names in Strings.
+	interfaceMethods []string
 	// effects is whether the body holds an effect a rule reads; handler and check whether it
 	// serves a route or is one of the checks a rule names; live whether it holds an effect or a
 	// call that can run one; recorded whether the summary keeps it, and index its place there.
@@ -130,7 +141,14 @@ type call struct {
 	names    target
 	variable *types.Var
 	passed   []target
+	passedAt []int
+	// handed is each variable or field of a function type the call is passed, and handedAt the
+	// argument that passes each; field the struct field a method call selects its receiver from.
+	handed   []*types.Var
+	handedAt []int
+	field    *types.Var
 	live     bool
+	index    int // its place in the function's recorded Calls
 }
 
 // target is a function a call names or a value is: one of the package's bodies, a function of
@@ -149,7 +167,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		fold:     pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
 		pkg:      &Package{Path: pass.Pkg.Path(), Name: pass.Pkg.Name()},
 		live:     map[Ref]bool{},
-		carriers: map[Ref]bool{},
+		carriers: map[Ref][]int{},
 		declared: map[*types.Func]*node{},
 		literals: map[*ast.FuncLit]*node{},
 		files:    map[string]int{},
@@ -181,8 +199,8 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 			}
 			ref := Ref{Path: pkg.Path, Name: fn.Name}
 			b.live[ref] = holds(fn)
-			if slices.ContainsFunc(fn.Pools, func(pool Pool) bool { return pool.SQL != nil && pool.SQL.Param >= 0 }) {
-				b.carriers[ref] = true
+			if len(fn.Carries) > 0 {
+				b.carriers[ref] = fn.Carries
 			}
 		}
 	}
@@ -193,9 +211,14 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	})
 	b.pkg.Clause = b.pos(first.Package)
 	for _, n := range b.nodes {
+		n.assigned = b.assignedParameters(n)
+	}
+	for _, n := range b.nodes {
 		b.collectCalls(n)
 		b.readEffects(n)
+		n.uses = b.parameterUses(n)
 	}
+	b.markCarriers()
 	b.markHandlers()
 	b.keep()
 	b.record()
@@ -206,9 +229,9 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 // holds is whether fn holds a call or an effect: whether a call of it can run something a rule
 // reads.
 func holds(fn *Function) bool {
-	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.RawQueries) > 0 ||
+	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0 || len(fn.SpecChecks) > 0
+		len(fn.DecisionChecks) > 0
 }
 
 // declare adds a node for every function and method with a body and every function literal of
@@ -310,16 +333,11 @@ func (b *builder) collectCalls(n *node) {
 }
 
 // resolveCall reads what c names, as the type checker says: a function or method, a variable or
-// field it runs, or a literal it calls in place; and each function passed to it.
+// field it runs, or a literal it calls in place; each function passed to it, and each variable or
+// field of a function type it is handed; and the struct field a method call's receiver is.
 func (b *builder) resolveCall(c *call) {
 	info := b.pass.TypesInfo
-	fun := ast.Unparen(c.expr.Fun)
-	switch generic := fun.(type) {
-	case *ast.IndexExpr:
-		fun = generic.X
-	case *ast.IndexListExpr:
-		fun = generic.X
-	}
+	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
 	switch f := fun.(type) {
 	case *ast.FuncLit:
@@ -331,6 +349,9 @@ func (b *builder) resolveCall(c *call) {
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[f]; ok {
 			object = selection.Obj()
+			if selection.Kind() == types.MethodVal {
+				c.field = b.fieldOf(f.X)
+			}
 		} else {
 			object = info.Uses[f.Sel]
 		}
@@ -341,9 +362,68 @@ func (b *builder) resolveCall(c *call) {
 	case *types.Var:
 		c.variable = object.Origin()
 	}
-	for _, argument := range c.expr.Args {
-		c.passed = append(c.passed, b.functionValue(argument)...)
+	for at, argument := range c.expr.Args {
+		for _, passed := range b.functionValue(argument) {
+			c.passed = append(c.passed, passed)
+			c.passedAt = append(c.passedAt, at)
+		}
+		if variable := b.functionVariable(argument); variable != nil {
+			c.handed = append(c.handed, variable)
+			c.handedAt = append(c.handedAt, at)
+		}
 	}
+}
+
+// withoutInstance is expression without the type arguments it is instantiated with
+// (send[T], send[A, B]): the function it names.
+func withoutInstance(expression ast.Expr) ast.Expr {
+	expression = ast.Unparen(expression)
+	switch generic := expression.(type) {
+	case *ast.IndexExpr:
+		return ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		return ast.Unparen(generic.X)
+	}
+	return expression
+}
+
+// fieldOf is the struct field expression selects, nil where it selects none.
+func (b *builder) fieldOf(expression ast.Expr) *types.Var {
+	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	selection, ok := b.pass.TypesInfo.Selections[selector]
+	if !ok || selection.Kind() != types.FieldVal {
+		return nil
+	}
+	field, _ := selection.Obj().(*types.Var)
+	return field
+}
+
+// functionVariable is the variable or field of a function type value names, nil where it names
+// none: a call it is passed to is handed every function the closure stores in it.
+func (b *builder) functionVariable(value ast.Expr) *types.Var {
+	info := b.pass.TypesInfo
+	var object types.Object
+	switch v := withoutInstance(value).(type) {
+	case *ast.Ident:
+		object = info.Uses[v]
+	case *ast.SelectorExpr:
+		if selection, ok := info.Selections[v]; ok {
+			object = selection.Obj()
+		} else {
+			object = info.Uses[v.Sel]
+		}
+	}
+	variable, ok := object.(*types.Var)
+	if !ok {
+		return nil
+	}
+	if _, isFunction := variable.Type().Underlying().(*types.Signature); !isFunction {
+		return nil
+	}
+	return variable.Origin()
 }
 
 // targetOf is what a call of fn runs: an interface method, one of the package's bodies, or a
@@ -360,10 +440,10 @@ func (b *builder) targetOf(fn *types.Func) target {
 }
 
 // functionValue is what calling value would run: a function literal, or a function or method
-// named as a value.
+// named as a value, instantiated or not.
 func (b *builder) functionValue(value ast.Expr) []target {
 	info := b.pass.TypesInfo
-	switch v := ast.Unparen(value).(type) {
+	switch v := withoutInstance(value).(type) {
 	case *ast.FuncLit:
 		if lit := b.literals[v]; lit != nil {
 			return []target{{node: lit}}
@@ -485,18 +565,22 @@ func (b *builder) readEffects(n *node) {
 	n.effects = holds(fn)
 	if n.object != nil {
 		switch guardName(n.object) {
-		case DecisionBlockRefusal, DecisionBlockCheck, SpecWriterCheck:
+		case DecisionBlockRefusal, DecisionBlockCheck:
 			n.check = true
 		}
 	}
 }
 
-// readCall reads the effects of one call: a pool statement, a call of a store writer, of a check,
-// or of fmt.Sprintf with a write whose table a verb names.
+// readCall reads the effects of one call: a pool statement, a statement sent through an
+// interface that may hold a pool, a call of a store writer, of a check, or of fmt.Sprintf with a
+// write whose table a verb names.
 func (b *builder) readCall(n *node, c *call, projections bool) {
 	fn := &n.function
 	if pool, ok := b.poolCall(n, c.expr); ok {
 		fn.Pools = append(fn.Pools, pool)
+	}
+	if statement, ok := b.interfaceStatement(n, c.expr); ok {
+		fn.Interfaces = append(fn.Interfaces, statement)
 	}
 	called := b.calledFunction(c.expr)
 	if called == nil || called.Pkg() == nil {
@@ -510,10 +594,7 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 			fn.RuntimeWrites = append(fn.RuntimeWrites, b.formattedTableWrites(c.expr)...)
 		}
 	}
-	switch guardName(called) {
-	case SpecWriterCheck:
-		fn.SpecChecks = append(fn.SpecChecks, b.pos(c.expr.Pos()))
-	case DecisionBlockRefusal:
+	if guardName(called) == DecisionBlockRefusal {
 		checked := false
 		for _, argument := range c.expr.Args {
 			ast.Inspect(argument, func(visited ast.Node) bool {
@@ -570,16 +651,11 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 	return pool, true
 }
 
-// sql is the statement expression names: one of n's parameters, where n is a declared function,
-// or its folded text.
+// sql is the statement expression names: one of n's parameters, where n is a declared function
+// whose body never assigns it, or its folded text.
 func (b *builder) sql(n *node, expression ast.Expr) *SQL {
-	if ident, ok := ast.Unparen(expression).(*ast.Ident); ok && n.object != nil {
-		parameters := n.object.Signature().Params()
-		for index := range parameters.Len() {
-			if b.pass.TypesInfo.Uses[ident] == parameters.At(index) {
-				return &SQL{Param: index}
-			}
-		}
+	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
+		return &SQL{Param: index}
 	}
 	text, known := b.fold.Text(expression)
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
@@ -663,9 +739,10 @@ func bodyLive(c *call) bool {
 }
 
 // callLive is whether c can run something a rule reads: an interface method, a variable or
-// field, or a function or a passed function that holds an effect or such a call.
+// field it runs or is handed, or a function or a passed function that holds an effect or such a
+// call.
 func (b *builder) callLive(c *call) bool {
-	return c.variable != nil || b.targetLive(c.names) || slices.ContainsFunc(c.passed, b.targetLive)
+	return c.variable != nil || len(c.handed) > 0 || b.targetLive(c.names) || slices.ContainsFunc(c.passed, b.targetLive)
 }
 
 // targetLive is whether t can run something a rule reads.
@@ -702,6 +779,12 @@ func (b *builder) record() {
 		// The path walk's order is read only by the calls the summary keeps.
 		walkPaths(n)
 		fn.Calls = b.recordCalls(n)
+		for index := range fn.Interfaces {
+			fn.Interfaces[index].Method = b.str(n.interfaceMethods[index])
+		}
+		fn.Assigned = slices.Sorted(maps.Keys(n.assigned))
+		fn.Carries = slices.Sorted(maps.Keys(n.carries))
+		fn.Uses = recordUses(n.uses)
 		b.pkg.Functions[n.index] = fn
 	}
 	b.recordTypes()
@@ -727,6 +810,7 @@ func (b *builder) record() {
 func (b *builder) recordCalls(n *node) []Call {
 	var kept []*call
 	for _, c := range n.calls {
+		c.index = -1
 		if c.live {
 			kept = append(kept, c)
 		}
@@ -744,13 +828,14 @@ func (b *builder) recordCalls(n *node) []Call {
 	})
 	byFirst := map[int]int{}
 	for index, c := range kept {
+		c.index = index
 		if c.first >= 0 {
 			byFirst[c.first] = index
 		}
 	}
 	calls := make([]Call, len(kept))
 	for index, c := range kept {
-		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags}
+		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.expr.Args)}
 		if c.first < 0 {
 			record.Flags |= Unordered
 		}
@@ -758,15 +843,23 @@ func (b *builder) recordCalls(n *node) []Call {
 		if c.variable != nil {
 			record.Var = b.str(b.varKey(c.variable)) + 1
 		}
+		if c.field != nil {
+			record.Field = b.str(b.varKey(c.field.Origin())) + 1
+		}
 		if record.Names.Func == 0 && record.Names.Interface == 0 {
 			record.Expr = types.ExprString(c.expr.Fun)
 		}
-		for _, passed := range c.passed {
+		for at, passed := range c.passed {
 			if b.targetLive(passed) {
 				if value, ok := b.value(passed); ok {
 					record.Passed = append(record.Passed, value)
+					record.PassedAt = append(record.PassedAt, c.passedAt[at])
 				}
 			}
+		}
+		for at, handed := range c.handed {
+			record.Handed = append(record.Handed, b.str(b.varKey(handed))+1)
+			record.HandedAt = append(record.HandedAt, c.handedAt[at])
 		}
 		var before []int
 		for first := range c.after.all() {
@@ -778,13 +871,28 @@ func (b *builder) recordCalls(n *node) []Call {
 		record.After = runs(before)
 		if b.readsArguments(c) {
 			record.Flags |= ReadArgs
-			record.Arity = len(c.expr.Args)
 			for at, argument := range c.expr.Args {
 				if !isString(b.pass.TypesInfo.TypeOf(argument)) {
 					continue
 				}
 				text, known := b.fold.Text(argument)
-				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known})
+				param := -1
+				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
+					param = index
+				}
+				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
+			}
+		}
+		for at, argument := range c.expr.Args {
+			typ := b.staticType(argument)
+			switch {
+			case typ == nil:
+			case runsInside(typ):
+				record.Inside = append(record.Inside, at)
+			case mayHoldPool(typ):
+				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
+					record.Holds = append(record.Holds, Held{Arg: at, Param: index})
+				}
 			}
 		}
 		calls[index] = record
@@ -792,32 +900,14 @@ func (b *builder) recordCalls(n *node) []Call {
 	return calls
 }
 
-// readsArguments is whether c's string arguments may be the SQL of a statement its callee runs:
-// a call of a function that runs a pool statement whose SQL is one of its parameters, or that is
-// passed such a function, which a rule may take it to run with those arguments; a call of a
-// method of an interface of the module (whose implementations a root resolves); or a call
-// through a variable or field.
+// readsArguments is whether c's string arguments may be the SQL of a statement it runs: a call of
+// a function that carries one of its arguments (Function.Carries), or that is passed such a
+// function, which a rule may take it to run with those arguments; a call of a method of an
+// interface of the module (whose implementations a root resolves); or a call through a variable
+// or field.
 func (b *builder) readsArguments(c *call) bool {
-	switch {
-	case c.variable != nil, b.carrier(c.names), slices.ContainsFunc(c.passed, b.carrier):
-		return true
-	case c.names.iface != nil:
-		named, ok := c.names.iface.Signature().Recv().Type().(*types.Named)
-		return !ok || (named.Obj().Pkg() != nil && report.InModule(named.Obj().Pkg().Path()))
-	}
-	return false
-}
-
-// carrier is whether t runs a pool statement whose SQL is one of its parameters: a declared
-// function of the package, or a function of the closure.
-func (b *builder) carrier(t target) bool {
-	switch {
-	case t.node != nil:
-		return t.node.object != nil && slices.ContainsFunc(t.node.function.Pools, func(pool Pool) bool { return pool.SQL != nil && pool.SQL.Param >= 0 })
-	case t.fn != nil && t.fn.Pkg() != nil:
-		return b.carriers[Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}]
-	}
-	return false
+	return c.variable != nil || b.moduleInterface(c.names) || len(b.carried(c.names)) > 0 ||
+		slices.ContainsFunc(c.passed, func(t target) bool { return len(b.carried(t)) > 0 })
 }
 
 // isString is whether t is a string type.

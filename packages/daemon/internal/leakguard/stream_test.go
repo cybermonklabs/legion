@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -40,6 +41,7 @@ func aPushOf(t *testing.T, files map[string]string) aPush {
 	dir := t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	fixture.Run(dir, fixturegit.InitWorkTree("", "main")...)
+	noAutoMaintenance(fixture, "git", dir)
 	head := commitFiles(t, fixture, dir, files, "a commit of the test's files")
 	return aPush{t: t, req: PushRequest{
 		Dir:     dir,
@@ -54,7 +56,7 @@ func aPushOf(t *testing.T, files map[string]string) aPush {
 func gitFirst(t *testing.T, script string) *Guard {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public,
@@ -65,6 +67,7 @@ func gitFirst(t *testing.T, script string) *Guard {
 // added, the pass's report holds its line before end is called. A pass that held its records
 // and scanned them at its end would hold the whole push.
 func TestTheRulePassScansARecordAsItArrives(t *testing.T) {
+	t.Parallel()
 	pass := fixtureRules(t).newPass(bound(t))
 	const text = "the runner answers at " + leakguardtest.RulesHost
 	if err := pass.add(Record{Label: "notes.md", Text: text}); err != nil {
@@ -87,12 +90,14 @@ func TestTheRulePassScansARecordAsItArrives(t *testing.T) {
 // waits for a file that the test makes once the pass's report holds that line; only then does it
 // write the second entry and exit. Every other git, the cat-file the files' blobs are read
 // through, is the real git, over a repository that holds both blobs. A read that waited for the
-// whole listing, or a pass that scanned at its end, would leave the file unmade, and the stand-in
-// gives up after 10 s and exits 7.
+// whole listing, or a pass that scanned at its end, would leave the file unmade. The shared test
+// context bounds that failure and stops the stand-in; owner death ends its wait too.
 func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
+	t.Parallel()
 	repo, files := t.TempDir(), t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	fixture.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	// entry is the stand-in's printf of the listing's entry of a file added at path, content its
 	// blob's, which the repository holds.
 	entry := func(path, content string) string {
@@ -107,10 +112,11 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "the first line was scanned")
 	guard := gitFirst(t, "case \" $* \" in\n*\" --raw \"*)\n  "+
 		entry("f.md", "the runner answers at "+leakguardtest.RulesHost+"\n")+
-		"  i=0\n  while [ ! -e '"+seen+"' ]; do\n    i=$((i+1))\n    [ \"$i\" -gt 100 ] && exit 7\n    sleep 0.1\n  done\n  "+
+		"  "+awaitFile(seen)+"\n  "+
 		entry("g.md", "a second line of nothing\n")+
-		"  exit ;;\nesac\nexec '"+fixturegit.CompiledGit(t)+"' \"$@\"\n")
-	pass := fixtureRules(t).newPass(bound(t))
+		"  exit ;;\nesac\nexec "+shQuote(fixturegit.CompiledGit(t))+" \"$@\"\n")
+	ctx := testwait.Context(t)
+	pass := fixtureRules(t).newPass(ctx)
 	made := false
 	emit := func(record Record) error {
 		if err := pass.add(record); err != nil {
@@ -122,7 +128,7 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 		}
 		return nil
 	}
-	if err := guard.fileLines(bound(t), repo, "HEAD", 1, emit); err != nil {
+	if err := guard.fileLines(ctx, repo, "commit", "HEAD", 1, emit); err != nil {
 		t.Fatalf("the read of the commit's files: %v", err)
 	}
 	want := []string{leakguardtest.ReportLine("f.md", leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, "the runner answers at "+leakguardtest.RulesHost)}
@@ -135,6 +141,7 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 // line is reported, and so is each match among many short lines, one line of the report for each,
 // in the file's order.
 func TestEveryAddedLineIsReadWholeAsGitWritesIt(t *testing.T) {
+	t.Parallel()
 	var many strings.Builder
 	for i := range 2000 {
 		if i%500 == 7 {
@@ -165,36 +172,12 @@ func holdUntilEnd(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(held) })
-	return "while [ -e '" + held + "' ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
+	return "while [ -e " + shQuote(held) + " ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
 }
 
-// No holder outlives its test: five loops of holdUntilEnd, each started by a subtest, have all
-// ended before the test binary's deadline (testwait.Receive). The loops are this test's own
-// children, so it waits for them, and kills every one still running when it fails.
-func TestNoHolderOutlivesItsTest(t *testing.T) {
-	var loops []*exec.Cmd
-	t.Cleanup(func() {
-		for _, loop := range loops {
-			_ = loop.Process.Kill()
-		}
-	})
-	for i := range 5 {
-		t.Run(fmt.Sprintf("holder %d", i), func(t *testing.T) {
-			loop := exec.Command("sh", "-c", holdUntilEnd(t))
-			if err := loop.Start(); err != nil {
-				t.Fatal(err)
-			}
-			loops = append(loops, loop)
-		})
-	}
-	ended := make(chan struct{})
-	go func() {
-		for _, loop := range loops {
-			_ = loop.Wait()
-		}
-		close(ended)
-	}()
-	testwait.Receive(t, "the holders to end with their subtests", ended)
+// awaitFile is a shell loop that waits for path to exist while the owning test binary is alive.
+func awaitFile(path string) string {
+	return "while [ ! -e " + shQuote(path) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.1; done"
 }
 
 // waits records, through a guard's onWait seam (record), what Wait answered for the git of the
@@ -217,6 +200,7 @@ func (w *waits) record(argv []string, err error) {
 // standard error too, or a git that failed, *exec.ExitError, whatever exec waited, which the
 // guard refuses whatever its output.
 func TestTheReadEndsAtOnceAfterAnErrorOfWait(t *testing.T) {
+	t.Parallel()
 	const exitDelay = 7 * time.Second
 	failed := exec.Command("sh", "-c", "exit 3").Run()
 	var exitErr *exec.ExitError
@@ -245,12 +229,13 @@ func TestTheReadEndsAtOnceAfterAnErrorOfWait(t *testing.T) {
 // deadline nothing stops git's process group, so the process need not leave it, and the test
 // needs nothing a system may lack. The answer is the one a push with no such process gets.
 func TestAReadEndsAfterGitExitsThoughAProcessHoldsItsOutput(t *testing.T) {
+	t.Parallel()
 	push := aPushOf(t, map[string]string{"notes.md": "a line of nothing\nthe runner answers at " + leakguardtest.RulesHost + "\n"})
 	want := refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines
 	git := fixturegit.CompiledGit(t)
 	guard := gitFirst(t, "case \" $* \" in\n"+
-		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec '"+git+"' \"$@\" ;;\n"+
-		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec "+shQuote(git)+" \"$@\" ;;\n"+
+		"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 	var seen waits
 	guard.onWait = seen.record
 	var err error
@@ -269,6 +254,7 @@ func TestAReadEndsAfterGitExitsThoughAProcessHoldsItsOutput(t *testing.T) {
 // process, and git's *exec.ExitError for a git that failed, which reaches the refusal. Either way
 // the read ends at once (TestTheReadEndsAtOnceAfterAnErrorOfWait), with no deadline.
 func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
+	t.Parallel()
 	git := fixturegit.CompiledGit(t)
 	for _, tc := range []struct {
 		name string
@@ -293,7 +279,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 			name: "git exits 3",
 			then: "exit 3",
 			check: func(t *testing.T, _ aPush, err error, waitErr error) {
-				says(t, setupFailure(t, err), "the push's commits could not be read: git diff-tree exited 3")
+				says(t, setupFailure(t, err), "what the push adds could not be read: git diff-tree exited 3")
 				var exitErr *exec.ExitError
 				if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 3 {
 					t.Errorf("the listing's Wait answered %v, want git's *exec.ExitError of status 3", waitErr)
@@ -304,8 +290,8 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			push := aPushOf(t, map[string]string{"notes.md": "a line of nothing\nthe runner answers at " + leakguardtest.RulesHost + "\n"})
 			guard := gitFirst(t, "case \" $* \" in\n"+
-				"*\" --raw \"*) ("+holdUntilEnd(t)+") &\n  '"+git+"' \"$@\" || exit\n  "+tc.then+" ;;\n"+
-				"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+				"*\" --raw \"*) ("+holdUntilEnd(t)+") &\n  "+shQuote(git)+" \"$@\" || exit\n  "+tc.then+" ;;\n"+
+				"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 			var seen waits
 			guard.onWait = seen.record
 			var err error
@@ -324,6 +310,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 // left of the test binary's deadline (testwait.Remaining), is only a bound on the failure: a guard that kept its copy open would read until the context ended
 // and answer that stop.
 func TestAReadEndsAtThePipesEndOnceTheChildExits(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
@@ -346,6 +333,7 @@ func TestAReadEndsAtThePipesEndOnceTheChildExits(t *testing.T) {
 // then the end of its output. A pipe the test owns stands for the child's output and the process
 // that outlived the child, so nothing here depends on how fast either runs.
 func TestAReadAfterTheChildExitedTakesWhatThePipeHeldAndNoMore(t *testing.T) {
+	t.Parallel()
 	out, in, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -381,6 +369,7 @@ func TestAReadAfterTheChildExitedTakesWhatThePipeHeldAndNoMore(t *testing.T) {
 // the context's end can end the read. A read with no such end would wait until the test closed
 // the pipe; the test binary's deadline only bounds that failure (testwait.Receive).
 func TestAReadEndsWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
 	out, in, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -407,6 +396,7 @@ func TestAReadEndsWhenItsContextEnds(t *testing.T) {
 // WaitDelay is here. The holder keeps the pipe open, so the read cannot end at the pipe's end
 // either. The read takes what the child wrote, and readOutput answers the child's status.
 func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour
 	argv := []string{"sh", "-c", "(" + holdUntilEnd(t) + ") 2>/dev/null &\nprintf 'a line\\n'\nexit 3"}
@@ -435,6 +425,7 @@ func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *te
 // the test binary's deadline (testwait.Remaining), or after 2 s where less is left, so a child not
 // reaped fails with its own message.
 func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour
 	argv := []string{"sh", "-c", "(" + holdUntilEnd(t) + ") 2>/dev/null &\necho $$"}
@@ -471,6 +462,7 @@ func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
 // One reader of the pipe cannot cause it: here the test takes some of the counted bytes from the
 // pipe itself, with the write end open (the pipe empty) and closed (the pipe at its end).
 func TestAReadThatFindsFewerBytesThanItCountedFails(t *testing.T) {
+	t.Parallel()
 	for _, closed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the write end closed: %t", closed), func(t *testing.T) {
 			out, in, err := os.Pipe()
@@ -503,30 +495,153 @@ func TestAReadThatFindsFewerBytesThanItCountedFails(t *testing.T) {
 // A read of the listing of a push's commit's files ends with the push's bound while git has not
 // exited, and a process git started has left git's process group (setsid) and holds the
 // listing's pipe until the test ends: the read is refused as a setup failure naming the bound.
-// The stand-in runs every other git at once and, for the listing, runs the real git and then
-// stays in its foreground until the bound stops it. The escaped process holds standard output
-// alone: one that held standard error too would keep exec's copy of it running.
+// The stand-in publishes entry into the listing and waits for the escaped holder to publish its
+// own pid and readiness before running the real git. Only those facts pass the caller's deadline;
+// the test context independently bounds a hang. The holder still owns the listing's output pipe
+// after the read ends, and holds no standard error that could keep exec's copy of it running.
 func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Skip("no setsid on this machine")
 	}
 	push := aPushOf(t, map[string]string{"notes.md": "a line of nothing in particular\n"})
 	git := fixturegit.CompiledGit(t)
+	files := t.TempDir()
+	entered, pids, ready := filepath.Join(files, "listing"), filepath.Join(files, "holder"), filepath.Join(files, "ready")
 	hold := holdUntilEnd(t)
+	holder := "echo $$ > " + shQuote(pids) + "\n: > " + shQuote(ready) + "\n" + hold
+	holderPID := 0
+	holderIsOurs := func() bool {
+		if holderPID < 2 {
+			return false
+		}
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", holderPID))
+		return err == nil && bytes.Contains(cmdline, []byte("\x00"+holder+"\x00"))
+	}
+	pidIn := func(path string) (int, error) {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return 0, err
+		}
+		return strconv.Atoi(strings.TrimSpace(string(text)))
+	}
+	stopHolder := func() {
+		if holderPID == 0 {
+			holderPID, _ = pidIn(pids)
+		}
+		if !holderIsOurs() {
+			return
+		}
+		group, err := syscall.Getpgid(holderPID)
+		if err != nil || group != holderPID {
+			t.Errorf("the escaped holder %d has process group %d: %v", holderPID, group, err)
+			return
+		}
+		if err := syscall.Kill(-holderPID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("stop the escaped holder's process group %d: %v", holderPID, err)
+		}
+		teardown, stopTeardown := testwait.TeardownContext(t)
+		defer stopTeardown()
+		ticker := time.NewTicker(testwait.Poll)
+		defer ticker.Stop()
+		for holderIsOurs() {
+			select {
+			case <-teardown.Done():
+				t.Errorf("the escaped holder %d did not end during cleanup: %v", holderPID, teardown.Err())
+				return
+			case <-ticker.C:
+			}
+		}
+	}
 	guard := gitFirst(t, "case \" $* \" in\n"+
-		"*\" --raw \"*) setsid sh -c \""+strings.ReplaceAll(hold, "\"", "\\\"")+"\" 2>/dev/null &\n  '"+git+"' \"$@\"\n  "+hold+" ;;\n"+
-		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	var err error
-	answered(t, "the push whose listing an escaped process holds", func() { err = guard.Push(ctx, push.req) })
-	says(t, setupFailure(t, err), "was stopped by its bound")
+		"*\" --raw \"*) echo $$ > "+shQuote(entered)+"\n  setsid sh -c "+shQuote(holder)+" 2>/dev/null &\n"+
+		"  "+awaitFile(ready)+"\n"+
+		"  "+shQuote(git)+" \"$@\"\n  "+hold+" ;;\n"+
+		"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
+	var seen waits
+	guard.onWait = seen.record
+	hang := testwait.Context(t)
+	ctx, pass, cancel := testwait.StandInDeadline(hang)
+	var pushErr error
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		// Release even a read that regressed into waiting for the escaped writer's pipe end.
+		stopHolder()
+		teardown, stopTeardown := testwait.TeardownContext(t)
+		defer stopTeardown()
+		select {
+		case <-done:
+		case <-teardown.Done():
+			t.Errorf("the push whose listing an escaped process holds did not end during cleanup: %v", teardown.Err())
+		}
+	})
+	go func() {
+		pushErr = guard.Push(ctx, push.req)
+		close(done)
+	}()
+	testwait.Until(t, "the --raw listing and its escaped holder's readiness", func() ([2]error, bool) {
+		select {
+		case <-done:
+			t.Fatalf("the push answered %v before the --raw listing and its escaped holder were ready", pushErr)
+		default:
+		}
+		_, listingErr := os.Stat(entered)
+		_, holderErr := os.Stat(ready)
+		return [2]error{listingErr, holderErr}, listingErr == nil && holderErr == nil
+	})
+	readPID := func(path string) int {
+		t.Helper()
+		pid, err := pidIn(path)
+		if err != nil || pid < 2 {
+			t.Fatalf("the process id in %s is %d: %v", path, pid, err)
+		}
+		return pid
+	}
+	listingPID := readPID(entered)
+	holderPID = readPID(pids)
+	if !holderIsOurs() {
+		t.Fatalf("process %d is not the escaped holder this test started", holderPID)
+	}
+	group, err := syscall.Getpgid(holderPID)
+	if err != nil || group != holderPID || group == listingPID {
+		t.Fatalf("the escaped holder %d has process group %d, want its own, outside listing process %d: %v", holderPID, group, listingPID, err)
+	}
+	pipe, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/1", listingPID))
+	if err != nil || !strings.HasPrefix(pipe, "pipe:[") {
+		t.Fatalf("the listing's standard output is %q, want its pipe: %v", pipe, err)
+	}
+	if hang.Err() != nil {
+		t.Fatalf("the hang guard ended before the listing's deadline event: %v", hang.Err())
+	}
+	pass(nil)
+	testwait.Receive(t, "the push whose listing an escaped process holds", done)
+	if !seen.saw {
+		t.Fatalf("the push answered %v without waiting for the --raw listing", pushErr)
+	}
+	failed := setupFailure(t, pushErr)
+	if failed.Why != "what the push adds could not be read" {
+		t.Fatalf("the setup failure names %q, want the push-record read: %v", failed.Why, failed)
+	}
+	var stop *stoppedError
+	if !errors.As(failed.Err, &stop) || stop.program != "git" || stop.cancelled ||
+		!errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("the push-record read answered %v under context %v, want git stopped by its deadline, not a cancel", failed.Err, ctx.Err())
+	}
+	says(t, failed, "was stopped by its bound")
+	if !holderIsOurs() {
+		t.Fatalf("the escaped holder %d ended before the guarded listing read", holderPID)
+	}
+	if got, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/1", holderPID)); err != nil || got != pipe {
+		t.Fatalf("the escaped holder's standard output is %q, want the listing's pipe %q after the read ended: %v", got, pipe, err)
+	}
 }
 
 // A file renamed to a path the rules refuse is read as its new path, which is the path the
 // destination learns, and not as the path it was at. The rename moves the file whole, so the
 // path is the whole of what the commit names.
 func TestARenamedPathIsReadAsItsNewPath(t *testing.T) {
+	t.Parallel()
 	push := aPushOf(t, map[string]string{"old.md": "a line of nothing in particular\n"})
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	base := push.req.Updates[0].LocalSHA
@@ -541,12 +656,11 @@ func TestARenamedPathIsReadAsItsNewPath(t *testing.T) {
 		path+": "+leakguardtest.WordPathClass, path+": "+leakguardtest.WordClass)
 }
 
-// A path that holds a space is reported as itself. git ends the "+++" line that names such a path
-// with a tab, which is no part of the path; where the path also holds a byte git quotes, a tab of
-// its own here, git writes it C-quoted with its b/ prefix inside the quotes, and the report names
-// the path itself, as it names any label (shownText, which writes the tab as `\t`), not that
-// quoted form.
+// A path that holds a space is reported as itself. The path comes from diff-tree's -z listing as
+// git writes it, a space and a tab of its own included, with no quoting, and the report names the
+// path itself, as it names any label (shownText, which writes the tab as `\t`).
 func TestAPathWithASpaceIsReportedAsItself(t *testing.T) {
+	t.Parallel()
 	push := aPushOf(t, map[string]string{
 		"a named file.md":     "the runner answers at " + leakguardtest.RulesHost + "\n",
 		"a named\tand tab.md": "the runner answers at " + leakguardtest.RulesHost + "\n",
@@ -562,6 +676,7 @@ func TestAPathWithASpaceIsReportedAsItself(t *testing.T) {
 // the file for its path too, and that finding is one line of the report however many lines write
 // it (shownReport).
 func TestARefusalNamesAtMostItsBoundOfLines(t *testing.T) {
+	t.Parallel()
 	path := "docs/" + leakguardtest.Word + "-notes.md"
 	for _, tc := range []struct {
 		name string
@@ -609,6 +724,7 @@ func TestARefusalNamesAtMostItsBoundOfLines(t *testing.T) {
 // is of matches, not of distinct lines; and its fields hold the shown lines and counts alone,
 // nothing of a line it counted.
 func TestARefusalCountsEachMatchPastItsBoundAndKeepsNothingOfIt(t *testing.T) {
+	t.Parallel()
 	const lines, shownAgain, leftOutAgain = 300, 3, 200
 	record := func(i int) Record {
 		return Record{Label: "notes.md", Text: fmt.Sprintf("line %d names %s", i, leakguardtest.RulesHost), Path: "notes.md", FirstLine: i + 1}

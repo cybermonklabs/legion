@@ -14,7 +14,7 @@
 # and the `go list` and `git ls-files` they run are real ones. Needs Go, jq and git.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.test.sh
-# CI runs it in ci.yaml's test job, after setup-go.
+# CI runs it as //.github/scripts:check_legion_release_paths_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,7 +26,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The paths of a list that covers the fixture's whole binary: what fixture writes after `--`.
 covering='packages/daemon/ packages/envoy/used/ packages/envoy/deep/ packages/envoy/go.mod packages/envoy/go.sum'
 
 # fixture <name>: a tree that passes. Its legion command links the daemon's own helper package and
@@ -70,8 +69,6 @@ GO
   echo "$root"
 }
 
-# release <root> <paths>: release.yaml with a LEGION_VERSION_ARGS of one --patch-path and <paths>
-# after its `--`, and the version step that reads it, as the real one runs it.
 release() {
   printf 'name: Release\non: push\nenv:\n  LEGION_VERSION_ARGS: >-\n    --patch-path packages/daemon/internal/prompts/roles/\n    -- %s\n%s' \
     "$2" "$version_job" > "$1/.github/workflows/release.yaml"
@@ -91,15 +88,11 @@ step_job() {
 step_command='.github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"'
 version_job="$(step_job "$step_command")"$'\n'
 
-# gowork <root>: a go.work at the root that binds the two modules, as the real one does, and an
-# empty go.work.sum beside it.
 gowork() {
   printf 'go 1.22\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n)\n' > "$1/go.work"
   : > "$1/go.work.sum"
 }
 
-# run_check <root>: adds every file of <root> to its index, as a commit would track them, and runs
-# the check. Leaves its exit code in status and its output in out.
 run_check() {
   local root=$1
   git -C "$root" add -A
@@ -302,8 +295,9 @@ check "a comment and a blank line beside the command: exits 0" "$(is "$status" 0
 echo "case: no step before the version step, and no env, changes the environment it reads the list in"
 # GitHub gives a later step the environment an earlier step writes to $GITHUB_ENV or $GITHUB_PATH,
 # by any name for them, and bash reads a startup file or its options from BASH_ENV, ENV, SHELLOPTS
-# and BASHOPTS. So a step with a run: before the version step is refused whatever it runs, and
-# each of those names is refused in the workflow's, the job's and the step's env.
+# and BASHOPTS. So a step with a run: before the version step is refused whatever it runs, but for
+# the test of main a later case admits, and each of those names is refused in the workflow's, the
+# job's and the step's env.
 before_lines=(
   "echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\$GITHUB_ENV\""
   "echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\${GITHUB_ENV}\""
@@ -322,8 +316,6 @@ for i in "${!before_lines[@]}"; do
   check "a step before it that runs ${before_lines[$i]}: exits 1" "$(is "$status" 1)"
   check "names the step" "$(contains "$out" 'legion version step (job legion_build) comes after the step "Before '"$i"'", which runs a command')"
 done
-# env_at <root> <where> <name> <value>: release.yaml at <root> with <name>: <value> in the env of
-# <where>: the workflow, the job or the step.
 env_at() {
   local file="$1/.github/workflows/release.yaml"
   case $2 in
@@ -347,6 +339,102 @@ env_at "$root" workflow GOPROXY direct
 env_at "$root" job CGO_ENABLED 0
 run_check "$root"
 check "another name in the workflow's and the job's env: exits 0" "$(is "$status" 0)"
+
+echo "case: the test of main alone may come before the version step"
+# Each job of release.yaml that releases runs `[ "$GITHUB_REF" = refs/heads/main ]` first, which
+# writes nothing to $GITHUB_ENV or $GITHUB_PATH. So the check admits that one step before the
+# version step, and only while its run:, stripped, is that text alone, it sets no env, shell or
+# working-directory, and neither its job's nor the workflow's default shell takes it out of bash.
+# shellcheck disable=SC2016 # the step's text, which bash expands in the step and not here
+main_test='[ "$GITHUB_REF" = refs/heads/main ]'
+# main_job <run line>...: the version job with a step named Main only before the version step,
+# with <run line>s as that step's `run:`, so a case can change its commands and nothing else.
+main_job() {
+  local line body=''
+  for line in "$@"; do
+    body+=$'\n'"          $line"
+  done
+  printf '%s' "${version_job/    steps:/    steps:
+      - name: Main only
+        run: |$body}"
+}
+# main_key <key lines>: main_job with the test alone, and <key lines> as keys of that step.
+main_key() {
+  local job
+  job=$(main_job "$main_test")
+  printf '%s' "${job/      - name: Main only/      - name: Main only
+        $1}"
+}
+# sh_default <job> <where>: <job>, with sh as the default shell of its job or of the workflow.
+sh_default() {
+  case $2 in
+    job) printf '%s' "${1/    runs-on: ubuntu-latest/    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: sh}" ;;
+    workflow) printf 'defaults:\n  run:\n    shell: sh\n%s' "$1" ;;
+  esac
+}
+main_named='legion version step (job legion_build) comes after the step "Main only", which runs a command'
+root=$(fixture main-test)
+# The step as release.yaml writes it, single-quoted; a variable, since bash would take quotes
+# written in the substitution's replacement as its own.
+main_step="      - run: '$main_test'"
+version_job="${version_job/    steps:/    steps:
+$main_step}" release "$root" "$covering"
+run_check "$root"
+check "the test alone, as release.yaml writes it: exits 0" "$(is "$status" 0)"
+root=$(fixture main-test-block)
+version_job=$(main_job "$main_test") release "$root" "$covering"
+run_check "$root"
+check "the test alone in a block run:: exits 0" "$(is "$status" 0)"
+root=$(fixture main-test-next-line)
+version_job=$(main_job "$main_test" "echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\$GITHUB_ENV\"") release "$root" "$covering"
+run_check "$root"
+check "the test and a command on the next line: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture main-test-same-line)
+version_job=$(main_job "$main_test; echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\$GITHUB_ENV\"") release "$root" "$covering"
+run_check "$root"
+check "the test and a command on its line: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture main-test-comment)
+version_job=$(main_job '# only main releases' "$main_test") release "$root" "$covering"
+run_check "$root"
+check "the test and a comment line: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+bash_version=$(main_job "$main_test")
+bash_version=${bash_version/        id: version/        id: version
+        shell: bash}
+for where in job workflow; do
+  root=$(fixture "main-test-$where-sh")
+  version_job=$(sh_default "$(main_job "$main_test")" "$where") release "$root" "$covering"
+  run_check "$root"
+  check "the $where's default shell sh: exits 1" "$(is "$status" 1)"
+  check "names the step" "$(contains "$out" "$main_named")"
+  root=$(fixture "main-test-$where-sh-version-bash")
+  version_job=$(sh_default "$bash_version" "$where") release "$root" "$covering"
+  run_check "$root"
+  check "the $where's default shell sh, with shell: bash on the version step: exits 1" "$(is "$status" 1)"
+  check "names the step" "$(contains "$out" "$main_named")"
+  check "and not the version step's shell" "$(is "$(contains "$out" 'runs in sh')" false)"
+done
+root=$(fixture main-test-env)
+version_job=$(main_key 'env:
+          GOPROXY: direct') release "$root" "$covering"
+run_check "$root"
+check "the test with an env: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture main-test-directory)
+version_job=$(main_key 'working-directory: packages') release "$root" "$covering"
+run_check "$root"
+check "the test with a working-directory: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture main-test-shell)
+version_job=$(main_key 'shell: bash') release "$root" "$covering"
+run_check "$root"
+check "the test with a shell of its own, bash too: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
 
 root=$(fixture step-two)
 version_job="$version_job  legion_again:
@@ -439,7 +527,6 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: a file a linked package embeds is required"
-# used embeds prompt.md, which is part of the binary as its .go file is.
 root=$(fixture embedded)
 printf 'use it.\n' > "$root/packages/envoy/used/prompt.md"
 cat > "$root/packages/envoy/used/used.go" <<'GO'
@@ -499,7 +586,7 @@ check "says it could not read it" "$(contains "$out" 'could not read the legion 
 
 echo "case: a target that is not <os>/<arch>"
 # go builds an empty GOOS or GOARCH for the host's own and refuses a padded one only when it
-# builds, so release-push.sh legion-targets refuses both, and lint with it, by name.
+# builds, so release-push.sh legion-targets refuses both, and this check with it, by name.
 root=$(fixture target-empty)
 printf '{\n  "legion": ["linux/amd64", ""],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
 run_check "$root"

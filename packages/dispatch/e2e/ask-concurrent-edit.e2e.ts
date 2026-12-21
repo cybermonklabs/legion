@@ -1,3 +1,4 @@
+/** @stack real two editors crossing in one `/ws/doc` room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, getIssue } from "./api";
 import {
@@ -94,8 +95,8 @@ async function crossOptionLists(
   );
   await Promise.all(opened.map(({ transport }) => transport.release()));
   // The provider draws its reconnect delay from [0, RECONNECT_SPREAD_MS)
-  // (`web/src/features/doc/connection.ts`), so the crossing would otherwise wait out a random
-  // second of it; the pages' own clocks spend it instead.
+  // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`), so the crossing would
+  // otherwise wait out a random second of it; the pages' own clocks spend it instead.
   await Promise.all(opened.map(({ page }) => page.clock.runFor(RECONNECT_SPREAD_MS)));
   return opened.map(({ page }) => page);
 }
@@ -122,8 +123,7 @@ async function expectWordsKept(
 // SLOW(>=2s): the crossing itself - two editor mounts, a severed transport each and the
 // y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block
 // (400 INVALID_ASK_BLOCK on every write path).
-// @pr: A two-context race: two editors add an option list to one ask while their edits cross, and the question and both options survive.
-test("two editors that each add an option list to an ask while their edits cross keep the question and both options @pr", async ({
+test("two editors that each add an option list to an ask while their edits cross keep the question and both options", async ({
   browser,
 }) => {
   const issue = await seedDecision();

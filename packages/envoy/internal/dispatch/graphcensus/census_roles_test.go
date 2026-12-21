@@ -312,7 +312,7 @@ func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by mo
 		return model.Event{
 			IssueKey: new(key), Type: "ask.answered", Actor: by,
 			Payload: model.AskAnsweredEventPayload{
-				AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+				AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 				NamedTargets:    []string{"role:" + role},
 			},
 		}, nil
@@ -499,7 +499,7 @@ func requireRoleAndPage(t *testing.T, database *store.Store, role string) graphs
 	page := graphstore.RolePageID(role)
 	var roleNode graphstore.Node
 	for _, node := range []struct{ kind, id string }{{graphstore.KindRole, role}, {graphstore.KindPage, page}} {
-		held, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 		if err != nil {
 			t.Fatalf("read node %s %s: %v", node.kind, node.id, err)
 		}

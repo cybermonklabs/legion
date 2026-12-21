@@ -95,6 +95,7 @@ func dispatchGoldenWithout(t *testing.T, dropped ...dispatchResourceName) string
 // random provider is still required before anything registers
 // (TestDispatchRequiresGCPAndRandomProvidersBeforeRegistering).
 func TestDispatchClusterOnlyRegistersTheClusterAlone(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatchClusterOnly(t, dispatchClusterOnlyArgs())
 	require.NoError(t, err)
 	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
@@ -104,6 +105,7 @@ func TestDispatchClusterOnlyRegistersTheClusterAlone(t *testing.T) {
 // well as the database the mode does not build: it reaches the cluster's own deletionProtection
 // rather than being ignored, and is true when the consumer sets nothing.
 func TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		set  *bool
@@ -131,6 +133,7 @@ func TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster(t *testing.T) {
 // leaving the cluster no subnetwork; and true, the value it has when unset, changes nothing: it
 // resolves, and the mode registers exactly the cluster-only declaration.
 func TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse(t *testing.T) {
+	t.Parallel()
 	const refusal = "regionalNetwork false leaves the cluster clusterOnly builds no subnetwork: unset regionalNetwork"
 	args := dispatchClusterOnlyArgs()
 	args.RegionalNetwork = pulumi.BoolRef(false)
@@ -161,22 +164,23 @@ type dispatchInput struct {
 }
 
 // dispatchClusterOnlyRefusals is every input the cluster-only mode refuses, one row each, holding
-// a value a consumer would plausibly send. The rows of the tailnet and sign-in groups come
-// from the groups' own tables (dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup).
-// The two tailnet credentials each have a row, since clusterOnly refuses both by name.
-// TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly holds the table complete against
-// DispatchArgs itself.
+// a value a consumer would plausibly send. The rows of the tailnet, sign-in and cancel App groups
+// come from the groups' own tables (dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup,
+// dispatchCancelAppGroup). The two tailnet credentials each have a row, since clusterOnly refuses
+// both by name. TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly holds the table complete
+// against DispatchArgs itself.
 func dispatchClusterOnlyRefusals() []dispatchInput {
-	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, []dispatchInput{
+	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, dispatchCancelAppGroup, []dispatchInput{
 		{"outsideOrigin", func(a *gcp.DispatchArgs) { a.OutsideOrigin = dispatchOutsideOrigin }},
 		{"signInOutside", func(a *gcp.DispatchArgs) { a.SignInOutside = true }},
 		{"signInPasskey", func(a *gcp.DispatchArgs) { a.SignInPasskey = true }},
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
 		{"parentStatusRule", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true }},
-		{"legionStatusScope", func(a *gcp.DispatchArgs) { a.LegionStatusScope = true }},
+		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
+		{"conversationFrameOrigins", func(a *gcp.DispatchArgs) { a.ConversationFrameOrigins = []string{"https://evals.example"} }},
 		{"trustedProxyRanges", func(a *gcp.DispatchArgs) { a.TrustedProxyRanges = []string{"192.0.2.0/24"} }},
 		{"iapAudience", func(a *gcp.DispatchArgs) { a.IapAudience = pulumi.String(dispatchIAPAudience) }},
 		{"loadBalancerSourceRanges", func(a *gcp.DispatchArgs) { a.LoadBalancerSourceRanges = dispatchLoadBalancerRanges }},
@@ -185,6 +189,10 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = dispatchProxyImage }},
 		{"mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = dispatchMergeWindowImage }},
 		{"mergeWindowRepos", func(a *gcp.DispatchArgs) { a.MergeWindowRepos = []string{"owner-a/repo-a"} }},
+		{"mergeWindowQueueCaps", func(a *gcp.DispatchArgs) { a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6} }},
+		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
+		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
+		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
@@ -192,6 +200,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = dispatchNatsAudience }},
 		{"agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://example-broker.internal.example" }},
 		{"agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "example-broker-audience" }},
+		{"brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://example-broker.internal.example" }},
+		{"brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://example-broker.internal.example:3128" }},
+		{"brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = "example-airlock-ca-cert" }},
 		{"oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = dispatchOidcAudience }},
 		{"oidcIssuer", func(a *gcp.DispatchArgs) { a.OidcIssuer = dispatchOidcIssuer }},
 		{"projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "owner@example.com" }},
@@ -199,15 +210,22 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"appId", func(a *gcp.DispatchArgs) { a.AppId = "123456" }},
 		{"appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = "example-app-key" }},
 		{"appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = "private-key.b64" }},
+		{"githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = "example-github-link-oauth" }},
+		{"githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = "link-key-not-a-secret" }},
 		{"verdictAppId", func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }},
+		{"mergeGroupCancels", func(a *gcp.DispatchArgs) { a.MergeGroupCancels = []string{"acme/widgets/ci.yaml"} }},
 		{"databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_18") }},
 		{"databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef("db-custom-4-15360") }},
 		{"databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef("REGIONAL") }},
 		{"databaseWaitsFor", func(a *gcp.DispatchArgs) { a.DatabaseWaitsFor = pulumi.String("example-ordering-value") }},
+		{"databaseName", func(a *gcp.DispatchArgs) { a.DatabaseName = pulumi.StringRef(exampleDatabaseName) }},
+		{"databaseUser", func(a *gcp.DispatchArgs) { a.DatabaseUser = pulumi.StringRef(exampleDatabaseUser) }},
+		{"databasePassword", func(a *gcp.DispatchArgs) { a.DatabasePassword = pulumi.String(exampleDatabasePassword) }},
 		{"namespace", func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef("example-namespace") }},
 		{"existingNamespace", func(a *gcp.DispatchArgs) { a.ExistingNamespace = pulumi.BoolRef(true) }},
 		{"existingCluster", func(a *gcp.DispatchArgs) { a.ExistingCluster = exampleExistingCluster() }},
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
+		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
 		{"frontDoorReplicas", func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }},
 		{"listenerReplicas", func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(1) }},
@@ -219,6 +237,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"senderMessagesPerMinute", func(a *gcp.DispatchArgs) { a.SenderMessagesPerMinute = pulumi.IntRef(60) }},
 		{"senderMessageBurst", func(a *gcp.DispatchArgs) { a.SenderMessageBurst = pulumi.IntRef(10) }},
 		{"signingKeyGenerations", func(a *gcp.DispatchArgs) { a.SigningKeyGenerations = []int{0, 1} }},
+		{"sharedAgentToken", func(a *gcp.DispatchArgs) { a.SharedAgentToken = pulumi.BoolRef(false) }},
 		{"appCpu", func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("1") }},
 		{"appMemory", func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("4Gi") }},
 		{"proxyCpu", func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("1") }},
@@ -251,6 +270,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"chatEndpoint", func(a *gcp.DispatchArgs) { a.ChatEndpoint = pulumi.String(chatEndpointURL) }},
 		{"chatModel", func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }},
 		{"chatTokenSecret", func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }},
+		{"legionStateTokens", func(a *gcp.DispatchArgs) {
+			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
+		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},
@@ -263,6 +285,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 // turn the mode on: such a stack sets these inputs, and the update is refused before anything it
 // would no longer build is deleted. The resolver is what refuses, and it needs no engine.
 func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
+	t.Parallel()
 	for _, row := range dispatchClusterOnlyRefusals() {
 		t.Run(row.input, func(t *testing.T) {
 			args := dispatchClusterOnlyArgs()
@@ -279,11 +302,24 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestMergeBotModesRefusedUnderClusterOnly(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"stage", "land"} {
+		t.Run(mode, func(t *testing.T) {
+			args := dispatchClusterOnlyArgs()
+			args.MergeBotModes = map[string]string{"owner-a/repo-a": mode}
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, "mergeBotModes configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly")
+		})
+	}
+}
+
 // The refusal table above is exactly DispatchArgs' inputs less the six the mode keeps live, so an
 // input added later is either refused or deliberately live and cannot be dropped in silence: it
 // would otherwise reach a cluster-only component that builds nothing it configures. Shaped as
 // aws/seeds_test.go's TestEveryStringInputHasASeedRow, which holds the seed tables complete.
 func TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly(t *testing.T) {
+	t.Parallel()
 	args := reflect.TypeFor[gcp.DispatchArgs]()
 	inputs := make([]string, 0, args.NumField())
 	for i := range args.NumField() {

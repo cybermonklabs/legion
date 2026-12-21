@@ -29,11 +29,16 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 		seedDeployRun(t, ctx, pool, id, base, base.Add(time.Duration(id/100)*time.Hour), DeliveryJobConclusionSuccess)
 	}
 	broker := events.NewBroker()
+	// Each pass is a record and then the fan-out worker's pass, which appends the events the
+	// record left owed.
 	pass := func(want int) {
 		t.Helper()
-		got, err := RecordProductionDeploys(ctx, pool, settings, broker)
+		got, err := RecordProductionDeploys(ctx, pool, settings)
 		if err != nil || got != want {
 			t.Fatalf("record production deploys = %d, %v, want %d", got, err, want)
+		}
+		if _, err := FanOutDeploys(ctx, pool, broker); err != nil {
+			t.Fatalf("fan the deploys out: %v", err)
 		}
 	}
 	current := func(commit string, at time.Time) {
@@ -122,12 +127,12 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 				t.Fatalf("stored attempt = %v, want %v", stored.RunAttempt, test.want)
 			}
 			completed := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.want, []DeliveryRunJob{{
 				Repo: "acme/widgets", RunID: 700, Name: settings.Production().JobNames[0], CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
 			}}, true); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := RecordProductionDeploys(ctx, pool, settings, events.NewBroker()); err != nil {
+			if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
 				t.Fatal(err)
 			}
 			deploys, err := CurrentDeploys(ctx, pool, "acme/widgets")

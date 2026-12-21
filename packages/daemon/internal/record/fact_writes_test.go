@@ -18,26 +18,31 @@ import (
 // request and its hand-over fence - and the fact's settle reads the runs of each issue its
 // transaction wrote one of them for (IssuesWritten). So each writer of those inputs keeps its
 // issue, once, in the order of its first write, in a ctx that keeps writes (WithIssueWrites); a
-// writer that kept none would leave the run its write ends unended. A ctx that keeps no writes
-// keeps nothing, which is the control.
+// writer that kept none would leave the run its write ends unended. The owner's sign-off
+// (MarkSignedOff) keeps its issue too, so the fact that applies a sign-off settles that issue
+// (workflow's SettleFact): without it, a sign-off that writes no other input left the issue
+// unsettled. A ctx that keeps no writes keeps nothing, which is the control.
 func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
-	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"}
+	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305", "LEGION-306"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range keys {
-			must(t, store.PutIssue(t.Context(), tx, issueFixture(key)))
+			must(t, writeIssue(t.Context(), tx, store, issueFixture(key)))
 		}
 	})
+	acceptance := TaskPlace{Kind: "step", Position: 5}
+	signedAt := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 	write := func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		must(t, store.PutIssue(ctx, tx, issueFixture(keys[0])))
+		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 		must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: keys[1], Repo: "sjawhar/legion", Number: 1302, Branch: "legion/" + keys[1],
 			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
 		must(t, store.PutHandover(ctx, tx, Handover{Issue: keys[2], Tree: keys[2], Generation: 1}))
 		must(t, store.DeleteHandover(ctx, tx, keys[3]))
 		must(t, store.DeleteHandoverAt(ctx, tx, keys[4], keys[4], 1))
-		must(t, store.PutIssue(ctx, tx, issueFixture(keys[0])))
+		must(t, store.MarkSignedOff(ctx, tx, runTask(t, tx, keys[5], 1, "default"), acceptance, signedAt))
+		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		kept := WithIssueWrites(t.Context())
@@ -74,6 +79,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	gate := DesignGate{Issue: key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 1}
 	phaseRow := PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "legion-LEGION-310-tester"}
 	slot := Slot{Issue: key, Index: 7, AdmittedAt: at}
+	merge := Merge{Number: 1310, Head: "h1", SHA: "m1", Base: "main", Repo: "acme/widgets", MergedAt: at}
+	merged := PullRequest{Issue: key, Repo: "acme/widgets", Number: 1310, Branch: "legion/" + key, HeadSHA: "h1", HeadUpdatedAt: at,
+		State: PullRequestMerged, Failing: []string{}, Cancelled: []string{}}
+	architectRow := PhaseRow{Issue: key, Role: claim.RoleArchitect, Claim: "legion-LEGION-310-architect"}
 	type step func(t *testing.T, ctx context.Context, tx pgx.Tx)
 	seedPlan := func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 		v, tasks, steps := ownersPlan(key, generation, 1, "architect-310", planGivenAt)
@@ -93,7 +102,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		marks, issue bool
 	}{
 		{name: "an issue's record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutIssue(ctx, tx, issueFixture(key)))
+			must(t, writeIssue(ctx, tx, store, issueFixture(key)))
 		}, marks: true, issue: true},
 		{name: "its movement", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.MarkIssueMoved(ctx, tx, key, at))
@@ -107,6 +116,20 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "its stalled tree told", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.MarkTreeStalledTold(ctx, tx, key, at))
 		}, marks: true},
+		{name: "its merge snapshot", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			if _, err := store.PutMergeSnapshot(ctx, tx, key, merge); err != nil {
+				t.Fatal(err)
+			}
+		}, marks: true, issue: true},
+		{name: "control: a merge snapshot older than the one recorded", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			if _, err := store.PutMergeSnapshot(ctx, tx, key, merge); err != nil {
+				t.Fatal(err)
+			}
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			if _, err := store.PutMergeSnapshot(ctx, tx, key, Merge{Number: 1309, SHA: "m0", MergedAt: at.Add(-time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "a phase row", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, marks: true},
@@ -122,6 +145,14 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
 			must(t, err)
 		}, marks: true},
+		{name: "a clear of its tree's generation that raises the tree's run alone", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
+			must(t, err)
+		}, marks: true},
+		{name: "control: a clear of the tree of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := store.ClearTreeGeneration(ctx, tx, "LEGION-999", 1, forgetNothing)
+			must(t, err)
+		}},
 		{name: "a clear that deletes a gate alone", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutGate(ctx, tx, gate))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
@@ -131,6 +162,23 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "control: a clear of a generation that holds nothing", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			must(t, err)
+		}},
+		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
+		// (clearPullRequests), and the snapshot's writer names the issue.
+		{name: "a next change's clear of its merged pull request", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPullRequest(ctx, tx, merged))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
+		}, marks: true, issue: true},
+		{name: "a next change's clear of its phase rows", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPhase(ctx, tx, phaseRow))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
+		}, marks: true},
+		{name: "control: a next change's clear of a root's architect row, which it keeps", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPhase(ctx, tx, architectRow))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}},
 		{name: "a handout", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.StartHandout(ctx, tx, key))
@@ -205,10 +253,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", key, encoded)
 			must(t, err)
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearWaitWithdrawals(ctx, tx, key, []WaitWithdrawal{{ID: 1, At: at}}))
+			must(t, store.ClearWaitShown(ctx, tx, key, StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: at}}}))
 		}, marks: true},
 		{name: "control: the wait cleared of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearWaitWithdrawals(ctx, tx, "LEGION-999", []WaitWithdrawal{{ID: 1, At: at}}))
+			must(t, store.ClearWaitShown(ctx, tx, "LEGION-999", StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: at}}}))
 		}},
 		{name: "control: the repository backfill, outside any fact",
 			seed: sql(`update issues set github_repo = '' where key = 'LEGION-310'`),
@@ -276,6 +324,9 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.PutGate(ctx, tx, gate))
 		}, marks: true},
 		{name: "a plan", write: seedPlan, marks: true},
+		{name: "a plan's roles", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPlanRoles(ctx, tx, key, generation, 1, []PlanRole{planRole(key, generation, 1, "prober")}))
+		}, marks: true},
 		{name: "a plan carried to the next generation", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.CarryPlan(ctx, tx, key, generation, generation+1, false))
 		}, marks: true},
@@ -297,10 +348,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.DeleteTasks(ctx, tx, key, generation, []string{"a"}))
 		}, marks: true},
 		{name: "a plan's task moved", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MoveTask(ctx, tx, key, generation, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+			must(t, store.MoveTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		}, marks: true},
 		{name: "a plan's task stopped", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.StopTask(ctx, tx, key, generation, "a", "its owner stopped it"))
+			must(t, store.StopTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, "its owner stopped it"))
 		}, marks: true},
 		{name: "a plan's task's counts", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutReturnCounts(ctx, tx, key, generation, "a", ReturnCounts{Pass: 1}))
@@ -308,7 +359,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inRolledBackTx(t, st, func(ctx context.Context, tx pgx.Tx) {
-				must(t, store.PutIssue(ctx, tx, issueFixture(key)))
+				must(t, writeIssue(ctx, tx, store, issueFixture(key)))
 				if tc.seed != nil {
 					tc.seed(t, ctx, tx)
 				}
@@ -325,7 +376,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		plain := t.Context()
-		must(t, store.PutIssue(plain, tx, issueFixture(key)))
+		must(t, writeIssue(plain, tx, store, issueFixture(key)))
 		if RecordsWritten(plain) {
 			t.Fatal("a ctx that keeps no writes kept the mark, want none")
 		}

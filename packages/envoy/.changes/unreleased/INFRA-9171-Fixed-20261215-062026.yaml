@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A document socket's token is answered from the socket's admission alone, for a page that carries
+  a count of the document's deletes and for one that carries none, as legion-envoy-v36.7.0 and
+  legion-envoy-v37.0.0 answer it. The answer no longer waits for the document's lock, and no
+  longer answers a socket read-only and closes it (4410 or 4412) when the lock is held past five
+  seconds, the document has been
+  removed, its room has dropped an update the append gate refused, or the room has left the room
+  table. A room that dropped a refused update is still refused at admission with 4412, and the
+  append gate still refuses its runs.
+time: 2026-12-15T06:20:26Z
+custom:
+    Issue: INFRA-9171

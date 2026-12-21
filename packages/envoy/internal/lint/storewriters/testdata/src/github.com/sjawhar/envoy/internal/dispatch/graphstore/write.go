@@ -26,9 +26,14 @@ func Caused(batch any) error {
 	return QueueCaused(batch) // allowed: a listed site
 }
 
+// WriteState runs one Write of the nodes whose state it moves.
+func WriteState(batch any) error {
+	return Write(batch) // allowed: a listed site
+}
+
 // plantedWrite is a writer of the store's own package the register does not list.
 func plantedWrite(batch any) error {
-	return WriteArms(batch) // want `^storewriters: graphstore/write\.go#plantedWrite writes the store \(graphstore\.WriteArms at internal/dispatch/graphstore/write\.go:31\) and graphstoretest\.StoreWriteCallSites does not list it: a new writer of graph_nodes and graph_tuples takes the lock order written on api/inbox_read\.go's markInboxReadThreads, so a test of its own package drives its steps and then the site is listed in internal/dispatch/graphstore/graphstoretest/sites\.go beside that test$`
+	return WriteArms(batch) // want `^storewriters: graphstore/write\.go#plantedWrite writes the store \(graphstore\.WriteArms at internal/dispatch/graphstore/write\.go:36\) and graphstoretest\.StoreWriteCallSites does not list it: a new writer of graph_nodes and graph_tuples takes the lock order written on api/inbox_read\.go's markInboxReadThreads, so a test of its own package drives its steps and then the site is listed in internal/dispatch/graphstore/graphstoretest/sites\.go beside that test$`
 }
 
 // defaultWriter passes a writer on as a value outside any function.

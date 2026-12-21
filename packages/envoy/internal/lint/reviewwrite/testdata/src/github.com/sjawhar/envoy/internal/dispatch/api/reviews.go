@@ -29,7 +29,11 @@ func names(query func(string, ...any)) {
 	query(`insert into artifact_reviews_archive (id) values ($1)`)                    // allowed: another table whose name starts the same way
 	query(`update artifact_reviewsx set a = 1`)                                       // allowed: another table whose name starts the same way
 	query(`select * from artifact_reviews`)                                           // allowed: a read
+	query("insert into " + reviewTable() + " (id) values ($1)")                       // allowed: a table name built at run time is beyond the rule
 }
+
+// reviewTable is the table's name, as a call returns it at run time.
+func reviewTable() string { return "artifact_reviews" }
 
 // Identifiers that name the table.
 var (

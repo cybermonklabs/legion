@@ -1,53 +1,77 @@
-// The Agents page's live view of one Claude Code session (INFRA-1026): the mod's events as the
-// conversation, the two header frames read off the mod's own `$` calls, and the control subject a
-// viewer takes this session on. It is driven by the channel server (`./envoy-channel-server`),
-// which gives it the link and the session's NATS connection, and it reaches nothing of that
-// server's: a subject is a string, and every collaborator arrives as an option.
+// The Agents page's live Claude conversation, turn state and Stop control.
+// The channel server supplies the mod link, turn controller and NATS connection.
 import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamControlMessage,
+  type AgentStreamInterrupt,
+  type AgentStreamInterruptAnswer,
   agentStreamFramesSubject,
+  parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
-import { claudeAgentStreamCommands, createClaudeAgentStream } from "./agent-stream-claude"
+import {
+  claudeAgentStreamCommands,
+  createClaudeAgentStream,
+  isEngineAttachment,
+} from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
+import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
+import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
+import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
+import {
+  type ClaudeTranscriptFollower,
+  followClaudeTranscriptEvents,
+} from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
+import type { waitForTranscript } from "./legion-claim"
+import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
 /** How long the live view waits for the mod to answer one of its reads (`$.session.model()`,
  *  `$.config.list()`, `$.command.list()`). Each is served out of the session's own memory, so a
  *  wait this long means the mod is gone rather than busy, and the header keeps its last values. */
-const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
+export const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
 
-/** How the live view's warning for a read of the mod that failed begins. The thing it read and
- *  the failure's message follow it (`refreshSettings`, `refreshCommands`). */
 export const LIVE_VIEW_READ_FAILED = "the live view could not read this session's "
 
-/**
- * The most row ids this stream remembers having read, so a row that arrives twice is read once.
- *
- * The mod reports every row it appends itself, because Claude Code does not re-enter a mod's
- * own `session.append` hook for one (`../hooks/mod.ts`); a host that does fire that hook as
- * well would send the row twice, and the view would draw it twice and the session would read
- * the same `command` row twice (`./mod-session`). The two copies are a moment apart, so a few
- * hundred ids is past any window one could cross, and the record is bounded (`rememberBounded`)
- * rather than kept for the session's life.
- */
-const AGENT_STREAM_SEEN_ROWS_MAX = 512
+const INVALID_STOP_ANSWER = "Claude Code did not report a valid Stop outcome"
+
+function stopReason(reason: unknown): string {
+  if (typeof reason !== "string") return INVALID_STOP_ANSWER
+  const limit = AGENT_STREAM_LIMITS.stopReasonChars
+  let bounded = reason
+  if (reason.length > limit) {
+    let end = 0
+    let chars = 0
+    for (const char of reason) {
+      if (chars === limit) break
+      end += char.length
+      chars += 1
+    }
+    bounded = reason.slice(0, end)
+  }
+  return bounded.trim() === "" ? INVALID_STOP_ANSWER : bounded
+}
 
 export interface AgentStreamOptions {
-  /** The link to this session's Claude Code mod (`./mod-link`): its events are the conversation,
-   *  and its `$` calls are what the header's two frames are built from. */
   readonly link: ModLink
   /** The session's own NATS connection: the frames go out on it, and the control subject is
    *  taken on it. The session's NATS user may already publish and subscribe to both. */
   readonly connection: ChannelConnection
   /** The session id the Agents page knows this session by, which both subjects name. */
   readonly sessionId: string
+  /** The configuration directory and Claude's own id, which may differ from the Envoy id. */
+  readonly transcript?: {
+    readonly configDir: string
+    readonly sessionId: string
+    readonly discover?: typeof waitForTranscript
+  }
   /**
    * Whether the stream follows the session's id through a `/clear`. Claude Code mints a new one on
    * `/clear` and the channel rebinds to it (`adoptHandoff`), so the two are the same id; the
@@ -72,44 +96,41 @@ export interface AgentStreamOptions {
   /** Whether this session is a Legion pane, whose first command the daemon's bridge writes
    *  rather than a person (`./agent-stream-claude`, `PANE_SEEDED_COMMAND`). */
   readonly isPane?: boolean
+  readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
+  /** The bridge or verified tmux controller; without one Stop is unavailable. */
+  readonly turnStop?: ClaudeStop
   readonly now?: () => number
-  /** Where a failure that must not stop the session is written: the server's stderr, through its
-   *  tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
+  /** Where a line of the session's own is written: a failure that must not stop the session, and
+   *  the stop line of a press this stream answers without a stop. The server's stderr, through
+   *  its tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
   readonly warn: (text: string) => void
   /**
    * Takes every event this stream reads, before the stream records it. The link's events have one
    * consumer and this is it, so whatever else needs them - the router of a person's messages, and
-   * the turn tracking behind it - is handed them here.
+   * the turn tracking behind it - is handed them here. A proven pane card is not a candidate
+   * for the Dispatch router's person-message match.
    */
-  readonly observe?: (event: ModEvent) => void
+  readonly observe?: (event: ModEvent, paneCard: boolean) => void
   /** The Dispatch message a row of the conversation is, which tags that row so the Agents page
    *  shows a person's own message once rather than beside its stored copy. */
   readonly tagFor?: (row: string) => string | undefined
   /** Whether a row of the `command` door is the echo row a `$.command.run` of this session's
-   *  claimed (`./mod-session`, `runsCommandRow`), asked by the row's own id: the view draws
-   *  nothing of it, since Claude Code echoes the command it ran rather than the one the person
-   *  sent. The order below is what makes it answer for the row being recorded - `observe`
-   *  hands the session each event before this stream records it. */
+   *  claimed (`./mod-session`, `runsCommandRow`), asked by the row's own id. The order below is
+   *  what makes it answer for the row being recorded - `observe` hands the session each event
+   *  before this stream records it. */
   readonly runsCommandRow?: (row: string) => boolean
   /** Whether a row of the `prompt` door is the row Claude Code wrote for this session's prompt
    *  at the messages a turn never read (`./mod-session`, `runsUnreadPrompt`), asked by the
    *  row's own id: the view draws nothing of it, since that prompt quotes rows it has already
    *  drawn. Answered for the row being recorded by the same order `runsCommandRow` relies on. */
   readonly runsUnreadPrompt?: (row: string) => boolean
-  /** Whether a row is the row one message this session was handed became (`./mod-session`,
-   *  `appendedRow`), asked by the row's own id: the one `isMeta` row the view draws, since a
-   *  card appended into the turn running is such a row and nothing else. Answered for the row
-   *  being recorded by the same order `runsCommandRow` relies on — the session takes the row's
-   *  event and claims it there, before the view records that event
-   *  (`./envoy-channel-server`). The claim rides on that event rather than on the answer of the
-   *  call that wrote the row, because the two cross: the mod holds an event behind a post
-   *  already in flight while a call's result goes out on a fetch of its own, so either can land
-   *  first (`../hooks/mod.ts`, `flush`). */
+  /** Whether this session appended a delivery. The claimed row keeps its ordinary Dispatch
+   *  message match. `observe` claims it before the view records the same mod event. */
   readonly appendedRow?: (row: string) => boolean
 }
 
 export interface AgentStreamRunner {
-  /** Stop answering the control subject. The mod's events end with the link itself. */
+  /** Stop the transcript reader and control subject. The input observer ends with the mod link. */
   readonly stop: () => void
   /** Read the session's model and levels again and publish them: a pick has just changed one,
    *  and the header must show it before the reply naming it reaches the page. */
@@ -135,11 +156,10 @@ export interface AgentStreamRunner {
  * Publish this session's conversation for the Agents page's live view (INFRA-1026).
  *
  * The mod's events become messages on the shared publisher (`./agent-stream-claude`), and this
- * answers the viewer's control subject the way every Oh My Pi session does (`packages/pi-envoy`,
- * `pumpAgentStreamControl`): a message that is neither `replay` nor `watch` is ignored, the
- * replay answer is taken before the message arms anything, so a bare replay from a client that
- * never attached a viewer gets an empty history, and every message runs inside a guard, since
- * one throw out of the iterator would leave the session deaf until the resubscribe.
+ * answers the viewer's control subject the way Oh My Pi does (`packages/pi-envoy`,
+ * `pumpAgentStreamControl`). History never arms a viewer, and a replay from a client that never
+ * attached a viewer gets an empty history before arming it. An interrupt uses the turn
+ * controller and arms no viewer.
  *
  * What differs from an Oh My Pi session is where the header's values come from. That host reads
  * its model, its levels and its commands out of its own memory; here they are three calls on the
@@ -149,27 +169,88 @@ export interface AgentStreamRunner {
  * publishes no settings and no commands, and its conversation stays empty.
  */
 export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner {
-  const { link, warn } = options
+  const { link, turnStop, warn } = options
+  const isPane = options.isPane === true
   const now = options.now ?? Date.now
-  /** The id both subjects name now; it moves with the mod's own id after a `/clear`. */
   let session = options.sessionId
-  /** The viewer's control subject, on the session's connection now (`./control-subscription`). */
+  let runtimeSession = options.followsSessionId
+    ? session
+    : (link.sessionId() ?? options.transcript?.sessionId)
+  options.paneCards?.move(runtimeSession)
+  let transcript: ClaudeTranscriptFollower | undefined
+  /** One read-through at a time. Hold only projected rows, never the mod's raw events. */
+  let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
+  let awaitsSessionEvent =
+    !options.followsSessionId &&
+    options.transcript !== undefined &&
+    runtimeSession !== options.transcript.sessionId
+  let lastStepTurn: string | undefined
+  let lastStepIndex: number | undefined
+  let connection = options.connection
+  let nativeTranscript: ClaudeTranscript | undefined
+  let restored = false
+  let restoring: Promise<void> | undefined
+  // The link can announce /clear before delivering the queued events that preceded it.
+  let observedSession = session
+  let turn: BridgeTurn | undefined
+  let lastTurnId: string | undefined
+  let discardedTurnId: string | undefined
+  const seenRows = new Set<string>()
+
+  const readTwice = (uuid: string): boolean => {
+    if (seenRows.has(uuid)) return true
+    rememberBounded(seenRows, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
+    return false
+  }
+
+  const framesSubject = (): string => agentStreamFramesSubject(session)
+
   const control = controlSubscription({
-    connection: options.connection,
+    connection,
     session: () => session,
     ...(options.admitted === undefined ? {} : { admitted: options.admitted }),
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    history: async (request, forSession) => {
+      const page = await publisher.history(forSession, request.before)
+      return page === undefined ? undefined : JSON.stringify(page)
+    },
+    interrupt: answerInterrupt,
   })
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
-  const stream = createClaudeAgentStream({
-    isPane: options.isPane === true,
-    now,
+  const placement = new ClaudePlacement({
+    framesSubject,
+    noteRow: (identity) => nativeTranscript?.noteRow(identity),
     publisher,
+    recordedPlace: (uuid) => nativeTranscript?.placeOf(uuid),
+  })
+  const stream = createClaudeAgentStream({
+    isPane,
+    now,
+    record: (subject, message, streaming, dispatchId, source) => {
+      const row: ProjectedRow = [
+        subject,
+        message,
+        streaming,
+        dispatchId,
+        transcript === undefined ? undefined : placement.anchor(message, source),
+        transcript !== undefined && source.kind === "append" && isEngineAttachment(source),
+      ]
+      if (journalRead === undefined || journalRead.full) return placement.publish(row)
+      journalRead.rows.push(row)
+      if (journalRead.rows.length === AGENT_STREAM_LIMITS.historyMessages) {
+        // A slow disk must not grow this queue or hold new frames indefinitely.
+        journalRead.full = true
+        for (const held of journalRead.rows) placement.publish(held)
+        journalRead.rows.length = 0
+      }
+      return undefined
+    },
+    noteRow: (row) => placement.noteRow(row),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -177,6 +258,57 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       : { runsUnreadPrompt: options.runsUnreadPrompt }),
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
   })
+
+  function attachTranscript(changed = false): void {
+    restored = false
+    restoring = undefined
+    nativeTranscript = undefined
+    if (
+      options.transcript === undefined ||
+      runtimeSession === undefined ||
+      options.liveView === false
+    ) {
+      return
+    }
+    if (!options.followsSessionId) {
+      publisher.setConversation(agentStreamFramesSubject(session), runtimeSession, changed)
+    }
+    nativeTranscript = createClaudeTranscript({
+      appendMessages: stream.appendMessages,
+      canShowNativeAppend: stream.canShowNativeAppend,
+      configDir: options.transcript.configDir,
+      sessionId: runtimeSession,
+      ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
+      warn,
+    })
+    publisher.attachHistory(session, nativeTranscript, () => !restored)
+  }
+  attachTranscript()
+
+  function restoreTranscript(): Promise<void> | undefined {
+    const reader = nativeTranscript
+    if (reader === undefined || restored) return undefined
+    if (restoring !== undefined) return restoring
+    const current = (): boolean => !control.stopped && restoring === attempt
+    const attempt: Promise<void> = reader
+      .read()
+      .then(async (read) => {
+        if (read === undefined || !current()) return
+        // A restore of a row the live view has not drawn yet would draw a response under its
+        // transcript identity beside the live one.
+        const priorTo = placement.restoreCut(read)
+        const applied = await publisher.restoreHistory(read, priorTo, current)
+        if (applied && current()) restored = true
+      })
+      .catch((error: unknown) => {
+        if (current()) warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
+      })
+      .finally(() => {
+        if (restoring === attempt) restoring = undefined
+      })
+    restoring = attempt
+    return attempt
+  }
   /** What the mod last said of the session's model, its `/config` rows and its commands. They
    *  survive a session id change: the process and its model do not change with the id. */
   let model: string | undefined
@@ -188,22 +320,197 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
    *  both as the Oh My Pi pump keeps them. */
   let viewerAttached = false
   let commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
+  let reannounce = false
   /** Whether the mod has said anything at all, which is when its reads are first worth making. */
   let primed = false
 
-  /** The rows this stream has read, newest last and bounded by `AGENT_STREAM_SEEN_ROWS_MAX`:
-   *  what the duplicate guard below answers from. */
-  const seenRows = new Set<string>()
-
-  /** Whether this row has been read already, remembering it when it has not. Every event of the
-   *  link passes here, which is the one place both readers below are behind. */
-  const readTwice = (uuid: string): boolean => {
-    if (seenRows.has(uuid)) return true
-    rememberBounded(seenRows, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
-    return false
+  /** Stops the follower. No follower places a row after it, so the rows that wait for one, for a
+   *  place or for a read through the journal head, go out first at the publisher's own place, under
+   *  the session they were reported in. */
+  const stopTranscript = (): void => {
+    const owner = transcript
+    const read = journalRead
+    transcript = undefined
+    journalRead = undefined
+    try {
+      if (!control.stopped) {
+        for (const row of read?.rows ?? []) placement.publish(row)
+        placement.releaseHeld()
+      }
+    } finally {
+      placement.reset()
+      owner?.stop()
+    }
   }
 
-  const framesSubject = (): string => agentStreamFramesSubject(session)
+  const follow = (): void => {
+    const reader = nativeTranscript
+    if (options.transcript === undefined || runtimeSession === undefined || reader === undefined) {
+      return
+    }
+    const current = (): boolean => !control.stopped && transcript === owner
+    const owner = followClaudeTranscriptEvents({
+      backfill: (rows, through) => {
+        if (current()) placement.backfill(rows, through)
+      },
+      configDir: options.transcript.configDir,
+      ...(options.transcript.discover === undefined
+        ? {}
+        : { discover: options.transcript.discover }),
+      failed: () => {
+        if (current()) stopTranscript()
+      },
+      place: (uuid, time, takesPlace, ownEvent) =>
+        current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
+      ready: reader.readIdentities(),
+      record: (row) => {
+        if (current()) placement.record(row)
+      },
+      sessionId: runtimeSession,
+      warn,
+    })
+    transcript = owner
+  }
+
+  const readThrough = (): void => {
+    if (journalRead !== undefined) return
+    const pending = transcript?.flush()
+    if (pending === undefined) return
+    const read = { rows: [] as ProjectedRow[], full: false }
+    journalRead = read
+    void pending
+      .then(() => {
+        if (journalRead !== read || control.stopped) return
+        journalRead = undefined
+        for (const row of read.rows) placement.publish(row)
+      })
+      .catch((error: unknown) => {
+        if (journalRead === read) journalRead = undefined
+        if (!control.stopped) {
+          warn(`the live view could not read the journal head — ${messageFor(error)}`)
+        }
+      })
+  }
+
+  function unavailableReason(): string | undefined {
+    const capability = turnStop?.capability
+    if (!isPane && !link.connected()) {
+      turn = undefined
+      if (capability?.stoppable === true) return "this session has no reachable Claude Code mod"
+    }
+    if (capability === undefined) return NO_CLAUDE_STOP_PATH
+    if (!capability.stoppable) return stopReason(capability.reason)
+    if (turn !== undefined) return undefined
+    return isPane
+      ? "this session has no current turn state from the Legion bridge"
+      : "this session has no current turn state from the Claude Code mod"
+  }
+
+  function publishTurn(): void {
+    if (control.stopped || options.liveView === false) return
+    const reason = unavailableReason()
+    const running =
+      turn?.running === true
+        ? { running: true as const, turnId: turn.turn }
+        : { running: false as const }
+    publisher.setTurn(
+      framesSubject(),
+      reason === undefined
+        ? { ...running, stoppable: true }
+        : { ...running, stoppable: false, reason },
+    )
+  }
+
+  function reportTurn(next: BridgeTurn | undefined): void {
+    if (!isPane && options.followsSessionId && observedSession !== session) return
+    if (next?.running === true) {
+      if (next.turn === discardedTurnId) return
+      lastTurnId = next.turn
+    }
+    turn = next
+    publishTurn()
+  }
+
+  function resetTurn(): void {
+    discardedTurnId = lastTurnId
+    if (turn?.running === true) turn = { running: false }
+    publishTurn()
+  }
+
+  function observeTurnEvent(event: ModEvent): void {
+    switch (event.kind) {
+      case "hello":
+        observedSession = event.sessionId
+        break
+      case "session-id":
+        observedSession = event.sessionId
+        if (!options.followsSessionId) resetTurn()
+        break
+      case "session-end":
+        if (!options.followsSessionId || observedSession === session) resetTurn()
+        break
+      case "turn-start":
+        if (options.followsSessionId && observedSession !== session) {
+          // A pane verification can repeat this event's id later.
+          discardedTurnId = event.turnId
+        } else if (turnStop?.watchTurns === undefined) {
+          reportTurn({ running: true, turn: event.turnId })
+        }
+        break
+      case "turn-complete":
+        if (turnStop?.watchTurns === undefined && turn?.running && turn.turn === event.turnId) {
+          reportTurn({ running: false })
+        }
+        break
+    }
+  }
+
+  async function answerInterrupt(
+    request: AgentStreamInterrupt,
+  ): Promise<AgentStreamInterruptAnswer> {
+    const v = AGENT_STREAM_PROTOCOL
+    const began = performance.now()
+    // A press answered here reaches no stop path, so its stop line is written here, in the
+    // shape `./claude-stop` writes the others in.
+    const logPress = (outcome: "cannot_stop" | "nothing"): void => {
+      const capability = turnStop?.capability
+      const path = capability?.stoppable === true ? capability.path : "none"
+      const ms = Math.round(performance.now() - began)
+      warn(
+        `stop ${JSON.stringify({ session, path, turn: request.turnId, outcome, withdrawn: [], ms })}`,
+      )
+    }
+    const reason = unavailableReason()
+    if (reason !== undefined) {
+      logPress("cannot_stop")
+      return { v, outcome: "cannot_stop", reason }
+    }
+    if (turnStop === undefined || turn?.running !== true || turn.turn !== request.turnId) {
+      logPress("nothing")
+      return { v, outcome: "nothing_to_stop" }
+    }
+    try {
+      const result = await turnStop.stopTurn(request.turnId)
+      switch (result.outcome) {
+        case "nothing":
+          return { v, outcome: "nothing_to_stop" }
+        case "cannot_stop":
+          return { v, outcome: "cannot_stop", reason: stopReason(result.reason) }
+        case "stopped": {
+          const answer = parseAgentStreamInterruptAnswer({
+            v,
+            outcome: "stopped",
+            withdrawn: result.withdrawn,
+          })
+          if (answer !== null) return answer
+          break
+        }
+      }
+    } catch (error) {
+      return { v, outcome: "cannot_stop", reason: stopReason(messageFor(error)) }
+    }
+    return { v, outcome: "cannot_stop", reason: INVALID_STOP_ANSWER }
+  }
 
   const publishSettings = (): void => {
     publisher.setSettings(framesSubject(), stream.settings(model, configRows))
@@ -260,7 +567,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     request: AgentStreamControlMessage,
     replying: boolean,
     forSession: string,
-  ): string | undefined {
+  ): string | undefined | Promise<string | undefined> {
+    // The mod link has no disconnect event; the viewer's watch also checks liveness.
+    publishTurn()
     refreshSettings()
     if (
       request.type === "replay" ||
@@ -272,38 +581,76 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     // Taken before this message arms anything, so a bare replay from a client that never
     // attached a viewer gets an empty history rather than the ring.
-    const answer =
-      request.type === "replay" && replying
-        ? JSON.stringify(publisher.replay(forSession))
-        : undefined
+    const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
+    const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
     publisher.noteViewer()
     viewerAttached = true
-    if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
-    return answer
+    const reader = nativeTranscript
+    const attempt = restoreTranscript()
+    if (arming || reannounce) publisher.publishState(agentStreamFramesSubject(forSession))
+    if (reannounce) {
+      reannounce = false
+      publisher.publishReplacement(agentStreamFramesSubject(forSession))
+    }
+    if (!wantsReplay || arming) return bare
+    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
+    return attempt.then(() => {
+      if (nativeTranscript !== reader) return undefined
+      return JSON.stringify(publisher.replay(forSession))
+    })
   }
 
   /** A `/clear` ends the conversation and the process goes on under `next`: the ring holds the
    *  previous one, and a viewer opening the new id must not be served it. */
   const moveTo = (next: string): void => {
-    if (control.stopped || !options.followsSessionId || next === session) return
-    session = next
-    publisher.reset()
+    if (control.stopped || next === runtimeSession) return
+    const sameSubject = !options.followsSessionId
+    stopTranscript()
+    runtimeSession = next
+    options.paneCards?.move(next)
+    if (options.followsSessionId) session = next
+    seenRows.clear()
+    lastStepTurn = undefined
+    lastStepIndex = undefined
     stream.reset()
-    viewerAttached = false
-    commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
-    // `reset` dropped the two header frames with the conversation; what the mod already said
-    // still holds, so they are put back under the new id rather than read again.
-    publishSettings()
-    publishCommands()
-    // The old id's control subject goes at once, and the new id's is taken once the connection
-    // may take it (`AgentStreamOptions.admitted`): a later `/clear` before then takes its own.
-    control.moved()
+    if (sameSubject) {
+      publisher.resetConversation()
+      publisher.replaceConversation(framesSubject())
+      // The next watch also covers a viewer that did not receive the clearing frame.
+      reannounce = true
+      publishSettings()
+    } else {
+      publisher.reset()
+      resetTurn()
+      viewerAttached = false
+      reannounce = false
+      commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
+      // Settings and commands still hold after the conversation resets.
+      publishSettings()
+      publishCommands()
+    }
+    if (options.followsSessionId) control.moved()
+    attachTranscript(sameSubject)
+    follow()
   }
-  // The mod's report moves the stream between the conversation's own events. The id the link
-  // reported before this listener joined is not read: it can be older than `options.sessionId`,
-  // the id the server had adopted when the stream started.
-  link.onSessionId(moveTo)
+  // The link announces the id before the matching event reaches the iterator. Fence the old
+  // file immediately. Earlier mod events in that batch still reach the input router, but do not
+  // enter the new conversation.
+  link.onSessionId((next) => {
+    if (control.stopped || next === runtimeSession) return
+    awaitsSessionEvent = true
+    moveTo(next)
+  })
+  follow()
+  if (!isPane && options.liveView !== false) {
+    link.onConnected(() => {
+      turn = undefined
+      publishTurn()
+    })
+  }
+  const unwatchTurn = options.liveView === false ? undefined : turnStop?.watchTurns?.(reportTurn)
+  publishTurn()
 
   const reading = (async (): Promise<void> => {
     for await (const event of link.events) {
@@ -312,22 +659,79 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         refreshSettings()
         refreshCommands()
       }
-      // A row that has been read already is read no second time, whoever sent it twice
-      // (`AGENT_STREAM_SEEN_ROWS_MAX`).
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
-      // Before the stream records it: an event can be the row a person's message turned out to
-      // be, and that row is tagged with the message it is.
-      options.observe?.(event)
-      stream.record(framesSubject(), event)
+      // Every event, before the gates below: the turn state follows the mod's own order,
+      // including the events a `/clear` keeps out of the new conversation.
+      if (!isPane && options.liveView !== false) observeTurnEvent(event)
+      const paneCard =
+        control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
+      // A pane card that delivered a person's Dispatch message names it on its row's event, as the
+      // mod's stamp names a terminal card's (`ModEvent`'s `dispatchMessageId`): the router
+      // records the row as that message, and the stream draws it as the person's row.
+      const named: ModEvent =
+        paneCard?.dispatchMessageId !== undefined && event.kind === "append"
+          ? { ...event, dispatchMessageId: paneCard.dispatchMessageId }
+          : event
+      // The router tags ordinary rows before the stream records them, including a person's
+      // SDK prompt carrying the same words as a card.
+      options.observe?.(named, paneCard !== undefined)
+      if (control.stopped) continue
+      if (awaitsSessionEvent) {
+        if (
+          (event.kind === "hello" || event.kind === "session-id") &&
+          event.sessionId === runtimeSession
+        ) {
+          awaitsSessionEvent = false
+        }
+        continue
+      }
+      const firstStep =
+        event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
+      if (firstStep) {
+        lastStepTurn = event.turnId
+        lastStepIndex = event.index
+        placement.endStep()
+      }
+      if (event.kind === "turn-start" || event.kind === "turn-complete") placement.endStep()
+      if (event.kind === "append") {
+        placement.reported(event.uuid)
+        if (event.door === "response") placement.anchorResponse(event.uuid)
+      }
+      const runtimeDelivery =
+        paneCard !== undefined ||
+        (event.kind === "append" &&
+          event.door === "delivery" &&
+          event.origin.kind !== "composer" &&
+          event.origin.kind !== "peer")
+      // Read through an already-followed file before a response or delivery is drawn. Only the
+      // projected frames wait; the next event still reaches the input router immediately.
+      if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
+        readThrough()
+      }
+      if (event.kind === "append" && placement.transcriptHolds(event.uuid)) continue
+      stream.record(framesSubject(), named, paneCard?.text)
       // A step is the one event that can change the thinking level, and the model event is the
       // mod's own report of a model change: neither is worth a read of the mod to notice.
       if (event.kind === "step" || event.kind === "model") publishSettings()
     }
   })()
-  void reading.catch((error: unknown) => {
-    warn(`the live view stopped reading this session's events — ${messageFor(error)}`)
-  })
+  void reading
+    .finally(() => {
+      try {
+        stopTranscript()
+      } finally {
+        if (!isPane) {
+          turn = undefined
+          publishTurn()
+        }
+      }
+    })
+    .catch((error: unknown) => {
+      if (!control.stopped) {
+        warn(`the live view stopped reading this session's events — ${messageFor(error)}`)
+      }
+    })
 
   control.start()
 
@@ -342,12 +746,25 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     },
     stop(): void {
       control.stop()
+      stopTranscript()
+      options.paneCards?.move(undefined)
+      unwatchTurn?.()
     },
     useConnection(next: ChannelConnection): void {
+      // A NATS reconnection changes where a frame goes, not which Claude transcript owns it.
+      reannounce = true
+      if (connection !== next) {
+        connection = next
+        restoring = undefined
+      }
       control.useConnection(next)
+      publisher.publishState(framesSubject())
     },
     sessionAdopted(previous: string, next: string): void {
-      if (session === previous) moveTo(next)
+      if (options.followsSessionId && session === previous) {
+        awaitsSessionEvent = false
+        moveTo(next)
+      }
     },
   }
 }

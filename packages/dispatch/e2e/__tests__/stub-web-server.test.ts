@@ -10,8 +10,7 @@
  *  config.webServer was not able to start. Exit code: 127`.
  *
  *  It is the full lane that this costs, and the full lane is what the merge queue runs, so a
- *  visual leg that cannot start is a merge that cannot happen; the pull-request lane skips
- *  `visual`, so no run on the pull request says a word about it. Measured on
+ *  visual leg that cannot start is a merge that cannot happen. Measured on
  *  legion/INFRA-1407 at 7095aa36: the `full / visual` job of runs 42597757591 and 42576471811
  *  failed with those two lines, while main's own nightly 42596473565 was green, main declaring
  *  no `webServer` at all.
@@ -67,9 +66,10 @@ test(
   "a run of the stubbed layer is given the static file server",
   async () => {
     // The other direction, so the rule above is not met by declaring no server at all: a stub
-    // row replays its API from a recording and loads the build under test from this server.
+    // row replays its API from a recording and loads the build under test from this server. The
+    // line is `bun run e2e:stub`'s, which names every project of the stubbed layer.
     expect(
-      await webServerCommand(["--project=stub", "--project=stub-phone"]),
+      await webServerCommand(["--project=stub", "--project=stub-phone", "--project=stub-layout"]),
       "A stub row has no page without `e2e/stub/static-server.ts`: the recording answers " +
         "/api/v1/** and /auth/whoami and nothing else."
     ).toBe("bun e2e/stub/static-server.ts");

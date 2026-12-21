@@ -59,6 +59,16 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 	return pair
 }
 
+// newResidentProcessPair is newProcessPair with task A's rooms held resident from before its first
+// room loads (holdRoomsResident): for a test that waits on task A's room however late what it
+// waits for comes.
+func newResidentProcessPair(t *testing.T) processPair {
+	t.Helper()
+	pair := seededProcessPair(t, "First.\n\nSecond.\n", nil, nil, true)
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	return pair
+}
+
 // newSeededProcessPair is the pair on a document seeded with markdown and not settled, which
 // leaves task A holding no room of its own: where the room-query tests start. Each process's
 // queries wait for the other's answers for roomWait, not production's roomQueryWait: what the
@@ -84,9 +94,19 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 // (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
 func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
+	return seededProcessPair(t, markdown, logger, serviceClock, false)
+}
+
+// seededProcessPair is newSeededProcessPairOnClock, with task A's rooms held resident from before
+// its first room loads where residentA is set.
+func seededProcessPair(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock, residentA bool) processPair {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
+	if residentA {
+		holdRoomsResident(t, taskA)
+	}
 	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)
@@ -106,10 +126,12 @@ func (pair processPair) runRoomSync(t *testing.T) {
 	runRoomSync(t, newRoomSync(pair.taskB))
 }
 
-// openReader connects login's reader to the document on server and waits for the document.
+// openReader connects login's reader to the document on server, sends its token as a page does as
+// its socket opens (connectWriter), and waits for the document. A reader that sent no token is
+// read-only and its awareness reaches nobody.
 func (pair processPair) openReader(t *testing.T, server *httptest.Server, login string) *docstest.Peer {
 	t.Helper()
-	reader := connectPeer(t, server.URL, pair.artifactID, login)
+	reader := connectWriter(t, server.URL, pair.artifactID, login)
 	if err := reader.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
 		t.Fatalf("%s's reader never received the document: %v", login, err)
 	}

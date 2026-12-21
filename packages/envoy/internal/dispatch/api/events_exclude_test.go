@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// postWriteEventTypes are the nine event types a write of a comment or a message appends, the
-// ones a reader of the feed most often leaves out.
+// postWriteEventTypes are event types a write of a comment or a message appends, including
+// receipts a reader of the feed may leave out along with the posts.
 var postWriteEventTypes = []string{
 	"comment.created", "comment.edited", "comment.deleted", "comment.answered",
 	"message.created", "message.edited", "message.deleted", "message.answered", "message.accepted",
+	"message.withdrawn",
 }
 
 // pagedEvent is the part of an event a feed answers that these tests compare: which event it is,
@@ -86,9 +87,9 @@ func pagedEventsOf(appended ...model.Event) []pagedEvent {
 	return page
 }
 
-// Each type exclude_types names is gone from the issue's feed, one type, two or all nine a post's
-// writes append, and every other event stays where it was. A blank exclude_types is no filter:
-// the answer is the whole feed's, byte for byte.
+// Each type exclude_types names is gone from the issue's feed, whether it names one, two or
+// every post and receipt type in the fixture. Every other event stays where it was.
+// A blank exclude_types is no filter: the answer is the whole feed's, byte for byte.
 func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -252,6 +253,32 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 		target := feed + "?exclude_types=" + repeated(50)
 		if response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK {
 			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+		}
+	}
+}
+
+// Both feeds read an exclude_types naming access_group.changed, the event each write of an access
+// group appends (access.PutGroup, access.DeleteGroup): contracts.DispatchEventTypes lists it, as it
+// lists every type Dispatch writes (the code rule eventtypes, internal/lint/eventtypes). A group's
+// event names no owner, so no feed holds one, and the page is the whole feed.
+func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "EXCLG", "Excluded group changes", "A spec")
+	createAdviceProject(t, handler, "EXCLH")
+	document := uploadDocument(t, handler, "/api/v1/projects/EXCLH", "notes.md", "# Notes\n\nOne.\n")
+	for _, feed := range []string{
+		"/api/v1/issues/" + issue.Key + "/events",
+		"/api/v1/artifacts/" + document.Artifact.ID + "/events",
+	} {
+		target := feed + "?exclude_types=access_group.changed"
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+			continue
+		}
+		if got, whole := decodeBody[[]pagedEvent](t, response), readFeed(t, handler, feed); !slices.Equal(got, whole) {
+			t.Errorf("GET %s answers\n\t%+v\nwant the whole feed:\n\t%+v", target, got, whole)
 		}
 	}
 }

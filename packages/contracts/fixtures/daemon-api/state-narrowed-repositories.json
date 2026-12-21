@@ -104,6 +104,7 @@
             },
             "pluginContract": 46,
             "updateState": "none",
+            "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
               "kind": "plugin-refresh",
               "dueAt": "2126-09-22T09:17:56Z"
@@ -111,7 +112,7 @@
           },
           "handoffCommit": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
           "pass": 1,
-          "rounds": 1
+          "rounds": 0
         }
       },
       "pullRequest": {
@@ -242,11 +243,11 @@
             }
           },
           "pass": 3,
-          "rounds": 2,
           "backwardMoves": {
             "reviewing-implementing": 1,
             "testing-implementing": 1
-          }
+          },
+          "rounds": 0
         },
         "planner": {
           "claim": {
@@ -403,14 +404,8 @@
             "leakCheckCause": "the shared public leak check could not be installed: GitHub answered the read of example-org/deployment at leak-check-v3 with HTTP 404: Not Found"
           },
           "pass": 1,
-          "rounds": 1
+          "rounds": 0
         }
-      },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1243,
-        "head": "c4a7f0b36d2e18a95f7b0c43e62d1a8f94b7e305",
-        "state": "open"
       },
       "designGate": {
         "artifactId": "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074",
@@ -432,7 +427,7 @@
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the implementer's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its implementer is stranded at failed, so nothing will wake it."
       },
       "architectStalls": [
         "claim-unreachable"
@@ -470,7 +465,7 @@
             }
           },
           "pass": 0,
-          "rounds": 1
+          "rounds": 0
         }
       },
       "designGate": {
@@ -495,14 +490,14 @@
         "partPlace": 1,
         "partLength": 1,
         "holdsSlot": false,
-        "rootRank": "00011",
         "ownRank": "00011",
         "rootKey": "LEGION-211",
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.",
+        "rootRank": "00011"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."
       },
       "phaseEntry": 2,
       "givenEntry": 1,
@@ -643,14 +638,14 @@
         "partPlace": 1,
         "partLength": 1,
         "holdsSlot": false,
-        "rootRank": "00016",
         "ownRank": "00016",
         "rootKey": "LEGION-216",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank.",
+        "rootRank": "00016"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-210, which is not done."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank. It waits on LEGION-210, which is not done."
       },
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8
@@ -791,10 +786,10 @@
           },
           "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2,
-          "rounds": 1,
           "backwardMoves": {
             "reviewing-implementing": 1
-          }
+          },
+          "rounds": 0
         },
         "reviewer": {
           "claim": {
@@ -816,7 +811,7 @@
             "updateState": "none"
           },
           "pass": 2,
-          "rounds": 1
+          "rounds": 0
         }
       },
       "pullRequest": {
@@ -1009,7 +1004,7 @@
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the checker's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T08:12:47Z",
       "quietHours": 1.0869444444444445
@@ -1018,11 +1013,11 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [
     {
-      "id": 3,
+      "id": 4,
       "kind": "supervise",
       "issue": "LEGION-208",
       "waitedSeconds": 150,
-      "waitsOn": 2
+      "waitsOn": 3
     }
   ],
   "strandedClaims": [
@@ -1373,6 +1368,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
@@ -1456,10 +1452,10 @@
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
-    "review_round_cap": 4,
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -1469,6 +1465,9 @@
       "tester": "omp"
     },
     "role_config_files": {},
+    "models": [
+      "checker-model"
+    ],
     "repository_renames": [
       {
         "from": "acme/widgets-legacy",
@@ -1502,7 +1501,8 @@
         "github_app": "review",
         "prompt_file": "/etc/legion/roles/checker.md"
       }
-    ]
+    ],
+    "review_round_cap": 3
   },
   "consumers": [
     {

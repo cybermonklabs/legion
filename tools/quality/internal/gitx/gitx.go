@@ -7,21 +7,29 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
 // Run runs git with args in repo, stdin as its standard input (nil for none), until ctx ends, and
 // returns its standard output. A failure names the command, its error and its standard error.
 func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	var err error
+	if repo, err = filepath.Abs(repo); err != nil {
+		return nil, err
+	}
+	cmd := process.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	cmd.Dir = repo
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
 }
@@ -78,10 +86,11 @@ func AddWorktree(ctx context.Context, repo, rev, dir string) error {
 	return err
 }
 
-// RemoveWorktree removes the worktree at dir and its registration, whatever it holds. It runs
-// in a cleanup, after the report's deadline may have ended, so no context bounds it.
-func RemoveWorktree(repo, dir string) error {
-	_, err := Run(context.Background(), repo, nil, "worktree", "remove", "--force", dir)
+// RemoveWorktree removes the worktree at dir and its registration, whatever it holds, until ctx
+// ends. Deferred report cleanup follows the live report/root context, allowing one shared
+// removal grace after cancellation before the command helper's session and pipe bounds.
+func RemoveWorktree(ctx context.Context, repo, dir string) error {
+	_, err := Run(ctx, repo, nil, "worktree", "remove", "--force", dir)
 	return err
 }
 
@@ -92,6 +101,22 @@ func Commit(ctx context.Context, repo, rev string) (string, error) {
 		return "", fmt.Errorf("%s names no commit in %s: %w", rev, repo, err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// HoldsCommit reports whether repo's own object store holds rev as a commit. It runs with
+// GIT_NO_LAZY_FETCH=1, since in a partial clone git otherwise fetches from the promisor remote any
+// object it lacks the moment a read names it, and would answer true for a commit only origin
+// holds. Git honours that variable from the 2024-04 security releases on (2.39.4, 2.43.4, 2.45.0
+// and Ubuntu's 2.43.0-1ubuntu7.x among them).
+func HoldsCommit(ctx context.Context, repo, rev string) bool {
+	abs, err := filepath.Abs(repo)
+	if err != nil {
+		return false
+	}
+	cmd := process.CommandContext(ctx, "git", "-C", abs, "cat-file", "-e", rev+"^{commit}")
+	cmd.Dir = abs
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	return cmd.Run() == nil
 }
 
 // Blobs reads the content of each path at rev, in one git cat-file --batch. A path that rev does
