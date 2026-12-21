@@ -92,11 +92,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 // withTextInForce is task, a task a send is about to send, with the text of the block of its own
 // plan task as the plan in force gives it now (record.PlanTask.BlockText) in its owners part
 // (workflow.SentTask): planTask is the plan task the task was made for, and "" for one that names
-// none, which reads as the plan's one task where the plan holds one. It is the one read and
-// rewrite of that text. A task that holds no owners part (workflow.HoldsTaskText) is answered as
-// it is, with no read of the record, and so is a task the record holds no such text for: issue is
-// not recorded, its generation is not generation, it has no plan at run, or that plan holds no
-// such task.
+// none, which reads as the plan's one task where the plan holds one.
 //
 // generation is the generation of issue the caller holds the task to, as the caller read it: the
 // text is taken only while issue still stands at it. run is the run whose plan holds the task's
@@ -139,14 +135,15 @@ type reworkDelivery struct {
 
 func withSharedReturnReports(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, plan *record.StoredPlan, taskID string, target reworkDelivery, task string) (string, error) {
 	active, ok := plan.TaskOf(taskID)
-	if !ok || active.State != record.TaskRunning || active.Place.Kind != record.PlaceStep || active.Counts.Pass == 0 {
+	if !ok || (active.State != record.TaskRunning && active.State != record.TaskHeld) ||
+		active.Place.Kind != record.PlaceStep || active.Counts.Pass <= 0 || active.PassedHead == "" {
 		return task, nil
 	}
 	run, ok, err := records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, target.claim, target.role, target.entry)
 	if err != nil || !ok || run.Mark != record.RunOpen || run.Ref.Place() != active.Place.StepPlace(taskID) {
 		return task, err
 	}
-	reports, err := records.SharedReturnReports(ctx, tx, run.Ref, active.Counts.Pass)
+	reports, err := records.SharedReturnReports(ctx, tx, run.Ref, active.PassedHead)
 	if err != nil {
 		return "", err
 	}

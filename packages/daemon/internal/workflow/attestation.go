@@ -295,7 +295,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 					return err
 				}
 			}
-			// Another attester already returned this input, or it is done. Never start it twice.
 			continue
 		}
 		// While the issue's merged work verifies, a failed passed input stays passed and waits

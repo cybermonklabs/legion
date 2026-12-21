@@ -3054,7 +3054,7 @@ func TestSharedReturnAgreesWithLean(t *testing.T) {
 				want := workflow.LateReview{Claim: claim, Role: workflow.Implementer, Task: "a", Reviewed: "c",
 					Report: workflow.Handoff{Word: "test", Version: r.Version, Role: r.Role, Session: r.Session,
 						Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body},
-					ReworkPass: 1, ReworkPlace: 1}
+					ReworkHead: "a1", ReworkPlace: 1}
 				if got := effects[shareIndex].Late; got != want {
 					t.Fatalf("shared return = %+v, want %+v", got, want)
 				}
@@ -3072,9 +3072,10 @@ func TestLateSharedReturnAgreesWithLean(t *testing.T) {
 	for _, c := range []struct {
 		name, source string
 		version      int64
-		rework       int64
+		reworkHead   string
+		reworkPlace  int64
 	}{
-		{name: "review_of_current_rework", source: "a1", version: 1, rework: 1},
+		{name: "review_of_current_rework", source: "a1", version: 1, reworkHead: "a1", reworkPlace: 1},
 		{name: "review_of_another_head", source: "a0", version: 1},
 		{name: "review_without_recorded_report", source: "a1"},
 	} {
@@ -3108,7 +3109,7 @@ func TestLateSharedReturnAgreesWithLean(t *testing.T) {
 				want := workflow.LateReview{Claim: "LEG-7/impl-a", Role: workflow.Implementer, Task: "a", Reviewed: "c",
 					Report: workflow.Handoff{Word: "review", Version: c.version, Role: r.Role, Session: r.Session,
 						Head: r.Commit, Summary: r.Summary, Body: r.Body},
-					ReviewHead: "c1", ReviewBody: "fix a", ReworkPass: c.rework, ReworkPlace: c.rework}
+					ReviewHead: "c1", ReviewBody: "fix a", ReworkHead: c.reworkHead, ReworkPlace: c.reworkPlace}
 				if got := effects[0].Late; got != want {
 					t.Fatalf("late shared return = %+v, want %+v", got, want)
 				}

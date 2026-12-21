@@ -119,9 +119,7 @@ type Tell struct {
 	Why   string
 }
 
-// LateReview carries a report that shares work already sent back. ReworkPass and ReworkPlace
-// identify the rework whose task text also carries the report. Zero leaves the task text alone,
-// for a late review whose input is no longer reworking what the review read.
+// LateReview uses the rework head because moving back within rework changes the return count.
 type LateReview struct {
 	Claim       string
 	Role        string
@@ -130,7 +128,7 @@ type LateReview struct {
 	Report      Handoff
 	ReviewHead  string
 	ReviewBody  string
-	ReworkPass  int64
+	ReworkHead  string
 	ReworkPlace int64
 }
 
@@ -357,14 +355,14 @@ func lastImplementation(t Task) int64 {
 // heads and the joined work of a direct need beyond its pass, and whether each has passed at a
 // recorded head.
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
-	return joinInputsForReport(tasks, t, nil)
+	return joinInputsForReport(tasks, t, false)
 }
 
-func joinInputsForReport(tasks []Task, t Task, failed []string) ([]Input, bool) {
+func joinInputsForReport(tasks []Task, t Task, fails bool) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
 		need, ok := taskOf(tasks, id)
-		if !ok || need.PassedHead == "" || !stepsPassed(need) && !failedRework(t, need, failed) {
+		if !ok || need.PassedHead == "" || !stepsPassed(need) && !reworkReady(t, need, fails) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
@@ -377,12 +375,12 @@ func joinInputsForReport(tasks []Task, t Task, failed []string) ([]Input, bool) 
 }
 
 func reworksHead(t Task, head string) bool {
-	return t.State == TaskRunning && t.Pass > 0 && t.At > 0 && t.At <= lastImplementation(t) &&
+	return (t.State == TaskRunning || t.State == TaskHeld) && t.Pass > 0 && t.At > 0 && t.At <= lastImplementation(t) &&
 		head != "" && t.PassedHead == head
 }
 
-func failedRework(attester, input Task, failed []string) bool {
-	return slices.Contains(failed, input.ID) && reworksHead(input, headOf(attester.JoinedInputs, input.ID))
+func reworkReady(attester, input Task, fails bool) bool {
+	return fails && reworksHead(input, headOf(attester.JoinedInputs, input.ID))
 }
 
 // completionInputs is the heads a completion of the step at place of t must have read: for a task
@@ -392,7 +390,7 @@ func failedRework(attester, input Task, failed []string) bool {
 // record.StoredPlan.CompletionInputs leaves them out (cybermonklabs/legion#9982, 22fa0ba1,
 // record/attestations.go:121) and the completion route's proof does (api/attestation.go); for one
 // that only attests, the inputs' latest passes; and each attested input's passed head.
-func completionInputs(s State, t Task, place int64, failed []string) ([]Input, bool) {
+func completionInputs(s State, t Task, place int64, fails bool) ([]Input, bool) {
 	var inputs []Input
 	if implements(t) {
 		for _, in := range t.JoinedInputs {
@@ -403,13 +401,13 @@ func completionInputs(s State, t Task, place int64, failed []string) ([]Input, b
 		}
 	} else {
 		var ready bool
-		if inputs, ready = joinInputsForReport(s.Tasks, t, failed); !ready {
+		if inputs, ready = joinInputsForReport(s.Tasks, t, fails); !ready {
 			return nil, false
 		}
 	}
 	for _, id := range attestedInputs(s, t, place) {
 		input, _ := taskOf(s.Tasks, id)
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) && !failedRework(t, input, failed) {
+		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) && !reworkReady(t, input, fails) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: input.PassedHead})
@@ -421,12 +419,13 @@ func completionInputs(s State, t Task, place int64, failed []string) ([]Input, b
 // snapshot is not ready. Step judges the report again after the read.
 func SharedReturnReadInputs(s State, t Task, place int64, row Row, r Report) ([]Input, bool) {
 	inputs := attestedInputs(s, t, place)
-	failed, code, _ := attestationReport(t.ID, inputs, r.FailedTasks, reportFails(r, row))
-	if code == "" {
-		for _, id := range failed {
+	fails := reportFails(r, row)
+	_, code, _ := attestationReport(t.ID, inputs, r.FailedTasks, fails)
+	if fails && code == "" {
+		for _, id := range inputs {
 			input, _ := taskOf(s.Tasks, id)
-			if reworksHead(input, headOf(t.JoinedInputs, id)) {
-				return completionInputs(s, t, place, failed)
+			if reworkReady(t, input, fails) {
+				return completionInputs(s, t, place, fails)
 			}
 		}
 	}
@@ -665,7 +664,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	case t.Wait != "":
 		return nil, "ATTESTATION_WAITING", attestationWaitingWords
 	}
-	expected, ready := completionInputs(s, t, t.At, failed)
+	expected, ready := completionInputs(s, t, t.At, fails)
 	if !ready {
 		return nil, "ATTESTATION_INPUT_RUNNING", inputRunningWords
 	}
@@ -688,6 +687,11 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		}
 		if slices.Contains(failed, id) {
 			verdict = VerdictFail
+		} else if fails {
+			input, _ := taskOf(s.Tasks, id)
+			if reworkReady(t, input, fails) {
+				continue
+			}
 		}
 		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, Attempt: t.JoinAttempt,
 			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
@@ -755,10 +759,6 @@ func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
-// tellLateReview sends the report of a late review of the task at index ti to the worker of the
-// implementation step of each input its evidence of entry failed: the worker that took the work
-// back before the report existed. An input on main by its own pull request was never returned: its
-// worker hears nothing (LEGION 2026-12-17 22:48Z, (i)(b), INFRA-3570).
 func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row) {
 	t := st.s.Tasks[ti]
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
@@ -797,15 +797,17 @@ func SharedReturnTarget(s State, input Task, source string) (LateReview, bool) {
 	if onMain(input) || !reworksHead(input, source) {
 		return LateReview{}, false
 	}
-	step := input.Line[input.At-1]
-	claim := claimOf(s, input, input.At)
+	place := lastImplementation(input)
+	step := input.Line[place-1]
+	target := LateReview{Role: step.Role, Task: input.ID, ReworkHead: input.PassedHead, ReworkPlace: place}
 	for _, run := range s.OpenRuns {
-		if run.Generation == s.Generation && run.Task == input.ID && run.Place == input.At && run.Role == step.Role {
-			claim = run.Claim
-			break
+		if run.Generation == s.Generation && run.Task == input.ID && run.Place == place && run.Role == step.Role {
+			target.Claim = run.Claim
+			return target, true
 		}
 	}
-	return LateReview{Claim: claim, Role: step.Role, Task: input.ID, ReworkPass: input.Pass, ReworkPlace: input.At}, true
+	target.Claim = claimOf(s, input, place)
+	return target, true
 }
 
 // passAttested records, on an attesting plan, the head of the pass of the task at index ti at its
@@ -919,23 +921,7 @@ func (st *stepping) waitAttestation(ti int) {
 	}
 }
 
-// returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
-// work of each input its failure failed whose steps passed, done or not, to that input's last
-// implementation step, telling the tasks that need the input, and holds the task in its attestation
-// wait until the inputs pass again; false where the task returns as any step does.
-//
-// A failed attestation is revoked on the implementation task it attested, which goes back to its
-// implementer by the ordinary entry (the owner's rule, INFRA-3570): a done or verifying input
-// returns as a passed one does (revocable), and is done again only once finishAttested makes it so.
-// An input whose work is already on main by its own pull request (onMainByOwnPullRequest) stays,
-// since no return can take that work back; a failure every one of whose failed inputs is such an
-// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). The tasks that need a
-// failed input are told its failed head only where it can go back: an input whose work is on main is
-// told to nobody (main's returnable, workflow/attestation.go:427-436 at cybermonklabs/legion#9982's
-// 22fa0ba1). A failure that holds
-// no failed input of its run's entry and join attempt claims nothing (false): it falls to
-// returnPlace, which enters the step the report names or runs the attester's own step again. A
-// failed input still at work holds the wait, which that input's own pass releases.
+// A verifying task holds new returns, not delivery of reports for rework already under way.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {

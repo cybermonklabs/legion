@@ -150,10 +150,13 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		if err := records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "b", record.ReturnCounts{Pass: 2}); err != nil {
 			return err
 		}
-		if _, err := records.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, "b", 1, 1, "old-review", 1, "Old return report."); err != nil {
+		if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, "b", "b2"); err != nil {
 			return err
 		}
-		_, err := records.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, "b", 2, 1, "new-review", 1, "Check the rework for malformed input.")
+		if _, err := records.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, "b", "b1", 1, "old-review", 1, "Old return report."); err != nil {
+			return err
+		}
+		_, err := records.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, "b", "b2", 1, "new-review", 1, "Check the rework for malformed input.")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -163,4 +166,17 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		t.Fatalf("task text for the current return = %q (%v), want only the new report", resent, err)
 	}
 	holdsText(t, "resent implementer of b", resent, bNow, bWas)
+
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "b", record.ReturnCounts{Pass: 3})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterMoveBack, _, err := sender.taskText(ctx, got, *got.Pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterMoveBack != resent {
+		t.Fatalf("task text after a move back at the same passed head = %q, want the unchanged text %q", afterMoveBack, resent)
+	}
 }

@@ -13,9 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -337,6 +341,98 @@ func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		holdA, stale bool
+	}{
+		{name: "both_inputs_still_rework_the_joined_heads", holdA: true},
+		{name: "only_the_unnamed_input_reworks"},
+		{name: "an_input_passed_at_another_head_after_the_read", holdA: true, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) {
+				if tc.stale {
+					o.Completions = passInputAfterAttestationRead{CompletionRunner: o.Completions, pool: o.Pool}
+				}
+			})
+			records := record.NewStore()
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for _, id := range []string{"a", "b"} {
+					if id == "a" && !tc.holdA {
+						continue
+					}
+					task := storedTaskID(t, tx, records, attester.issue, 1, id)
+					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+						return err
+					}
+					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
+						return err
+					}
+					if id == "a" {
+						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			req.Summary, req.FailedTasks, req.GrantID = "A failed", []string{"a"}, attester.grant(t)
+			answer := h.complete(req)
+			if tc.stale {
+				refused(t, answer, http.StatusConflict, "ATTESTATION_STALE_READ")
+			} else {
+				completion(t, answer)
+				proof := lastCompletion(t, facts).AttestationRead
+				if proof == nil || len(proof.Inputs) != 2 || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+					t.Fatalf("report proof = %+v, want both heads the route read", proof)
+				}
+			}
+			var evidence []record.Attestation
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				evidence, err = records.Attestations(ctx, tx, attester.issue, 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stale {
+				if keys := completionKeys(t, h, attester.issue); len(keys) != 0 || len(evidence) != 0 {
+					t.Fatalf("the stale report left completion keys %v or evidence %+v", keys, evidence)
+				}
+				return
+			}
+			if len(evidence) != 1 || evidence[0].Task != "a" || evidence[0].SourceHead != "source-a" || evidence[0].Verdict != "fail" {
+				t.Fatalf("evidence = %+v, want the failure of A and no pass of B", evidence)
+			}
+		})
+	}
+}
+
+type passInputAfterAttestationRead struct {
+	workflowcore.CompletionRunner
+	pool *store.Pool
+}
+
+func (p passInputAfterAttestationRead) Apply(ctx context.Context, subject, key string, event composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
+	if err := store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, subject, 1, "b", "repaired-b"); err != nil {
+			return err
+		}
+		task, err := recordtest.TaskOf(ctx, tx, records, subject, 1, "b")
+		if err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed)
+	}); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
+	}
+	return p.CompletionRunner.Apply(ctx, subject, key, event)
 }
 
 // A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names

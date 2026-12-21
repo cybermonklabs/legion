@@ -969,20 +969,20 @@ func PutLateReview(w *leancodec.Writer, l workflow.LateReview) {
 	PutHandoff(w, l.Report)
 	w.String(l.ReviewHead)
 	w.String(l.ReviewBody)
-	w.Int64(l.ReworkPass)
+	w.String(l.ReworkHead)
 	w.Int64(l.ReworkPlace)
 }
 
 func GetLateReview(r *leancodec.Reader) workflow.LateReview {
 	return workflow.LateReview{Claim: r.String(), Role: r.String(), Task: r.String(), Reviewed: r.String(),
-		Report: GetHandoff(r), ReviewHead: r.String(), ReviewBody: r.String(), ReworkPass: r.Int64(), ReworkPlace: r.Int64()}
+		Report: GetHandoff(r), ReviewHead: r.String(), ReviewBody: r.String(), ReworkHead: r.String(), ReworkPlace: r.Int64()}
 }
 
 func MarkLateReview(at int64, l workflow.LateReview) workflow.LateReview {
 	return workflow.LateReview{Claim: leancodec.MarkString(at+1, l.Claim), Role: leancodec.MarkString(at+2, l.Role),
 		Task: leancodec.MarkString(at+3, l.Task), Reviewed: leancodec.MarkString(at+4, l.Reviewed),
 		Report: MarkHandoff(at+5, l.Report), ReviewHead: leancodec.MarkString(at+6, l.ReviewHead),
-		ReviewBody: leancodec.MarkString(at+7, l.ReviewBody), ReworkPass: leancodec.MarkInt64(at+8, l.ReworkPass),
+		ReviewBody: leancodec.MarkString(at+7, l.ReviewBody), ReworkHead: leancodec.MarkString(at+8, l.ReworkHead),
 		ReworkPlace: leancodec.MarkInt64(at+9, l.ReworkPlace)}
 }
 

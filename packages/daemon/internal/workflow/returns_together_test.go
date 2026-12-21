@@ -383,7 +383,7 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 	var carried []string
 	seedRecord(t, w.pool, func(tx pgx.Tx) error {
 		var err error
-		carried, err = w.engine.store.SharedReturnReports(t.Context(), tx, implementer.Ref, 1)
+		carried, err = w.engine.store.SharedReturnReports(t.Context(), tx, implementer.Ref, "head-a")
 		return err
 	})
 	if len(carried) != 1 || !strings.Contains(carried[0], report) {
