@@ -30,7 +30,8 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	entered := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 	const issueKey = "LEGION-208"
 	const merge = "4444444444444444444444444444444444444444"
-	putOutboxIssue(t, pool, records, waitingIssue(t, entered, record.StoredWait{Entered: entered}))
+	// The merge stamped the entry in the issue's generation, 3: a read counts only after such an entry.
+	putOutboxIssue(t, pool, records, waitingIssue(t, entered, record.StoredWait{Entered: entered, EnteredGeneration: 3}))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := records.PutMergeSnapshot(ctx, tx, issueKey, record.Merge{Number: 42,
 			Head: "1111111111111111111111111111111111111111", SHA: merge, Base: "main", Repo: "acme/widgets", MergedAt: entered})

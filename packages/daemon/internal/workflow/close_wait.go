@@ -20,38 +20,46 @@ import (
 
 // closeView is one reading of what a merged issue's close waits for: the facts the predicate
 // judged (record.CloseFacts), its answer (record.CloseWaitOf), the newest read's answer where it
-// decodes, the issue's tree as the reading found it, which the stored wait names the items
-// beneath by, and the links of its set that hold the close (setHolds), which the architect is told
-// of once (tellHolds).
+// decodes, the production checks of the generation less each replaced assessment (assessed), which
+// the stored wait names and the opening of a check reads, the issue's tree as the reading found it,
+// which the stored wait names the items beneath by, and the links of its set that hold the close
+// (setHolds), which the architect is told of once (tellHolds).
 type closeView struct {
-	facts   record.CloseFacts
-	wait    record.CloseWait
-	answer  *record.CheckReadAnswer
-	members []record.Issue
-	holds   []heldLink
+	facts    record.CloseFacts
+	wait     record.CloseWait
+	answer   *record.CheckReadAnswer
+	assessed []record.ProductionCheck
+	members  []record.Issue
+	holds    []heldLink
 }
 
 // closeWait is the one reader of the predicate's inputs: it reads each of them for issue in tx and
 // judges them (record.CloseWaitOf), counting a read only after the issue's newest entry into
-// verifying, which the stored wait keeps (record.StoredWait.Entered).
+// verifying or into its generation, in that generation, which the stored wait keeps
+// (record.StoredWait.Entered, EnteredGeneration).
 func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (closeView, error) {
 	stored, err := storedWaitOf(issue)
 	if err != nil {
 		return closeView{}, err
 	}
-	return e.closeWaitFrom(ctx, tx, issue, stored.Entered)
+	return e.closeWaitFrom(ctx, tx, issue, stored)
 }
 
-// closeWaitFrom is closeWait with entered as the issue's newest entry into verifying: the moment
-// of a merge that enters it now, at which no read made before counts. The tree is read as the
-// store holds it, with issue in place of the issue's own row: a merge that enters verifying reads
-// the issues beneath it with the issue already there, so a child the daemon held at admitted under
-// it in merging counts as beneath it once it is no longer accepted (record.Accepted). The pull
-// requests of the issue's set that hold its close are setHolds' own, so a link added while the
-// issue waits in verifying holds its close there as it held the move into verifying
-// (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
-// where none holds.
-func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, entered time.Time) (closeView, error) {
+// closeWaitFrom is closeWait over stored, the issue's stored wait as the caller has it, whose
+// entry (Entered, EnteredGeneration) is the issue's newest: the moment of a merge that enters
+// verifying now, at which no read made before counts, and its generation. The told mark is
+// stored's too (UnlistedTold). The tree is read as the store holds it, with issue in place of the
+// issue's own row: a merge that enters verifying reads the issues beneath it with the issue already
+// there, so a child the daemon held at admitted under it in merging counts as beneath it once it is
+// no longer accepted (record.Accepted). The pull requests of the issue's set that hold its close are
+// setHolds' own, so a link added while the issue waits in verifying holds its close there as it held
+// the move into verifying (dispatch://INFRA-5910 D4); a move into verifying reads none, since
+// closeMerged makes it only where none holds. The production term reads every check of the
+// generation (CL-24): the judge itself leaves a replaced assessment out. Each task's passed head
+// that no merged head holds is the newest read's (record.CheckReadAnswer.Unmerged) where that read
+// counts, and none otherwise: a read that does not count leaves the wait unread anyway, and a
+// stale read's heads start no change (LEGION 2026-12-18 15:49Z).
+func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, stored record.StoredWait) (closeView, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
 		return closeView{}, err
@@ -65,7 +73,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return closeView{}, err
 	}
-	checks, err := e.assessedChecksOf(ctx, tx, issue)
+	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return closeView{}, err
 	}
@@ -83,14 +91,14 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	facts := record.CloseFacts{
 		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
-		Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
-		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
+		Entered: stored.Entered, EnteredGeneration: stored.EnteredGeneration, Beneath: record.OpenBeneath(issue, members), PullRequests: held,
+		Read: read, Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
+		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
 	}
-	view := closeView{facts: facts, members: members, holds: holds}
-	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
-		var answer record.CheckReadAnswer
-		if err := json.Unmarshal(read.Answer, &answer); err == nil {
+	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds}
+	if read != nil && read.Failure == "" {
+		if answer, ok := record.DecodeCheckAnswer(read.Answer); ok {
 			view.answer = &answer
 			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
 			if err != nil {
@@ -99,6 +107,9 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			view.facts.Merges = scoped.Merges
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
+			}
+			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() {
+				view.facts.Unmerged = answer.Unmerged
 			}
 		}
 	}
@@ -184,7 +195,8 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // end of a change from the document.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
-	stored := record.StoredWait{Entered: old.Entered, Ended: old.Ended, Withdrawn: slices.Clone(old.Withdrawn)}
+	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
+		Withdrawn: slices.Clone(old.Withdrawn)}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
 	prior := readTermsOf(old)
@@ -207,7 +219,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	// Opening and awaiting_change name a check that does not exist yet, so they carry no opening.
 	if wait.Production != "" {
 		oldHolds := old.ProductionHolds()
-		for _, check := range view.facts.Production {
+		for _, check := range view.assessed {
 			state := record.ProductionCheckState(check)
 			if state == "" || check.Generation == 0 {
 				continue
@@ -295,10 +307,18 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		}
 		stored.Unapproved = &item
 	}
+	if len(wait.Unlisted) > 0 {
+		item := record.WaitUnapproved{Checks: wait.Unlisted, Since: now}
+		if was := prior.Unlisted; was != nil && slices.Equal(was.Checks, item.Checks) {
+			item.Since = was.Since
+		}
+		stored.Unlisted = &item
+	}
 	if keeps {
 		stored.Checks = slices.Clone(stored.Failed.Checks)
 		stored.OpenChildren = slices.Clone(stored.Failed.OpenChildren)
 		stored.Unapproved = stored.Failed.Unapproved
+		stored.Unlisted = stored.Failed.Unlisted
 		stored.Unread = stored.Failed.Unread
 	}
 	return stored
@@ -321,13 +341,13 @@ func failedRead(view closeView, old record.StoredWait) (*record.WaitFailed, bool
 }
 
 // readTermsOf is the terms only a read gives in old: the kept terms across failed reads when
-// present (StoredWait.Failed), otherwise old's own checks, open children, unapproved set and
-// Unread.
+// present (StoredWait.Failed), otherwise old's own checks, open children, unapproved set, unlisted
+// checks and Unread.
 func readTermsOf(old record.StoredWait) record.WaitFailed {
 	if old.Failed != nil {
 		return *old.Failed
 	}
-	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved, Unread: old.Unread}
+	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved, Unlisted: old.Unlisted, Unread: old.Unread}
 }
 
 // waitIssues is the issues keys name, each with its status in statuses and since when it stands:
@@ -365,17 +385,22 @@ const (
 // readFailedCause is the cause of a stored read that failed, with what the read said of why.
 func readFailedCause(failure string) string { return "the read failed: " + failure }
 
-// unreadCause is why the newest read does not count: none since the entry, a failed one,
-// one in flight across the entry, an undecodable answer, or a check without a basis that
-// counts for the recorded merge. It includes Dispatch's diagnostics where available.
+// unreadCause is why the newest read does not count: none since the entry, a failed one, no entry
+// stamped in the issue's generation, a read of another generation, one in flight across the entry,
+// an answer that is none (empty, undecodable or null), or a check without a basis that counts for
+// the recorded merge. It includes Dispatch's diagnostics where available.
 func unreadCause(issue record.Issue, view closeView) string {
-	read := view.facts.Read
+	read, facts := view.facts.Read, view.facts
 	switch {
 	case read == nil:
 		return noReadCause + " since the merge"
 	case read.Failure != "":
 		return readFailedCause(read.Failure)
-	case !read.ReadAt.After(view.facts.Entered):
+	case facts.Entered.IsZero() || facts.EnteredGeneration != facts.Generation:
+		return fmt.Sprintf("no entry into generation %d is stamped yet", facts.Generation)
+	case read.Generation != facts.Generation:
+		return fmt.Sprintf("the read is of generation %d, not of generation %d", read.Generation, facts.Generation)
+	case !read.ReadAt.After(facts.Entered):
 		return "the read began before the entry into verifying"
 	case view.answer == nil:
 		return undecodedReadCause
@@ -533,7 +558,11 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 // the wait read. Both entries into verifying from a merge store it so, after the move's write:
 // the table's (enterVerifying) and a lingering tree's (closeMerged).
 func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, ended *record.WaitChangeEnd, now time.Time) (record.Issue, closeView, error) {
-	view, err := e.closeWaitFrom(ctx, tx, s.issue, now)
+	entering, err := enteredAt(s.issue, now)
+	if err != nil {
+		return record.Issue{}, closeView{}, err
+	}
+	view, err := e.closeWaitFrom(ctx, tx, s.issue, entering)
 	if err != nil {
 		return record.Issue{}, closeView{}, err
 	}
@@ -544,18 +573,27 @@ func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, 
 	return issue, view, err
 }
 
+// enteredAt is issue's stored wait with its entry stamped at now in issue's generation (CL-18/20):
+// what an entry into verifying and the start and end of a next change each read the close from.
+func enteredAt(issue record.Issue, now time.Time) (record.StoredWait, error) {
+	stored, err := storedWaitOf(issue)
+	stored.Entered, stored.EnteredGeneration = now, issue.Generation
+	return stored, err
+}
+
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
-// view (waitOf, over the wait the issue stored), entered at now and ended as the merge ended its
-// change (ended, mergedEntry), and, where the issue names no time since which its close waits, the
-// time of its merge snapshot (GitHub's merged_at). Both entries into verifying from a merge write
-// it, the table's (enterVerifying) and a lingering tree's (closeMerged), through storeEnteredWait.
+// view (waitOf, over the wait the issue stored), entered at now in its generation and ended as the
+// merge ended its change (ended, mergedEntry), and, where the issue names no time since which its
+// close waits, the time of its merge snapshot (GitHub's merged_at). Both entries into verifying
+// from a merge write it, the table's (enterVerifying) and a lingering tree's (closeMerged), through
+// storeEnteredWait.
 func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.WaitChangeEnd, now time.Time) error {
 	old, err := storedWaitOf(*issue)
 	if err != nil {
 		return err
 	}
 	stored := e.waitOf(*issue, view, old, now)
-	stored.Entered, stored.Ended = now, ended
+	stored.Entered, stored.EnteredGeneration, stored.Ended = now, issue.Generation, ended
 	if err := putStoredWait(issue, stored); err != nil {
 		return err
 	}
@@ -707,8 +745,8 @@ func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Is
 	}
 	failed := readTermsOf(stored)
 	failed.ReadAt = readAt
-	failed.Counted = readCounted(replaced, stored.Entered)
-	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 && failed.Unapproved == nil {
+	failed.Counted = readCounted(replaced, stored, issue.Generation)
+	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 && failed.Unapproved == nil && failed.Unlisted == nil {
 		return nil
 	}
 	stored.Failed = &failed
@@ -718,14 +756,12 @@ func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Is
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-// readCounted says whether read counts for a wait entered at entered, as record.CloseWaitOf counts
-// it: it answered, it began after the entry, and its answer decodes.
-func readCounted(read *record.CheckRead, entered time.Time) bool {
-	if read == nil || read.Failure != "" || len(read.Answer) == 0 || !read.ReadAt.After(entered) {
-		return false
-	}
-	var answer record.CheckReadAnswer
-	return json.Unmarshal(read.Answer, &answer) == nil
+// readCounted says whether read counts for the wait stored of an issue at generation, as
+// record.CloseWaitOf counts it (record.CloseFacts.ReadCounts): it answered, it is of that
+// generation, it began after the wait's entry, which was stamped in that generation, and its
+// answer is one.
+func readCounted(read *record.CheckRead, stored record.StoredWait, generation uint64) bool {
+	return record.CloseFacts{Entered: stored.Entered, EnteredGeneration: stored.EnteredGeneration, Generation: generation, Read: read}.ReadCounts()
 }
 
 // openCheckAtRead opens the production checks of issue, which waits in verifying, at a fresh read
@@ -756,7 +792,7 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 	if checkHeldBack(view.wait) || len(changeReasons(issue, view)) > 0 || failed || view.facts.OpenChange {
 		return nil
 	}
-	return e.openChecksInVerifying(ctx, tx, issue, view.facts.Production)
+	return e.openChecksInVerifying(ctx, tx, issue, view.assessed)
 }
 
 // openChecksInVerifying opens, for issue, which waits in verifying, the production check of each
@@ -1076,15 +1112,31 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 }
 
 // assessedChecksOf is each production check of issue's generation, oldest first, less each
-// assessment a corrective merge replaced (record.ProductionCheck.ReplacedAssessment): the close's
-// judgment, a reopened look and a result's selection must never read a replaced assessment's
-// outcome as the change's.
+// assessment a corrective merge replaced (assessedOf): a reopened look and a result's selection
+// must never read a replaced assessment's outcome as the change's. The close's judge reads every
+// check and leaves one out itself (record's productionTerm, CL-24).
 func (e *Engine) assessedChecksOf(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(checks, func(c record.ProductionCheck) bool { return c.ReplacedAssessment(issue) }), nil
+}
+
+// Keep the original checks for the close judge. Copy only when a corrective merge replaced one.
+func assessedOf(issue record.Issue, checks []record.ProductionCheck) []record.ProductionCheck {
+	for at, check := range checks {
+		if check.ReplacedAssessment(issue) {
+			out := append(make([]record.ProductionCheck, 0, len(checks)-1), checks[:at]...)
+			for _, later := range checks[at+1:] {
+				if !later.ReplacedAssessment(issue) {
+					out = append(out, later)
+				}
+			}
+			return out
+		}
+	}
+	return checks
 }
 
 // sameProductionHold matches a stored production term to its successor. A legacy term with no opening
@@ -1389,6 +1441,15 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 	}
+	// Each approved check Dispatch's answer lists no check of is told once while it stays missing
+	// (record.CloseWait.Tell, the stored told mark): it holds the close until Dispatch answers it.
+	if len(wait.Tell) > 0 {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+			"Dispatch's answer for %s lists no check of these checks of the approved Verification document, so its close waits for them:%s\nHave Dispatch read each check block, or have a person approve a version without it.",
+			issue.Key, bulleted(wait.Tell))}); err != nil {
+			return err
+		}
+	}
 	if e.checkRole() == "" && old.Unread != nil && stored.Unread == nil && len(stored.Checks) > 0 {
 		var ids []string
 		for _, check := range stored.Checks {
@@ -1613,6 +1674,9 @@ func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) [
 	if unapproved := stored.Unapproved; unapproved != nil {
 		terms = append(terms, fmt.Sprintf("Since %s these checks changed without a person's approval: %s.", since(unapproved.Since), strings.Join(unapproved.Checks, ", ")))
 	}
+	if unlisted := stored.Unlisted; unlisted != nil {
+		terms = append(terms, fmt.Sprintf("Since %s Dispatch's answer lists no check of these approved checks: %s.", since(unlisted.Since), strings.Join(unlisted.Checks, ", ")))
+	}
 	for _, beneath := range stored.Beneath {
 		terms = append(terms, fmt.Sprintf("%s beneath it is in the workflow at %s since %s.", beneath.Key, beneath.Status, since(beneath.Since)))
 	}
@@ -1680,6 +1744,9 @@ func waitedFor(issue record.Issue) []string {
 	}
 	if stored.Unapproved != nil {
 		items = append(items, "a person's approval of its Verification document")
+	}
+	if stored.Unlisted != nil {
+		items = append(items, "Dispatch's answer for the approved checks "+strings.Join(stored.Unlisted.Checks, ", "))
 	}
 	return items
 }
@@ -1855,13 +1922,14 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "the door of a done or close_root") != nil, nil
 }
 
-// architectsDoneSetBack sets back fact, a session's done on issue, a merged child, tells the
-// architect whose session wrote it that the done was set back, and judges the child's close, which
-// its checks decide. The notice is told on that architect's own issue
-// (record.Store.ArchitectIssueOfSession), whose notices reach it: the child's own notices reach the
-// child's own architect while it holds its role, which is not the writer where an architect above
-// the child wrote the done. A session that holds no architect claim of the tree is named to the
-// architect that the child's notices reach.
+// setBackAndJudge sets back fact, a status out of the workflow that a writer other than a person
+// wrote on issue, whose merged work's close waits (closeWaitDoor), tells the writer's architect
+// that the status was set back, and judges the issue's close, which its checks decide. The notice
+// is told on the writing architect's own issue (record.Store.ArchitectIssueOfSession), whose
+// notices reach it: the issue's own notices reach its own architect while it holds its role, which
+// is not the writer where an architect above the issue wrote the status. A session that holds no
+// architect claim of the tree, and the controller, are named to the architect that the issue's
+// notices reach.
 //
 // A child held with its task stopped (record.HoldTaskStopped) before its merge stands in no phase
 // its merge moved: it does not await its merge (awaitsMerge), and its checks close an issue in
@@ -1871,11 +1939,12 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // stays held instead. Any other writer's done on such a child is only set back, and its notice says
 // that the child stays held and that only the done of the architect that owns it stands it in
 // verifying, since nothing reads the checks of a held child and it has no close-wait.md. The done
-// on a child held from merging, whose merge moves it (closeMerged), is only set back.
+// on a child held from merging, whose merge moves it (closeMerged), is only set back, and so is
+// every status but done.
 //
-// The set-back is the daemon's status re-asserted over the done (record.ReassertStatusWrite), at
-// the status the child holds once its move is judged: the move's own where the move was made, and
-// its status before the done otherwise. It is queued after the move, so where the move was made the
+// The set-back is the daemon's status re-asserted over the write (record.ReassertStatusWrite), at
+// the status the issue holds once its move is judged: the move's own where the move was made, and
+// its status before the write otherwise. It is queued after the move, so where the move was made the
 // move's own write, which observes the done Dispatch shows (stoppedMergeVerifies), runs first and
 // the re-assert finds Dispatch at its status. That ordinary write finishes unwritten where Dispatch
 // refuses it ISSUE_CHANGED for an event that moves no status, such as the upload of close-wait.md
@@ -1883,21 +1952,26 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // the re-assert's own rule writes over that done (setBackOwed). A moved child takes no set-back at
 // the status of its hold: the outbox would land that todo before the move's testing, and its echo
 // would read as the child set back to todo, which runs it again (ReenterChild).
-func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
+func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
 	}
-	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
-	if err != nil {
-		return err
+	writer, held := "", false
+	if fact.ActorSession != "" {
+		if writer, held, err = e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession); err != nil {
+			return err
+		}
 	}
-	told, set := issue.Key, fmt.Sprintf("Session %s set %s to done, and the daemon set it back.", fact.ActorSession, issue.Key)
-	if held {
-		told, set = writer, fmt.Sprintf("The daemon set your done on %s back.", issue.Key)
+	told, set := issue.Key, fmt.Sprintf("Session %s set %s to %s, and the daemon set it back.", fact.ActorSession, issue.Key, fact.Status)
+	switch {
+	case held:
+		told, set = writer, fmt.Sprintf("The daemon set your %s on %s back.", fact.Status, issue.Key)
+	case fact.ActorSession == "":
+		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
 	}
 	setBack, closes := issue.Status, " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
-	if record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
+	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
 		owns := false
 		if held {
 			if owns, err = e.architectOwns(ctx, tx, *issue, writer); err != nil {
@@ -1921,8 +1995,8 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the daemon re-asserts its status over a session's done on a merged child", "issue", issue.Key,
-		"session", fact.ActorSession, "status", setBack)
+	e.logOnCommit(ctx, "workflow: the daemon re-asserts its status over a status out of the workflow on an issue whose close waits", "issue", issue.Key,
+		"session", fact.ActorSession, "requester", fact.Requester, "wrote", fact.Status, "status", setBack)
 	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: set + closes}); err != nil {
 		return err
 	}
@@ -1941,7 +2015,7 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // lingering tree's member included. Every other task of its plan must be done, left, or stand as
 // merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
 // its merge never comes here: its merge moves it (closeMerged). The move's status write, testing,
-// observes the done Dispatch shows, so it is the done's set-back (architectsDoneSetBack).
+// observes the done Dispatch shows, so it is the done's set-back (setBackAndJudge).
 //
 // A child on a next change (record.OnNextChange) moves the same way once the change merged a pull
 // request of its own, and the take ends the change at it, marking merged the reasons it carries

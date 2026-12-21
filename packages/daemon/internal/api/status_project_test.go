@@ -169,6 +169,52 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 	}
 }
 
+// The controller's set_status takes the door every writer that is no person takes on a merged issue
+// whose close waits (workflow's closeWaitDoor; Close.Faults.ControllerPark in the Lean model): its
+// backlog or icebox lands in Dispatch, and the record keeps the child in verifying, with the
+// daemon's testing written back over it, so only its checks or a person end the wait. The
+// operator's grant names a person, whose same write parks the child: the control that the route's
+// write reaches the record at all, and that the case can fail.
+func TestTheControllersParkOfAMergedChildWhoseCloseWaitsIsSetBack(t *testing.T) {
+	for _, status := range []string{"backlog", "icebox"} {
+		for _, grant := range controllerGrantMints {
+			t.Run(status+" by "+grant.name, func(t *testing.T) {
+				h, _, statuses := statusHarness(t)
+				root := statusRoot
+				h.recordIssue(record.Issue{Key: statusChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
+					Project: testDispatchProject, Title: "the child", Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing",
+					Rank: "B", LastDispatchSeq: 4})
+				statuses.issues[statusChild] = dispatch.Issue{Key: statusChild, ResolvedRepo: "acme/widgets", Title: "the child", Status: "testing", Parent: &root, Rank: "B", LastSeq: 4}
+				recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
+					"grantId": grant.mint(t, h), "issue": statusChild, "status": status, "expectedSequence": 4,
+				}, nil)
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
+				}
+				var setBacks int
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status'
+					and payload->>'kind' = $2 and payload->>'status' = 'testing'`, statusChild, string(record.ReassertStatusRow)).Scan(&setBacks); err != nil {
+					t.Fatalf("count the set-backs of %s: %v", statusChild, err)
+				}
+				got := recordedChild(t, h, statusChild)
+				if got == nil {
+					t.Fatalf("%s is not recorded after set_status", statusChild)
+				}
+				if grant.name == "the operator's grant" {
+					if got.Phase != phase.Done || got.Status != status || setBacks != 0 {
+						t.Fatalf("the child after the operator's %s = phase %s, status %s, %d set-backs; want it parked as a person's move", status, got.Phase, got.Status, setBacks)
+					}
+					return
+				}
+				if got.Phase != phase.Verifying || got.Status != "testing" || setBacks != 1 {
+					t.Fatalf("the child after the controller's %s = phase %s, status %s, %d set-backs; want it in verifying at testing with testing written back once",
+						status, got.Phase, got.Status, setBacks)
+				}
+			})
+		}
+	}
+}
+
 // set_status answers its refusals in one order: a blank field, a missing or non-positive
 // expectedSequence among them (400 MISSING_FIELD), then the grant's refusals, then a grant that is
 // no controller's (CONTROLLER_REQUIRED), then an issue of another project

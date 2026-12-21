@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A merge puts the issue in verifying. Legion closes it only after every agreed check passes,
+  and leaves it open if a merge did not carry a task's passed commit. The next change carries
+  that commit. An agent's status change no longer bypasses verification, and a person's manual
+  close does not record a pass.
+time: 2026-12-21T08:24:30Z
+custom:
+    Issue: INFRA-3570
