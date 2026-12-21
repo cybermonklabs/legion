@@ -1282,6 +1282,12 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
 }
 
+// backlinkRipeAllowance is how long past backlinkMarkDelay the mark loop may take to count an
+// issue whose oldest mark has waited it out: the loop's timer firing and one count pass, a few tens
+// of milliseconds. The check of an issue left behind a younger one leaves more than this between
+// the two marks, so a loop that waited for the younger mark misses it.
+const backlinkRipeAllowance = 75 * time.Millisecond
+
 // TestTheMarkLoopCountsAFreshMarkOnceItHasWaited holds the mark loop's wait before it counts a
 // freshly marked issue (backlinkMarkDelay), over the correctness seed settled, with the loop
 // standing in its wait and woken after each write, as the hub wakes it at the write's commit:
@@ -1292,7 +1298,11 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 //     BacklinkFallbackTick;
 //   - two-marks: two marks of ACME-4 inside backlinkMarkDelay, the loop woken after each and the
 //     first taken into the definition's issue marks before the second is written, are counted by
-//     one count of ACME-4, whose oldest mark is the first.
+//     one count of ACME-4, whose oldest mark is the first;
+//   - behind-a-younger-issue: a write that cites ACME-2, then, half of backlinkMarkDelay later, a
+//     mark of ACME-5, the loop woken after each, so one pass leaves both: ACME-2's count is stored
+//     no sooner than backlinkMarkDelay after its own mark and no later than backlinkRipeAllowance
+//     after that, not when ACME-5's younger mark has waited too.
 func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	// Not parallel: it holds the loop to backlinkWokenWithin and two marks to backlinkMarkDelay, wall-clock bounds the parallel tests' load could make it miss.
 	ctx := context.Background()
@@ -1388,4 +1398,42 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	if oldest, err := time.Parse(time.RFC3339Nano, fmt.Sprint(lines[0]["oldest_mark_at"])); err != nil || !oldest.Equal(first) {
 		t.Errorf("the one count of ACME-4 names its oldest mark %v, want the first mark's %s (%v)", lines[0]["oldest_mark_at"], first, err)
 	}
+
+	before = lastMark(t, database.Pool)
+	q = baseBacklinkCount(t, database.Pool, "ACME-2", nil)
+	citeFromTheComment(t, database, seed, "ACME-2")
+	marks = markIDsAbove(t, database.Pool, before)
+	if len(marks) == 0 {
+		t.Fatal("the write that cites ACME-2 left no raw mark")
+	}
+	older := backlinkMarkAt(t, database.Pool, marks[0])
+	signal()
+	testwait.Until(t, "the loop to take the marks of the write that cites ACME-2", func() (int64, bool) {
+		untaken, _ := backlinkOwed(t, database.Pool, definition.ID)
+		return untaken, untaken == 0
+	})
+	awaitMarkAge(t, database, older, backlinkMarkDelay/2)
+	younger := markBacklinkIssue(t, database, "ACME-5")
+	if gap := younger.Sub(older); gap <= backlinkRipeAllowance || gap >= backlinkMarkDelay-backlinkRipeAllowance {
+		t.Fatalf("ACME-5's mark is %s after ACME-2's, want more than backlinkRipeAllowance (%s) and less than backlinkMarkDelay less it (%s): the check cannot tell which mark the loop waited for",
+			gap, backlinkRipeAllowance, backlinkMarkDelay-backlinkRipeAllowance)
+	}
+	signal()
+	settled("ACME-2 and ACME-5 to be counted")
+	requireBacklinkQChanged(t, database, "ACME-2", nil, q)
+	if err := database.Pool.QueryRow(ctx, `
+		select counted_at from issue_backlink_counts where issue_key = 'ACME-2' and definition_id = $1 and part = ''
+	`, definition.ID).Scan(&counted); err != nil {
+		t.Fatalf("read when ACME-2's count was stored: %v", err)
+	}
+	switch waited := counted.Sub(older); {
+	case waited < backlinkMarkDelay:
+		t.Errorf("the loop stored ACME-2's count %s after its mark, want no sooner than backlinkMarkDelay (%s)", waited, backlinkMarkDelay)
+	case waited > backlinkMarkDelay+backlinkRipeAllowance:
+		t.Errorf("the loop stored ACME-2's count %s after its mark, more than backlinkMarkDelay and backlinkRipeAllowance (%s): it waited for ACME-5's mark, %s younger",
+			waited, backlinkMarkDelay+backlinkRipeAllowance, younger.Sub(older))
+	default:
+		t.Logf("the loop stored ACME-2's count %s after its mark, ACME-5's mark %s younger", waited, younger.Sub(older))
+	}
+	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders, "ACME-2", "ACME-5")
 }

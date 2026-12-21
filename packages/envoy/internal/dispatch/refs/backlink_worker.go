@@ -219,8 +219,8 @@ type BacklinkPass struct {
 	// owed than it listed.
 	More bool
 	// Young is how many of the issues it listed it left because their oldest pending mark was
-	// younger than the worker's mark delay, and Ripe how long until the youngest of those marks
-	// is that old.
+	// younger than the worker's mark delay, and Ripe how long until the first of those issues may
+	// be counted: until the oldest of their marks is that old.
 	Young int
 	Ripe  time.Duration
 }
@@ -239,7 +239,9 @@ type BacklinkPass struct {
 //     an issue (RunBacklinkFill). A pass that finds the issue still claimed waits for the next such
 //     commit, so the loop passes once for each and never spins;
 //   - after a pass that left an issue whose oldest pending mark was younger than
-//     backlinkMarkDelay, and only then, the moment the youngest such mark is that old;
+//     backlinkMarkDelay, and only then, the moment the first such issue may be counted, so each
+//     issue it left is counted as its own mark reaches backlinkMarkDelay, not when a younger
+//     issue's does;
 //   - every BacklinkFallbackTick.
 //
 // Its passes leave each issue whose oldest pending mark is younger than backlinkMarkDelay, so an
@@ -347,8 +349,10 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	}
 	for _, issue := range issues {
 		if ripe := issue.oldest.Add(w.markDelay).Sub(issue.now); ripe > 0 {
+			if pass.Young == 0 || ripe < pass.Ripe {
+				pass.Ripe = ripe
+			}
 			pass.Young++
-			pass.Ripe = max(pass.Ripe, ripe)
 			continue
 		}
 		counted, err := w.count(ctx, issue.key)
