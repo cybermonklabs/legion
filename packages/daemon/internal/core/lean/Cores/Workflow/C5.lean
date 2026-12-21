@@ -2518,8 +2518,8 @@ theorem taskIndex_self {l : List Task} {id : String} (hl : (taskIndex l id).1 < 
     rw [hid]
     exact Prod.ext rfl hf
 
-/-- A return of failed inputs, in a taken report's step: the inputs it returns enter where the rule
-returns them. -/
+/-- A return of failed inputs, in a taken report's step or a `testing` event's: the inputs it returns enter where the
+rule returns them. -/
 def InputsReturn (s : State) (e : Event) (st : Stepping) : Prop :=
   C5Frames.DistinctTasks s →
     (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventTesting) ∧ st.s.attests = s.attests
