@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuerecords"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // issueRecords is `envoy-dispatch issue-records`: the records of the issues of the projects
@@ -56,7 +55,7 @@ func issueRecords(ctx context.Context, args []string, databaseURL string, stdout
 		fmt.Fprintln(stderr, "issue-records: DATABASE_URL is required")
 		return 1
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := openStore(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "issue-records: open database: %v\n", err)
 		return 1

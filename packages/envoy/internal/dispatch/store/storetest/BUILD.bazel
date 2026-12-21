@@ -53,6 +53,7 @@ go_library(
 go_test(
     name = "storetest_test",
     srcs = [
+        "declared_version_test.go",
         "filled_test.go",
         "jit_test.go",
         "pool_hold_test.go",

@@ -75,6 +75,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -133,14 +134,30 @@ var shared struct {
 const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends: a clone
-// of the server's template, resolved in TestMain or on demand when preparation is lazy. It skips t when
+// of the server's template, resolved in TestMain or on demand when preparation is lazy. Its
+// connections declare every schema version (declaresEveryVersion). It skips t when
 // DISPATCH_TEST_DATABASE_URL is unset. Where the clone finds the template gone, which a sweep can
 // drop once this process's template connection, and with it its hold, was lost, it resolves the
 // template again, once, and clones it (clone).
 func Open(t testing.TB) *store.Store {
 	t.Helper()
-	return openTemplate(t, openKey, makeOpen, resolveOpen)
+	return openTemplate(t, openKey, makeOpen, resolveOpen, declaresEveryVersion)
 }
+
+// OpenWith is Open with opts in place of the declaration Open's store carries
+// (declaresEveryVersion), for a test of the storage guard: a store whose opts declare no schema
+// version declares none, as a process of the release before the guard does, and one whose opts
+// declare a version below a document's read floor writes as a process of that version does.
+func OpenWith(t testing.TB, opts ...store.OpenOption) *store.Store {
+	t.Helper()
+	return openTemplate(t, openKey, makeOpen, resolveOpen, opts...)
+}
+
+// declaresEveryVersion is the option of every store storetest opens but OpenWith's: its
+// connections declare the largest schema version the storage guard reads
+// (store.WithSchemaVersion), which passes every document's read floor, so a test writes a floored
+// document as a process of this release does, and storetest does not read the release's version.
+var declaresEveryVersion = store.WithSchemaVersion(math.MaxInt32)
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), then
@@ -187,13 +204,14 @@ func migrateWith(databaseURL string, set fs.FS) error {
 	})
 }
 
-// throughStore runs write on a store opened on the database databaseURL names, and closes the
-// store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store
-// opened beside this one (fillThroughStore).
+// throughStore runs write on a store opened on the database databaseURL names, its connections
+// declaring every schema version (declaresEveryVersion), and closes the store's pool before it
+// returns, so write leaves the database with no connection of the store's: a template's migrate
+// (migrateWith), and a Filled's Fill, which runs on a second store opened beside this one, from
+// its configuration (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, declaresEveryVersion)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
@@ -482,20 +500,20 @@ func serverFromEnv() (raw string, set bool, err error) {
 	return raw, true, nil
 }
 
-// clone returns a store on a new database cloned from template, dropped after t ends, and logs
-// `storetest: <database> cloned from <template> in <d>` through t, which go test prints under -v
-// or -json, or where t failed: which test of a process opened a database first, and what one
-// clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
-// drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
-// store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
-// (withTestDeadline).
+// clone returns a store on a new database cloned from template, opened with opts, dropped after t
+// ends, and logs `storetest: <database> cloned from <template> in <d>` through t, which go test
+// prints under -v or -json, or where t failed: which test of a process opened a database first,
+// and what one clone cost. The store's pool closes before the drop runs
+// (closeThroughTheSharedWait), and the drop, which runs after it, ends the connections still held
+// (dropDatabase's forced drop). The store ends the settings restore and the lock-holder diagnosis
+// of its migrations at t's give-up (withTestDeadline).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
 // and clones what it answers (createFrom says when that comes true). A clone already running
 // when a drop starts finishes first: drop database waits for the lock the clone's create database
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
-func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
+func clone(t testing.TB, template string, again func() (string, error), opts ...store.OpenOption) *store.Store {
 	t.Helper()
 	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
@@ -505,7 +523,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url)
+	database, err := store.Open(context.Background(), url, opts...)
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
@@ -723,7 +741,7 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 	t.Helper()
 	return openTemplate(t, key, func(end time.Time, bounded bool) (string, error) {
 		return makeFrom(key, migrate, end, bounded)
-	}, nil)
+	}, nil, declaresEveryVersion)
 }
 
 // From names an OpenFrom template to make before the tests under MainEagerFrom or RunEagerFrom.
@@ -792,7 +810,7 @@ func OpenFilled(t testing.TB, filled Filled) *store.Store {
 	t.Helper()
 	return openTemplate(t, filled.Key, func(end time.Time, bounded bool) (string, error) {
 		return makeFilled(filled, end, bounded)
-	}, nil)
+	}, nil, declaresEveryVersion)
 }
 
 // Built is a template that a process brings to its state, for example a Dispatch server that
@@ -834,15 +852,15 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	t.Helper()
 	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
 		return makeBuilt(built, end, bounded)
-	}, nil)
+	}, nil, declaresEveryVersion)
 }
 
-// openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
-// database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
-// failing t where it could not be made, and returns a store on a new database cloned from it,
-// dropped after t ends. again, Open's alone, answers the template once more under the same end
-// where the clone finds it gone (clone).
-func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error)) *store.Store {
+// openTemplate is what Open, OpenWith, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t
+// can have a database (ready), has maker answer the template of key under t's connect end
+// (testdb.ConnectEnd), failing t where it could not be made, and returns a store opened with opts
+// on a new database cloned from it, dropped after t ends. again, Open's alone, answers the
+// template once more under the same end where the clone finds it gone (clone).
+func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error), opts ...store.OpenOption) *store.Store {
 	t.Helper()
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
@@ -854,7 +872,7 @@ func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bou
 	if again != nil {
 		resolveAgain = func() (string, error) { return again(end, bounded) }
 	}
-	return clone(t, name, resolveAgain)
+	return clone(t, name, resolveAgain, opts...)
 }
 
 // makeFrom answers the template of key, made where no caller has made it yet (makeTemplate): a new

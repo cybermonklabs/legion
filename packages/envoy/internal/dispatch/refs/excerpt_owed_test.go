@@ -575,10 +575,13 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 // refsTriggers is every trigger on refs: refs_excerpts_owed_notify (migration 0153), which
 // announces each mention left owed, and refs_forms_owed_delete (migration 20261117025906), which
 // owes the forms queue each source whose edges a delete removes, the two the schema of
-// dispatch://INFRA-7790 (9329b4b176af) holds; and the kept ask count's four marking triggers
-// (migration 20261221015412_backlink_counts_refs_triggers), which mark each ask a mention row names.
+// dispatch://INFRA-7790 (9329b4b176af) holds; the kept ask count's four marking triggers
+// (migration 20261221015412_backlink_counts_refs_triggers), which mark each ask a mention row names;
+// and the storage guard's three (migration 20261221193000_document_storage_guard), which refuse a
+// write to a document's mention rows below its read floor and write nothing.
 var refsTriggers = []string{
 	"backlink_mark_refs_delete", "backlink_mark_refs_insert", "backlink_mark_refs_truncate", "backlink_mark_refs_update",
+	"dispatch_storage_guard_delete", "dispatch_storage_guard_insert", "dispatch_storage_guard_update",
 	"refs_excerpts_owed_notify", "refs_forms_owed_delete",
 }
 

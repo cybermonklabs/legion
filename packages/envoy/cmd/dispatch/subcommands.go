@@ -343,7 +343,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := openStore(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -382,7 +382,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 			label, owed, label)
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := openStore(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false

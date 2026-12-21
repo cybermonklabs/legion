@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -118,6 +119,9 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	schemaVersion      int
+	hasSchemaVersion   bool
+	guardLog           *guardLog
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -144,6 +148,33 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	}
 }
 
+// WithSchemaVersion declares version, the block schema version the store's process reads and
+// writes, on every connection of the store: Open puts SchemaVersionSetting at version in its shared
+// pool's startup settings, beside sessionSettings, so every pool Pool.separate copies from that
+// configuration declares it, and so does every connection opened from Pool.Config (the server
+// process registry's pool, the migration runner's lock watch) and the migration runner's own
+// connections, which are the shared pool's. The storage guard (migration
+// 20261221193000_document_storage_guard) refuses a write to a document's rows from a connection
+// whose declared version is below the document's read floor, and reads a connection that declares
+// none as 0. The store does not know the version: cmd/dispatch passes pmdoc.SchemaVersion, and
+// storetest the largest. A version below 1 or above math.MaxInt32, which the guard cannot read as
+// a version, is refused.
+func WithSchemaVersion(version int) OpenOption {
+	return func(options *openOptions) {
+		options.schemaVersion = version
+		options.hasSchemaVersion = true
+	}
+}
+
+// WithGuardLog has every connection of every pool Open creates write one GuardRefusedSchema line to
+// logger (WriteGuardRefusedLine) for each statement the storage guard refuses, naming revision, the
+// build of the process that sent it (guardLog). A nil logger is refused.
+func WithGuardLog(logger *slog.Logger, revision string) OpenOption {
+	return func(options *openOptions) {
+		options.guardLog = &guardLog{logger: logger, revision: revision}
+	}
+}
+
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
@@ -152,11 +183,12 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // for a connection a request makes to that request's access-log line (requestTimer), and gives
 // back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
 // pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
-// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
-// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
-// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
-// is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
-// parse answers too), since Dispatch logs it.
+// HealthCheckPeriod when WithMaxConnIdleTime sets them, the version WithSchemaVersion declares and
+// the line WithGuardLog writes. A URL holding an "@" after its user part, where a password holding
+// an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
+// (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
+// URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
+// since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
@@ -175,12 +207,19 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	if options.hasSchemaVersion && (options.schemaVersion < 1 || options.schemaVersion > math.MaxInt32) {
+		return nil, fmt.Errorf("schema version %d (expected 1 to %d)", options.schemaVersion, math.MaxInt32)
+	}
+	if options.guardLog != nil && options.guardLog.logger == nil {
+		return nil, errors.New("storage guard log with no logger")
+	}
+	return open(ctx, databaseURL, sizes, options)
 }
 
-// open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+// open is Open with each pool PoolSizes names at sizes and the rest of options applied before the
+// shared pool is created: idle retirement where maxConnIdleTime is positive, the declared schema
+// version and the guard log.
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, options openOptions) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -198,11 +237,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		return nil, err
 	}
 	config.MaxConns = sizes.Shared
-	if maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = maxConnIdleTime
-		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	if options.maxConnIdleTime > 0 {
+		config.MaxConnIdleTime = options.maxConnIdleTime
+		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	if options.hasSchemaVersion {
+		config.ConnConfig.RuntimeParams[SchemaVersionSetting] = strconv.Itoa(options.schemaVersion)
+	}
+	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(withGuardLog(config.ConnConfig.Tracer, options.guardLog)))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -243,6 +285,12 @@ func applySessionSettings(config *pgx.ConnConfig) {
 		config.RuntimeParams[name] = value
 	}
 }
+
+// SchemaVersionSetting is the server setting a connection declares its block schema version in
+// (WithSchemaVersion), sent at startup beside sessionSettings and so kept, as they are, through
+// `discard all`. The storage guard reads it with current_setting(…, true), a missing or empty
+// value as 0.
+const SchemaVersionSetting = "dispatch.schema_version"
 
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC

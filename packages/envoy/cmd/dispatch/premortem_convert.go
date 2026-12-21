@@ -120,7 +120,7 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		fmt.Fprintln(errOut, "premortem-convert: DATABASE_URL is required")
 		return 2
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := openStore(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(errOut, "premortem-convert: open the database: %v\n", err)
 		return 2

@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // artifactFlags is the repeatable --artifact flag: each value a document's id.
@@ -66,7 +65,7 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		fmt.Fprintln(out, "stored-order: DATABASE_URL is required")
 		return 1
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := openStore(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "stored-order: open database: %v\n", err)
 		return 1

@@ -65,7 +65,7 @@ func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, er
 		fmt.Fprintln(errOut, "lens-kind-add: DATABASE_URL is required")
 		return 2
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := openStore(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(errOut, "lens-kind-add: open the database: %v\n", err)
 		return 2

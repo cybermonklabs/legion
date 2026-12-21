@@ -2,14 +2,19 @@ package store
 
 import (
 	"context"
+	"log/slog"
 	neturl "net/url"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every session Dispatch opens on its database runs with JIT off (sessionSettings says why): the
@@ -187,5 +192,72 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	}
 	if got := asked.RuntimeParams["jit"]; got != "off" {
 		t.Errorf("a connection string asking jit = on leaves %q in the startup parameters, want off", got)
+	}
+}
+
+// Every session a store opens on its database declares the schema version the store was opened
+// with (WithSchemaVersion) and carries the line the storage guard's refusals write (WithGuardLog):
+// each way the store opens to its database (everyStorePath), the shared pool before and after the
+// migration runner's reset, the separate pools, the leases connection, Listener's and Dedicated's
+// connections and what Pool.Config and a pooled connection's configuration open, reads
+// dispatch.schema_version as 20, and a statement that ends with the guard's SQLSTATE through it
+// writes one GuardRefusedSchema line. A migration the runner applies reads it as 20 too. The
+// control, a plain connection to the same database, declares none and writes no line.
+//
+// Negative control: the compaction pool opened without the declaration and the tracer fails the
+// row at "the document compaction pool".
+func TestEverySessionDispatchOpensDeclaresItsSchemaVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	admin := adminDatabaseURL(t)
+	url := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+	records := &logtest.Recorder{}
+	store, err := Open(ctx, url, WithSchemaVersion(20), WithGuardLog(slog.New(records), guardLogRevision))
+	if err != nil {
+		t.Fatalf("open the store at version 20: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the store at version 20 to come back, so the pool closes", store.Pool.Close)
+	})
+	const declared = `select coalesce(current_setting('` + SchemaVersionSetting + `', true), 'none')`
+	const refusal = `do $$ begin raise exception 'refused' using errcode = '` + StorageGuardRefused + `', table = 'session_settings_test'; end $$`
+	read := func(name string, session storeSession, want string, lines int) {
+		t.Helper()
+		var version string
+		if err := session.QueryRow(ctx, declared).Scan(&version); err != nil {
+			t.Fatalf("%s: read %s: %v", name, SchemaVersionSetting, err)
+		}
+		if version != want {
+			t.Errorf("%s declares %s = %s, want %s", name, SchemaVersionSetting, version, want)
+		}
+		before := len(guardLines(records))
+		if _, err := session.Exec(ctx, refusal); !refusedBy(err, "session_settings_test") {
+			t.Fatalf("%s: a statement raising %s answered %v", name, StorageGuardRefused, err)
+		}
+		if written := guardLines(records)[before:]; len(written) != lines || (lines == 1 && written[0].table != "session_settings_test") {
+			t.Errorf("%s wrote %+v for a statement the guard's SQLSTATE ended, want %d %s line(s) naming session_settings_test", name, written, lines, GuardRefusedSchema)
+		}
+	}
+
+	plain, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("control: connect without Dispatch's settings: %v", err)
+	}
+	t.Cleanup(func() { plain.Close(context.Background()) })
+	read("control: a plain connection to the database", plain, "none", 0)
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	for _, path := range everyStorePath(t, ctx, store) {
+		read(path.name, path.session, "20", 1)
+	}
+	runner := fstest.MapFS{"migrations/0001_declared.up.sql": {Data: []byte(`create table declared as ` + declared + ` as version`)}}
+	if err := store.migrate(ctx, runner); err != nil {
+		t.Fatalf("apply a migration that reads the declared version: %v", err)
+	}
+	var version string
+	if err := plain.QueryRow(ctx, `select version from declared`).Scan(&version); err != nil || version != "20" {
+		t.Errorf("a migration the runner applied read %s = %q (%v), want 20", SchemaVersionSetting, version, err)
 	}
 }

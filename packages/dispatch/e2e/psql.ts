@@ -4,6 +4,7 @@
 // module scope reads PLAYWRIGHT_BASE_URL.
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
@@ -11,6 +12,19 @@ import { stackValue } from "./harness-ports";
 import { splitDatabaseUrl } from "./pg-url";
 
 const execFileAsync = promisify(execFile);
+
+/** The block schema version every psql of the harness declares in `dispatch.schema_version`, as
+ *  every connection of a Dispatch process does: the version of the schema this checkout ships. The
+ *  storage guard refuses a write to a document whose read floor is above the version its
+ *  connection declares, and the harness's reset and fixtures write to every document as a tool of
+ *  this build, on their own command, as the operator guide's `PGOPTIONS` rule says. Read from the
+ *  file rather than e2e/block-schema.ts, which imports this module. */
+const harnessSchemaVersion: number = JSON.parse(
+  readFileSync(
+    new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
+    "utf8"
+  )
+).version;
 
 /** The name every psql of the harness gives PostgreSQL (`application_name`, through libpq's
  *  `PGAPPNAME`), so a backend a harness psql opened is known on the server by it. The reset ends
@@ -35,7 +49,8 @@ export const harnessApplicationName = "dispatch-e2e-harness";
  *
  *  The psql names itself `applicationName` (`PGAPPNAME`), which the server shows as the backend's
  *  `application_name`: `harnessApplicationName` for every psql of the harness, and the caller's
- *  own name for a psql `spawnPsql` starts under another. */
+ *  own name for a psql `spawnPsql` starts under another. It declares `harnessSchemaVersion`
+ *  through `PGOPTIONS`, after any options the caller's own `PGOPTIONS` holds. */
 function psqlCommand(
   url: string,
   rest: readonly string[],
@@ -47,6 +62,9 @@ function psqlCommand(
   );
   if (split.password !== undefined) env.PGPASSWORD = split.password;
   env.PGAPPNAME = applicationName;
+  env.PGOPTIONS = [env.PGOPTIONS, `-c dispatch.schema_version=${harnessSchemaVersion}`]
+    .filter((options) => options !== undefined && options.trim() !== "")
+    .join(" ");
   return { args: [split.url, ...rest], env };
 }
 
