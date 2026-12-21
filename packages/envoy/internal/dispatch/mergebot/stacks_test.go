@@ -70,16 +70,16 @@ func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t 
 	}
 }
 
-// In land mode the gate takes every layer of an unproven repository's stack, a layer that is not
-// ready included: each layer's row is stack_not_proven, so no row says the stack waits for a fact
-// it could meet. A bot that judges a layer's readiness before the gate fails.
-func TestMergeBotStackLeavesAnUnreadyLayerOutAsNotProven(t *testing.T) {
+// A failing check is recorded even when the unproven stack would be left out either way.
+func TestMergeBotReadyRecordsChecksForAnUnprovenStack(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 3), plainPulls(4, 1)...)
 	prs[1].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[1].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
 	in := windowPass(t, prs)
 	in.Mode = mergebot.ModeLand
-	requireGroup(t, mergebot.Build(in), []int{4}, rows(prs, mergebot.LeftOutStackNotProven, 1, 2, 3))
+	want := rows(prs, mergebot.LeftOutStackNotProven, 1, 2, 3)
+	want[1].Check = "ci-ok"
+	requireGroup(t, mergebot.Build(in), []int{4}, want)
 }
 
 // The bot builds its land group with the repository's place in Stacks: a land-mode bot whose Stacks
