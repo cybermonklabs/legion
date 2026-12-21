@@ -3587,8 +3587,10 @@ func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 // startWaitsBehindLaunch is whether start waits behind the claim's unfinished launch (StartedBy,
 // ErrStartBehindLaunch). That launch is one the claim records no process for while it is live
 // (UnfinishedLaunch): a launch the wake pacing, the pause's gate, the issue pod's start gate or a
-// retry holds, or one held for the claim's failed launches. It must be judged at work its stored
-// start owns (Claim.Start, StartWork.ownsWork), not asked by a person or the controller
+// retry holds, or one held for the claim's failed launches; or one the boot released with its
+// relaunch owed (OwedBootRelaunch), which the boot's relaunch takes up with the stored start's work
+// (RequestSpawn.Unfinished), in its own goroutine beside the outbox. It must be judged at work its
+// stored start owns (Claim.Start, StartWork.ownsWork), not asked by a person or the controller
 // (AskedLaunch, which the launch gate judges at no work), not raised by this start's own row (a
 // run again of the start that raised it), and its work must not be start's own (sameStartWork).
 //
@@ -3602,7 +3604,7 @@ func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 func (m *Machine) startWaitsBehindLaunch(start StartRow) bool {
 	from, waiting := m.claim.LaunchFrom, m.claim.Start
 	switch {
-	case !m.claim.UnfinishedLaunch() || from.Origin == launchAsked || from == WorkflowLaunch(start.ID):
+	case !(m.claim.UnfinishedLaunch() || m.claim.OwedBootRelaunch()) || from.Origin == launchAsked || from == WorkflowLaunch(start.ID):
 		return false
 	case !waiting.ownsWork() || !start.Work.ownsWork() || start.Work.Fence.ReportedJoin:
 		return false
@@ -4808,21 +4810,21 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 // with no process that a launch left waiting — written launching, the state every park and every
 // armed retry leaves it in (waitOnMachine, askPod, pauseGate, relaunchLater), or a launch the
 // previous daemon left, which the boot released to queued (Claim.OwedBootRelaunch) — whose start's
-// work its issue has left since (Claim.Start) starts no process (startLeft), unless the claim
-// holds a task of work its issue still holds (pendingWorkHolds). The outbox delivers a newer
-// start's task to a claim it finds launching (deliverLater), so a move that sends the role back to
-// work while its launch waits — a tester's return to implementing over the promotion's start that
-// brought the implementer back — leaves that task on the claim, and the launch goes on for it: its
-// process is sent the task at its ready (sendPending). The claim keeps its start unchanged, so the
-// end of a later wait of the same
-// launch judges the two again in the same order.
+// work its issue has left since (Claim.Start) starts no process (startLeft). The launch is judged
+// at its own start's work alone: a task the claim holds of other work — a newer start's, which the
+// outbox delivers to a claim it finds launching (deliverLater), an operator's own, a look's — is
+// not read, and cannot keep the launch alive, as the launch gate refuses that same launch on its
+// stored work where its try is made (admitTry). The newer start's own row brings the claim back
+// under its own work (internal/daemon's outbox), and a task of no phase waits on the claim for its
+// own send (settle, sendPending).
 //
 // It answers whether the launch ends here, and what ending it answered: the start left (startLeft),
-// or a read failed — the start's or the held task's — which is logged as that read's and which
-// startReadFailed tries again with again, armed under kind, the kind the launch waits under
+// or the read of the start's work failed, which is logged as that read's and which startReadFailed
+// tries again with again, armed under kind, the kind the launch waits under
 // (pluginIntent.waitsUnder), as the lifecycle recheck beside it arms its retry. A claim that still
 // records its process, or that no launch left waiting, was judged by the decision that raised its
-// launch and is judged by nothing here, and so is a claim whose Start is the zero StartWork.
+// launch and is judged by nothing here, and so is a claim whose Start names no phase work
+// (startHolds answers nil for it).
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, from LaunchFrom, again func(context.Context) error) (bool, error) {
 	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.OwedBootRelaunch()) {
 		return false, nil
@@ -4832,16 +4834,6 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, from 
 	case err == nil:
 		return false, nil
 	case errors.Is(err, ErrStartLeft):
-		holds, read := m.pendingWorkHolds(ctx)
-		if read != nil {
-			return true, m.startReadFailed(ctx, kind, from, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
-		}
-		if holds {
-			p := m.claim.Pending
-			m.log.Info("supervise: the launch this start waited for is of work its issue has left, but the claim holds a task of work its issue still holds; the launch goes on for that task",
-				"error", err, "delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
-			return false, nil
-		}
 		return true, m.startLeft(ctx, err)
 	default:
 		return true, m.startReadFailed(ctx, kind, from, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)
@@ -4857,10 +4849,12 @@ func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, from Launc
 	return m.retryLaunchAtProbe(ctx, kind, from, again, err)
 }
 
-// pendingWorkHolds is whether the claim holds a task its launch may go on for although the start
-// the launch waited for is of work its issue has left (startLeftWhileParked): a task that hands
-// the claim work (HoldsWork; a task of news alone hands none), that no turn has taken, and that
-// its send would deliver rather than drop (pendingDrop, the drops sendPending makes). A launch that
+// pendingWorkHolds is whether the claim holds a task a launch judged at no work of its own may go
+// on for: the launch gate's issue rule, for a launch whose issue left the workflow (admitTry), and
+// the admission of a launch waiting across its tree's close (admitForOpenRun). A launch judged at
+// its own start's work never reads it (startLeftWhileParked, admitTry). The task holds where it
+// hands the claim work (HoldsWork; a task of news alone hands none), no turn has taken it, and its
+// send would deliver rather than drop it (pendingDrop, the drops sendPending makes). A launch that
 // went on for a task its send then drops would start a process for work that is gone. An
 // operator's own task, which no drop names, holds. A claim that holds no such task answers false.
 // The error is a drop's read.
@@ -4873,12 +4867,11 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 	return err == nil && drop == keepsTask, err
 }
 
-// startLeft ends a start's launch that waited and whose work the issue left during the wait, over
-// a claim that holds no task of work its issue still holds (startLeftWhileParked): the claim
-// records no process, so none is stopped, and its session is ended, kept and left queued (ended),
-// the end a launch the tree's lifecycle refuses over a claim with no process takes too
-// (relaunchRefused), and its start's work, now done with, is cleared. The start of the role's
-// next work spawns the claim again.
+// startLeft ends a start's launch that waited and whose work the issue left during the wait
+// (startLeftWhileParked, admitTry): the claim records no process, so none is stopped, and its
+// session is ended, kept and left queued (ended), the end a launch the tree's lifecycle refuses over
+// a claim with no process takes too (relaunchRefused), and its start's work, now done with, is
+// cleared. The start of the role's next work spawns the claim again.
 //
 // The agent the start's admission recorded as its session's (Claim.SessionAgent, revive) goes
 // with that work where the claim holds no session (Claim.Session): the launch began none, so the

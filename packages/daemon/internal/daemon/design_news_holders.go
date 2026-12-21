@@ -37,10 +37,11 @@ func holderTold(run record.RoleRun, role claim.Role, entry int64) workflow.NewsS
 // newsOnlyRefusal is why a news-only start reaches no claim, as the claim's machine holds it when
 // the start runs, and "" when it may: the guards the reconcile queued it under, read again
 // (record.NewsClaimTakes), since the claim can have moved since. entry is the entry the start's
-// claim stands on (outbox.startEntry): a phase worker's is the entry of the run that claim runs at
-// the issue's generation (record.Store.RunOfClaim), never another task's run of the role, and an
-// architect's is its phases row's (record.ArchitectRow), 0 where that names none; role is the
-// start's own, whose entry the claim was given is the one weighed (supervise.Claim.GivenEntryOf).
+// claim stands on (the outbox's startNewsOf): a phase worker's is the entry of the start's own run
+// (outboxStartStands, record.Store.StandingRun), never another task's run of the role, and an
+// architect's is its phases row's (record.ArchitectRow, architectEntry), 0 where that names none;
+// role is the start's own, whose entry the claim was given is the one weighed
+// (supervise.Claim.GivenEntryOf).
 // The start's other guards are the executor's own, read before this: an earlier generation, a
 // phase the issue has left, an issue out of the workflow and a lingering tree each finish it, as
 // they finish any start.

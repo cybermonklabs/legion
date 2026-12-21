@@ -4035,9 +4035,10 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 // the start, and the row is kept to run again. Where the wake pacing parks that launch over no
 // process, or holds it for the claim's failed launches, the row runs again at that launch's turn,
 // or parkedWakeBound from now when that comes first, and reads the claim again then (parkedLaunch,
-// parkedWait). A launch the pause's gate or the issue pod's start gate holds, and a retry the
-// machine armed, name no moment, and the row runs again on its backoff. The wait is routine either
-// way (routineWaiting): the launch's own turn or end ends it, and nobody has to act on it.
+// parkedWait). A launch the pause's gate or the issue pod's start gate holds, a retry the machine
+// armed, and a launch the boot released with its relaunch owed (supervise.Claim.OwedBootRelaunch)
+// name no moment, and the row runs again on its backoff. The wait is routine either way
+// (routineWaiting): the launch's own turn or end ends it, and nobody has to act on it.
 func (r *outbox) behindLaunchWait(machine *supervise.Machine, token claim.Token, err error) error {
 	if turn, parked := parkedLaunch(machine.View()); parked {
 		return r.parkedWait(turn, fmt.Sprintf("record the start of claim %s: %v", token, err))
@@ -6440,8 +6441,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 		entry := roleRun.Entry.Entry
 		if payload.Role == claim.RoleArchitect {
 			var err error
-			entry, _, err = r.startEntry(ctx, issue, payload.Role, token)
-			if err != nil {
+			if entry, err = r.architectEntry(ctx, issue); err != nil {
 				return startNews{}, false, err
 			}
 		}
@@ -7185,24 +7185,19 @@ func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt tim
 	return check, nil
 }
 
-// startEntry reads an architect's entry or the entry recorded for the claim.
-func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.Role, token claim.Token) (int64, record.Run, error) {
+// architectEntry reads the entry issue's architect stands on, which the architect's own phases row
+// holds (record.ArchitectRow): the architect runs no step, so no run of it carries an entry. A phase
+// worker's entry is its start's run's (startNewsOf reads it on that run).
+func (r *outbox) architectEntry(ctx context.Context, issue record.Issue) (int64, error) {
 	var entry int64
-	var run record.Run
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if role == claim.RoleArchitect {
-			rows, err := r.records.Phases(ctx, tx, issue.Key)
-			entry = record.ArchitectRow(rows).Entry
-			return err
-		}
-		var err error
-		run, _, err = r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
-		entry = run.Entry.Entry
+		rows, err := r.records.Phases(ctx, tx, issue.Key)
+		entry = record.ArchitectRow(rows).Entry
 		return err
 	}); err != nil {
-		return 0, record.Run{}, fmt.Errorf("read the entry of %s's claim %s: %w", issue.Key, token, err)
+		return 0, fmt.Errorf("read the entry of %s's architect: %w", issue.Key, err)
 	}
-	return entry, run, nil
+	return entry, nil
 }
 
 // markSignOff writes the mark of a start row that carries the owner's sign-off
@@ -7251,7 +7246,7 @@ func (r *outbox) markSignOff(ctx context.Context, machine *supervise.Machine, to
 // signOffCarriedOn is whether a pause's start of the merger carries on the launch of the marked
 // start the pause stopped, read on held, the merger's claim before this row
 // marks it: the claim's mark has not ended, and its open merge run still stands at generation
-// with the merger on the entry that start was of (signOffEntryHolds). The machine judges the same
+// with the merger on the entry that start was of (signOffRunHolds). The machine judges the same
 // work at launch admission and when its park ends (workflowRuntime.stepStands).
 func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation uint64, held supervise.Claim) (bool, error) {
 	if held.SignOffMarkAt.IsZero() {

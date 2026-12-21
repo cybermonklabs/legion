@@ -717,7 +717,7 @@ func (i Issue) CarriesRun() bool {
 // whose step has reported (PlanTask.JoinReported) would hold a task of that phase until the other
 // step reports too: a send of a task that a provider error took back would then hand the role the
 // work it has reported. Every other role's task holds on the issue's phase and run alone. It reads
-// no run: a reader that holds the claim's run reads where that run stands (Store.StepStands).
+// no run: a reader that holds the claim's run reads where that run stands (Store.StandingRun).
 func TaskHolds(issue *Issue, role claim.Role, token claim.Token, queuedFor phase.Phase, generation uint64) bool {
 	if issue == nil {
 		return true

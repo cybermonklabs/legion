@@ -229,66 +229,71 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 	}
 }
 
-// A start that brings its role back and hands it nothing can have its launch parked by the wake
-// pacing, and while it waits a task can reach the claim: a tester's return to implementing, whose
-// task the outbox delivers to the claim it finds launching (deliverLater), a production check
-// look's task, or an operator's own task, which names no phase. By the turn the issue has left the
-// start's work, so the launch goes on for the task the claim holds where its send would still
-// deliver it (pendingWorkHolds): the claim is not suspended, its process starts, and the task it is
-// sent at its ready is that one. A task of no phase is never put to the phase judge, and holds by
-// it, whatever that judge would answer of a phase, but a look's task is held to its look as its
-// send holds it (lookHolds): the launch goes on for an operator's task and for the task of a look
-// that holds. The controls are the same park over a newer task its send would drop as well
-// (pendingDrop) — a task of a phase the issue left, a look's whose look ended, a retro's wake its
-// tree takes no more, a retro after a close that is no longer open, an older daemon's ask of an
-// update round, the daemon's own delivery of a relaunch's record that no longer tells — each of
-// which suspends the claim for the daemon with no process started, as every park whose start's
-// work the issue left does over a claim that holds no task its send would deliver; a task of a
-// phase is retired unsent with the suspension (settle), and one of no phase waits on the suspended
-// claim for its own send's drop.
+// A workflow start's launch that the wake pacing parks is judged at its turn at its own start's
+// work alone (startLeftWhileParked), as the launch gate judges it at its try (admitTry). While it
+// waits a task of other work can reach the claim: a tester's return to implementing, whose task the
+// outbox delivers to the claim it finds launching (deliverLater), a production check look's task,
+// an operator's own task, which names no phase, and the rest of the tasks a send can drop. By the
+// turn the issue has left the start's work, so the launch starts no process and the claim is
+// suspended for the daemon, whatever task it holds and whether that task's send would deliver it:
+// the held task's own work is not read at the turn. A task of a phase is retired with the
+// suspension (settle), and an operator's own task and a look's whose look holds wait on the
+// suspended claim for their own send; any other task of no phase is left to its own send's drop.
+// The newer start's own row brings the claim back under its own work (internal/daemon's
+// TestOutboxKeepsTheCurrentTasksStartBehindAParkedLaunchOfAnEndedTask). The control is the same
+// park whose own start's work still holds at the turn, which launches.
 //
-// The negative controls are the rule reverted (the `return false, nil` of startLeftWhileParked's
-// `if holds` branch deleted, so the case falls through to startLeft), under which the cases that
-// go on suspend the claim with no process started; pendingWorkHolds refusing every task of no
-// phase (`|| p.Phase == ""`), under which the claim that holds the operator's task is suspended
-// with no process started; and pendingWorkHolds asking the phase judge alone, under which the
-// look's, the retro wake's, the retro's and the update round's tasks start a process. The relaunch
-// record's delivery is no work of the claim's (HoldsWork) before any drop is asked.
-func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T) {
+// The negative control is the held task read again at the turn (startLeftWhileParked going on
+// where pendingWorkHolds answers true): the first three cases then start a process in this
+// harness, whose store answers every launch's own run standing (TryFactsOf), and the newer phase
+// task's work is read at the turn.
+func TestAParkedStartDoesNotGoOnForAnotherTaskItsClaimHolds(t *testing.T) {
 	t.Parallel()
 	look := CheckLook{Look: 2, OpenedAt: epoch}
 	lookTask := RequestDeliver{ID: "outbox:42", Row: 42, Task: "Production check of LEGION-209.", Generation: 1,
 		CheckLook: look, LookID: "LOOKIDOFLOOKTWO"}
+	newerPhase := RequestDeliver{ID: "outbox:41", Row: 41, Task: "implement what the tester returned", Phase: phase.Implementing, Generation: 1}
+	const (
+		kept    = "kept"
+		retired = "retired"
+	)
 	for _, tc := range []struct {
-		name       string
-		newer      RequestDeliver
-		newerHolds bool
-		fenceHolds bool
-		goesOn     bool
+		name string
+		// newer is the task of other work the claim is given while its launch waits.
+		newer RequestDeliver
+		// newerHolds is what the phase judge answers of the newer task's work, and fenceHolds what
+		// the fence of a task of no phase answers of it.
+		newerHolds, fenceHolds bool
+		// startHolds is whether the parked start's own work still holds at the turn.
+		startHolds bool
+		// pending is what becomes of the newer task on the suspended claim: kept, retired, or ""
+		// where its own send's drop decides it.
+		pending string
 	}{
-		{"the newer task's work still holds at the turn", RequestDeliver{ID: "outbox:41", Row: 41,
-			Task: "implement what the tester returned", Phase: phase.Implementing, Generation: 1}, true, true, true},
-		{"an operator's own task, of no phase", RequestDeliver{Task: "look at the flaky test first"}, false, false, true},
-		{"a production check look's task whose look still holds", lookTask, false, true, true},
-		{"the control: the issue has left the newer task's work too", RequestDeliver{ID: "outbox:41", Row: 41,
-			Task: "implement what the tester returned", Phase: phase.Implementing, Generation: 1}, false, true, false},
-		{"the control: a production check look's task whose look ended", lookTask, true, false, false},
-		{"the control: a retro's wake whose tree takes it no more", RequestDeliver{ID: RetroWakeTaskID("outbox:43"), Row: 43,
-			Task: "A retro's finding wakes the tree's architect."}, true, false, false},
-		{"the control: a retro after a close that is no longer open", RequestDeliver{ID: "outbox:44", Row: 44,
-			Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 1, RetroRun: 1}, true, false, false},
-		{"the control: an older daemon's ask of an update round", RequestDeliver{ID: updateTaskID("pod:r1"),
-			Task: "Push your work: the pod is updated next."}, true, true, false},
-		{"the control: the daemon's own delivery of a relaunch's record that no longer tells", RequestDeliver{ID: relaunchTaskID(),
-			Task: "Your last process ended while it worked."}, true, true, false},
+		{name: "the newer task's work still holds at the turn", newer: newerPhase, newerHolds: true, fenceHolds: true, pending: retired},
+		{name: "an operator's own task, of no phase", newer: RequestDeliver{Task: "look at the flaky test first"}, pending: kept},
+		{name: "a production check look's task whose look still holds", newer: lookTask, fenceHolds: true, pending: kept},
+		{name: "the control: the issue has left the newer task's work too", newer: newerPhase, fenceHolds: true, pending: retired},
+		{name: "the control: a production check look's task whose look ended", newer: lookTask, newerHolds: true},
+		{name: "the control: a retro's wake whose tree takes it no more", newer: RequestDeliver{ID: RetroWakeTaskID("outbox:43"), Row: 43,
+			Task: "A retro's finding wakes the tree's architect."}, newerHolds: true},
+		{name: "the control: a retro after a close that is no longer open", newer: RequestDeliver{ID: "outbox:44", Row: 44,
+			Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 1, RetroRun: 1}, newerHolds: true},
+		{name: "the control: an older daemon's ask of an update round", newer: RequestDeliver{ID: updateTaskID("pod:r1"),
+			Task: "Push your work: the pod is updated next."}, newerHolds: true, fenceHolds: true},
+		{name: "the control: the daemon's own delivery of a relaunch's record that no longer tells", newer: RequestDeliver{ID: relaunchTaskID(),
+			Task: "Your last process ended while it worked."}, newerHolds: true, fenceHolds: true},
+		{name: "the control: the parked start's own work still holds at the turn", newer: newerPhase, newerHolds: true, fenceHolds: true, startHolds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broughtBackHolds := true
+			var newerReads atomic.Int32
 			h := pacedHarness(t, wakeRate, func(deps *Deps) {
 				deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 					if d.Phase == phase.Testing {
 						return broughtBackHolds, nil
 					}
+					newerReads.Add(1)
 					return tc.newerHolds, nil
 				}
 				deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) { return tc.fenceHolds, nil }
@@ -301,34 +306,35 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 			h.wantState(StateLaunching)
 			h.wantStarts(h.token, 0)
 
-			broughtBackHolds = false
+			broughtBackHolds = tc.startHolds
 			newer := tc.newer
 			newer.Claim = h.token
 			h.must(newer)
 			if p := h.claim().Pending; p == nil || p.Task != newer.Task {
 				t.Fatalf("the parked claim holds %+v, want the newer task %q pending", p, newer.Task)
 			}
+			newerReads.Store(0)
 
 			h.advance(wakeInterval + wakePart)
 
 			got := h.claim()
-			if !tc.goesOn {
-				h.wantStarts(h.token, 0)
-				if got.State != StateQueued || (newer.Phase != "" && got.Pending != nil) {
-					t.Fatalf("the parked start's claim after its turn = %s holding %+v, want queued holding no task of a phase",
-						got.State, got.Pending)
+			if tc.startHolds {
+				h.wantStarts(h.token, 1)
+				if got.State != StateLaunching {
+					t.Fatalf("the parked start's claim after its turn = %s, want launching", got.State)
 				}
 				return
 			}
-			h.wantStarts(h.token, 1)
-			if got.State != StateLaunching || got.Pending == nil || got.Pending.Task != newer.Task {
-				t.Fatalf("the parked start's claim after its turn = %s holding %+v, want launching holding the newer task %q",
-					got.State, got.Pending, newer.Task)
+			h.wantStarts(h.token, 0)
+			if got.State != StateQueued {
+				t.Fatalf("the parked start's claim after its turn = %s, want queued with no process", got.State)
 			}
-			id := got.Pending.ID
-			h.relaunched()
-			if prompts := h.wantPrompts(1); prompts[0].DeliveryID != id {
-				t.Fatalf("the launched process was sent delivery %s, want the newer task's %s", prompts[0].DeliveryID, id)
+			holds := got.Pending != nil && got.Pending.Task == newer.Task
+			if (tc.pending == kept && !holds) || (tc.pending == retired && got.Pending != nil) {
+				t.Fatalf("the suspended claim holds %+v, want the newer task %s", got.Pending, tc.pending)
+			}
+			if n := newerReads.Load(); n != 0 {
+				t.Fatalf("the turn read the newer task's work %d times, want none: the launch is judged at its own start's work alone", n)
 			}
 		})
 	}

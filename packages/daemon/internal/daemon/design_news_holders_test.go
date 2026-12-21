@@ -637,14 +637,19 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 					}
 					return nil
 				})
-				laterEntry, _, err := r.runner.startEntry(r.ctx, *member, join.later, wantToken)
-				if err != nil {
-					t.Fatalf("read the later step's entry: %v", err)
+				// The entry a step's start reads is its claim's run's (record.Store.RunOfClaim).
+				claimEntry := func(issue record.Issue, token claim.Token) int64 {
+					t.Helper()
+					var entry int64
+					r.inTx(func(tx pgx.Tx) error {
+						run, _, err := r.records.RunOfClaim(r.ctx, tx, issue.Key, issue.Generation, token)
+						entry = run.Entry.Entry
+						return err
+					})
+					return entry
 				}
-				leadEntry, _, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
-				if err != nil {
-					t.Fatalf("read the first step's entry: %v", err)
-				}
+				laterEntry = claimEntry(*member, wantToken)
+				leadEntry = claimEntry(*member, lead)
 				if laterEntry != wantEntry {
 					t.Fatalf("at the join, the later step's start reads entry %d of task %q, want %d", laterEntry, wantTask, wantEntry)
 				}
@@ -667,9 +672,8 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 				laterHolder, laterHeld = holders[laterAgent]
 				holdsAt("after the first step's report", laterHolder, laterHeld, join.later, override, 3, "a")
 				member = readIssue(t, r.pool, reconcileRoot)
-				leadEntry, _, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
-				if err != nil || leadEntry != 2 {
-					t.Fatalf("after the first step's report, its last run's entry = %d, %v; want 2", leadEntry, err)
+				if leadEntry = claimEntry(*member, lead); leadEntry != 2 {
+					t.Fatalf("after the first step's report, its last run's entry = %d; want 2", leadEntry)
 				}
 
 				r.inTx(func(tx pgx.Tx) error {
@@ -693,7 +697,7 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 // the tester's own claim at entry 1, and task b's runs on tester-2's claim at entry 2. Each holder
 // takes the entry and task of its own run (record.ReadOwedHolders). The reconcile queues each
 // claim's news-only start for its task. Each start runs through the outbox on an idle claim that
-// was given its own entry and reads the claim's run again (outbox.startEntry), so each is handed the
+// was given its own entry and reads its own run again (outboxStartStands), so each is handed the
 // spec from 4 to 5 on its own agent's record, by its own start, on its own task. Task a's start
 // tells task b's claim nothing, and the credit of task a's turn raises task a's record alone, so
 // task b's start still tells task b.

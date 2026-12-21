@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -1054,8 +1053,6 @@ type Store interface {
 	// RetainedRetroStands reads the open retro's decision for work of the retro phase;
 	// when undecided, the caller checks the ordinary phase run.
 	RetainedRetroStands(ctx context.Context, tx pgx.Tx, scope RunScope) (stands, decided bool, err error)
-	// StepStands is the claim-level check with no selected work.
-	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.

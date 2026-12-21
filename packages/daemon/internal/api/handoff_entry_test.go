@@ -828,16 +828,14 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 }
 
 // wireStepStands wires the supervisor to the record the way daemon_supervision.go wires
-// workflowRuntime.stepStands in production, with the check that function answers with
-// (record.Store.StepStands): a task carries the phase and the run it was queued for, and one whose
-// step no longer stands — its claim runs no open run of that phase at that run whose task is not
-// held, or its step is a step of a join that has reported and waits at the join's phase for the
-// other step — is dropped rather than sent. A task of no run (generation 0) is read at the issue's
-// run, and one of another run than the issue's does not stand. It leaves out the production
-// function's entry fence (a task that carries an entry and names a phase, held to the entry its
-// role stands on now: entryHolds over roleEntryTx), so a task of an entry its role has left still
-// stands here. The harness wires none of its own, so every delivery holds until a test asks for
-// this.
+// workflowRuntime.stepStands in production, with the read that function answers with
+// (record.Store.StandingRun): a task carries the phase, the run, the plan task, the role and the
+// entry it was queued for — the delivery's entry, or for a level resume, whose delivery carries entry
+// 0, the entry of its phase assignment — and one whose own run no longer stands — its claim runs no
+// open run of that work whose task is not held, or its step is a step of a join that has reported
+// and waits at the join's phase for the other step — is dropped rather than sent. A task of no run
+// (generation 0) is read at the issue's run, and one of another run than the issue's does not
+// stand. The harness wires none of its own, so every delivery holds until a test asks for this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps
 // by value into each machine it makes (supervise.NewMachine), so a machine made before this call
@@ -860,7 +858,12 @@ func wireStepStands(h *harness) {
 				stands = false
 				return nil
 			}
-			stands, err = records.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase)
+			entry := d.Entry
+			if entry == 0 {
+				entry = d.PhaseAssignmentEntry
+			}
+			_, stands, err = records.StandingRun(ctx, tx, record.RunScope{Issue: c.Issue, Generation: generation, Claim: c.Token,
+				Phase: d.Phase, PlanTask: d.PlanTask, Role: d.Role, Entry: entry})
 			return err
 		})
 		return stands, err

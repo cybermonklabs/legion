@@ -13,14 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// queuedStepStands reads the same run and task fence used by the outbox and supervisor.
+// queuedStepStands reads the run fence the outbox reads of a queued start (the daemon's
+// outboxStartStands): the start's own run, by its phase, plan task, role and entry.
 func queuedStepStands(t *testing.T, rig *waitRig, start record.SuperviseRequest) bool {
 	t.Helper()
 	token := startClaim(t, waitRoot, start)
 	var stands bool
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
-		stands, err = record.NewStore().StepStands(t.Context(), tx, waitRoot, start.Generation, token, start.Phase)
+		_, stands, err = record.NewStore().StandingRun(t.Context(), tx, record.RunScope{Issue: waitRoot, Generation: start.Generation,
+			Claim: token, Phase: start.Phase, PlanTask: start.PlanTask, Role: start.Role, Entry: start.Entry})
 		return err
 	})
 	return stands

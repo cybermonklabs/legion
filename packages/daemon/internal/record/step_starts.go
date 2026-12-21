@@ -770,20 +770,6 @@ var standingRunSQL = builtSQL(`select ` + string(runColumns) + ` from (` + runfe
 	PlanTask: "$5", Role: "$6", Entry: "$7", ReportedJoin: "$8",
 }) + `) step_starts where exists (select 1 from issues i where i.key = $1 and i.generation = $2)`)
 
-// StepStands asks whether the claim has any standing run at this phase and generation.
-// Use StandingRun when checking the work of a start, delivery or wait.
-func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
-	var stands bool
-	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
-		return false, fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
-	}
-	return stands, nil
-}
-
-var stepStandsSQL = builtSQL(`select ` + runfence.AnyStandsSQL(runfence.SQLScope{
-	Issue: "$1", Generation: "$2", Claim: "$3", Phase: "$4",
-}))
-
 // queryRuns is every run query answers on args, each read by scanRun.
 // Callers add their read's context only on failure.
 func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run, error) {

@@ -709,6 +709,11 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 				must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
 			}
 			inTx(t, st, func(tx pgx.Tx) {
+				// The run fence reads the issue's generation (StandingRun), so the issue is recorded.
+				if _, err := tx.Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+					values ('LEGION-1', 'LEGION-1', 'LEGION', 'a plan', 'testing', 1, 'in_progress', 'A', 1)`); err != nil {
+					t.Fatalf("record LEGION-1: %v", err)
+				}
 				give(tx, 1, "implementer", string(tc.role), "reviewer")
 				run := start(t, tx, "LEGION-1", place2, worker, at)
 				reads := func(when string, open bool) {
@@ -726,7 +731,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 						return
 					}
 					for p, want := range map[phase.Phase]bool{tc.runsAs: true, phase.Reviewing: false} {
-						if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, worker, p); err != nil || stands != want {
+						if _, stands, err := store.StandingRun(t.Context(), tx, RunScope{Issue: "LEGION-1", Generation: 1, Claim: worker, Phase: p}); err != nil || stands != want {
 							t.Fatalf("whether the %s's step stands at %s %s = %t, %v; want %t", tc.role, p, when, stands, err, want)
 						}
 					}

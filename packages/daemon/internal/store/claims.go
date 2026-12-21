@@ -657,8 +657,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, 
 		from = supervise.LaunchFrom{}
 	}
 	var startFence []byte
-	if from.StartRow > 0 && from == supervise.WorkflowLaunch(from.StartRow) && c.Start.Fence != (supervise.StartFence{}) {
-		if startFence, err = json.Marshal(startFenceRecord{Row: from.StartRow, StartFence: c.Start.Fence}); err != nil {
+	if fenceBound(from) && c.Start.Fence != (supervise.StartFence{}) {
+		held := startFenceRecord{Row: from.StartRow, StartFence: c.Start.Fence}
+		if from == supervise.AutomaticLaunch() {
+			held.Generation = c.Generation
+		}
+		if startFence, err = json.Marshal(held); err != nil {
 			return time.Time{}, fmt.Errorf("put claim %s: encode its start fence: %w", c.Token, err)
 		}
 	}
@@ -1279,8 +1283,9 @@ func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row in
 }
 
 // The phase work must stand in the same read as the claim, without consulting the issue's
-// displayed phase or another task on that claim. Only a fence stored for this origin's row
-// supplies the role, entry and work-free join permission.
+// displayed phase or another task on that claim. Only a fence stored with this launch's identity
+// (startFenceRecord: a workflow start's row, or an automatic launch's generation) supplies the role,
+// entry and work-free join permission.
 var admitTrySQL = func() string {
 	scope := runfence.SQLScope{
 		Issue: "c.issue", Generation: "i.generation", Claim: "c.token", Phase: "c.start_phase",
@@ -1294,8 +1299,10 @@ var admitTrySQL = func() string {
 			and coalesce(r.stands, ` + runfence.StandsSQL(scope) + `) end,
 		coalesce(r.stands, false)
 		from claims c left join issues i on i.key = c.issue
-		cross join lateral (select case when c.launch_origin = 'started' and c.launch_start_row > 0
-			and c.start_fence->>'row' = c.launch_start_row::text then c.start_fence else '{}'::jsonb end as fence) w
+		cross join lateral (select case when c.start_fence->>'row' = c.launch_start_row::text
+				and ((c.launch_origin = 'started' and c.launch_start_row > 0)
+					or (c.launch_origin = 'automatic' and c.launch_start_row = 0 and c.start_fence->>'generation' = c.generation::text))
+			then c.start_fence else '{}'::jsonb end as fence) w
 		cross join lateral (select case when c.start_phase = 'retro' then ` + runfence.RetainedRetroSQL(scope) + ` end as stands offset 0) r
 		where c.token = $1`
 }()
@@ -1324,27 +1331,45 @@ func (s *Store) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryF
 	}
 	facts.State, facts.Generation = supervise.ClaimState(state), uint64(generation)
 	facts.Start.Phase, facts.Start.Generation = phase.Phase(startPhase), uint64(startGeneration)
-	facts.Start.Fence, err = readStartFence(facts.LaunchFrom, startFence)
+	facts.Start.Fence, err = readStartFence(facts.LaunchFrom, facts.Generation, startFence)
 	if err != nil {
 		return supervise.TryFacts{}, fmt.Errorf("read the launch of claim %s: %w", token, err)
 	}
 	return facts, nil
 }
 
+// startFenceRecord is the start fence a claim stores (the start_fence column) with the identity of
+// the launch it is the work of, so a launch pair an older binary writes over it, which leaves the
+// column as it stood, never inherits it: a workflow start's row (Row), and for an automatic launch,
+// which names no row (Row 0), the claim's launch generation the fence was written at (Generation),
+// which every write of this binary writes again with the claim and an older binary's next try
+// moves without it.
 type startFenceRecord struct {
-	Row int64 `json:"row"`
+	Row        int64  `json:"row"`
+	Generation uint64 `json:"generation"`
 	supervise.StartFence
 }
 
-func readStartFence(from supervise.LaunchFrom, raw []byte) (supervise.StartFence, error) {
-	if len(raw) == 0 || from.StartRow <= 0 || from != supervise.WorkflowLaunch(from.StartRow) {
+// fenceBound is whether from is a launch identity a claim's start fence is stored with
+// (startFenceRecord): a workflow start's row, and an automatic launch — the launch the machine
+// admits for the task of a tree's open run, whose role and entry it takes from that task
+// (supervise's openRunTask, admitForOpenRun). A person's asked launch and a legacy one carry no
+// fence.
+func fenceBound(from supervise.LaunchFrom) bool {
+	return (from.StartRow > 0 && from == supervise.WorkflowLaunch(from.StartRow)) || from == supervise.AutomaticLaunch()
+}
+
+// readStartFence is the fence raw holds for the launch from at the claim's launch generation, the
+// zero fence where raw holds none or holds another launch's (startFenceRecord).
+func readStartFence(from supervise.LaunchFrom, generation uint64, raw []byte) (supervise.StartFence, error) {
+	if len(raw) == 0 || !fenceBound(from) {
 		return supervise.StartFence{}, nil
 	}
 	var held startFenceRecord
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return supervise.StartFence{}, fmt.Errorf("decode start fence: %w", err)
 	}
-	if held.Row != from.StartRow {
+	if held.Row != from.StartRow || (from == supervise.AutomaticLaunch() && held.Generation != generation) {
 		// An older binary can replace the launch pair without writing the fence column.
 		return supervise.StartFence{}, nil
 	}
@@ -1983,7 +2008,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if c.LaunchFrom != (supervise.LaunchFrom{}) && !c.UnfinishedLaunch() && !c.OwedBootRelaunch() {
 		c.LaunchFrom = supervise.LaunchFrom{}
 	}
-	if c.Start.Fence, err = readStartFence(c.LaunchFrom, startFence); err != nil {
+	if c.Start.Fence, err = readStartFence(c.LaunchFrom, c.Generation, startFence); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 	}
 	if c.WorkingRepository, err = workingRepositoryOf(working, workingIncarnation, c.Locator); err != nil {

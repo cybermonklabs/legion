@@ -750,8 +750,8 @@ func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 // every park's end keeps (startLeftWhileParked): the daemon ends the claim's session and leaves
 // it queued, and the hold, which the wake gave up but the machine still records, leaves the gate
 // at the end of this decision as an end's (endPodPark), so the pod goes to the next start that
-// waits. The exception is that rule's own: a claim that holds a task of work its issue still
-// holds, queued during the park, goes on with the granted launch, for that task.
+// waits. A task of other work the claim holds, queued during the park, keeps no such launch going:
+// the launch is judged at its own start's work alone.
 func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	if waiting == nil || waiting.park == nil {

@@ -528,11 +528,15 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, from Launc
 // root has an architect to hear it (rootRunHolds). A task of an earlier run fails its fence, and a
 // task no fence of a run judges, an operator's own among them, is left to the claim's next start.
 //
-// The work is the task's phase, run and plan task, and the task's agent: the admission records
-// that agent as the session's and leaves the session of another agent behind (revive), as the open
-// run's own start would have. A task of no phase brings no phase or run to its work, and the
-// launch's judge passes over a start of none (startLeftWhileParked). The error is a fence's read,
-// with nothing decided.
+// The work is the task's phase, run and plan task, its role (the claim's own where the task names
+// none) and its entry (the delivery's, or for a level resume, whose delivery carries entry 0, its
+// phase assignment's), and the task's agent: the admission records that agent as the session's and
+// leaves the session of another agent behind (revive), as the open run's own start would have. The
+// claim stores that role and entry with the automatic launch it admits (Claim.Start, the store's
+// start fence under that launch's identity), so the launch gate holds the launch to that exact run
+// (admitTry) and a later entry of the same task cannot stand in for it. A task of no phase brings no
+// phase or run to its work, and the launch's judge passes over a start of none
+// (startLeftWhileParked). The error is a fence's read, with nothing decided.
 func (m *Machine) openRunTask(ctx context.Context) (StartWork, bool, error) {
 	p := m.claim.Pending
 	if p == nil {
@@ -552,7 +556,15 @@ func (m *Machine) openRunTask(ctx context.Context) (StartWork, bool, error) {
 	if p.Phase == "" {
 		return StartWork{Agent: p.Agent}, true, nil
 	}
-	return StartWork{Phase: p.Phase, Generation: p.Generation, PlanTask: p.PlanTask, Agent: p.Agent}, true, nil
+	role, entry := p.Role, p.Entry
+	if role == "" {
+		role = m.claim.Role
+	}
+	if entry == 0 {
+		entry = p.PhaseAssignmentEntry
+	}
+	return StartWork{Phase: p.Phase, Generation: p.Generation, PlanTask: p.PlanTask, Agent: p.Agent,
+		Fence: StartFence{Role: role, Entry: entry}}, true, nil
 }
 
 // rootTaskOfRun is whether d is a root architect's task of a run: it names no phase and a run, and

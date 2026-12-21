@@ -12,19 +12,18 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// StepStands is the one check of whether a start or a delivery queued for a phase on a run is
-// still its claim's work (supervise.Deps.StepStands, and the outbox's finish of a start row): the
-// claim runs an open run of the issue at that generation whose place's phase is that phase, and
-// whose task is neither held nor stopped. A start of the phase its claim's open run stands at
-// stands; a start of a phase that run has left, or has not reached, stands no longer, and neither
-// does one on an earlier run, one of a claim whose run there has ended, or one whose task is held
-// or stopped. It reads the runs and the task rows and never the copy of the issue's phase, so a
-// copy that names another phase moves no answer.
+// StandingRun read with no task, role or entry is what a start or a delivery queued for a phase on
+// a run reads of its claim's work: the claim runs one open run of the issue at that generation whose
+// place's phase is that phase, and whose task is neither held nor stopped. A start of the phase its
+// claim's open run stands at stands; a start of a phase that run has left, or has not reached, stands
+// no longer, and neither does one on an earlier run, one of a claim whose run there has ended, or one
+// whose task is held or stopped. It reads the runs and the task rows and never the copy of the
+// issue's phase, so a copy that names another phase moves no answer.
 //
-// The faults it catches are a check of the copy of the issue's phase (its control: stepStandsSQL
+// The faults it catches are a check of the copy of the issue's phase (its control: standingRunSQL
 // joined to issues on `issues.phase = $4`, under which the start of testing stands no longer once
-// the copy names reviewing), and a check that leaves the task's hold out (its control:
-// stepStandsSQL without its `not exists` clause, under which the held and the stopped task's
+// the copy names reviewing), and a check that leaves the task's hold out (its control: the run
+// fence's eligibility without its `not exists` clause, under which the held and the stopped task's
 // start stands).
 func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 	ctx := context.Background()
@@ -34,7 +33,7 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	stands := func(t *testing.T, tx pgx.Tx, token claim.Token, generation uint64, p phase.Phase) bool {
 		t.Helper()
-		got, err := records.StepStands(ctx, tx, issue.Key, generation, token, p)
+		_, got, err := records.StandingRun(ctx, tx, RunScope{Issue: issue.Key, Generation: generation, Claim: token, Phase: p})
 		must(t, err)
 		return got
 	}
@@ -56,7 +55,7 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 			{"the implementer's start of the phase its ended run stood at", implementer, issue.Generation, phase.Implementing, false},
 		} {
 			if got := stands(t, tx, tc.token, tc.generation, tc.at); got != tc.want {
-				t.Errorf("%s: StepStands(%s, %d, %s) = %t, want %t", tc.name, tc.token, tc.generation, tc.at, got, tc.want)
+				t.Errorf("%s: StandingRun(%s, %d, %s) = %t, want %t", tc.name, tc.token, tc.generation, tc.at, got, tc.want)
 			}
 		}
 

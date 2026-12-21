@@ -1542,8 +1542,8 @@ const (
 // issue's record, each asked only of a task the ones before it keep. keepsTask is a task no drop
 // takes, which sendPending still renders and may retire for news that no longer stands
 // (currentNews), a rewrite of the task that only a task of news alone can end in nothing. The
-// error is a fence's read, with no drop decided. It is the one statement of these drops: the
-// launch that goes on for a held task over a start its issue left asks it too (pendingWorkHolds).
+// error is a fence's read, with no drop decided. It is the one statement of these drops: a launch
+// judged at no work of its own that goes on for a held task asks it too (pendingWorkHolds).
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	if _, asks := updateRoundOf(p.ID); asks {
 		return dropUpdateAsk, nil

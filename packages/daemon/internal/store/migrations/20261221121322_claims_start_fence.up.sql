@@ -1,9 +1,11 @@
 -- 20261221121322_claims_start_fence.up.sql — the exact work of a claim's unfinished launch.
 --
--- The claim keeps the selected entry or special work with the workflow start row that raised
--- the launch, even after that outbox row is gone. The default holds no additional work identity.
--- A binary that does not write this column can replace the launch pair without replacing the
--- fence. Readers use a fence only for the launch row it names.
+-- The claim keeps the selected entry or special work with the identity of the launch it is the
+-- work of, even after the outbox row that raised it is gone: a workflow start's fence binds to that
+-- start's row, and an automatic launch's fence, which names no row, binds to the claim's launch
+-- generation. The default holds no additional work identity. A binary that does not write this
+-- column can replace the launch pair without replacing the fence. Readers use a fence only for the
+-- launch it names: the row of a workflow start, the generation of an automatic launch.
 --
 -- Run the way back with every daemon on the database stopped, in the recorded application order
 -- described in docs/kubernetes/the-ways-back-a-rollback-runs.md. The phase, run, plan task and

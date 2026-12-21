@@ -50,13 +50,6 @@ func standingRunSQL(scope SQLScope, columns string) string {
 		where (select count(*) from matching_run) = 1 and ` + eligibleSQL(scope.ReportedJoin)
 }
 
-// AnyStandsSQL answers whether any matching run stands, for claim-level reads that do not
-// identify the work to start or deliver.
-func AnyStandsSQL(scope SQLScope) string {
-	return `exists (select 1 from (` + matchingRunsSQL(scope, eligibilityColumns) + `) candidate
-		where ` + eligibleSQL(scope.ReportedJoin) + `)`
-}
-
 // RetainedRetroSQL decides phase work kept when a running retro passed into the close or
 // merge. NULL means no open retro record, so the caller may check the ordinary phase run.
 // False is a refusal by the retro record, including an entry-zero retro that got its own

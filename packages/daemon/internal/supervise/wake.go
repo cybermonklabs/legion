@@ -757,9 +757,9 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	}
 	// The park held a launch written launching with no process for as long as its wait, which
 	// over a wave is tens of minutes, and the start it was raised for may be of work its issue has
-	// left since: such a start starts no process unless the claim holds a task of work its issue
-	// still holds, queued during the wait, which the launch goes on for (startLeftWhileParked),
-	// whichever park held it — the pacing's, the pause's, or the pod gate's let out after a pause.
+	// left since: such a start starts no process, whatever task of other work the claim holds
+	// (startLeftWhileParked), whichever park held it — the pacing's, the pause's, or the pod gate's
+	// let out after a pause.
 	if left, err := m.startLeftWhileParked(ctx, waiting.kind, from, again); left {
 		return err
 	}

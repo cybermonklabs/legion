@@ -803,6 +803,69 @@ func TestAStaleEpochCannotTradeAnOwnedLaunchForAnotherTask(t *testing.T) {
 	}
 }
 
+// tryFactsRecorder is an epochStore that keeps every answer of the launch gate's read (AdmitTry),
+// so a test reads the work the store held for a try that started its process, after the process
+// start cleared the claim's own record of it.
+type tryFactsRecorder struct {
+	*epochStore
+	facts []TryFacts
+}
+
+func (s *tryFactsRecorder) AdmitTry(ctx context.Context, token claim.Token) (TryFacts, error) {
+	facts, err := s.epochStore.AdmitTry(ctx, token)
+	s.facts = append(s.facts, facts)
+	return facts, err
+}
+
+// The automatic launch a stale epoch admits for the task of the tree's open run (admitForOpenRun)
+// is held to that task's exact run: its work carries the task's role — the claim's own where the
+// task names none — and its entry — the delivery's, or for a level resume, whose delivery carries
+// entry 0, the entry of its phase assignment (openRunTask) — so the gate's read of the try judges
+// that run and no later entry of the same task.
+//
+// The negative control is openRunTask building the work with no fence: the try's work then names
+// no role and entry 0, and both cases fail.
+func TestTheLaunchAStaleEpochAdmitsForTheOpenRunsTaskCarriesItsRoleAndEntry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		task  RequestDeliver
+		entry int64
+	}{
+		{name: "a task of the claim's own role at its entry", task: RequestDeliver{ID: "outbox:61", Row: 61,
+			Task: "Implement the re-admitted issue.", Phase: phase.Implementing, Generation: reopenedRun, Entry: 3}, entry: 3},
+		{name: "a level resume's task, whose delivery carries entry 0", task: RequestDeliver{ID: "outbox:62", Row: 62,
+			Task: "Continue implementing.", Phase: phase.Implementing, Generation: reopenedRun, PhaseAssignment: true, PhaseAssignmentEntry: 4}, entry: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := queuedClaim()
+			c.State, c.Generation, c.TreeEpoch, c.LaunchFrom = StateLaunching, 1, 1, AutomaticLaunch()
+			epochs := &epochStore{epoch: 2}
+			h := lifecycleHarness(t, epochs, c)
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.Phase == phase.Implementing && d.Generation == reopenedRun, nil
+			}
+			recorder := &tryFactsRecorder{epochStore: epochs}
+			h.m.deps.Store = recorder
+			task := tc.task
+			task.Claim = h.token
+			h.must(task)
+
+			h.m.RelaunchUnfinished()
+			h.advance(testProbe)
+			if starts := len(h.calls("Spawn")) + len(h.calls("Resume")); starts != 1 || epochs.admissions != 1 || len(recorder.facts) == 0 {
+				t.Fatalf("the stale relaunch made %d starts and %d admissions after %d gate reads, want one start of the admitted launch",
+					starts, epochs.admissions, len(recorder.facts))
+			}
+			want := StartWork{Phase: phase.Implementing, Generation: reopenedRun, Fence: StartFence{Role: claim.RoleImplementer, Entry: tc.entry}}
+			if got := recorder.facts[len(recorder.facts)-1]; got.LaunchFrom != AutomaticLaunch() || got.Start != want {
+				t.Fatalf("the gate read the try's launch %+v of work %+v, want the automatic launch of %+v", got.LaunchFrom, got.Start, want)
+			}
+		})
+	}
+}
+
 // queuedAnswersLost is a store whose claim writes that record the claim queued — PutClaim, and
 // ReleaseHolds, which writes the claim with the names it frees — commit and then answer as a write
 // whose answer the claim-write deadline cut off, as a commit whose answer a dropped connection lost.
