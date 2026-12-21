@@ -89,7 +89,8 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # every report since it began, or a turn/send hold on
 #                                      # working-copy adoption may last, before the daemon tells the
 #                                      # architect. A report that nothing runs ends that count.
-#                                      # The notice does not release the hold. Default 4.
+#                                      # An overdue adoption goes before new daemon prompts and
+#                                      # role notices for its copy. Running turns and jobs still hold it.
 #                                      # The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read

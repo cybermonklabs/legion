@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -152,7 +153,7 @@ func TestEnvoyPublicationsWaitForAnOverdueAdoption(t *testing.T) {
 			handle(holding, supervise.StreamTurnStart{Claim: holder})
 			handle(waiting, supervise.RequestDeliver{Claim: waiter, Task: "implement", ID: "outbox:1", Phase: phase.Implementing, Generation: 1})
 			pub := &hookPublisher{}
-			box := &outbox{supervisor: rig.sup, notices: pub}
+			box := &outbox{supervisor: rig.sup, notices: pub, now: clock.Now}
 			topic := notify.RoleTopicPrefix + string(holder)
 			if _, err := box.publishTo(rig.ctx, topic, "before", nil, "before"); err != nil {
 				t.Fatalf("publish before the limit: %v", err)
@@ -162,8 +163,9 @@ func TestEnvoyPublicationsWaitForAnOverdueAdoption(t *testing.T) {
 			if _, err := box.publishTo(rig.ctx, topic, "notice", nil, "notice"); err == nil {
 				t.Error("ordinary notice passed the gate")
 			}
-			if _, err := box.publishKept(rig.ctx, topic, "kept", nil, "kept"); err == nil {
-				t.Error("kept notice passed the gate")
+			_, keptErr := box.publishKept(rig.ctx, topic, "kept", nil, "kept")
+			if keptErr == nil {
+				t.Fatal("kept notice passed the gate")
 			}
 			if got := pub.published(); len(got) != 1 || got[0].key != "before" {
 				t.Fatalf("Envoy got %+v while an older adoption waited, want the pre-limit control only", got)
@@ -183,6 +185,14 @@ func TestEnvoyPublicationsWaitForAnOverdueAdoption(t *testing.T) {
 			default:
 				handle(holding, supervise.StreamTurnEnd{Claim: holder})
 				handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
+			}
+			row := record.OutboxRow{CreatedAt: clock.Now().Add(-keptRoleMessageHoldBound)}
+			if ended, err := box.keptRoleMessageEnded(rig.ctx, row, claimWake{}, keptRoleMessage{}); err != nil || ended == nil {
+				t.Fatalf("an ordinary overdue kept notice must expire: %v, %v", ended, err)
+			}
+			row.LastError = keptErr.Error()
+			if ended, err := box.keptRoleMessageEnded(rig.ctx, row, claimWake{}, keptRoleMessage{}); err != nil || ended != nil {
+				t.Fatalf("the kept notice held for adoption must get a publish attempt after its hour: %v, %v", ended, err)
 			}
 			if _, err := box.publishTo(rig.ctx, topic, "notice", nil, "notice"); err != nil {
 				t.Fatalf("publish the deferred notice: %v", err)

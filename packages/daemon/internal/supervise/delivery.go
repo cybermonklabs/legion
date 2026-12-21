@@ -1267,6 +1267,12 @@ func (c Claim) openRoundHoldsTask() bool {
 // controller (pauseHolds). The task stays pending, decided nothing about and dropped for nothing,
 // and the resume's event sends it once the pause is over (ResumePause).
 func (m *Machine) sendPending(ctx context.Context) error {
+	checkingAdoption := false
+	defer func() {
+		if !checkingAdoption {
+			m.adoptionTurnHold.waiting = false
+		}
+	}()
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -1530,6 +1536,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
 	if m.adopts(*p, commits) || p.StartAt.owed() {
+		checkingAdoption = true
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
 			return err
@@ -1548,6 +1555,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.deps.WaitHolds != nil {
 		holds, err := m.deps.WaitHolds(ctx, m.claim, *p)
 		if err != nil || holds {
+			checkingAdoption = false
 			return err
 		}
 	}
@@ -2549,6 +2557,7 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // sendPending read before it.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
+		m.adoptionTurnHold.waiting = false
 		return err
 	}
 	d := *m.claim.Pending
@@ -2592,6 +2601,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 			return nil
 		}
 	}
+	m.adoptionTurnHold.waiting = false
 	// The claim the hooks of the issue's mark are asked with (Deps.BranchStarted), taken here under
 	// the lock as the rest is; only a task that starts the working copy asks them.
 	var holder Claim

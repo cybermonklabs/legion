@@ -100,10 +100,14 @@ func (s *supervisor) admitTurn(copy supervise.AdoptionCopy, adopts bool) (func()
 	}
 	for running := range turns.starts {
 		if (adopts || running.adopts) && sameTurnCopy(running.copy.Branch, copy.Branch) {
-			if running.blocked == nil {
-				running.blocked = make(map[claim.Token]struct{})
+			// A non-adopting send can finish at its acknowledgement, before the turn
+			// is reported. The adopter should retry at that turn's end or the sweep.
+			if running.adopts {
+				if running.blocked == nil {
+					running.blocked = make(map[claim.Token]struct{})
+				}
+				running.blocked[copy.Claim] = struct{}{}
 			}
-			running.blocked[copy.Claim] = struct{}{}
 			g.mu.Unlock()
 			return nil, running.copy.Claim
 		}

@@ -498,6 +498,10 @@ func (r *outbox) publishKept(ctx context.Context, topic, message string, payload
 	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
 }
 
+const roleAdoptionWaitPrefix = "role publication waits for working-copy adoption"
+
+type roleAdoptionWait struct{ routineWaiting }
+
 func (r *outbox) admitRolePublish(ctx context.Context, topic, key string) (func(), error) {
 	if err := r.heldBack(ctx, topic, key); err != nil {
 		return nil, err
@@ -507,7 +511,7 @@ func (r *outbox) admitRolePublish(ctx context.Context, topic, key string) (func(
 			release, blocker := r.supervisor.admitTurn(member.machine.NoticeCopy(), false)
 			if blocker != "" {
 				// This is not ErrNoHolder: the ordinary outbox retry must keep the notice.
-				return nil, routineWaiting{wait.Errorf("the role notice to %s waits for %s to use the working copy", token, blocker)}
+				return nil, roleAdoptionWait{routineWaiting{wait.Errorf("%s: %s waits for %s", roleAdoptionWaitPrefix, token, blocker)}}
 			}
 			return release, nil
 		}

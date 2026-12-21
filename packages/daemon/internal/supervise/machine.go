@@ -7443,7 +7443,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	m.agentCopy, m.workedCopies = "", nil
-	m.adoptionTurnHold = adoptionTurnHold{}
+	m.adoptionTurnHold.waiting = false
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).

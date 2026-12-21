@@ -58,6 +58,7 @@ type adoptionTurnHold struct {
 	run      uint64
 	since    time.Time
 	warned   bool
+	waiting  bool
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -84,7 +85,7 @@ func (m *Machine) waitingAdoption() (AdoptionCopy, time.Time) {
 	c, hold := &m.claim, m.adoptionTurnHold
 	copy := AdoptionCopy{Issue: c.Issue, Claim: c.Token}
 	p := c.Pending
-	if hold.since.IsZero() || p == nil || p.ID != hold.delivery || p.Generation != hold.run ||
+	if !hold.waiting || p == nil || p.ID != hold.delivery || p.Generation != hold.run ||
 		!p.ConfirmedAt.IsZero() || m.send != nil || m.held != nil || m.processGone ||
 		c.Locator == nil || c.DeathCharged || !c.ProcessEndedAt().IsZero() ||
 		(c.State != StateIdle && c.State != StateReady) {
@@ -220,6 +221,7 @@ func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, ado
 	if hold.delivery != delivery.ID || hold.run != delivery.Generation || hold.since.IsZero() {
 		*hold = adoptionTurnHold{delivery: delivery.ID, run: delivery.Generation, since: now}
 	}
+	hold.waiting = true
 	limit, age := m.deps.AdoptionBackgroundLimit, now.Sub(hold.since)
 	if hold.warned || limit <= 0 || age < limit {
 		return true, nil
