@@ -1,17 +1,27 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -302,5 +312,536 @@ func e4NoPlanWrites(t *testing.T, db *store.Store) {
 	var frames int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from going_run_events where name = 'plan'`).Scan(&frames); err != nil || frames != 0 {
 		t.Errorf("refusal left %d plan events: %v", frames, err)
+	}
+}
+
+func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
+	t.Parallel()
+	mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createTestIssue(t, mux, "OPEN", "Public dependent")
+	kept := createProjectIssue(t, mux, "OPEN", "Visible existing blocker", "")
+	added := createProjectIssue(t, mux, "OPEN", "Visible new blocker", "")
+	hidden := createTestIssue(t, mux, "VAULT", "Blocker that will become private")
+	seedMember(t, db, deps, "bob", "full", "")
+	linked := dispatchRequest(t, mux, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string][]string{"blocked_by": {kept, hidden}}, "alice")
+	if linked.Code != http.StatusOK {
+		t.Fatalf("link both existing blockers while public: %d %s", linked.Code, linked.Body)
+	}
+	id := e4StartRun(t, mux, db, "bob")
+	client, req := e4Lease(t, served, id)
+	args, err := json.Marshal(map[string]any{"issue": issue, "blocked_by": []string{added}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Proposal = &agentwire.PlanProposal{Summary: "Add the visible blocker", Changes: []agentwire.PlanChange{
+		{Tool: "dispatch_issue_blocker_add", Arguments: args},
+	}}
+	read := func() agentwire.CallAnswer {
+		t.Helper()
+		reply, err := client.Call(t.Context(), req)
+		if err != nil || reply.Status != http.StatusOK || reply.Cut {
+			t.Fatalf("step %d did not store a visible blocker proposal: status=%d body=%s err=%v", req.Step, reply.Status, reply.Body, err)
+		}
+		return reply
+	}
+	var public agentwire.PlanAnswer
+	first := read()
+	if err := json.Unmarshal(first.Body, &public); err != nil || len(public.Rows) != 1 {
+		t.Fatalf("public control must return one row: %s, %v", first.Body, err)
+	}
+	e4RequireBlockers(t, "socket before project became private", public.Rows[0].Now, kept, hidden)
+
+	seedExec(t, db, "make the existing blocker private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	e4RequireProjectAccess(t, served, "bob", "VAULT", false)
+	e4RequireProjectAccess(t, served, "bob", "OPEN", true)
+	e4RequireProjectAccess(t, served, "alice", "VAULT", true)
+	var stillLinked bool
+	if err := db.Pool.QueryRow(t.Context(), `select exists (
+		select from issue_links where issue_key=$1 and target_key=$2 and kind='blocked_by'
+	)`, issue, hidden).Scan(&stillLinked); err != nil || !stillLinked {
+		t.Fatalf("private blocker must still be linked: %t, %v", stillLinked, err)
+	}
+
+	req.Step++
+	reply := read()
+	var plan agentwire.PlanAnswer
+	if err := json.Unmarshal(reply.Body, &plan); err != nil || plan.Plan != 2 || len(plan.Rows) != 1 {
+		t.Fatalf("socket did not return the new plan's row: %s, %v", reply.Body, err)
+	}
+	if strings.Contains(string(reply.Body), hidden) {
+		t.Errorf("socket disclosed the existing private blocker %s: %s", hidden, reply.Body)
+	}
+	e4RequireBlockers(t, "socket now", plan.Rows[0].Now, kept)
+
+	path := commandBarRuns + "/" + id
+	get := dispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
+	if get.Code != http.StatusOK {
+		t.Fatalf("owner plan GET: %d %s", get.Code, get.Body)
+	}
+	for _, response := range []struct {
+		surface string
+		body    []byte
+	}{{"plan GET", get.Body.Bytes()}, {"run GET", e4RunView(t, mux, id, "bob")}} {
+		var view struct {
+			Plan int
+			Rows []struct{ Before, After json.RawMessage }
+		}
+		if err := json.Unmarshal(response.body, &view); err != nil || view.Plan != 2 || len(view.Rows) != 1 {
+			t.Errorf("%s must return one row of plan 2: %s, %v", response.surface, response.body, err)
+			continue
+		}
+		if strings.Contains(string(response.body), hidden) {
+			t.Errorf("%s disclosed the existing private blocker %s: %s", response.surface, hidden, response.body)
+		}
+		e4RequireBlockers(t, response.surface+" before", view.Rows[0].Before, kept)
+		e4RequireBlockers(t, response.surface+" after", view.Rows[0].After, kept, added)
+	}
+	var before, after []byte
+	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after'
+		from going_plan_rows where run_id=$1 and plan=2 and row=0`, id).Scan(&before, &after); err != nil {
+		t.Fatal(err)
+	}
+	e4RequireBlockers(t, "stored before", before, kept)
+	e4RequireBlockers(t, "stored after", after, kept, added)
+}
+
+func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want ...string) {
+	t.Helper()
+	var fields struct {
+		Blockers []string `json:"blocked_by"`
+	}
+	if err := json.Unmarshal(value, &fields); err != nil {
+		t.Errorf("%s did not return a blocker observation: %s, %v", surface, value, err)
+		return
+	}
+	slices.Sort(fields.Blockers)
+	slices.Sort(want)
+	if !slices.Equal(fields.Blockers, want) {
+		t.Errorf("%s blockers = %v, want %v", surface, fields.Blockers, want)
+	}
+}
+
+func e4RequireProjectAccess(t *testing.T, served *server, login, project string, want bool) {
+	t.Helper()
+	caller, human, err := served.optionalActor(newDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, login))
+	if err != nil || !human {
+		t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
+	}
+	viewer, err := served.viewerOf(t.Context(), caller)
+	if err != nil || viewerReads(viewer, project) != want {
+		t.Fatalf("%s access to %s: viewer=%+v err=%v, want readable=%t", login, project, viewer, err, want)
+	}
+}
+
+type e4PlanCounts struct {
+	plans, rows, events int
+}
+
+func e4RequirePlanCounts(t *testing.T, db *store.Store, run string, want e4PlanCounts) {
+	t.Helper()
+	var got e4PlanCounts
+	err := db.Pool.QueryRow(t.Context(), `select
+		(select count(*) from going_plans where run_id=$1),
+		(select count(*) from going_plan_rows where run_id=$1),
+		(select count(*) from going_run_events where run_id=$1 and name='plan')`, run).Scan(&got.plans, &got.rows, &got.events)
+	if err != nil || got != want {
+		t.Errorf("run %s: plans/rows/plan events = %+v, %v; want %+v", run, got, err, want)
+	}
+}
+
+func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
+	t.Parallel()
+	mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createTestIssue(t, mux, "TAKE", "Initially claimable")
+	seedMember(t, db, deps, "bob", "full", "")
+	id := e4StartRun(t, mux, db, "bob")
+	client, req := e4Lease(t, served, id)
+	args, err := json.Marshal(map[string]string{"issue": issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the visible issue", Changes: []agentwire.PlanChange{
+		{Tool: "dispatch_claim", Arguments: args},
+	}}
+
+	// Write the real worker packet, wait for its committed event out of band, then
+	// close without reading the reply. Closing earlier cancels the server's call.
+	packet, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(agentwire.Request{Version: agentwire.Version, Secret: client.Secret, Call: agentwire.CallCall, Body: packet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	var dial net.Dialer
+	conn, err := dial.DialContext(ctx, "unix", client.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetWriteDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := agentwire.WriteFrame(conn, envelope, agentwire.RequestLimit(agentwire.CallCall)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the unread claim proposal's committed plan event", func() (bool, bool) {
+		var stored bool
+		err := db.Pool.QueryRow(ctx, `select exists (
+			select from going_run_events where run_id=$1 and name='plan'
+		)`, id).Scan(&stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored, stored
+	})
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+	closed := dispatchRequest(t, mux, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "done"}, "alice")
+	if closed.Code != http.StatusOK || !strings.Contains(closed.Body.String(), `"status":"done"`) {
+		t.Fatalf("close without changing Bob's visibility: %d %s", closed.Code, closed.Body)
+	}
+	e4RequireProjectAccess(t, served, "bob", "TAKE", true)
+	fresh := req
+	fresh.Step++
+	freshReply, err := client.Call(ctx, fresh)
+	e4RequirePlanRefusal(t, freshReply, err, agentwire.CodeCallRefused, "")
+
+	replay, err := client.Call(ctx, req)
+	var answer agentwire.PlanAnswer
+	if err != nil || replay.Status != http.StatusOK || replay.Cut || json.Unmarshal(replay.Body, &answer) != nil ||
+		answer.Plan != 1 || len(answer.Rows) != 1 || len(answer.Run) != 0 {
+		t.Errorf("visible closed issue did not replay the saved claim: status=%d body=%s err=%v", replay.Status, replay.Body, err)
+	} else {
+		row := answer.Rows[0]
+		var replayArgs map[string]string
+		if row.Row != 0 || row.Tool != "dispatch_claim" || row.Item != issue || !slices.Equal(row.Fields, []string{"claim"}) ||
+			string(row.Now) != "null" || len(row.Waits) != 0 ||
+			json.Unmarshal(row.Arguments, &replayArgs) != nil || !reflect.DeepEqual(replayArgs, map[string]string{"issue": issue}) {
+			t.Errorf("retry returned a different claim from the unread proposal: %s", replay.Body)
+		}
+	}
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+
+	seedExec(t, db, "remove Bob's access to the closed claim target", `update projects set owner='alice', visibility='private' where key='TAKE'`)
+	e4RequireProjectAccess(t, served, "bob", "TAKE", false)
+	e4RequireProjectAccess(t, served, "alice", "TAKE", true)
+	replay, err = client.Call(ctx, req)
+	e4RequirePlanRefusal(t, replay, err, agentwire.CodeCallRefused, "")
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+}
+
+func e4RequirePlanRefusal(t *testing.T, reply agentwire.CallAnswer, err error, code, reason string) {
+	t.Helper()
+	var refusal *agentwire.Error
+	if !errors.As(err, &refusal) || refusal.Code != code || (reason != "" && refusal.Reason != reason) ||
+		reply.Status != 0 || len(reply.Body) != 0 {
+		t.Errorf("socket status=%d body=%s err=%v; want %s %s with no answer", reply.Status, reply.Body, err, code, reason)
+	}
+}
+
+func TestE4PlanAuthorityRejectsGenericPlanFrames(t *testing.T) {
+	t.Parallel()
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createTestIssue(t, mux, "OPEN", "A real plan's issue")
+	id := e4StartRun(t, mux, db, "alice")
+	client, req := e4Lease(t, served, id)
+	ctx := testwait.Context(t)
+	frames := agentwire.FramesRequest{Run: id, LeaseToken: req.LeaseToken,
+		Frames: []agentwire.Frame{{Name: "call", Data: json.RawMessage(`{"step":1}`)}}}
+	if reply, err := client.Frames(ctx, frames); err != nil || reply.Sequence != 1 {
+		t.Fatalf("ordinary frame control rejected: %+v, %v", reply, err)
+	}
+	frames.Frames = []agentwire.Frame{
+		{Name: "call", Data: json.RawMessage(`{"step":987654}`)},
+		{Name: "plan", Data: json.RawMessage(`{"plan":987654,"state":"waiting"}`)},
+	}
+	var before, after int
+	readEvents := func(dst *int) {
+		t.Helper()
+		if err := db.Pool.QueryRow(ctx, `select count(*) from going_run_events where run_id=$1`, id).Scan(dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readEvents(&before)
+	reply, err := client.Frames(ctx, frames)
+	var refusal *agentwire.Error
+	if !errors.As(err, &refusal) || reply.Sequence != 0 {
+		t.Errorf("mixed worker batch with a reserved plan frame was not refused: %+v, %v", reply, err)
+	}
+	readEvents(&after)
+	if before != 1 || after != before {
+		t.Errorf("generic batch changed the event table: before=%d after=%d, want 1 and 1", before, after)
+	}
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+
+	req.Proposal = &agentwire.PlanProposal{Summary: "A stored plan", Changes: []agentwire.PlanChange{e4Rename(t, issue, "Reviewed title")}}
+	stored, err := client.Call(ctx, req)
+	if err != nil || stored.Status != http.StatusOK || stored.Cut {
+		t.Fatalf("real proposal must still store its plan event: %d %s, %v", stored.Status, stored.Body, err)
+	}
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+	if err := client.End(ctx, agentwire.EndRequest{Run: id, LeaseToken: req.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	stream := dispatchRequest(t, mux, http.MethodGet, commandBarRuns+"/"+id+"/events", nil, "alice")
+	text := stream.Body.String()
+	_, planData, _ := strings.Cut(text, "event: plan\ndata: ")
+	planData, _, _ = strings.Cut(planData, "\n")
+	var event struct {
+		Plan  int
+		State string
+	}
+	if stream.Code != http.StatusOK || stream.Header().Get("Content-Type") != "text/event-stream" ||
+		!strings.Contains(text, "event: call\n") || !strings.Contains(text, "event: end\n") ||
+		strings.Count(text, "event: plan\n") != 1 || json.Unmarshal([]byte(planData), &event) != nil ||
+		event.Plan != 1 || event.State != "waiting" ||
+		strings.Contains(text, "987654") {
+		t.Errorf("owner stream must contain the ordinary frame and only the stored plan, then end: %d %s", stream.Code, text)
+	}
+}
+
+// Hold the read that backs Membership.Confirm, not its result: the live
+// PostgreSQL people store still decides the person's membership.
+type e4HeldMembership struct {
+	auth.PeopleStore
+	remaining atomic.Int32
+	entered   chan string
+	released  <-chan struct{}
+}
+
+func (m *e4HeldMembership) Membership(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
+	if m.remaining.Add(-1) == 0 {
+		select {
+		case m.entered <- login:
+		case <-ctx.Done():
+			return auth.PersonMembership{}, false, ctx.Err()
+		}
+		select {
+		case <-m.released:
+		case <-ctx.Done():
+			return auth.PersonMembership{}, false, ctx.Err()
+		}
+	}
+	return m.PeopleStore.Membership(ctx, login)
+}
+
+type e4PlanCallResult struct {
+	answer agentwire.CallAnswer
+	err    error
+}
+
+func e4CallPlanAsynchronously(ctx context.Context, client agentwire.Client, req agentwire.CallRequest) <-chan e4PlanCallResult {
+	result := make(chan e4PlanCallResult, 1)
+	go func() {
+		answer, err := client.Call(ctx, req)
+		result <- e4PlanCallResult{answer: answer, err: err}
+	}()
+	return result
+}
+
+func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"live control", ""},
+		{"generation revoked", goingGrantSessionEnded},
+		{"cookie grant expired", goingGrantSignInExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			db := storetest.Open(t)
+			sessions := peoplestore.NewPgSessionStore(db.Pool)
+			people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
+			released, release := heldUntilReleased(t)
+			defer release()
+			membership := &e4HeldMembership{PeopleStore: people, entered: make(chan string, 1), released: released}
+			cookieIdentity := identity.CookieIdentity{
+				SigningKey: testSigningKey, Sessions: sessions,
+				Membership: &identity.Membership{People: membership, Sessions: sessions},
+			}
+			mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: cookieIdentity})
+			const login = "alice@d.example"
+			if err := people.SignIn(ctx, login, "fixture-refresh-token", "Alice"); err != nil {
+				t.Fatal(err)
+			}
+			generation, err := sessions.EnsureSession(ctx, login)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, testSigningKey, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			asAlice := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.AddCookie(cookie)
+				mux.ServeHTTP(w, r)
+			})
+			first := createTestIssue(t, asAlice, "OPEN", "First public issue")
+			second := createProjectIssue(t, asAlice, "OPEN", "Second public issue", "")
+			created := dispatchRequest(t, asAlice, http.MethodPost, commandBarRuns, goingRunInput{Words: e4PlanWords}, "")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create run with Alice's sign-in: %d %s", created.Code, created.Body)
+			}
+			id := decodeBody[struct{ ID string }](t, created).ID
+			client, req := e4Lease(t, served, id)
+			req.Proposal = &agentwire.PlanProposal{Summary: "Rename both issues", Changes: []agentwire.PlanChange{
+				e4Rename(t, first, "First proposed title"), e4Rename(t, second, "Second proposed title", 0),
+			}}
+
+			seedExec(t, db, "keep the lease live throughout the sign-in case",
+				`update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id)
+			var expiry time.Time
+			if tc.reason == goingGrantSignInExpired {
+				// Only shorten the saved cookie-derived deadline, before the transaction
+				// locks the grant. The real grant guard reads this deadline on wall time.
+				err := db.Pool.QueryRow(ctx, `update going_run_grants set expires_at=$2
+					where run_id=$1 and kind='sign_in' returning expires_at`, id, time.Now().Add(15*time.Second)).Scan(&expiry)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			membership.remaining.Store(2) // The next call checks once before building and again after storing.
+			result := e4CallPlanAsynchronously(ctx, client, req)
+			select {
+			case person := <-membership.entered:
+				if person != login {
+					t.Fatalf("held the wrong person's membership read: %s", person)
+				}
+			case early := <-result:
+				t.Fatalf("proposal answered before its final membership check: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+			case <-ctx.Done():
+				t.Fatal("proposal never reached its final membership check")
+			}
+			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+			switch tc.reason {
+			case goingGrantSessionEnded:
+				if err := sessions.RevokeSessions(ctx, login); err != nil {
+					t.Fatal(err)
+				}
+				current, found, err := sessions.CurrentSessionGeneration(ctx, login)
+				if err != nil || !found || current == generation {
+					t.Fatalf("session generation did not change: before=%d after=%d found=%t err=%v", generation, current, found, err)
+				}
+			case goingGrantSignInExpired:
+				if !time.Now().Before(expiry) {
+					t.Fatal("cookie grant already expired when the membership hold was observed")
+				}
+				testwait.Until(t, "the held sign-in grant's stored expiry to pass", func() (time.Time, bool) {
+					now := time.Now()
+					return now, !now.Before(expiry)
+				})
+			}
+			release()
+			got := testwait.Receive(t, "the proposal after membership resumes", result)
+			if tc.reason == "" {
+				if got.err != nil || got.answer.Status != http.StatusOK || got.answer.Cut {
+					t.Fatalf("same hold with an unchanged grant did not store the proposal: %d %s, %v", got.answer.Status, got.answer.Body, got.err)
+				}
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
+				return
+			}
+			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeGrantEnded, tc.reason)
+			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+		})
+	}
+}
+
+func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		name := "live control"
+		if expire {
+			name = "lease expired"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			first := createTestIssue(t, mux, "OPEN", "First issue in the held proposal")
+			second := createProjectIssue(t, mux, "OPEN", "Second issue in the held proposal", "")
+			id := e4StartRun(t, mux, db, "alice")
+			// Hold the actual plan event insert, after the transaction has written
+			// both proposal rows. The fixture errors instead of blocking at the wrong step.
+			seedExec(t, db, "install the plan append fault fixture", `create function e4_hold_plan_event()
+				returns trigger language plpgsql as $$
+				begin
+					if (select count(*) from going_plan_rows where run_id=new.run_id) <> 2 then
+						raise exception 'plan event append did not see both proposal rows';
+					end if;
+					perform pg_advisory_xact_lock(158804);
+					return new;
+				end $$`)
+			seedExec(t, db, "hold only plan events", `create trigger e4_hold_plan_event
+				before insert on going_run_events for each row when (new.name='plan')
+				execute function e4_hold_plan_event()`)
+			holder, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
+				t.Fatal(err)
+			}
+			holderPID := holder.Conn().PgConn().PID()
+
+			client, req := e4Lease(t, served, id)
+			req.Proposal = &agentwire.PlanProposal{Summary: "Store two pending rows", Changes: []agentwire.PlanChange{
+				e4Rename(t, first, "First reviewed title"), e4Rename(t, second, "Second reviewed title", 0),
+			}}
+			result := e4CallPlanAsynchronously(ctx, client, req)
+			testwait.Until(t, "the plan append waiting behind the fixture transaction", func() (bool, bool) {
+				select {
+				case early := <-result:
+					t.Fatalf("proposal answered before reaching the append lock: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+				default:
+				}
+				var blocked bool
+				err := db.Pool.QueryRow(ctx, `select exists (
+					select from pg_stat_activity
+					where datname=current_database() and $1::int=any(pg_blocking_pids(pid))
+						and query like '%insert into going_run_events%'
+				)`, int64(holderPID)).Scan(&blocked)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return blocked, blocked
+			})
+			readExpired := func() bool {
+				t.Helper()
+				var expired bool
+				if err := db.Pool.QueryRow(ctx, `select lease_ends_at <= clock_timestamp()
+					from going_runs where id=$1 and lease_token=$2 and state='working'`, id, req.LeaseToken).Scan(&expired); err != nil {
+					t.Fatal(err)
+				}
+				return expired
+			}
+			if readExpired() {
+				t.Fatal("lease was not live when the event append hold was observed")
+			}
+			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+			if expire {
+				testwait.Until(t, "the held worker lease's PostgreSQL deadline to pass", func() (bool, bool) {
+					expired := readExpired()
+					return expired, expired
+				})
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("release the plan event insert: %v", err)
+			}
+			got := testwait.Receive(t, "the proposal after the append resumes", result)
+			if !expire {
+				if got.err != nil || got.answer.Status != http.StatusOK || got.answer.Cut {
+					t.Fatalf("same append hold with a live lease did not store the proposal: %d %s, %v", got.answer.Status, got.answer.Body, got.err)
+				}
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
+				return
+			}
+			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeStaleLease, "")
+			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+		})
 	}
 }
