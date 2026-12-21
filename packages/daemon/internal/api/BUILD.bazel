@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "api",
     srcs = [
+        "activity.go",
         "agentactions.go",
         "agentdoor.go",
         "answers.go",
@@ -120,6 +121,7 @@ go_library(
         "contract_20261220062702_plan-sinks-hold.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
+        "contract_20261220190937_stale-plugin-drain.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -411,6 +413,7 @@ go_test(
         "shaped_answers_test.go",
         "slots_reading_test.go",
         "spawn_pod_wait_test.go",
+        "stale_drain_test.go",
         "stale_plugin_read_test.go",
         "stale_plugin_test.go",
         "stall_record_test.go",

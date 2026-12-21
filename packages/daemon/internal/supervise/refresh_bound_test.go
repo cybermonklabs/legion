@@ -93,7 +93,9 @@ func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
 		machines: make([]*Machine, 0, n),
 	}
 	for i := range n {
-		r.machines = append(r.machines, h.machineFor(boundStaleClaim(i+1)))
+		c := boundStaleClaim(i + 1)
+		r.machines = append(r.machines, h.machineFor(c))
+		h.reportActivityOf(c.Token, c.Generation)
 	}
 	return r
 }
@@ -1661,7 +1663,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 			t.Fatal("setup: G9 let-out did not record a started process")
 		}
 		if lines := r.h.logs.lines("the fact this claim's plugin refresh was raised for is gone"); len(lines) != 0 {
-			t.Fatalf("G9 refreshOverturned fired on held lane try: logged %v, want none", lines)
+			t.Fatalf("G9 staleReplacementOverturned fired on held lane try: logged %v, want none", lines)
 		}
 		r.wantAllCreditsReturned("G9 after pauseHeldTry let-out started process")
 	})

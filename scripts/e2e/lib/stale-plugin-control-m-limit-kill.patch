@@ -1,0 +1,38 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 04a4c15..94a2259 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -3,6 +3,8 @@ package supervise
+ import (
+ 	"context"
+ 	"fmt"
++	"sync" // Control arm m-limit-kill: limitHeldSince's sync.Map.
++	"time" // Control arm m-limit-kill: the moment each launch was first held.
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+@@ -832,6 +834,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+ 		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
+ 		return false
+ 	}
++	// Control arm m-limit-kill: a hold that has stood past the limit since its launch was first
++	// held lets the replacement through, in place of the telling.
++	since, _ := limitHeldSince.LoadOrStore(fmt.Sprintf("%s:%d", m.claim.Token, m.claim.Generation), m.deps.Clock.Now())
++	if m.deps.Clock.Now().Sub(since.(time.Time)) > m.deps.AdoptionBackgroundLimit {
++		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
++		return false
++	}
+ 	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
+ 	if tell := m.deps.RefreshHeld; tell != nil {
+ 		telling, cancel := m.bounded(ctx)
+@@ -856,6 +865,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+ 	return true
+ }
+ 
++// Control arm m-limit-kill: limitHeldSince is the moment each launch's replacement was first held,
++// keyed by the claim's token and its launch generation.
++var limitHeldSince sync.Map
++
+ // recordActivity is the RequestActivity row: the activity report of a process whose plugin this
+ // daemon does not speak, which internal/api hands the machine rather than the store, so that the
+ // report is written in the order of the machine's own decisions and fenced by its launch and its

@@ -316,9 +316,10 @@ type Config struct {
 	WorkerSilence time.Duration
 	// WorkerBackground is the age that triggers an architect notice for background work a session
 	// has reported running in every report since it began (supervise.Claim's
-	// ActivityBackgroundSince), or for a working-copy adoption hold (`worker_background_hours`,
-	// default four hours). The notice does not prompt a worker or release the hold. The key must
-	// exceed WorkerSilence.
+	// ActivityBackgroundSince), or for a working-copy adoption hold, and how long a stale-plugin
+	// refresh may stay held before the held role's owner is told (`worker_background_hours`,
+	// default four hours). No notice prompts a worker or releases a hold. The key must exceed
+	// WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may

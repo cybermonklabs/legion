@@ -103,6 +103,10 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 		t.Fatalf("the booted daemon reads %s at plugin contract %d, want %d: this case proves nothing", implementer.token, got, old)
 	}
 
+	// The retro's turn sends its end report, that nothing of its own runs, while the turn still
+	// runs, as a plugin sends it before the host publishes the turn's end: the report the relaunch
+	// the turn's end raises waits for (supervise.ReplacementHold).
+	putActivity(t, r.st, implementer.token, r.d.claim(implementer.token).Generation)
 	r.finish(implementer, "", r.retroCompletion(nil), phase.Merging)
 	// The stale claim's relaunch, which the boot held for the turn's end.
 	r.awaitLaunch(implementer.token)

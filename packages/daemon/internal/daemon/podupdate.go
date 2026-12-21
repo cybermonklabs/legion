@@ -3618,16 +3618,7 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 	for _, c := range group {
 		viewed, busy := c, false
 		if m, ok := s.supervisor.Machine(c.Token); ok {
-			viewed = m.View().Claim
-			if viewed.Generation == c.Generation {
-				viewed.ActivityAt, viewed.ActivityBackground = c.ActivityAt, c.ActivityBackground
-				viewed.ActivityBackgroundSince, viewed.ActivityKinds = c.ActivityBackgroundSince, c.ActivityKinds
-				viewed.ActivityNextReminderAt = c.ActivityNextReminderAt
-			} else {
-				viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
-				viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
-				viewed.ActivityNextReminderAt = time.Time{}
-			}
+			viewed = withRowActivity(m.View().Claim, c)
 			busy = m.Deciding() != nil
 		}
 		if viewed.State == supervise.StateRetired {
@@ -3639,6 +3630,27 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 		read = append(read, viewed)
 	}
 	return read, deciding
+}
+
+// withRowActivity is viewed, a claim as its machine published it, with the activity report of row,
+// the same claim as the store's row holds it, where the two are of the same launch (Generation),
+// and with no report where they are not: a view of another launch is a process the row's report
+// does not describe. The machine's own copy of a claim carries only the report it read at its own
+// boot, so a reader that weighs a process's report against the machine's view takes the report
+// from the row through here. Its readers are a pod update round's read of its group (roundGroup)
+// and the stale-plugin pass, which posts a claim whose report holds its refresh with no credit
+// (refreshStalePlugins).
+func withRowActivity(viewed, row supervise.Claim) supervise.Claim {
+	if viewed.Generation == row.Generation {
+		viewed.ActivityAt, viewed.ActivityBackground = row.ActivityAt, row.ActivityBackground
+		viewed.ActivityBackgroundSince, viewed.ActivityKinds = row.ActivityBackgroundSince, row.ActivityKinds
+		viewed.ActivityNextReminderAt = row.ActivityNextReminderAt
+	} else {
+		viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
+		viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
+		viewed.ActivityNextReminderAt = time.Time{}
+	}
+	return viewed
 }
 
 // masked is roundGroup's read as a decision to replace the pod reads it: a claim whose machine
