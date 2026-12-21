@@ -1308,7 +1308,25 @@ describe("live arm launch", () => {
     const replacementId = "ses_trial_after_new";
     const pane = await claimPane({ role: "implementer", sessionId: launchId });
     const file = promptPath(pane);
-    await writeArmManifest(pane, file);
+    const ordinary = "Role policy uses the literal $& notation.";
+    const inheritedLaunch = `${ordinary}\n\nTrial instructions.`;
+    await writeFile(file, inheritedLaunch);
+    await writeFile(
+      `${file}.arms.json`,
+      JSON.stringify({
+        claim: pane.claimToken,
+        generation: pane.registration.generation,
+        issue: pane.registration.issue,
+        spans: [
+          {
+            experiment: "trial",
+            arm: "new",
+            start: ordinary.length + 2,
+            end: inheritedLaunch.length,
+          },
+        ],
+      })
+    );
     process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
 
     let currentId = launchId;
@@ -1334,7 +1352,8 @@ describe("live arm launch", () => {
     );
 
     // The host rebuilds the base prompt with the process's launch append, not the new session's.
-    const inherited = ["Host policy.", `Repository policy.\n\n${prompt}`, "Runtime policy."];
+    const unrelated = "Runtime policy is independent. Trial instructions.";
+    const inherited = ["Host policy.", `Repository policy.\n\n${inheritedLaunch}`, unrelated];
     const prepared = (await hook(pane.handlers, "before_agent_start")(
       preparation(inherited),
       context
@@ -1342,8 +1361,8 @@ describe("live arm launch", () => {
     expect(experimentEntries(pane)).toEqual([]);
     expect(prepared?.systemPrompt ?? inherited).toEqual([
       "Host policy.",
-      "Repository policy.\n\nRole instructions.",
-      "Runtime policy.",
+      `Repository policy.\n\n${ordinary}`,
+      unrelated,
     ]);
     expect(prepared?.replaceSystemPromptPrefix).toBe(true);
   });

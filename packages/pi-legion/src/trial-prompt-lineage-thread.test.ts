@@ -1,5 +1,11 @@
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
-import { type LaunchTrialPrompt, trialLineageFor } from "./arm-prompt-exposure";
+import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import { plugin } from "bun";
+import {
+  type LaunchTrialPrompt,
+  systemPromptArmsVariable,
+  trialLineageFor,
+} from "./arm-prompt-exposure";
 
 function agent(id: string, kind: "main" | "sub", sessionID: string, parentId?: string) {
   return {
@@ -28,13 +34,57 @@ if (parentPort) {
     ],
   };
   const lineage = trialLineageFor(roster);
-  const lookup = (sessionID: string) =>
-    "resolveChild" in lineage && typeof lineage.resolveChild === "function"
-      ? lineage.resolveChild(sessionID, 1000)
-      : lineage.child(sessionID, roster.list());
+  const lookup = (sessionID: string) => lineage.resolveChild(sessionID);
 
-  port.on("message", async (registered: boolean) => {
-    if (registered) {
+  port.on("message", async (request: boolean | { sessionID: string }) => {
+    if (typeof request === "object") {
+      plugin({
+        name: "trial-prompt-test-host",
+        setup(build) {
+          build.module("@oh-my-pi/pi-coding-agent", () => ({
+            exports: { AgentRegistry: { global: () => roster } },
+            loader: "object",
+          }));
+        },
+      });
+      // The workspace supplies the host module at run time through the plugin above.
+      const { default: legionExtension } = await import("../extensions/legion");
+      const handlers = new Map<
+        string,
+        ((event: unknown, context: SessionContext) => Promise<unknown>)[]
+      >();
+      const entries: { customType: string; data: unknown }[] = [];
+      const on: PiApi["on"] = (event, handler) => {
+        const hooks = handlers.get(event) ?? [];
+        hooks.push(handler as (event: unknown, context: SessionContext) => Promise<unknown>);
+        handlers.set(event, hooks);
+      };
+      const promptHost = {
+        on,
+        registerCommand: () => {},
+        appendEntry: (customType: string, data: unknown) => {
+          entries.push({ customType, data });
+        },
+      } satisfies Pick<PiApi, "on" | "registerCommand" | "appendEntry">;
+      legionExtension(promptHost as unknown as PiApi);
+      const context = {
+        agent: { kind: "sub", id: child.id },
+        sessionManager: { getSessionId: () => request.sessionID },
+      } as SessionContext;
+      const beforeStart = handlers.get("before_agent_start");
+      const beforeRequest = handlers.get("before_provider_request");
+      if (!beforeStart?.length || !beforeRequest?.length) {
+        throw new Error("Legion did not register Task prompt and journal hooks");
+      }
+      const preparation = {
+        prompt: "Read the repository.",
+        systemPrompt: ["Ordinary Task policy."],
+      };
+      let prepared: unknown;
+      for (const hook of beforeStart) prepared = (await hook(preparation, context)) ?? prepared;
+      for (const hook of beforeRequest) await hook({ payload: {} }, context);
+      port.postMessage({ isMainThread, prepared, entries });
+    } else if (request) {
       const [verified, foreign, forged] = await Promise.all([
         lookup("trial-child-session"),
         lookup("foreign-child-session"),
@@ -49,22 +99,23 @@ if (parentPort) {
   // The Worker loads this file as its entry point, outside the test runner.
   const { expect, test } = await import("bun:test");
 
-  test("a Task worker thread receives only arm metadata authorized by the host roster", async () => {
-    const trial: LaunchTrialPrompt = {
-      prompt: "Private root role.\n\nUse the revised instructions.",
-      arms: [
-        {
-          v: 1,
-          live: {
-            experiment: "prompt-trial",
-            issueKey: "DEMO-43",
-            arm: "new",
-            intendedText: "Use the revised instructions.",
-            surface: "system_prompt",
-          },
+  const trial: LaunchTrialPrompt = {
+    prompt: "Private root role.\n\nUse the revised instructions.",
+    arms: [
+      {
+        v: 1,
+        live: {
+          experiment: "prompt-trial",
+          issueKey: "DEMO-43",
+          arm: "new",
+          intendedText: "Use the revised instructions.",
+          surface: "system_prompt",
         },
-      ],
-    };
+      },
+    ],
+  };
+
+  test("a Task worker thread receives only arm metadata authorized by the host roster", async () => {
     const roster = { list: () => [root, child, foreignRoot, foreignChild] };
     const lineage = trialLineageFor(roster);
     const unrelated = trialLineageFor({ list: () => [foreignRoot] });
@@ -91,6 +142,94 @@ if (parentPort) {
       lineage.forget("trial-root-session");
       unrelated.forget("foreign-root-session");
       await worker.terminate();
+    }
+  });
+
+  async function promptOnWorker(sessionID: string, env: NodeJS.ProcessEnv) {
+    const worker = new Worker(new URL(import.meta.url), { env });
+    try {
+      const answer = Promise.withResolvers<unknown>();
+      worker.once("message", answer.resolve);
+      worker.once("error", answer.reject);
+      worker.once("exit", (code) =>
+        answer.reject(new Error(`Task worker exited with code ${code}`))
+      );
+      worker.postMessage({ sessionID });
+      return await answer.promise;
+    } finally {
+      await worker.terminate();
+    }
+  }
+
+  test("the Task prompt hook uses the authenticated host reply without a manifest flag", async () => {
+    const lineage = trialLineageFor({ list: () => [root, child] });
+    lineage.register("trial-root-session", trial);
+    try {
+      expect(await promptOnWorker("trial-child-session", {})).toEqual({
+        isMainThread: false,
+        prepared: {
+          systemPrompt: [
+            "Ordinary Task policy.",
+            "Use the revised instructions.",
+            "Live instruction trial claim is active.",
+          ],
+          replaceSystemPromptPrefix: true,
+        },
+        entries: [
+          {
+            customType: "experiments",
+            data: {
+              v: 1,
+              live: {
+                experiment: "prompt-trial",
+                issueKey: "DEMO-43",
+                arm: "new",
+                intendedText: "Use the revised instructions.",
+                surface: "system_prompt",
+                rootSessionId: "trial-root-session",
+                ancestry: "verified",
+              },
+            },
+          },
+        ],
+      });
+    } finally {
+      lineage.forget("trial-root-session");
+    }
+  });
+
+  test("the Task prompt hook does not journal an unverified trial from a manifest flag and no host reply", async () => {
+    expect(
+      await promptOnWorker("trial-child-session", {
+        [systemPromptArmsVariable]: "/nonexistent/trial.arms.json",
+      })
+    ).toEqual({ isMainThread: false, prepared: undefined, entries: [] });
+  });
+
+  test("the Task prompt hook journals unverified ancestry when the host explicitly reports it", async () => {
+    const disconnected = { ...child, parentId: "missing-parent" };
+    const lineage = trialLineageFor({ list: () => [root, disconnected] });
+    lineage.register("trial-root-session", trial);
+    try {
+      expect(await promptOnWorker("trial-child-session", {})).toEqual({
+        isMainThread: false,
+        prepared: undefined,
+        entries: [
+          {
+            customType: "experiments",
+            data: {
+              v: 1,
+              live: {
+                issueKey: null,
+                ancestry: "unverified",
+                rootSessionId: "trial-root-session",
+              },
+            },
+          },
+        ],
+      });
+    } finally {
+      lineage.forget("trial-root-session");
     }
   });
 }

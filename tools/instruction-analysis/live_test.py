@@ -116,10 +116,11 @@ def rate(count):
 
 
 class LiveReaderTest(unittest.TestCase):
-    def test_delivery_requires_captured_policy_not_a_user_message(self):
+    def test_captured_policy_requires_a_system_or_leading_developer_message(self):
         def compare(capture, *, api):
             return captured_delivery(
-                "Use new rules.", capture, api=api, other_texts=("Keep old rules.",),
+                "new", capture, api=api,
+                trial_arms={"old": "Keep old rules.", "new": "Use new rules."},
             )
 
         self.assertEqual(compare('{"system":[{"type":"text","text":"Use new rules."}]}', api="anthropic-messages"), "MATCH")
@@ -129,41 +130,81 @@ class LiveReaderTest(unittest.TestCase):
         self.assertEqual(compare(None, api="openai-responses"), "UNKNOWN")
 
     def test_captured_policy_rejects_both_arm_texts_and_checks_removal(self):
-        compare = captured_delivery
-        capture = '{"system":"Context\\n\\nKeep old rules.\\n\\nUse new rules."}'
-        self.assertEqual(compare("Use new rules.", capture, api="anthropic-messages", other_texts=("Keep old rules.",)), "MISMATCH")
-        self.assertEqual(compare("", '{"system":"Context"}', api="anthropic-messages", other_texts=("Keep old rules.",)), "MATCH")
-
-    def test_captured_policy_requires_the_alternative_set(self):
-        capture = '{"system":"Use new rules. Keep prior rules."}'
-        for alternatives, expected in (
-            ({}, "UNKNOWN"),
-            ({"other_texts": ()}, "UNKNOWN"),
-            ({"other_texts": ("Keep old rules.", "Keep prior rules.")}, "MISMATCH"),
+        trial_arms = {"old": "Keep old rules.", "new": "Use new rules."}
+        self.assertEqual(
+            captured_delivery(
+                "new", '{"system":"Keep old rules. Use new rules."}',
+                api="anthropic-messages", trial_arms=trial_arms,
+            ),
+            "MISMATCH",
+        )
+        trial_arms["new"] = ""
+        for assigned, system, expected in (
+            ("new", "Context", "MATCH"),
+            ("new", "Context\n\nKeep old rules.", "MISMATCH"),
+            ("old", "Keep old rules.", "MATCH"),
         ):
-            with self.subTest(alternatives=alternatives):
+            with self.subTest(assigned=assigned, system=system):
                 self.assertEqual(
                     captured_delivery(
-                        "Use new rules.", capture, api="anthropic-messages",
-                        **alternatives,
+                        assigned, json.dumps({"system": system}),
+                        api="anthropic-messages", trial_arms=trial_arms,
                     ),
                     expected,
                 )
-        self.assertEqual(
-            captured_delivery(
-                "Use new rules.", '{"system":"Use new rules."}',
-                api="anthropic-messages", other_texts=("",),
-            ),
-            "MATCH",
-        )
+
+    def test_captured_policy_checks_every_arm_in_the_trial(self):
+        trial_arms = {
+            "old": "Keep old rules.",
+            "new": "Use new rules.",
+            "prior": "Keep prior rules.",
+        }
+        for system, expected in (
+            ("Use new rules.", "MATCH"),
+            ("Use new rules. Keep prior rules.", "MISMATCH"),
+        ):
+            with self.subTest(system=system):
+                self.assertEqual(
+                    captured_delivery(
+                        "new", json.dumps({"system": system}),
+                        api="anthropic-messages", trial_arms=trial_arms,
+                    ),
+                    expected,
+                )
+
+    def test_captured_policy_is_unknown_without_a_known_trial_arm(self):
+        trial_arms = {"old": "Keep old rules.", "new": "Use new rules."}
+        capture = '{"system":"Use new rules."}'
+        for assigned, definition in (("new", None), ("new", {}), ("missing", trial_arms)):
+            with self.subTest(assigned=assigned, definition=definition):
+                self.assertEqual(
+                    captured_delivery(
+                        assigned, capture, api="anthropic-messages", trial_arms=definition,
+                    ),
+                    "UNKNOWN",
+                )
+
+    def test_captured_policy_cannot_distinguish_arms_with_identical_passages(self):
+        for passage, system in (("Use new rules.", "Use new rules."), ("", "Context")):
+            trial_arms = {"old": "Keep old rules.", "new": passage, "copy": passage}
+            for assigned in ("new", "copy"):
+                with self.subTest(assigned=assigned, passage=passage):
+                    self.assertEqual(
+                        captured_delivery(
+                            assigned, json.dumps({"system": system}),
+                            api="anthropic-messages", trial_arms=trial_arms,
+                        ),
+                        "UNKNOWN",
+                    )
 
     def test_captured_policy_rejects_crossing_arm_passages(self):
-        for assigned, alternate in (("A B", "B C"), ("B C", "A B")):
+        trial_arms = {"left": "A B", "right": "B C"}
+        for assigned in trial_arms:
             with self.subTest(assigned=assigned):
                 self.assertEqual(
                     captured_delivery(
                         assigned, '{"system":"A B C"}', api="anthropic-messages",
-                        other_texts=(alternate,),
+                        trial_arms=trial_arms,
                     ),
                     "MISMATCH",
                 )
@@ -179,8 +220,8 @@ class LiveReaderTest(unittest.TestCase):
             with self.subTest(system=system):
                 self.assertEqual(
                     captured_delivery(
-                        "A B C", json.dumps({"system": system}), api="anthropic-messages",
-                        other_texts=("B",),
+                        "long", json.dumps({"system": system}), api="anthropic-messages",
+                        trial_arms={"long": "A B C", "short": "B"},
                     ),
                     expected,
                 )
@@ -195,12 +236,15 @@ class LiveReaderTest(unittest.TestCase):
             ({"previous_response_id": "resp_previous", "input": visible}, "UNKNOWN"),
             ({"conversation": "conv_previous", "input": visible}, "UNKNOWN"),
             ({"input": [{"type": "item_reference", "id": "msg_previous"}, *visible]}, "UNKNOWN"),
+            ({"input": [*visible, {"id": "msg_previous"}]}, "UNKNOWN"),
+            ({"input": [*visible, {"type": None, "id": "msg_previous"}]}, "UNKNOWN"),
+            ({"prompt": {"id": "pmpt_hosted"}, "input": visible}, "UNKNOWN"),
         ):
             with self.subTest(payload=payload):
                 self.assertEqual(
                     captured_delivery(
-                        "Use new rules.", json.dumps(payload), api="openai-responses",
-                        other_texts=("Keep old rules.",),
+                        "new", json.dumps(payload), api="openai-responses",
+                        trial_arms={"old": "Keep old rules.", "new": "Use new rules."},
                     ),
                     expected,
                 )

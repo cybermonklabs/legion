@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { isMainThread } from "node:worker_threads";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -997,7 +996,7 @@ export default function legionExtension(pi: PiApi): void {
         }
         return undefined;
       }
-      const { prompt, ordinaryPrompt, arms } = rootTrial;
+      const { prompt, ordinaryPrompt } = rootTrial;
       if (
         !event.systemPrompt ||
         !prompt ||
@@ -1005,32 +1004,21 @@ export default function legionExtension(pi: PiApi): void {
         ordinaryPrompt === prompt
       )
         return undefined;
-      const systemPrompt = event.systemPrompt.map((block) => {
-        if (block.includes(prompt)) return block.replaceAll(prompt, ordinaryPrompt);
-        let scrubbed = block;
-        for (const { live } of arms) {
-          if (live.intendedText) scrubbed = scrubbed.replaceAll(live.intendedText, "");
-        }
-        return scrubbed;
-      });
+      const systemPrompt = event.systemPrompt.map((block) =>
+        block.replaceAll(prompt, () => ordinaryPrompt)
+      );
       return { systemPrompt, replaceSystemPromptPrefix: true };
     }
-    // The inherited flag only avoids a remote lookup on ordinary worker threads.
-    // The responder in the host, not the flag, authenticates the child's ancestry.
-    const remoteTrial = !isMainThread && Boolean(process.env[systemPromptArmsVariable]);
-    if (!isMainThread && !remoteTrial) return undefined;
     const roster = host.AgentRegistry?.global();
     if (!roster) return undefined;
     const lineage = trialLineageFor(roster);
-    const answer =
-      (await lineage.resolveChild(sessionID)) ??
-      (remoteTrial ? { kind: "unverified" as const } : undefined);
+    const answer = await lineage.resolveChild(sessionID);
     if (!answer) {
       return priorPreparedChildSession === sessionID && event.systemPrompt
         ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
         : undefined;
     }
-    if (answer.kind === "unverified" || !event.systemPrompt) {
+    if (answer.kind === "unverified") {
       const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
       pendingChildTrial = {
         sessionID,
@@ -1050,6 +1038,7 @@ export default function legionExtension(pi: PiApi): void {
         ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
         : undefined;
     }
+    if (!event.systemPrompt) return undefined;
     const records = answer.arms;
     const additions = records
       .map(({ live }) => live.intendedText)

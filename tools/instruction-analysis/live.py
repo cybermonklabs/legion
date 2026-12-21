@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 import json
@@ -76,19 +76,23 @@ def _captured_text(content: object) -> list[str] | None:
 
 
 def captured_delivery(
-    assigned_text: str,
+    assigned_arm: str,
     verified_body: str | bytes | None,
     *,
     api: str,
-    other_texts: Iterable[str] = (),
+    trial_arms: Mapping[str, str] | None,
 ) -> Literal["MATCH", "MISMATCH", "UNKNOWN"]:
     """Check one authenticated, reconstructed CAPTURED request, never a hook.
 
-    The caller supplies the body only after verifying the capture's session,
-    turn, integrity and content encoding. A missing or incomplete carrier,
-    including a Responses delta with an unobserved prefix, is unknown.
+    Supply the complete trial definition loaded independently of the captured
+    body and its intent record. Supply the body only after verifying capture
+    identity, integrity and encoding. An unobserved prefix is unknown.
     """
-    if verified_body is None:
+    if verified_body is None or trial_arms is None or len(trial_arms) < 2 or assigned_arm not in trial_arms:
+        return "UNKNOWN"
+    assigned_text = trial_arms[assigned_arm]
+    alternatives = {text for arm, text in trial_arms.items() if arm != assigned_arm}
+    if assigned_text in alternatives:
         return "UNKNOWN"
     try:
         payload = json.loads(verified_body)
@@ -100,7 +104,7 @@ def captured_delivery(
     if api == "anthropic-messages":
         blocks = _captured_text(payload.get("system"))
     elif api in ("openai-responses", "openai-codex-responses", "openai-completions"):
-        if payload.get("previous_response_id") is not None or payload.get("conversation") is not None:
+        if any(payload.get(key) is not None for key in ("previous_response_id", "conversation", "prompt")):
             return "UNKNOWN"
         blocks = []
         if "instructions" in payload:
@@ -115,6 +119,8 @@ def captured_delivery(
         for message in messages:
             if not isinstance(message, dict) or message.get("type") in ("item_reference", "compaction", "compaction_summary"):
                 return "UNKNOWN"
+            if message.get("type") is None and isinstance(message.get("id"), str) and "content" not in message:
+                return "UNKNOWN"
             leading = leading and message.get("role") in ("system", "developer")
             if leading:
                 block = _captured_text(message.get("content"))
@@ -124,9 +130,6 @@ def captured_delivery(
     else:
         return "UNKNOWN"
     if blocks is None:
-        return "UNKNOWN"
-    alternatives = set(other_texts)
-    if not alternatives or assigned_text in alternatives:
         return "UNKNOWN"
     assigned = re.compile(f"(?={re.escape(assigned_text)})") if assigned_text else None
     competitors = [
