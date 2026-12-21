@@ -1448,6 +1448,7 @@ exports_files(
         "//packages/envoy/modelreplay:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 

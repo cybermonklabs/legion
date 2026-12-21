@@ -1216,3 +1216,13 @@ go_control_test(
     library = ":dispatch_lib",
     patch = "//scripts:e2e/testdata/issue-create-receiver-unknown-off.patch",
 )
+
+# The nested models command validates these paths in the committed manifest.
+# keep
+exports_files(
+    [
+        "merge_state.go",
+        "startup_github_loops.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

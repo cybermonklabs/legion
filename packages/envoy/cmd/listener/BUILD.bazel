@@ -1000,3 +1000,10 @@ exports_files(
         "//packages/daemon/internal/agenthistory:__pkg__",
     ],
 )
+
+# The nested models command validates this path in the committed manifest.
+# keep
+exports_files(
+    ["merge_state.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

@@ -20,6 +20,7 @@ go_test(
     ],
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
+    visibility = ["//tools/models/internal/runner:__pkg__"],  # keep
     deps = [
         ":fixturelock",
         "//packages/envoy/modelreplay",

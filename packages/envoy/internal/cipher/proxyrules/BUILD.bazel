@@ -158,3 +158,16 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The nested models command validates the airlock model's directory, fault patches,
+# patch targets and fuzz corpus before it selects the fixture model.
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = ["airlock.go"] + glob([
+        "lean/**",
+        "testdata/fuzz/FuzzAirlock/**",
+        "testdata/mutants/*.patch",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

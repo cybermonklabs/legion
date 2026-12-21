@@ -71,3 +71,10 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
+
+# The nested models command validates this path in the committed manifest.
+# keep
+exports_files(
+    ["github.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
