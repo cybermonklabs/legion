@@ -852,3 +852,58 @@ func TestReplyMayNotCarryAnAnchor(t *testing.T) {
 		}
 	}
 }
+
+// A comment route gives the comment.anchor_refreshed of its own comment where a refresh it runs
+// moves that comment's anchor (giveCommentAnchorRefreshes), and a comment it closes is refreshed by
+// no refresh, so it owes none. The mark under an open comment goes in a browser's edit, which runs
+// no refresh (the settle window is an hour). The resolve that follows registers the comment
+// resolved: its margin write's refresh passes it, so the resolve stores no refresh of it and its
+// commit, which fails where a refresh was owed and never given, answers 200. The reopen registers
+// it open: its margin write's refresh orphans the anchor, and the route stores the comment's event,
+// built from the reopened row, before its comment.reopened.
+func TestAReopenGivesTheRefreshOfItsCommentAndAResolveOwesNone(t *testing.T) {
+	t.Parallel()
+	documentService, handler, database := browserDocumentService(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Reopen a comment whose mark went", "The quick brown fox")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Look here.", "anchor": map[string]any{"artifact": "spec", "quote": "brown"},
+	}, "alice")
+	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, "The quick fox\n")
+
+	beforeResolve := lastEventID(t, database)
+	if resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice"); resolved.Code != http.StatusOK {
+		t.Fatalf("resolve the comment: status=%d body=%s", resolved.Code, resolved.Body.String())
+	}
+	for _, event := range storedCommentEvents(t, database, comment.ID, beforeResolve) {
+		if event.eventType == "comment.anchor_refreshed" {
+			t.Fatalf("the resolve stored %s, want no refresh of the comment it closes", event.raw)
+		}
+	}
+
+	beforeReopen := lastEventID(t, database)
+	if reopened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reopen", map[string]any{}, "alice"); reopened.Code != http.StatusOK {
+		t.Fatalf("reopen the comment: status=%d body=%s", reopened.Code, reopened.Body.String())
+	}
+	var types []string
+	var refreshed *storedCommentEvent
+	for _, event := range storedCommentEvents(t, database, comment.ID, beforeReopen) {
+		types = append(types, event.eventType)
+		if event.eventType == "comment.anchor_refreshed" {
+			if refreshed != nil {
+				t.Fatalf("the reopen stored a second comment.anchor_refreshed: %s", event.raw)
+			}
+			refreshed = &event
+		}
+	}
+	if refreshed == nil || len(types) < 2 || types[0] != "comment.anchor_refreshed" || types[len(types)-1] != "comment.reopened" {
+		t.Fatalf("the reopen stored %v of the comment, want its comment.anchor_refreshed first and its comment.reopened last", types)
+	}
+	payload := refreshed.payload
+	anchor, _ := payload["anchor"].(map[string]any)
+	if payload["id"] != comment.ID || payload["body"] != "Look here." || payload["resolved"] != false || payload["resolved_by"] != nil ||
+		anchor == nil || anchor["artifact_id"] != issue.PrimaryArtifactID || anchor["mark_id"] != comment.Anchor.MarkID ||
+		anchor["quote"] != "brown" || anchor["orphaned"] != true ||
+		payload["artifact_name"] != "spec.md" || payload["project_key"] != "TEST" || payload["artifact_slug"] != "spec" {
+		t.Fatalf("the reopen's comment.anchor_refreshed = %s, want the reopened comment with its anchor orphaned at quote \"brown\" and its document's name, project and slug", refreshed.raw)
+	}
+}

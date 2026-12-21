@@ -310,7 +310,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		markdown = *input.Spec
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	// The issue's row and its spec's artifacts row are both written below, after the document
 	// work, so what they will hold is recorded for the reads of this transaction that need it.
 	// The address is the key the spec's insert names - the issue's key and the 'spec' slug -
@@ -568,7 +568,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// A seeded spec never passed through a live edit, so nothing has queued the document
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
-	s.deps.Docs.ScheduleSettlement(artifactID)
+	s.scheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)

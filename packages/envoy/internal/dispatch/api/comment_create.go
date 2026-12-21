@@ -1004,7 +1004,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	// The owner lock above decided this comment is written, a closed issue's included, so its
 	// anchor's document writes are comment marks (docs.WithCommentMarks); a suggestion's are not,
 	// and the document service still refuses them on a closed issue.
@@ -1114,7 +1114,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	waitingOn := threadTarget.waitingOnAfter(turn)
 	if comment.Anchor != nil {
-		s.registerCommentAnchor(ledger, comment, actor, false)
+		registerCommentAnchor(ledger, comment)
 		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, nil, projectionKind), actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1137,7 +1137,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			root.ResolvedBy = nil
 			root.ResolvedAt = nil
 			reopenedRoot = &root
-			s.registerCommentAnchor(ledger, root, actor, true)
+			registerCommentAnchor(ledger, root)
 			reopenedArtifactName, err = s.commentArtifactName(r.Context(), tx, root)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -1164,6 +1164,16 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 				s.writeHandlerError(w, r, err)
 				return
 			}
+		}
+	}
+	if err := s.giveCommentAnchorRefreshes(documentCtx, tx, ledger, comment, actor, false); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if reopenedRoot != nil {
+		if err := s.giveCommentAnchorRefreshes(documentCtx, tx, ledger, *reopenedRoot, actor, true); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 	}
 	attempts := make([]model.CommentDelivery, len(resolvedMentions))
