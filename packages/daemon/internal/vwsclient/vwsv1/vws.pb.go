@@ -1,10 +1,31 @@
 // The pod sockets of the virtual working copy, served by vwsd: /vws/run/admin/admin.sock (status,
 // mount, unmount, move_base), alone in a directory that a role's container hides with a bind over
-// it, and /vws/run/record.sock (changes). Each connection carries one request and its answer.
-// Each message on it is a 4-byte big-endian length, then an Envelope.
+// it, and /vws/run/record.sock (changes, mount_task_copy, unmount_task_copy). Each connection carries
+// one request and its answer, apart from changes, below. Each message on it is a 4-byte big-endian
+// length, then an Envelope.
 // A request Envelope holds a Request; the answer holds the Response with the same member, or an
 // Error. admin.sock refuses a workspace_path outside /vws/workspaces/ with PERMISSION. Every id is
 // its raw bytes, not hex, as in lattice.objects.v1; a commit id of the wrong length is INVALID.
+//
+// changes is the one exchange of several messages on its connection. vwsd walks the workspace's
+// upper directory depth first and sends Response.changes frames (ChangesFrame), each Envelope at
+// most 1 MiB. A new directory's own DIR entry is in a frame sent before anything below it. When
+// ChangesRequest.prune is set and the walk reaches an upper directory that the lower lacks (the
+// commit's index has no entry at that path, so nothing in it is tracked), vwsd first sends that
+// directory's own DIR entry, in a frame that it flushes before the question, then sends
+// Response.new_dir and reads the client's Request.verdict, naming the same path, before it reads
+// inside that directory. So each question follows its directory's DIR entry, which is sent whatever
+// the verdict: descend reads the directory, and each new directory inside it gets its own question;
+// skip leaves it as its one DIR entry. A directory that the lower has is always read, and so is a
+// REDIRECT_DIR or an OPAQUE_DIR, and a directory whose presence in the lower vwsd cannot learn (a
+// store fault filling a lower directory on its path). A verdict naming another path is Error
+// INVALID. vwsd waits at most 10 s for a verdict, then ends with Error UNAVAILABLE. Last comes
+// Response.end, the number of entries sent in frames, or an Error. The client's deadline applies to
+// each message, not to the whole answer.
+//
+// A CHECKOUT mount (Mode) answers changes and move_base with Error UNAVAILABLE naming its mode:
+// jj's own local working copy records that workspace's changes and moves its base, and it has no
+// upper.
 //
 // Legion holds byte-for-byte copies (packages/daemon/internal/vwsclient/vwsv1/vws.proto,
 // packages/pi-legion/src/vws.proto), and rust/jj-vws generates from this file, so it carries no
@@ -82,6 +103,63 @@ func (Listing) EnumDescriptor() ([]byte, []int) {
 	return file_vws_proto_rawDescGZIP(), []int{0}
 }
 
+// How vwsd makes a workspace. The request that makes the workspace declares it, and an unset mode
+// (MODE_UNSPECIFIED) is VIRTUAL, so a workspace is lazy unless its request says it reads the whole
+// tree.
+type Mode int32
+
+const (
+	Mode_MODE_UNSPECIFIED Mode = 0
+	// The overlay over the commit's tree, served lazily through FUSE; making it copies nothing and
+	// writes no file.
+	Mode_VIRTUAL Mode = 1
+	// A plain writable checkout on the pod's disk, with no overlay and no FUSE, for a job that reads
+	// the whole tree, where an overlay is slower than a checkout. jj's own local working copy fills
+	// it and records its changes.
+	Mode_CHECKOUT Mode = 2
+)
+
+// Enum value maps for Mode.
+var (
+	Mode_name = map[int32]string{
+		0: "MODE_UNSPECIFIED",
+		1: "VIRTUAL",
+		2: "CHECKOUT",
+	}
+	Mode_value = map[string]int32{
+		"MODE_UNSPECIFIED": 0,
+		"VIRTUAL":          1,
+		"CHECKOUT":         2,
+	}
+)
+
+func (x Mode) Enum() *Mode {
+	p := new(Mode)
+	*p = x
+	return p
+}
+
+func (x Mode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Mode) Descriptor() protoreflect.EnumDescriptor {
+	return file_vws_proto_enumTypes[1].Descriptor()
+}
+
+func (Mode) Type() protoreflect.EnumType {
+	return &file_vws_proto_enumTypes[1]
+}
+
+func (x Mode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Mode.Descriptor instead.
+func (Mode) EnumDescriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{1}
+}
+
 type Error_Code int32
 
 const (
@@ -124,11 +202,11 @@ func (x Error_Code) String() string {
 }
 
 func (Error_Code) Descriptor() protoreflect.EnumDescriptor {
-	return file_vws_proto_enumTypes[1].Descriptor()
+	return file_vws_proto_enumTypes[2].Descriptor()
 }
 
 func (Error_Code) Type() protoreflect.EnumType {
-	return &file_vws_proto_enumTypes[1]
+	return &file_vws_proto_enumTypes[2]
 }
 
 func (x Error_Code) Number() protoreflect.EnumNumber {
@@ -173,11 +251,11 @@ func (x StatusResult_State) String() string {
 }
 
 func (StatusResult_State) Descriptor() protoreflect.EnumDescriptor {
-	return file_vws_proto_enumTypes[2].Descriptor()
+	return file_vws_proto_enumTypes[3].Descriptor()
 }
 
 func (StatusResult_State) Type() protoreflect.EnumType {
-	return &file_vws_proto_enumTypes[2]
+	return &file_vws_proto_enumTypes[3]
 }
 
 func (x StatusResult_State) Number() protoreflect.EnumNumber {
@@ -237,11 +315,11 @@ func (x ChangeEntry_Kind) String() string {
 }
 
 func (ChangeEntry_Kind) Descriptor() protoreflect.EnumDescriptor {
-	return file_vws_proto_enumTypes[3].Descriptor()
+	return file_vws_proto_enumTypes[4].Descriptor()
 }
 
 func (ChangeEntry_Kind) Type() protoreflect.EnumType {
-	return &file_vws_proto_enumTypes[3]
+	return &file_vws_proto_enumTypes[4]
 }
 
 func (x ChangeEntry_Kind) Number() protoreflect.EnumNumber {
@@ -250,7 +328,7 @@ func (x ChangeEntry_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ChangeEntry_Kind.Descriptor instead.
 func (ChangeEntry_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_vws_proto_rawDescGZIP(), []int{15, 0}
+	return file_vws_proto_rawDescGZIP(), []int{22, 0}
 }
 
 type Envelope struct {
@@ -360,6 +438,9 @@ type Request struct {
 	//	*Request_Unmount
 	//	*Request_MoveBase
 	//	*Request_Changes
+	//	*Request_MountTaskCopy
+	//	*Request_UnmountTaskCopy
+	//	*Request_Verdict
 	Member isRequest_Member `protobuf_oneof:"member"`
 	// LEGION_SESSION_ID of the caller.
 	SessionId     string `protobuf:"bytes,15,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -449,6 +530,33 @@ func (x *Request) GetChanges() *ChangesRequest {
 	return nil
 }
 
+func (x *Request) GetMountTaskCopy() *MountTaskCopyRequest {
+	if x != nil {
+		if x, ok := x.Member.(*Request_MountTaskCopy); ok {
+			return x.MountTaskCopy
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetUnmountTaskCopy() *UnmountTaskCopyRequest {
+	if x != nil {
+		if x, ok := x.Member.(*Request_UnmountTaskCopy); ok {
+			return x.UnmountTaskCopy
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetVerdict() *ChangesVerdict {
+	if x != nil {
+		if x, ok := x.Member.(*Request_Verdict); ok {
+			return x.Verdict
+		}
+	}
+	return nil
+}
+
 func (x *Request) GetSessionId() string {
 	if x != nil {
 		return x.SessionId
@@ -480,6 +588,18 @@ type Request_Changes struct {
 	Changes *ChangesRequest `protobuf:"bytes,5,opt,name=changes,proto3,oneof"`
 }
 
+type Request_MountTaskCopy struct {
+	MountTaskCopy *MountTaskCopyRequest `protobuf:"bytes,13,opt,name=mount_task_copy,json=mountTaskCopy,proto3,oneof"`
+}
+
+type Request_UnmountTaskCopy struct {
+	UnmountTaskCopy *UnmountTaskCopyRequest `protobuf:"bytes,14,opt,name=unmount_task_copy,json=unmountTaskCopy,proto3,oneof"`
+}
+
+type Request_Verdict struct {
+	Verdict *ChangesVerdict `protobuf:"bytes,16,opt,name=verdict,proto3,oneof"`
+}
+
 func (*Request_Status) isRequest_Member() {}
 
 func (*Request_Mount) isRequest_Member() {}
@@ -490,6 +610,12 @@ func (*Request_MoveBase) isRequest_Member() {}
 
 func (*Request_Changes) isRequest_Member() {}
 
+func (*Request_MountTaskCopy) isRequest_Member() {}
+
+func (*Request_UnmountTaskCopy) isRequest_Member() {}
+
+func (*Request_Verdict) isRequest_Member() {}
+
 type Response struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Member:
@@ -499,6 +625,10 @@ type Response struct {
 	//	*Response_Unmount
 	//	*Response_MoveBase
 	//	*Response_Changes
+	//	*Response_MountTaskCopy
+	//	*Response_UnmountTaskCopy
+	//	*Response_NewDir
+	//	*Response_End
 	Member        isResponse_Member `protobuf_oneof:"member"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -577,10 +707,46 @@ func (x *Response) GetMoveBase() *MoveBaseResult {
 	return nil
 }
 
-func (x *Response) GetChanges() *ChangesResult {
+func (x *Response) GetChanges() *ChangesFrame {
 	if x != nil {
 		if x, ok := x.Member.(*Response_Changes); ok {
 			return x.Changes
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetMountTaskCopy() *MountTaskCopyResult {
+	if x != nil {
+		if x, ok := x.Member.(*Response_MountTaskCopy); ok {
+			return x.MountTaskCopy
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetUnmountTaskCopy() *UnmountTaskCopyResult {
+	if x != nil {
+		if x, ok := x.Member.(*Response_UnmountTaskCopy); ok {
+			return x.UnmountTaskCopy
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetNewDir() *ChangesNewDir {
+	if x != nil {
+		if x, ok := x.Member.(*Response_NewDir); ok {
+			return x.NewDir
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetEnd() *ChangesEnd {
+	if x != nil {
+		if x, ok := x.Member.(*Response_End); ok {
+			return x.End
 		}
 	}
 	return nil
@@ -607,7 +773,23 @@ type Response_MoveBase struct {
 }
 
 type Response_Changes struct {
-	Changes *ChangesResult `protobuf:"bytes,5,opt,name=changes,proto3,oneof"`
+	Changes *ChangesFrame `protobuf:"bytes,5,opt,name=changes,proto3,oneof"`
+}
+
+type Response_MountTaskCopy struct {
+	MountTaskCopy *MountTaskCopyResult `protobuf:"bytes,13,opt,name=mount_task_copy,json=mountTaskCopy,proto3,oneof"`
+}
+
+type Response_UnmountTaskCopy struct {
+	UnmountTaskCopy *UnmountTaskCopyResult `protobuf:"bytes,14,opt,name=unmount_task_copy,json=unmountTaskCopy,proto3,oneof"`
+}
+
+type Response_NewDir struct {
+	NewDir *ChangesNewDir `protobuf:"bytes,16,opt,name=new_dir,json=newDir,proto3,oneof"`
+}
+
+type Response_End struct {
+	End *ChangesEnd `protobuf:"bytes,17,opt,name=end,proto3,oneof"`
 }
 
 func (*Response_Status) isResponse_Member() {}
@@ -619,6 +801,14 @@ func (*Response_Unmount) isResponse_Member() {}
 func (*Response_MoveBase) isResponse_Member() {}
 
 func (*Response_Changes) isResponse_Member() {}
+
+func (*Response_MountTaskCopy) isResponse_Member() {}
+
+func (*Response_UnmountTaskCopy) isResponse_Member() {}
+
+func (*Response_NewDir) isResponse_Member() {}
+
+func (*Response_End) isResponse_Member() {}
 
 type Error struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -794,6 +984,9 @@ type MountStatus struct {
 	MountId       []byte                 `protobuf:"bytes,3,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
 	UpperEntries  uint64                 `protobuf:"varint,4,opt,name=upper_entries,json=upperEntries,proto3" json:"upper_entries,omitempty"`
 	Files         uint64                 `protobuf:"varint,5,opt,name=files,proto3" json:"files,omitempty"`
+	// The mode vwsd made the workspace in: VIRTUAL or CHECKOUT, never MODE_UNSPECIFIED, since an
+	// unset request mode is mounted VIRTUAL.
+	Mode          Mode `protobuf:"varint,6,opt,name=mode,proto3,enum=lattice.vws.v1.Mode" json:"mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -863,16 +1056,38 @@ func (x *MountStatus) GetFiles() uint64 {
 	return 0
 }
 
+func (x *MountStatus) GetMode() Mode {
+	if x != nil {
+		return x.Mode
+	}
+	return Mode_MODE_UNSPECIFIED
+}
+
 type MountRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspacePath string                 `protobuf:"bytes,1,opt,name=workspace_path,json=workspacePath,proto3" json:"workspace_path,omitempty"`
 	Repo          string                 `protobuf:"bytes,2,opt,name=repo,proto3" json:"repo,omitempty"`
 	CommitId      []byte                 `protobuf:"bytes,3,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
-	Listing       Listing                `protobuf:"varint,4,opt,name=listing,proto3,enum=lattice.vws.v1.Listing" json:"listing,omitempty"`
-	Uid           uint32                 `protobuf:"varint,5,opt,name=uid,proto3" json:"uid,omitempty"`
-	Gid           uint32                 `protobuf:"varint,6,opt,name=gid,proto3" json:"gid,omitempty"`
+	// VIRTUAL only; a CHECKOUT mount has no lower layer to list.
+	Listing Listing `protobuf:"varint,4,opt,name=listing,proto3,enum=lattice.vws.v1.Listing" json:"listing,omitempty"`
+	Uid     uint32  `protobuf:"varint,5,opt,name=uid,proto3" json:"uid,omitempty"`
+	Gid     uint32  `protobuf:"varint,6,opt,name=gid,proto3" json:"gid,omitempty"`
 	// <key-lower> for an issue's workspace, <key-lower>.<part> for a task copy.
-	Workspace     string `protobuf:"bytes,7,opt,name=workspace,proto3" json:"workspace,omitempty"`
+	Workspace string `protobuf:"bytes,7,opt,name=workspace,proto3" json:"workspace,omitempty"`
+	// The request's own declaration; unset is VIRTUAL. For CHECKOUT, vwsd fetches the commit's tree
+	// as one pack, computes each object's id and checks that the tree is complete, makes the
+	// workspace's checkout directory empty and owned by uid:gid, and bind-mounts it at
+	// workspace_path; jj then writes the files. It answers BUSY naming the bytes when the disk's free
+	// bytes are below twice the tree's blob bytes plus vwsd's disk reserve; INVALID naming the kept
+	// mode when the kept workspace at workspace_path was made in the other mode; and, with a save
+	// server, INVALID naming the head save when the workspace has one.
+	Mode Mode `protobuf:"varint,8,opt,name=mode,proto3,enum=lattice.vws.v1.Mode" json:"mode,omitempty"`
+	// The kind of job the mount serves, for vwsd's break-even counter: a VIRTUAL mount whose busy
+	// time (the wall time with at least one of its requests in vwsd) passes vwsd's break-even time
+	// logs lazy-past-break-even with this kind, once, and adds 1 to
+	// vwsd_lazy_past_break_even_total{job_kind}. The counter shows which kinds of job should declare
+	// CHECKOUT.
+	JobKind       string `protobuf:"bytes,9,opt,name=job_kind,json=jobKind,proto3" json:"job_kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -956,12 +1171,28 @@ func (x *MountRequest) GetWorkspace() string {
 	return ""
 }
 
+func (x *MountRequest) GetMode() Mode {
+	if x != nil {
+		return x.Mode
+	}
+	return Mode_MODE_UNSPECIFIED
+}
+
+func (x *MountRequest) GetJobKind() string {
+	if x != nil {
+		return x.JobKind
+	}
+	return ""
+}
+
 type MountResult struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	MountId []byte                 `protobuf:"bytes,1,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
-	Files   uint64                 `protobuf:"varint,2,opt,name=files,proto3" json:"files,omitempty"`
-	Bytes   uint64                 `protobuf:"varint,3,opt,name=bytes,proto3" json:"bytes,omitempty"`
-	ReadyMs uint64                 `protobuf:"varint,4,opt,name=ready_ms,json=readyMs,proto3" json:"ready_ms,omitempty"`
+	// For a CHECKOUT mount, the tree's entries and its blob bytes. For a VIRTUAL mount, 0 when mount
+	// answers; status's files gives the total once vwsd has filled every directory in the background.
+	Files   uint64 `protobuf:"varint,2,opt,name=files,proto3" json:"files,omitempty"`
+	Bytes   uint64 `protobuf:"varint,3,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	ReadyMs uint64 `protobuf:"varint,4,opt,name=ready_ms,json=readyMs,proto3" json:"ready_ms,omitempty"`
 	// The head save of the workspace on lattice's server; empty when there is none or no save server.
 	RestoreSnapshotId []byte `protobuf:"bytes,5,opt,name=restore_snapshot_id,json=restoreSnapshotId,proto3" json:"restore_snapshot_id,omitempty"`
 	unknownFields     protoimpl.UnknownFields
@@ -1113,6 +1344,195 @@ func (*UnmountResult) Descriptor() ([]byte, []int) {
 	return file_vws_proto_rawDescGZIP(), []int{10}
 }
 
+// On record.sock, mounts <W>.<part>, where <W> is the one workspace mounted through admin.sock.
+// Neither task-copy operation changes <W> itself or moves a base.
+type MountTaskCopyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Legion's task part: a slug, optionally followed by a later give's .N, matching
+	// ^[a-z0-9][a-z0-9-]{0,39}(\.([2-9]|[1-9][0-9]+))?$.
+	Part          string `protobuf:"bytes,1,opt,name=part,proto3" json:"part,omitempty"`
+	CommitId      []byte `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MountTaskCopyRequest) Reset() {
+	*x = MountTaskCopyRequest{}
+	mi := &file_vws_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MountTaskCopyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MountTaskCopyRequest) ProtoMessage() {}
+
+func (x *MountTaskCopyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MountTaskCopyRequest.ProtoReflect.Descriptor instead.
+func (*MountTaskCopyRequest) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *MountTaskCopyRequest) GetPart() string {
+	if x != nil {
+		return x.Part
+	}
+	return ""
+}
+
+func (x *MountTaskCopyRequest) GetCommitId() []byte {
+	if x != nil {
+		return x.CommitId
+	}
+	return nil
+}
+
+type MountTaskCopyResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspacePath string                 `protobuf:"bytes,1,opt,name=workspace_path,json=workspacePath,proto3" json:"workspace_path,omitempty"`
+	MountId       []byte                 `protobuf:"bytes,2,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MountTaskCopyResult) Reset() {
+	*x = MountTaskCopyResult{}
+	mi := &file_vws_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MountTaskCopyResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MountTaskCopyResult) ProtoMessage() {}
+
+func (x *MountTaskCopyResult) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MountTaskCopyResult.ProtoReflect.Descriptor instead.
+func (*MountTaskCopyResult) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *MountTaskCopyResult) GetWorkspacePath() string {
+	if x != nil {
+		return x.WorkspacePath
+	}
+	return ""
+}
+
+func (x *MountTaskCopyResult) GetMountId() []byte {
+	if x != nil {
+		return x.MountId
+	}
+	return nil
+}
+
+// On record.sock, unmounts only <W>.<part>; BUSY when umount(2) answers EBUSY.
+type UnmountTaskCopyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Part          string                 `protobuf:"bytes,1,opt,name=part,proto3" json:"part,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnmountTaskCopyRequest) Reset() {
+	*x = UnmountTaskCopyRequest{}
+	mi := &file_vws_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnmountTaskCopyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnmountTaskCopyRequest) ProtoMessage() {}
+
+func (x *UnmountTaskCopyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnmountTaskCopyRequest.ProtoReflect.Descriptor instead.
+func (*UnmountTaskCopyRequest) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *UnmountTaskCopyRequest) GetPart() string {
+	if x != nil {
+		return x.Part
+	}
+	return ""
+}
+
+type UnmountTaskCopyResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnmountTaskCopyResult) Reset() {
+	*x = UnmountTaskCopyResult{}
+	mi := &file_vws_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnmountTaskCopyResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnmountTaskCopyResult) ProtoMessage() {}
+
+func (x *UnmountTaskCopyResult) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnmountTaskCopyResult.ProtoReflect.Descriptor instead.
+func (*UnmountTaskCopyResult) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{14}
+}
+
 type MoveBaseRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspacePath string                 `protobuf:"bytes,1,opt,name=workspace_path,json=workspacePath,proto3" json:"workspace_path,omitempty"`
@@ -1124,7 +1544,7 @@ type MoveBaseRequest struct {
 
 func (x *MoveBaseRequest) Reset() {
 	*x = MoveBaseRequest{}
-	mi := &file_vws_proto_msgTypes[11]
+	mi := &file_vws_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1136,7 +1556,7 @@ func (x *MoveBaseRequest) String() string {
 func (*MoveBaseRequest) ProtoMessage() {}
 
 func (x *MoveBaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_vws_proto_msgTypes[11]
+	mi := &file_vws_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1149,7 +1569,7 @@ func (x *MoveBaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveBaseRequest.ProtoReflect.Descriptor instead.
 func (*MoveBaseRequest) Descriptor() ([]byte, []int) {
-	return file_vws_proto_rawDescGZIP(), []int{11}
+	return file_vws_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *MoveBaseRequest) GetWorkspacePath() string {
@@ -1184,7 +1604,7 @@ type MoveBaseResult struct {
 
 func (x *MoveBaseResult) Reset() {
 	*x = MoveBaseResult{}
-	mi := &file_vws_proto_msgTypes[12]
+	mi := &file_vws_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1196,7 +1616,7 @@ func (x *MoveBaseResult) String() string {
 func (*MoveBaseResult) ProtoMessage() {}
 
 func (x *MoveBaseResult) ProtoReflect() protoreflect.Message {
-	mi := &file_vws_proto_msgTypes[12]
+	mi := &file_vws_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1209,7 +1629,7 @@ func (x *MoveBaseResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveBaseResult.ProtoReflect.Descriptor instead.
 func (*MoveBaseResult) Descriptor() ([]byte, []int) {
-	return file_vws_proto_rawDescGZIP(), []int{12}
+	return file_vws_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *MoveBaseResult) GetMountId() []byte {
@@ -1236,13 +1656,15 @@ func (x *MoveBaseResult) GetReadyMs() uint64 {
 type ChangesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspacePath string                 `protobuf:"bytes,1,opt,name=workspace_path,json=workspacePath,proto3" json:"workspace_path,omitempty"`
+	// Ask about each new directory (Response.new_dir) before reading inside it.
+	Prune         bool `protobuf:"varint,2,opt,name=prune,proto3" json:"prune,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ChangesRequest) Reset() {
 	*x = ChangesRequest{}
-	mi := &file_vws_proto_msgTypes[13]
+	mi := &file_vws_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1254,7 +1676,7 @@ func (x *ChangesRequest) String() string {
 func (*ChangesRequest) ProtoMessage() {}
 
 func (x *ChangesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_vws_proto_msgTypes[13]
+	mi := &file_vws_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1267,7 +1689,7 @@ func (x *ChangesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangesRequest.ProtoReflect.Descriptor instead.
 func (*ChangesRequest) Descriptor() ([]byte, []int) {
-	return file_vws_proto_rawDescGZIP(), []int{13}
+	return file_vws_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ChangesRequest) GetWorkspacePath() string {
@@ -1277,28 +1699,36 @@ func (x *ChangesRequest) GetWorkspacePath() string {
 	return ""
 }
 
-type ChangesResult struct {
+func (x *ChangesRequest) GetPrune() bool {
+	if x != nil {
+		return x.Prune
+	}
+	return false
+}
+
+// One frame of the record of changes; its Envelope is at most 1 MiB.
+type ChangesFrame struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Entries       []*ChangeEntry         `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ChangesResult) Reset() {
-	*x = ChangesResult{}
-	mi := &file_vws_proto_msgTypes[14]
+func (x *ChangesFrame) Reset() {
+	*x = ChangesFrame{}
+	mi := &file_vws_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ChangesResult) String() string {
+func (x *ChangesFrame) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ChangesResult) ProtoMessage() {}
+func (*ChangesFrame) ProtoMessage() {}
 
-func (x *ChangesResult) ProtoReflect() protoreflect.Message {
-	mi := &file_vws_proto_msgTypes[14]
+func (x *ChangesFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1309,16 +1739,160 @@ func (x *ChangesResult) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ChangesResult.ProtoReflect.Descriptor instead.
-func (*ChangesResult) Descriptor() ([]byte, []int) {
-	return file_vws_proto_rawDescGZIP(), []int{14}
+// Deprecated: Use ChangesFrame.ProtoReflect.Descriptor instead.
+func (*ChangesFrame) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{18}
 }
 
-func (x *ChangesResult) GetEntries() []*ChangeEntry {
+func (x *ChangesFrame) GetEntries() []*ChangeEntry {
 	if x != nil {
 		return x.Entries
 	}
 	return nil
+}
+
+// A directory of the upper that the lower lacks, relative to the workspace root, '/'-separated, as
+// ChangeEntry.path. vwsd reads nothing inside it until the client's verdict.
+type ChangesNewDir struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          []byte                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChangesNewDir) Reset() {
+	*x = ChangesNewDir{}
+	mi := &file_vws_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChangesNewDir) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChangesNewDir) ProtoMessage() {}
+
+func (x *ChangesNewDir) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChangesNewDir.ProtoReflect.Descriptor instead.
+func (*ChangesNewDir) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ChangesNewDir) GetPath() []byte {
+	if x != nil {
+		return x.Path
+	}
+	return nil
+}
+
+// The client's answer to a ChangesNewDir: the same path, and whether vwsd reads inside it.
+type ChangesVerdict struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          []byte                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Descend       bool                   `protobuf:"varint,2,opt,name=descend,proto3" json:"descend,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChangesVerdict) Reset() {
+	*x = ChangesVerdict{}
+	mi := &file_vws_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChangesVerdict) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChangesVerdict) ProtoMessage() {}
+
+func (x *ChangesVerdict) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChangesVerdict.ProtoReflect.Descriptor instead.
+func (*ChangesVerdict) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ChangesVerdict) GetPath() []byte {
+	if x != nil {
+		return x.Path
+	}
+	return nil
+}
+
+func (x *ChangesVerdict) GetDescend() bool {
+	if x != nil {
+		return x.Descend
+	}
+	return false
+}
+
+// The last message of a changes exchange: how many entries the frames carried.
+type ChangesEnd struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Count         uint64                 `protobuf:"varint,1,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChangesEnd) Reset() {
+	*x = ChangesEnd{}
+	mi := &file_vws_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChangesEnd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChangesEnd) ProtoMessage() {}
+
+func (x *ChangesEnd) ProtoReflect() protoreflect.Message {
+	mi := &file_vws_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChangesEnd.ProtoReflect.Descriptor instead.
+func (*ChangesEnd) Descriptor() ([]byte, []int) {
+	return file_vws_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ChangesEnd) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
 }
 
 // One entry of a workspace's upper directory, the overlay's record of changes.
@@ -1340,7 +1914,7 @@ type ChangeEntry struct {
 
 func (x *ChangeEntry) Reset() {
 	*x = ChangeEntry{}
-	mi := &file_vws_proto_msgTypes[15]
+	mi := &file_vws_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1352,7 +1926,7 @@ func (x *ChangeEntry) String() string {
 func (*ChangeEntry) ProtoMessage() {}
 
 func (x *ChangeEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_vws_proto_msgTypes[15]
+	mi := &file_vws_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1365,7 +1939,7 @@ func (x *ChangeEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangeEntry.ProtoReflect.Descriptor instead.
 func (*ChangeEntry) Descriptor() ([]byte, []int) {
-	return file_vws_proto_rawDescGZIP(), []int{15}
+	return file_vws_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ChangeEntry) GetPath() []byte {
@@ -1426,25 +2000,32 @@ const file_vws_proto_rawDesc = "" +
 	"\arequest\x18\x01 \x01(\v2\x17.lattice.vws.v1.RequestH\x00R\arequest\x126\n" +
 	"\bresponse\x18\x02 \x01(\v2\x18.lattice.vws.v1.ResponseH\x00R\bresponse\x12-\n" +
 	"\x05error\x18\x03 \x01(\v2\x15.lattice.vws.v1.ErrorH\x00R\x05errorB\x06\n" +
-	"\x04body\"\xdf\x02\n" +
+	"\x04body\"\xc1\x04\n" +
 	"\aRequest\x127\n" +
 	"\x06status\x18\x01 \x01(\v2\x1d.lattice.vws.v1.StatusRequestH\x00R\x06status\x124\n" +
 	"\x05mount\x18\x02 \x01(\v2\x1c.lattice.vws.v1.MountRequestH\x00R\x05mount\x12:\n" +
 	"\aunmount\x18\x03 \x01(\v2\x1e.lattice.vws.v1.UnmountRequestH\x00R\aunmount\x12>\n" +
 	"\tmove_base\x18\x04 \x01(\v2\x1f.lattice.vws.v1.MoveBaseRequestH\x00R\bmoveBase\x12:\n" +
-	"\achanges\x18\x05 \x01(\v2\x1e.lattice.vws.v1.ChangesRequestH\x00R\achanges\x12\x1d\n" +
+	"\achanges\x18\x05 \x01(\v2\x1e.lattice.vws.v1.ChangesRequestH\x00R\achanges\x12N\n" +
+	"\x0fmount_task_copy\x18\r \x01(\v2$.lattice.vws.v1.MountTaskCopyRequestH\x00R\rmountTaskCopy\x12T\n" +
+	"\x11unmount_task_copy\x18\x0e \x01(\v2&.lattice.vws.v1.UnmountTaskCopyRequestH\x00R\x0funmountTaskCopy\x12:\n" +
+	"\averdict\x18\x10 \x01(\v2\x1e.lattice.vws.v1.ChangesVerdictH\x00R\averdict\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x0f \x01(\tR\tsessionIdB\b\n" +
 	"\x06memberJ\x04\b\n" +
-	"\x10\x0f\"\xbc\x02\n" +
+	"\x10\r\"\xc9\x04\n" +
 	"\bResponse\x126\n" +
 	"\x06status\x18\x01 \x01(\v2\x1c.lattice.vws.v1.StatusResultH\x00R\x06status\x123\n" +
 	"\x05mount\x18\x02 \x01(\v2\x1b.lattice.vws.v1.MountResultH\x00R\x05mount\x129\n" +
 	"\aunmount\x18\x03 \x01(\v2\x1d.lattice.vws.v1.UnmountResultH\x00R\aunmount\x12=\n" +
-	"\tmove_base\x18\x04 \x01(\v2\x1e.lattice.vws.v1.MoveBaseResultH\x00R\bmoveBase\x129\n" +
-	"\achanges\x18\x05 \x01(\v2\x1d.lattice.vws.v1.ChangesResultH\x00R\achangesB\b\n" +
+	"\tmove_base\x18\x04 \x01(\v2\x1e.lattice.vws.v1.MoveBaseResultH\x00R\bmoveBase\x128\n" +
+	"\achanges\x18\x05 \x01(\v2\x1c.lattice.vws.v1.ChangesFrameH\x00R\achanges\x12M\n" +
+	"\x0fmount_task_copy\x18\r \x01(\v2#.lattice.vws.v1.MountTaskCopyResultH\x00R\rmountTaskCopy\x12S\n" +
+	"\x11unmount_task_copy\x18\x0e \x01(\v2%.lattice.vws.v1.UnmountTaskCopyResultH\x00R\x0funmountTaskCopy\x128\n" +
+	"\anew_dir\x18\x10 \x01(\v2\x1d.lattice.vws.v1.ChangesNewDirH\x00R\x06newDir\x12.\n" +
+	"\x03end\x18\x11 \x01(\v2\x1a.lattice.vws.v1.ChangesEndH\x00R\x03endB\b\n" +
 	"\x06memberJ\x04\b\n" +
-	"\x10\x0f\"\xb5\x01\n" +
+	"\x10\r\"\xb5\x01\n" +
 	"\x05Error\x12.\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x1a.lattice.vws.v1.Error.CodeR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"b\n" +
@@ -1466,13 +2047,14 @@ const file_vws_proto_rawDesc = "" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05READY\x10\x01\x12\x0f\n" +
-	"\vUNAVAILABLE\x10\x02\"\xa7\x01\n" +
+	"\vUNAVAILABLE\x10\x02\"\xd1\x01\n" +
 	"\vMountStatus\x12%\n" +
 	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\x12\x1b\n" +
 	"\tcommit_id\x18\x02 \x01(\fR\bcommitId\x12\x19\n" +
 	"\bmount_id\x18\x03 \x01(\fR\amountId\x12#\n" +
 	"\rupper_entries\x18\x04 \x01(\x04R\fupperEntries\x12\x14\n" +
-	"\x05files\x18\x05 \x01(\x04R\x05files\"\xdb\x01\n" +
+	"\x05files\x18\x05 \x01(\x04R\x05files\x12(\n" +
+	"\x04mode\x18\x06 \x01(\x0e2\x14.lattice.vws.v1.ModeR\x04mode\"\xa0\x02\n" +
 	"\fMountRequest\x12%\n" +
 	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x1b\n" +
@@ -1480,7 +2062,9 @@ const file_vws_proto_rawDesc = "" +
 	"\alisting\x18\x04 \x01(\x0e2\x17.lattice.vws.v1.ListingR\alisting\x12\x10\n" +
 	"\x03uid\x18\x05 \x01(\rR\x03uid\x12\x10\n" +
 	"\x03gid\x18\x06 \x01(\rR\x03gid\x12\x1c\n" +
-	"\tworkspace\x18\a \x01(\tR\tworkspace\"\x9f\x01\n" +
+	"\tworkspace\x18\a \x01(\tR\tworkspace\x12(\n" +
+	"\x04mode\x18\b \x01(\x0e2\x14.lattice.vws.v1.ModeR\x04mode\x12\x19\n" +
+	"\bjob_kind\x18\t \x01(\tR\ajobKind\"\x9f\x01\n" +
 	"\vMountResult\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\fR\amountId\x12\x14\n" +
 	"\x05files\x18\x02 \x01(\x04R\x05files\x12\x14\n" +
@@ -1489,7 +2073,16 @@ const file_vws_proto_rawDesc = "" +
 	"\x13restore_snapshot_id\x18\x05 \x01(\fR\x11restoreSnapshotId\"7\n" +
 	"\x0eUnmountRequest\x12%\n" +
 	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\"\x0f\n" +
-	"\rUnmountResult\"v\n" +
+	"\rUnmountResult\"G\n" +
+	"\x14MountTaskCopyRequest\x12\x12\n" +
+	"\x04part\x18\x01 \x01(\tR\x04part\x12\x1b\n" +
+	"\tcommit_id\x18\x02 \x01(\fR\bcommitId\"W\n" +
+	"\x13MountTaskCopyResult\x12%\n" +
+	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\x12\x19\n" +
+	"\bmount_id\x18\x02 \x01(\fR\amountId\",\n" +
+	"\x16UnmountTaskCopyRequest\x12\x12\n" +
+	"\x04part\x18\x01 \x01(\tR\x04part\"\x17\n" +
+	"\x15UnmountTaskCopyResult\"v\n" +
 	"\x0fMoveBaseRequest\x12%\n" +
 	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\x12\x1b\n" +
 	"\tcommit_id\x18\x02 \x01(\fR\bcommitId\x12\x1f\n" +
@@ -1498,11 +2091,20 @@ const file_vws_proto_rawDesc = "" +
 	"\x0eMoveBaseResult\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\fR\amountId\x12\x18\n" +
 	"\acarried\x18\x02 \x01(\x04R\acarried\x12\x19\n" +
-	"\bready_ms\x18\x03 \x01(\x04R\areadyMs\"7\n" +
+	"\bready_ms\x18\x03 \x01(\x04R\areadyMs\"M\n" +
 	"\x0eChangesRequest\x12%\n" +
-	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\"F\n" +
-	"\rChangesResult\x125\n" +
-	"\aentries\x18\x01 \x03(\v2\x1b.lattice.vws.v1.ChangeEntryR\aentries\"\xd4\x02\n" +
+	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\x12\x14\n" +
+	"\x05prune\x18\x02 \x01(\bR\x05prune\"E\n" +
+	"\fChangesFrame\x125\n" +
+	"\aentries\x18\x01 \x03(\v2\x1b.lattice.vws.v1.ChangeEntryR\aentries\"#\n" +
+	"\rChangesNewDir\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\fR\x04path\">\n" +
+	"\x0eChangesVerdict\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\fR\x04path\x12\x18\n" +
+	"\adescend\x18\x02 \x01(\bR\adescend\"\"\n" +
+	"\n" +
+	"ChangesEnd\x12\x14\n" +
+	"\x05count\x18\x01 \x01(\x04R\x05count\"\xd4\x02\n" +
 	"\vChangeEntry\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\fR\x04path\x124\n" +
 	"\x04kind\x18\x02 \x01(\x0e2 .lattice.vws.v1.ChangeEntry.KindR\x04kind\x12'\n" +
@@ -1524,7 +2126,11 @@ const file_vws_proto_rawDesc = "" +
 	"\aListing\x12\x17\n" +
 	"\x13LISTING_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05WHOLE\x10\x01\x12\b\n" +
-	"\x04LAZY\x10\x02b\x06proto3"
+	"\x04LAZY\x10\x02*7\n" +
+	"\x04Mode\x12\x14\n" +
+	"\x10MODE_UNSPECIFIED\x10\x00\x12\v\n" +
+	"\aVIRTUAL\x10\x01\x12\f\n" +
+	"\bCHECKOUT\x10\x02b\x06proto3"
 
 var (
 	file_vws_proto_rawDescOnce sync.Once
@@ -1538,55 +2144,72 @@ func file_vws_proto_rawDescGZIP() []byte {
 	return file_vws_proto_rawDescData
 }
 
-var file_vws_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_vws_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_vws_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_vws_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_vws_proto_goTypes = []any{
-	(Listing)(0),            // 0: lattice.vws.v1.Listing
-	(Error_Code)(0),         // 1: lattice.vws.v1.Error.Code
-	(StatusResult_State)(0), // 2: lattice.vws.v1.StatusResult.State
-	(ChangeEntry_Kind)(0),   // 3: lattice.vws.v1.ChangeEntry.Kind
-	(*Envelope)(nil),        // 4: lattice.vws.v1.Envelope
-	(*Request)(nil),         // 5: lattice.vws.v1.Request
-	(*Response)(nil),        // 6: lattice.vws.v1.Response
-	(*Error)(nil),           // 7: lattice.vws.v1.Error
-	(*StatusRequest)(nil),   // 8: lattice.vws.v1.StatusRequest
-	(*StatusResult)(nil),    // 9: lattice.vws.v1.StatusResult
-	(*MountStatus)(nil),     // 10: lattice.vws.v1.MountStatus
-	(*MountRequest)(nil),    // 11: lattice.vws.v1.MountRequest
-	(*MountResult)(nil),     // 12: lattice.vws.v1.MountResult
-	(*UnmountRequest)(nil),  // 13: lattice.vws.v1.UnmountRequest
-	(*UnmountResult)(nil),   // 14: lattice.vws.v1.UnmountResult
-	(*MoveBaseRequest)(nil), // 15: lattice.vws.v1.MoveBaseRequest
-	(*MoveBaseResult)(nil),  // 16: lattice.vws.v1.MoveBaseResult
-	(*ChangesRequest)(nil),  // 17: lattice.vws.v1.ChangesRequest
-	(*ChangesResult)(nil),   // 18: lattice.vws.v1.ChangesResult
-	(*ChangeEntry)(nil),     // 19: lattice.vws.v1.ChangeEntry
+	(Listing)(0),                   // 0: lattice.vws.v1.Listing
+	(Mode)(0),                      // 1: lattice.vws.v1.Mode
+	(Error_Code)(0),                // 2: lattice.vws.v1.Error.Code
+	(StatusResult_State)(0),        // 3: lattice.vws.v1.StatusResult.State
+	(ChangeEntry_Kind)(0),          // 4: lattice.vws.v1.ChangeEntry.Kind
+	(*Envelope)(nil),               // 5: lattice.vws.v1.Envelope
+	(*Request)(nil),                // 6: lattice.vws.v1.Request
+	(*Response)(nil),               // 7: lattice.vws.v1.Response
+	(*Error)(nil),                  // 8: lattice.vws.v1.Error
+	(*StatusRequest)(nil),          // 9: lattice.vws.v1.StatusRequest
+	(*StatusResult)(nil),           // 10: lattice.vws.v1.StatusResult
+	(*MountStatus)(nil),            // 11: lattice.vws.v1.MountStatus
+	(*MountRequest)(nil),           // 12: lattice.vws.v1.MountRequest
+	(*MountResult)(nil),            // 13: lattice.vws.v1.MountResult
+	(*UnmountRequest)(nil),         // 14: lattice.vws.v1.UnmountRequest
+	(*UnmountResult)(nil),          // 15: lattice.vws.v1.UnmountResult
+	(*MountTaskCopyRequest)(nil),   // 16: lattice.vws.v1.MountTaskCopyRequest
+	(*MountTaskCopyResult)(nil),    // 17: lattice.vws.v1.MountTaskCopyResult
+	(*UnmountTaskCopyRequest)(nil), // 18: lattice.vws.v1.UnmountTaskCopyRequest
+	(*UnmountTaskCopyResult)(nil),  // 19: lattice.vws.v1.UnmountTaskCopyResult
+	(*MoveBaseRequest)(nil),        // 20: lattice.vws.v1.MoveBaseRequest
+	(*MoveBaseResult)(nil),         // 21: lattice.vws.v1.MoveBaseResult
+	(*ChangesRequest)(nil),         // 22: lattice.vws.v1.ChangesRequest
+	(*ChangesFrame)(nil),           // 23: lattice.vws.v1.ChangesFrame
+	(*ChangesNewDir)(nil),          // 24: lattice.vws.v1.ChangesNewDir
+	(*ChangesVerdict)(nil),         // 25: lattice.vws.v1.ChangesVerdict
+	(*ChangesEnd)(nil),             // 26: lattice.vws.v1.ChangesEnd
+	(*ChangeEntry)(nil),            // 27: lattice.vws.v1.ChangeEntry
 }
 var file_vws_proto_depIdxs = []int32{
-	5,  // 0: lattice.vws.v1.Envelope.request:type_name -> lattice.vws.v1.Request
-	6,  // 1: lattice.vws.v1.Envelope.response:type_name -> lattice.vws.v1.Response
-	7,  // 2: lattice.vws.v1.Envelope.error:type_name -> lattice.vws.v1.Error
-	8,  // 3: lattice.vws.v1.Request.status:type_name -> lattice.vws.v1.StatusRequest
-	11, // 4: lattice.vws.v1.Request.mount:type_name -> lattice.vws.v1.MountRequest
-	13, // 5: lattice.vws.v1.Request.unmount:type_name -> lattice.vws.v1.UnmountRequest
-	15, // 6: lattice.vws.v1.Request.move_base:type_name -> lattice.vws.v1.MoveBaseRequest
-	17, // 7: lattice.vws.v1.Request.changes:type_name -> lattice.vws.v1.ChangesRequest
-	9,  // 8: lattice.vws.v1.Response.status:type_name -> lattice.vws.v1.StatusResult
-	12, // 9: lattice.vws.v1.Response.mount:type_name -> lattice.vws.v1.MountResult
-	14, // 10: lattice.vws.v1.Response.unmount:type_name -> lattice.vws.v1.UnmountResult
-	16, // 11: lattice.vws.v1.Response.move_base:type_name -> lattice.vws.v1.MoveBaseResult
-	18, // 12: lattice.vws.v1.Response.changes:type_name -> lattice.vws.v1.ChangesResult
-	1,  // 13: lattice.vws.v1.Error.code:type_name -> lattice.vws.v1.Error.Code
-	2,  // 14: lattice.vws.v1.StatusResult.state:type_name -> lattice.vws.v1.StatusResult.State
-	10, // 15: lattice.vws.v1.StatusResult.mounts:type_name -> lattice.vws.v1.MountStatus
-	0,  // 16: lattice.vws.v1.MountRequest.listing:type_name -> lattice.vws.v1.Listing
-	19, // 17: lattice.vws.v1.ChangesResult.entries:type_name -> lattice.vws.v1.ChangeEntry
-	3,  // 18: lattice.vws.v1.ChangeEntry.kind:type_name -> lattice.vws.v1.ChangeEntry.Kind
-	19, // [19:19] is the sub-list for method output_type
-	19, // [19:19] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	6,  // 0: lattice.vws.v1.Envelope.request:type_name -> lattice.vws.v1.Request
+	7,  // 1: lattice.vws.v1.Envelope.response:type_name -> lattice.vws.v1.Response
+	8,  // 2: lattice.vws.v1.Envelope.error:type_name -> lattice.vws.v1.Error
+	9,  // 3: lattice.vws.v1.Request.status:type_name -> lattice.vws.v1.StatusRequest
+	12, // 4: lattice.vws.v1.Request.mount:type_name -> lattice.vws.v1.MountRequest
+	14, // 5: lattice.vws.v1.Request.unmount:type_name -> lattice.vws.v1.UnmountRequest
+	20, // 6: lattice.vws.v1.Request.move_base:type_name -> lattice.vws.v1.MoveBaseRequest
+	22, // 7: lattice.vws.v1.Request.changes:type_name -> lattice.vws.v1.ChangesRequest
+	16, // 8: lattice.vws.v1.Request.mount_task_copy:type_name -> lattice.vws.v1.MountTaskCopyRequest
+	18, // 9: lattice.vws.v1.Request.unmount_task_copy:type_name -> lattice.vws.v1.UnmountTaskCopyRequest
+	25, // 10: lattice.vws.v1.Request.verdict:type_name -> lattice.vws.v1.ChangesVerdict
+	10, // 11: lattice.vws.v1.Response.status:type_name -> lattice.vws.v1.StatusResult
+	13, // 12: lattice.vws.v1.Response.mount:type_name -> lattice.vws.v1.MountResult
+	15, // 13: lattice.vws.v1.Response.unmount:type_name -> lattice.vws.v1.UnmountResult
+	21, // 14: lattice.vws.v1.Response.move_base:type_name -> lattice.vws.v1.MoveBaseResult
+	23, // 15: lattice.vws.v1.Response.changes:type_name -> lattice.vws.v1.ChangesFrame
+	17, // 16: lattice.vws.v1.Response.mount_task_copy:type_name -> lattice.vws.v1.MountTaskCopyResult
+	19, // 17: lattice.vws.v1.Response.unmount_task_copy:type_name -> lattice.vws.v1.UnmountTaskCopyResult
+	24, // 18: lattice.vws.v1.Response.new_dir:type_name -> lattice.vws.v1.ChangesNewDir
+	26, // 19: lattice.vws.v1.Response.end:type_name -> lattice.vws.v1.ChangesEnd
+	2,  // 20: lattice.vws.v1.Error.code:type_name -> lattice.vws.v1.Error.Code
+	3,  // 21: lattice.vws.v1.StatusResult.state:type_name -> lattice.vws.v1.StatusResult.State
+	11, // 22: lattice.vws.v1.StatusResult.mounts:type_name -> lattice.vws.v1.MountStatus
+	1,  // 23: lattice.vws.v1.MountStatus.mode:type_name -> lattice.vws.v1.Mode
+	0,  // 24: lattice.vws.v1.MountRequest.listing:type_name -> lattice.vws.v1.Listing
+	1,  // 25: lattice.vws.v1.MountRequest.mode:type_name -> lattice.vws.v1.Mode
+	27, // 26: lattice.vws.v1.ChangesFrame.entries:type_name -> lattice.vws.v1.ChangeEntry
+	4,  // 27: lattice.vws.v1.ChangeEntry.kind:type_name -> lattice.vws.v1.ChangeEntry.Kind
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_vws_proto_init() }
@@ -1605,6 +2228,9 @@ func file_vws_proto_init() {
 		(*Request_Unmount)(nil),
 		(*Request_MoveBase)(nil),
 		(*Request_Changes)(nil),
+		(*Request_MountTaskCopy)(nil),
+		(*Request_UnmountTaskCopy)(nil),
+		(*Request_Verdict)(nil),
 	}
 	file_vws_proto_msgTypes[2].OneofWrappers = []any{
 		(*Response_Status)(nil),
@@ -1612,14 +2238,18 @@ func file_vws_proto_init() {
 		(*Response_Unmount)(nil),
 		(*Response_MoveBase)(nil),
 		(*Response_Changes)(nil),
+		(*Response_MountTaskCopy)(nil),
+		(*Response_UnmountTaskCopy)(nil),
+		(*Response_NewDir)(nil),
+		(*Response_End)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_vws_proto_rawDesc), len(file_vws_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   16,
+			NumEnums:      5,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

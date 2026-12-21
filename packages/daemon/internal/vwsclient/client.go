@@ -1,6 +1,6 @@
 // Package vwsclient is Legion's client of vwsd's pod sockets (lattice.vws.v1): the admin socket
 // `workspace-init provision --virtual` asks for the sidecar's state and mounts the issue's
-// workspace through, and the path of the record socket jj's vws working copy reads changes from.
+// workspace through, and the record socket jj reads changes and the shim mounts task copies through.
 package vwsclient
 
 import (
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 
 	"google.golang.org/protobuf/proto"
@@ -25,7 +26,7 @@ const RunDir = "/vws/run"
 // past it is refused before a byte of its body is read.
 const maxFrame = 1 << 20
 
-// Client calls vwsd's admin socket in one run directory, one request per connection, each message
+// Client calls vwsd's pod sockets in one run directory, one request per connection, each message
 // a 4-byte big-endian length and then an Envelope.
 type Client struct {
 	run string
@@ -56,7 +57,7 @@ func (e *Error) Error() string { return fmt.Sprintf("vwsd answered %s: %s", e.Co
 // Status is the sidecar's state: READY, or UNAVAILABLE with the first step of its start that
 // failed.
 func (c *Client) Status(ctx context.Context) (*vwsv1.StatusResult, error) {
-	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_Status{Status: &vwsv1.StatusRequest{}}})
+	answer, err := c.call(ctx, c.adminSocket(), &vwsv1.Request{Member: &vwsv1.Request_Status{Status: &vwsv1.StatusRequest{}}})
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +71,7 @@ func (c *Client) Status(ctx context.Context) (*vwsv1.StatusResult, error) {
 // Mount has vwsd mount request's workspace: the commit's tree as the lower layer, an empty upper
 // directory, and the overlay at the workspace path.
 func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1.MountResult, error) {
-	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_Mount{Mount: request}})
+	answer, err := c.call(ctx, c.adminSocket(), &vwsv1.Request{Member: &vwsv1.Request_Mount{Mount: request}})
 	if err != nil {
 		return nil, err
 	}
@@ -81,11 +82,35 @@ func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1
 	return mounted, nil
 }
 
-// call sends request on a connection of its own to the admin socket and reads the one answer, a
+// MountTaskCopy asks the role-visible socket to mount a task beside the issue workspace.
+func (c *Client) MountTaskCopy(ctx context.Context, request *vwsv1.MountTaskCopyRequest) (*vwsv1.MountTaskCopyResult, error) {
+	answer, err := c.call(ctx, c.RecordSocket(), &vwsv1.Request{Member: &vwsv1.Request_MountTaskCopy{MountTaskCopy: request}})
+	if err != nil {
+		return nil, err
+	}
+	if mounted := answer.GetMountTaskCopy(); mounted != nil {
+		return mounted, nil
+	}
+	return nil, fmt.Errorf("vwsd answered a task mount request with %v", answer.GetMember())
+}
+
+// UnmountTaskCopy leaves a busy task mounted and reports vwsd's refusal to its caller.
+func (c *Client) UnmountTaskCopy(ctx context.Context, request *vwsv1.UnmountTaskCopyRequest) error {
+	answer, err := c.call(ctx, c.RecordSocket(), &vwsv1.Request{Member: &vwsv1.Request_UnmountTaskCopy{UnmountTaskCopy: request}})
+	if err != nil {
+		return err
+	}
+	if answer.GetUnmountTaskCopy() == nil {
+		return fmt.Errorf("vwsd answered a task unmount request with %v", answer.GetMember())
+	}
+	return nil
+}
+
+// call sends request on a connection of its own to socket and reads the one answer, a
 // Response or an Error (Error). ctx ends the dial and, through the connection's close, any read or
 // write it is waiting in.
-func (c *Client) call(ctx context.Context, request *vwsv1.Request) (*vwsv1.Response, error) {
-	socket := c.adminSocket()
+func (c *Client) call(ctx context.Context, socket string, request *vwsv1.Request) (*vwsv1.Response, error) {
+	request.SessionId = os.Getenv("LEGION_SESSION_ID")
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {

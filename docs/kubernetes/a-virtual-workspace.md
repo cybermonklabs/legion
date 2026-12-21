@@ -96,7 +96,8 @@ vwsd serves two unix sockets, mode 0666, framed as `lattice.vws.v1` (`packages/d
   A program a role's jj or git configuration names, which the launcher's read can run, so reaches no admin socket either.
   vwsd makes `/vws/run/admin` once and makes only the socket again when it restarts, so the cover holds across a restart; a cover over the socket file would go with the file.
 
-- `/vws/run/record.sock` answers `changes`, which jj's `vws` working copy reads a workspace's upper layer through, and stays reachable from every role.
+- `/vws/run/record.sock` answers `changes`, which jj's `vws` working copy reads a workspace's upper layer through, and `mount_task_copy` and `unmount_task_copy`, which the shim uses for task working copies.
+  It stays reachable from every role.
 
 Each call names the session that makes it.
 The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID`: the id of `--session-id` or `--resume`, or the id a resumed session file's name holds.
@@ -116,6 +117,26 @@ The workspace guards refuse every symbolic link in the workspace layout (`worksp
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
 The read still runs jj on the virtual workspace's own path, since the shim makes each task's working copy beside the workspace its role was told.
 A link there to anywhere else is refused by the guards, and the daemon keeps the pod, as for any read that cannot be made.
+
+## Task working copies
+
+A task's virtual working copy is beside the issue's, at `/vws/workspaces/<owner>/<repo>/<issue>.<part>`.
+The part includes a later give's number, such as `plan-1.2`, so two gives never share a mount or a save workspace.
+The clone stays on the issue volume.
+The shim fetches the task branch, resolves the clone's trunk in jj, and finds their unique fork point with Git's complete ancestry, since jj may still hold the shallow boundaries it first imported.
+It asks `record.sock` to mount that commit through `mount_task_copy`, and registers a non-colocated jj `vws` working copy over it.
+No full checkout or git worktree entry is made.
+After a mount restores a retained upper, the shim inspects its `.jj` before choosing registration or adoption.
+A task the clone still registers keeps that registration and its local edits.
+If the shim is interrupted after mounting but before registration, it can repeat the request for the same part and commit on the record socket.
+The sidecar returns the existing mount and the shim registers the workspace without unmounting it or calling the admin socket.
+A retained upper whose stored base differs from the newly computed fork is also refused by the sidecar, not moved or discarded.
+
+A virtual role's mount namespace is a recursive slave of the container's mounts.
+A task mount made after roles start reaches those roles, while a mount made by a role reaches neither the container nor another role.
+The cache trimmer's deleter keeps its mounts private in both workspace modes.
+Removing a task first calls `unmount_task_copy`; a busy mount is left registered and its files are not removed.
+Checkout task copies keep their ordinary checkout and removal path.
 
 ## File monitor
 

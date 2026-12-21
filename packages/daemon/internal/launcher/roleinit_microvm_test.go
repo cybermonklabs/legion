@@ -504,6 +504,10 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.state()
 	case "dumpable":
 		return s.dumpable()
+	case "propagation":
+		return s.propagation()
+	case "outbound-propagation":
+		return s.outboundPropagation()
 	case "admin":
 		return s.admin()
 	case "store-token":
@@ -859,6 +863,8 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = leaveRoleState(plan, say)
 	case "dumpable":
 		err = standAsAgentOfItsCommand(t, plan, say)
+	case "propagation":
+		err = readPropagatedMount(plan, say)
 	case "admin":
 		err = reachVWSSockets(plan, say)
 	case "store-token":

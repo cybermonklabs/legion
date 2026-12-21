@@ -1259,10 +1259,14 @@ func mountPointBeneath(root, target string, dir bool, replaced func(link string)
 	return nil
 }
 
-// privateMounts holds every mount this namespace makes or drops to itself, so nothing it does
-// propagates back to the container or to another role.
+// privateMounts prevents a role's mounts from reaching the container or another role.
+// A virtual role still receives mounts made by the sidecar after the role started.
 func privateMounts() error {
-	return unix.Mount("none", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")
+	propagation := uintptr(unix.MS_PRIVATE)
+	if _, virtual := inVirtualRoot(os.Getenv("LEGION_WORKSPACE")); virtual {
+		propagation = unix.MS_SLAVE
+	}
+	return unix.Mount("none", "/", "", unix.MS_REC|propagation, "")
 }
 
 // hideAdminSocket puts an empty read-only filesystem over dir, the directory vwsd serves its admin
@@ -1380,7 +1384,7 @@ const (
 // admin directory behind the read-only cover a role is given there (hideAdminSocket), and its
 // working directory at the root of its own namespace.
 func containCovered(cover RoleCover, proc procCover) error {
-	if err := privateMounts(); err != nil {
+	if err := unix.Mount("none", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("hold the deletions' mounts to themselves: %w", err)
 	}
 	if err := eachReplaced(cover, func(replaced roleReplacement, path string) error {
