@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -1441,7 +1442,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		testcleanup.Add(t, cancel)
 		return ctx
 	}
-	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	for _, row := range []struct {
 		name   string
 		search func() context.Context
@@ -1454,7 +1455,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"its statement_timeout", live, bounded, statementEnded, searchOutcomeTimedOut},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, searchOutcomeTimedOut},
 		{"the search's client gone", cancelled, bounded, context.Canceled, searchOutcomeCanceled},
-		{"a 57014 after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
+		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchOutcomeCanceled},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchOutcomeFailed},
 	} {
@@ -1655,6 +1656,7 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
 		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
 		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
+		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := serveSearch(handler, searchAs("/api/v1/search?"+row.query.Encode(), "alice", "dispatch/1.4.0 (read-path)"))

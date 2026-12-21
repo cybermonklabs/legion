@@ -66,7 +66,19 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   never the bound, and still runs to its end (or its 10 s timeout, its output file removed either
   way) in that process, which reads the list with its token for the next hook; until then only a
   list read from the Dispatch URL envoy.json names now stands in, never one another Dispatch
-  answered. On every `UserPromptSubmit`, `dist/session-title-hook.js` records the name a person
+  answered. A read whose credential is a trade of this machine's device login goes to that
+  process too, from the answers, open-asks and stop-open-asks hooks and from Codex's session-start
+  hook (`hooks/detached-reader.ts`): such a trade may refresh the login, which spends its refresh
+  token and holds its lock until the answer is kept. The process is started through a one-line
+  `bun -e` that starts it in a session of its own with no stdio and exits, so it is no process of
+  the hook's tree, group or session, and it exits only once the lock is let go. Each hook waits on
+  its result within its own read bound; tests/open-asks-hook.test.ts and
+  tests/stop-open-asks-hook.test.ts end a hook while it waits, as each host ends one, and find the
+  login whole: SIGKILL to its process group for Codex, from its source
+  (`codex-rs/hooks/src/engine/command_runner.rs`, `ProcessTreeGuard`), and SIGTERM to every process
+  whose parent chain leads to it for Claude Code, as its runs of 2.1.332, 2.1.336, 2.1.339,
+  2.1.347, 2.1.351 and 2.1.352 did at a hook's timeout. On every `UserPromptSubmit`,
+  `dist/session-title-hook.js` records the name a person
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
@@ -777,6 +789,9 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:dispatch-first` is the injected routing text.
 `claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
 `claude-envoy:plain-words` cover messaging, credentials and writing.
+`claude-envoy:spec-statement-review` is read only by a reviewer of a change request of The Spec,
+before its approval request: what no program decides in the proposed statements, checks and terms,
+and the line form of its answer.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
