@@ -274,7 +274,7 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `ANTHROPIC_BASE_URL` | unset | when set, passed to Oh My Pi and Claude Code only, beside the key: a model gateway whose key the key file holds; an issue pod has no Anthropic key of its own; its `ANTHROPIC_BASE_URL` names its model gateway, and `/var/run/model-gateway-key/key` holds that gateway's key |
 | `SESSION_DELIVERY_CODEX_BASE_URL` | required with `--sessions` naming `codex` | the OpenAI Responses-compatible base URL, its `/v1` included, that the Codex session's model provider calls and the preflight holds to the key |
 | `SESSION_DELIVERY_CODEX_MODEL` | required with `--sessions` naming `codex` | the model the Codex session runs, which `GET <base>/models` must list and the preflight's turn runs |
-| `SESSION_DELIVERY_OMP` | `omp` on `PATH`, else `/opt/omp/bin/omp` | the Oh My Pi to run |
+| `SESSION_DELIVERY_OMP` | `omp` on `PATH`, else `/opt/omp/bin/omp` | the Oh My Pi executable to run; `host_tool` resolves it to a file without shell functions or builtins and replaces a mise shim, then the script makes the path absolute |
 | `SESSION_DELIVERY_MODEL` | `claude-haiku-4-5` | both sessions' model (Oh My Pi gets `anthropic/<model>`) |
 | `SESSION_DELIVERY_CLAUDE_CODE` | the worker image's pin (`packages/daemon/docker/claude-code/package.json`) | the Claude Code version `bunx` runs |
 | `SESSION_DELIVERY_HEARTBEAT_MS` | `10000` | the sessions' `ENVOY_HEARTBEAT_MS` |
