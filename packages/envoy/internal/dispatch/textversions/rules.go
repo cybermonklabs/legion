@@ -74,8 +74,9 @@ var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
 //
 // A comment's version starts at comment.created and comment.answered (a reply is a new comment)
 // and at a comment.edited whose body differs; an issue message's at message.created and
-// message.answered (a reply is a new message) and at a message.edited whose body differs, and a
-// message of no issue starts none, since the keyword table leaves direct messages out. A
+// message.answered (a reply is a new message) and at a message.edited whose body differs; a
+// message of no issue and a direct post, a comment of no issue, no document and no project, start
+// none, since the keyword table leaves direct conversations out. A
 // comment.deleted or message.deleted starts the post's version of the empty body
 // (deletedPostVersion): the delete clears the post's body (api's clearDeletedPostBody), and the
 // post's search trigger makes its search column the vector of the empty body (comments_search and
@@ -446,7 +447,8 @@ func deletedPostVersion(kind string) rule {
 
 // decodePost reads e's payload as an event of a post of kind: the payload, with its id, which
 // must be there, and the post's issue, the payload's, else the event's. ok is false for a message
-// of no issue, whose events start no version, since the keyword table leaves direct messages out.
+// of no issue and for a comment of no issue, no document and no project, a direct post: their
+// events start no version, since the keyword table leaves direct conversations out.
 func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 	var p postPayload
 	if err := decodePayload(e, &p); err != nil {
@@ -459,7 +461,8 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	return p, issueKey, kind != kindMessage || issueKey != nil, nil
+	direct := issueKey == nil && (kind == kindMessage || e.ArtifactID == nil && e.Project == "")
+	return p, issueKey, !direct, nil
 }
 
 func askVersion(e event, latest latestVersion) (version, bool, error) {

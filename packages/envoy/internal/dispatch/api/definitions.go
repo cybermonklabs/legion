@@ -37,15 +37,17 @@ import (
 //     component's Define, one model call), of every selection the person made. The selections
 //     an ask's own text holds (heldWords, definedText), a decision block's included, also send the
 //     session that asked it one side question, what it means by those words, when Envoy reads
-//     that session live and its host advertises btw: a listener frame from Dispatch whose message
-//     id is the definition's own id, with no stored message and no event. The session's answer
-//     comes to POST /api/v1/messages/{id}/reply under that id (answerDefinitionFrame), which keeps
-//     it with the definition, writes no message row and no event, and takes it for the side
-//     question's wait from the definition's time; a keyed repeat of that reply is answered as its
-//     key kept it (replayDefinitionAnswer). A selection the ask's own text does not hold, and
-//     words in a document of an issue or a project, get the record's definition alone. A keyed
-//     Define commits its definition as its key's recovery point, so a repeat whose answer was
-//     lost is answered that definition (replayDefinition).
+//     that session live and its host advertises btw: a direct post's comment.created frame from
+//     Dispatch whose post id is the definition's own id, with no stored post and no event. The
+//     session's answer comes under that id to each route that takes an answer to a direct post -
+//     POST /comments/{id}/direct-replies, the comment reply routes and POST
+//     /api/v1/messages/{id}/reply (answerDefinitionFrame), which keeps it with the definition,
+//     writes no post and no event, and takes it for the side question's wait from the
+//     definition's time; a keyed repeat of that reply is answered as its key kept it
+//     (replayDefinitionAnswer). A selection the ask's own text does not hold, and words in a
+//     document of an issue or a project, get the record's definition alone. A keyed Define commits
+//     its definition as its key's recovery point, so a repeat whose answer was lost is answered
+//     that definition (replayDefinition).
 //   - GET /definitions/{id} reads one of the caller's own definitions, the agent's answer with it
 //     once it came; GET /me/definitions lists the caller's own, one page of them. No person reads
 //     another's: a definition is kept for the person who asked for it.
@@ -157,11 +159,11 @@ type myDefinitionsQuery struct {
 	pageQuery
 }
 
-// definitionAnswerRead is what POST /api/v1/messages/{id}/reply answers a session's answer to a
-// definition's side question: the definition's id, the side question's state, and the answer the
-// definition keeps. Its id and body make it the row a deployed client's messageReply reads of a
-// reply's answer (WRITE_ROWS.messageReply, packages/envoy-client/src/dispatch-write-rows.ts). The
-// definition itself is its person's alone.
+// definitionAnswerRead is what an answer route of a direct post answers a session's answer to a
+// definition's side question (answerDefinitionFrame): the definition's id, the side question's
+// state, and the answer the definition keeps. Its id and body make it the row a deployed client's
+// messageReply reads of a reply's answer (WRITE_ROWS.messageReply,
+// packages/envoy-client/src/dispatch-write-rows.ts). The definition itself is its person's alone.
 type definitionAnswerRead struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
@@ -553,32 +555,36 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 }
 
 // systemFrame is a delivery frame Dispatch sends a session as its system actor with no stored
-// message: the id the frame's message carries (a definition's), its body, the session, the send's
+// post: the id the frame's post carries (a definition's), its body, the session, the send's
 // idempotency key, the delivery mode and what it wants back.
 type systemFrame struct {
 	id, body, writer, key, mode string
 	expects                     contracts.ExpectsReply
 }
 
-// sendSystemFrame sends frame through the listener: a message.created frame from Dispatch whose
-// message id is frame.id, with no message row and no event, so no person's read or feed can show
-// it. The session's reply comes to POST /api/v1/messages/{id}/reply under that id, which the
-// route takes as the frame's answer (answerDefinitionFrame).
+// sendSystemFrame sends frame through the listener: the frame of a direct post to frame.writer
+// from Dispatch's reviewer (this issue's spec, "The frame of a direct post"), whose post id and
+// delivery comment_id are frame.id, with no comment row, no attempt and no event, so no person's
+// read or feed can show it. Its header is that of a frame no stored event heads (id and seq 0, not
+// notifying), its one mention is the writer's, and its attempts are none: an empty list marks it,
+// since every other direct post's frame lists the attempt it delivers. The session's answer comes
+// under frame.id to an answer route of a direct post, which takes it as the frame's answer
+// (answerDefinitionFrame).
 func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	if s.deps.Envoy == nil || frame.writer == "" {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
+	question := model.Comment{
+		ID: frame.id, DirectSessionID: &frame.writer, Author: reviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
+		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
+	}
 	encoded, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: model.Event{
-			Type: "message.created", Actor: reviewerActor,
-			Payload: messageReplyThread{}.payload(message, model.ReferenceChanges{}),
-		},
-		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
+		Event:    model.Event{Type: "comment.created", Actor: reviewerActor, Payload: directPostPayloadOf(question)},
+		Delivery: map[string]any{"attempt": 1, "mode": frame.mode, "comment_id": frame.id, "target": target},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
@@ -1128,15 +1134,17 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerDefinitionFrame takes a reply to a definition's side question (createDefinition), which
-// names the definition's id where a delivered message's id stands: the reply is the asking
-// session's answer, kept with the definition, and writes no message row and no event. It reports
-// whether id is a definition's, having answered the request. Only the session the side question
-// went to answers it, once, within the side question's wait, and only while the definition still
-// keeps the side question: one cleared before the answer's write, its send having failed or its
-// wait having ended (recordSideQuestionNotSent, settleLapsedSideQuestions), is refused as no side
-// question of that session's. An error report records nothing. Every 202 carries the answer the
+// names the definition's id where a delivered post's id stands, at each route that takes an answer
+// to a direct post: POST /comments/{id}/direct-replies and the comment reply routes, which find no
+// comment of that id, and POST /api/v1/messages/{id}/reply. The reply is the asking session's
+// answer, body, kept with the definition, and writes no post and no event. It reports whether id
+// is a definition's, having answered the request. Only the session the side question went to
+// answers it, once, within the side question's wait, and only while the definition still keeps the
+// side question: one cleared before the answer's write, its send having failed or its wait having
+// ended (recordSideQuestionNotSent, settleLapsedSideQuestions), is refused as no side question of
+// that session's. An error report, a nil body, records nothing. Every 202 carries the answer the
 // definition keeps, the first one, empty while it waits.
-func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
+func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, body *string) bool {
 	if s.deps.Store == nil {
 		return false
 	}
@@ -1172,7 +1180,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		writeError(w, r, apicode.DefinitionAnswerLate,
 			"the side question's wait has ended: a definition takes the agent's answer for "+sideQuestionWait.String())
 		return true
-	case input.Body == nil:
+	case body == nil:
 		// An error report is no answer: the definition stays with the record's alone.
 		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentWaiting})
 		return true
@@ -1199,7 +1207,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	err = tx.QueryRow(ctx, `
 		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false
 		where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
-		returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
+		returning agent_answer`, id, *body, actor.ID).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
 	}
@@ -1221,9 +1229,9 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 
 // replayDefinitionAnswer answers a keyed repeat of a reply to a definition's side question, whose
 // kept answer names the definition id where a reply's kept answer names the reply
-// (rereadMessageReply): no message row has that id, so the repeat is answered the first answer as
-// the key kept it, {id, state, body} under its status, as a repeat is. It reports whether id is a
-// definition's, having answered the request.
+// (rereadMessageReply, rereadCommentReply): no post has that id, so the repeat is answered the first
+// answer as the key kept it, {id, state, body} under its status, as a repeat is. It reports whether
+// id is a definition's, having answered the request.
 func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) bool {
 	if _, err := uuid.Parse(id); err != nil {
 		return false

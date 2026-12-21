@@ -572,29 +572,27 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 // frame its text can be in is stored, and a reader that reads such a frame reads the row too. A
 // body the answerer then leaves out for the run's rune budget is recorded all the same, since
 // only the answerer knows which it kept, and a post two searches of one run both found is two
-// rows, which the verdict reads as one.
+// rows, which the verdict reads as one. Each row names the post's comment alone: a message is a
+// moved post, whose comment has its id, and the mirror writes the row of its message
+// (going_request_posts_mirror).
 func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]string) error {
-	var comments, messages []string
+	var posts []string
 	for _, hit := range hits {
 		if _, given := texts[hit.Key()]; !given {
 			continue
 		}
 		switch refs.ItemKind(hit.Kind) {
-		case refs.ItemComment:
-			comments = append(comments, hit.ID)
-		case refs.ItemMessage:
-			messages = append(messages, hit.ID)
+		case refs.ItemComment, refs.ItemMessage:
+			posts = append(posts, hit.ID)
 		}
 	}
-	if len(comments) == 0 && len(messages) == 0 {
+	if len(posts) == 0 {
 		return nil
 	}
 	_, err := s.deps.Store.Pool.Exec(ctx, `
-		insert into going_request_posts (request_id, comment_id, message_id)
-		select $1::uuid, post, null::uuid from unnest($2::uuid[]) as post
-		union all
-		select $1::uuid, null::uuid, post from unnest($3::uuid[]) as post
-	`, requestID, comments, messages)
+		insert into going_request_posts (request_id, comment_id)
+		select $1::uuid, post from unnest($2::uuid[]) as post
+	`, requestID, posts)
 	return err
 }
 

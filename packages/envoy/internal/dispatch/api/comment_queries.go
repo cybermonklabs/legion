@@ -894,13 +894,16 @@ func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 // /api/v2/comments/{id}/replies, whose answer is the reply, not the comment the path names: a reply
 // the session posted (201) as rereadComment answers a comment, its ask_waiting_on kept, and the
 // stored reply handed back for an attempt already answered (200) unshaped, as
-// answerCommentDelivery answers it.
+// answerCommentDelivery answers it. A definition's side question's answer (202) is the definition's
+// (replayDefinitionAnswer).
 func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	if status == http.StatusCreated {
+	switch {
+	case status == http.StatusAccepted && s.replayDefinitionAnswer(w, r, id, status, stored):
+	case status == http.StatusCreated:
 		s.rereadComment(w, r, id, status, stored)
-		return
+	default:
+		s.rereadDeletedComment(w, r, id, status, stored)
 	}
-	s.rereadDeletedComment(w, r, id, status, stored)
 }
 
 // rereadDeletedComment is the keyedReread of DELETE /api/v2/comments/{id}, whose answer is the

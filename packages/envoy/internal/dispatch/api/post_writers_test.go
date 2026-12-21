@@ -130,9 +130,7 @@ var postWriters = []postWriter{
 		}))
 	}},
 	{http.MethodPost, "/api/v1/agents/{session_id}/messages", func(t *testing.T, rig *releaseOneRig) {
-		post := rig.direct(t, "s-alpha", "steer")
-		rig.sent(t, post)
-		rig.keep(frameDirectPost, post)
+		rig.sent(t, rig.direct(t, "s-alpha", "steer"))
 	}},
 	{http.MethodPost, "/api/v2/agents/{session_id}/messages", func(t *testing.T, rig *releaseOneRig) {
 		root := rig.direct(t, "s-alpha", "steer")
@@ -140,14 +138,17 @@ var postWriters = []postWriter{
 			"body": inventoryBody("A reply in a direct conversation"), "delivery": "steer", "in_reply_to": root,
 		}))
 		rig.sent(t, reply)
-		rig.keep(frameDirectReply, reply)
 	}},
 	{http.MethodPost, "/api/v1/agents/{session_id}/comments", func(t *testing.T, rig *releaseOneRig) {
-		rig.sent(t, rig.directPost(t, "v1", "s-alpha", nil))
+		post := rig.directPost(t, "v1", "s-alpha", nil)
+		rig.sent(t, post)
+		rig.keep(frameDirectPost, post)
 	}},
 	{http.MethodPost, "/api/v2/agents/{session_id}/comments", func(t *testing.T, rig *releaseOneRig) {
 		root := rig.directPost(t, "v1", "s-alpha", nil)
-		rig.sent(t, rig.directPost(t, "v2", "s-alpha", &root))
+		reply := rig.directPost(t, "v2", "s-alpha", &root)
+		rig.sent(t, reply)
+		rig.keep(frameDirectReply, reply)
 	}},
 	{http.MethodPost, "/api/v1/comments/{id}/direct-replies", func(t *testing.T, rig *releaseOneRig) {
 		post := rig.directPost(t, "v1", "s-alpha", nil)
@@ -270,7 +271,7 @@ var postWriters = []postWriter{
 		ask := rig.writerAsk(t, rewriteQuestion)
 		rig.answered(t, "alice's Rewrite", rig.alice(t, http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil))
 		question := rig.waitFrameTo(t, askWriter, "/ask/"+ask)
-		rig.answered(t, "the writer's answer", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+question.post()+"/reply", sessionAnswer(askWriter, agentAnswer)))
+		rig.answered(t, "the writer's answer", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+question.post()+"/direct-replies", sessionAnswer(askWriter, agentAnswer)))
 		waitAskRewrite(t, rig.database, ask, model.RewriteRewritten)
 		rig.keep(frameRewriteQuestion, question.post())
 	}},
@@ -300,7 +301,7 @@ var postWriters = []postWriter{
 			}
 			return waiting, len(waiting) == 0
 		})
-		rig.keep(frameCarriedDirectPost, rig.movedPost(t, storetest.ShapeAskRewriteQuestion))
+		rig.keep(frameCarriedDirectPost, rig.movedPost(t, storetest.ShapePendingDirect))
 		rig.keep(frameCarriedRolePost, rig.movedPost(t, storetest.ShapeRoleNoSession))
 	}},
 	{"", "the sweep", func(t *testing.T, rig *releaseOneRig) {

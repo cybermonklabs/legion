@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Auth: authBearer, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Auth: authBearer,
 		Description: "A session's answer to one attempt of a post of a direct conversation, the id a direct post's " +
 			"frame names in delivery.comment_id: actor, the answering session, attempt, the frame's delivery.attempt, " +
 			"and exactly one of body, an answer, and error, a report that the session could not take the delivery; " +
@@ -23,9 +23,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the post does not have; 400 " +
 			"COMMENT_NOT_DIRECT for a comment an issue or a document owns, which its message names the comment reply " +
 			"route of the request's version for: POST /api/v1/comments/{id}/reply or POST /api/v2/comments/{id}/replies. " +
-			"A process of a build that has no such route answers it as no route.",
-		Handler:  s.answerDirectReplyV2,
-		Resource: "direct-replies", Kind: kindCollection, Key: "{id}",
+			"The broker's delegated token answers under the operation direct-reply, as the attempt's session, the " +
+			"role's live holder or the replier of an attempt kept for the role, with no error, command_outcome or " +
+			"follow_up. A process of a build that has no such route answers it as no route.",
+		Handler:   s.answerDirectReply,
+		Delegates: delegationDirectReply,
+		Resource:  "direct-replies", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: directReplyInput{}},
 		Query: commentRepliesV2Query{},
 		Shape: routeShape{

@@ -1,1 +1,501 @@
-[]
+[
+  {
+    "kind": "direct post",
+    "frame": {
+      "event": {
+        "id": 68,
+        "issue_key": null,
+        "artifact_id": null,
+        "project": "",
+        "seq": 0,
+        "type": "comment.created",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "notify": false,
+        "created_at": "2026-12-21T15:23:50.061193Z",
+        "payload": {
+          "id": "7df3bcb0-36e0-4f4c-9c25-66ab6e1362a9",
+          "issue_key": null,
+          "artifact_id": null,
+          "artifact_name": "",
+          "direct_session_id": "s-alpha",
+          "broadcast_id": null,
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "body": "A direct post of the capture (892ea4e1-5cde-4dac-b220-a4619fb41f76)",
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "created_at": "2026-12-21T15:23:50.061421Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "mentions": [
+            {
+              "target": "session:s-alpha",
+              "delivery": "steer",
+              "session_id": "s-alpha"
+            }
+          ],
+          "deliveries": [
+            {
+              "comment_id": "7df3bcb0-36e0-4f4c-9c25-66ab6e1362a9",
+              "target": "session:s-alpha",
+              "attempt": 1,
+              "delivery": "steer",
+              "session_id": "s-alpha",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "pending",
+              "error": null,
+              "resolve_error": null,
+              "reply_id": null,
+              "created_at": "2026-12-21T15:23:50.061193Z",
+              "requested_by": {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            }
+          ],
+          "reply_block": null
+        }
+      },
+      "delivery": {
+        "attempt": 1,
+        "comment_id": "7df3bcb0-36e0-4f4c-9c25-66ab6e1362a9",
+        "mode": "steer",
+        "target": "session:s-alpha"
+      }
+    }
+  },
+  {
+    "kind": "reply in a direct conversation",
+    "frame": {
+      "event": {
+        "id": 71,
+        "issue_key": null,
+        "artifact_id": null,
+        "project": "",
+        "seq": 0,
+        "type": "comment.created",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "notify": false,
+        "created_at": "2026-12-21T15:23:50.149443Z",
+        "payload": {
+          "id": "d67ec443-2a42-481f-a99f-f39d3d27cd15",
+          "issue_key": null,
+          "artifact_id": null,
+          "artifact_name": "",
+          "direct_session_id": "s-alpha",
+          "broadcast_id": null,
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "body": "A direct post of the capture (b74b2ec7-7cc5-4e1e-bd4e-8a9aed76fa03)",
+          "reply_to": "fbea814f-88e0-4c45-a746-4d44cd804039",
+          "answers": "fbea814f-88e0-4c45-a746-4d44cd804039",
+          "ask_id": null,
+          "thread_root_id": "fbea814f-88e0-4c45-a746-4d44cd804039",
+          "created_at": "2026-12-21T15:23:50.151258Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "mentions": [
+            {
+              "target": "session:s-alpha",
+              "delivery": "steer",
+              "session_id": "s-alpha"
+            }
+          ],
+          "deliveries": [
+            {
+              "comment_id": "d67ec443-2a42-481f-a99f-f39d3d27cd15",
+              "target": "session:s-alpha",
+              "attempt": 1,
+              "delivery": "steer",
+              "session_id": "s-alpha",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "pending",
+              "error": null,
+              "resolve_error": null,
+              "reply_id": null,
+              "created_at": "2026-12-21T15:23:50.149443Z",
+              "requested_by": {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            }
+          ],
+          "reply_block": null
+        }
+      },
+      "delivery": {
+        "attempt": 1,
+        "comment_id": "d67ec443-2a42-481f-a99f-f39d3d27cd15",
+        "mode": "steer",
+        "target": "session:s-alpha"
+      }
+    }
+  },
+  {
+    "kind": "broadcast copy",
+    "frame": {
+      "event": {
+        "id": 111,
+        "issue_key": null,
+        "artifact_id": null,
+        "project": "",
+        "seq": 0,
+        "type": "comment.created",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "notify": false,
+        "created_at": "2026-12-21T15:23:51.581236Z",
+        "payload": {
+          "id": "d5f9fe8d-dc5b-4695-acee-b99f30d1ba74",
+          "issue_key": null,
+          "artifact_id": null,
+          "artifact_name": "",
+          "direct_session_id": "s-alpha",
+          "broadcast_id": "21ba5b77-39c3-42e5-b052-956f6d95ff8f",
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "body": "A broadcast of the capture (243823ec-7953-4906-a0eb-1b00b545e863)",
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "created_at": "2026-12-21T15:23:51.581236Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "mentions": [
+            {
+              "target": "session:s-alpha",
+              "delivery": "steer",
+              "session_id": "s-alpha"
+            }
+          ],
+          "deliveries": [
+            {
+              "comment_id": "d5f9fe8d-dc5b-4695-acee-b99f30d1ba74",
+              "target": "session:s-alpha",
+              "attempt": 1,
+              "delivery": "steer",
+              "session_id": "s-alpha",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "pending",
+              "error": null,
+              "resolve_error": null,
+              "reply_id": null,
+              "created_at": "2026-12-21T15:23:51.581236Z",
+              "requested_by": {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            }
+          ],
+          "reply_block": null
+        }
+      },
+      "delivery": {
+        "attempt": 1,
+        "comment_id": "d5f9fe8d-dc5b-4695-acee-b99f30d1ba74",
+        "mode": "steer",
+        "target": "session:s-alpha"
+      }
+    }
+  },
+  {
+    "kind": "Ask Rewrite side question",
+    "frame": {
+      "event": {
+        "id": 144,
+        "issue_key": null,
+        "artifact_id": null,
+        "project": "",
+        "seq": 0,
+        "type": "comment.created",
+        "actor": {
+          "kind": "system",
+          "id": "dispatch-reviewer"
+        },
+        "notify": false,
+        "created_at": "2026-12-21T15:23:52.8426Z",
+        "payload": {
+          "id": "f298fff3-412a-4993-83c2-bbe9f63517bb",
+          "issue_key": null,
+          "artifact_id": null,
+          "artifact_name": "",
+          "direct_session_id": "s-writer",
+          "broadcast_id": null,
+          "author": {
+            "kind": "system",
+            "id": "dispatch-reviewer"
+          },
+          "body": "A person asked Dispatch to write your ask dispatch://REL-1/ask/896239ca-e838-4bcc-a2d1-bfc1fcb7f0ca again, so that they can answer it without your conversation. Dispatch writes the new text from its record and from your answer to this question.\n\nWhat must the reader know to answer the ask? Give these facts in plain words:\n\n1. The decision that the reader must make.\n2. Why the decision is necessary now.\n3. The facts that the reader must know to make the decision.\n4. Your recommendation, with its reason.\n5. What each option causes.\n\nIf you use a word or a name that the reader cannot know, say what it means. Give only facts that you know. Do not change the ask yourself.\n\nThe ask:\n\nShip the reviewer?\nWe spin up the node.\n- Ship it: Release it today.\n- Do not file: Wait.\n",
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "created_at": "2026-12-21T15:23:52.842934Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "mentions": [
+            {
+              "target": "session:s-writer",
+              "delivery": "btw",
+              "session_id": "s-writer"
+            }
+          ],
+          "deliveries": [
+            {
+              "comment_id": "f298fff3-412a-4993-83c2-bbe9f63517bb",
+              "target": "session:s-writer",
+              "attempt": 1,
+              "delivery": "btw",
+              "session_id": "s-writer",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "pending",
+              "error": null,
+              "resolve_error": null,
+              "reply_id": null,
+              "created_at": "2026-12-21T15:23:52.8426Z"
+            }
+          ],
+          "reply_block": null
+        }
+      },
+      "delivery": {
+        "attempt": 1,
+        "comment_id": "f298fff3-412a-4993-83c2-bbe9f63517bb",
+        "mode": "btw",
+        "target": "session:s-writer"
+      }
+    }
+  },
+  {
+    "kind": "Define side question",
+    "frame": {
+      "event": {
+        "id": 0,
+        "issue_key": null,
+        "artifact_id": null,
+        "project": "",
+        "seq": 0,
+        "type": "comment.created",
+        "actor": {
+          "kind": "system",
+          "id": "dispatch-reviewer"
+        },
+        "notify": false,
+        "created_at": "0001-01-01T00:00:00Z",
+        "payload": {
+          "id": "cdbc0f98-e825-4c3f-9c8f-9d10dfcf575b",
+          "issue_key": null,
+          "artifact_id": null,
+          "artifact_name": "",
+          "direct_session_id": "s-writer",
+          "broadcast_id": null,
+          "author": {
+            "kind": "system",
+            "id": "dispatch-reviewer"
+          },
+          "body": "A person reads your ask dispatch://REL-1/ask/8482e3c3-3f2a-47de-ae37-b6e7fd090ad4. They selected these words in it and asked what they mean:\n\n- store\n\nFor each of these words, say in plain words what you mean by them in this ask. Use one to three sentences for each. Do not use a word that the reader cannot know.\n",
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "created_at": "2026-12-21T15:23:53.069581419Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "mentions": [
+            {
+              "target": "session:s-writer",
+              "delivery": "btw",
+              "session_id": "s-writer"
+            }
+          ],
+          "deliveries": [],
+          "reply_block": null
+        }
+      },
+      "delivery": {
+        "attempt": 1,
+        "comment_id": "cdbc0f98-e825-4c3f-9c8f-9d10dfcf575b",
+        "mode": "btw",
+        "target": "session:s-writer"
+      }
+    }
+  },
+  {
+    "kind": "carried direct post",
+    "frame": {
+      "event": {
+        "id": 0,
+        "issue_key": null,
+        "artifact_id": null,
+        "project": "",
+        "seq": 0,
+        "type": "comment.created",
+        "actor": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "notify": false,
+        "created_at": "2026-12-21T15:23:45.651234Z",
+        "payload": {
+          "id": "18fbafb9-d49b-4a90-8447-f59720cf0962",
+          "issue_key": null,
+          "artifact_id": null,
+          "artifact_name": "",
+          "direct_session_id": "s-alpha",
+          "broadcast_id": null,
+          "author": {
+            "kind": "user",
+            "id": "alice"
+          },
+          "body": "A direct message still on its way.",
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "created_at": "2026-12-21T15:23:45.651234Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "mentions": [
+            {
+              "target": "session:s-alpha",
+              "delivery": "steer",
+              "session_id": "s-alpha"
+            }
+          ],
+          "deliveries": [
+            {
+              "comment_id": "18fbafb9-d49b-4a90-8447-f59720cf0962",
+              "target": "session:s-alpha",
+              "attempt": 1,
+              "delivery": "steer",
+              "session_id": "s-alpha",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "pending",
+              "error": null,
+              "resolve_error": null,
+              "reply_id": null,
+              "created_at": "2026-12-21T15:23:45.652704Z",
+              "requested_by": {
+                "kind": "user",
+                "id": "alice"
+              }
+            }
+          ],
+          "reply_block": null
+        }
+      },
+      "delivery": {
+        "attempt": 1,
+        "comment_id": "18fbafb9-d49b-4a90-8447-f59720cf0962",
+        "mode": "steer",
+        "target": "session:s-alpha"
+      }
+    }
+  },
+  {
+    "kind": "carried role post",
+    "frame": {
+      "event": {
+        "id": 0,
+        "issue_key": null,
+        "artifact_id": null,
+        "project": "",
+        "seq": 0,
+        "type": "comment.created",
+        "actor": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "notify": false,
+        "created_at": "2026-12-21T15:23:45.647443Z",
+        "payload": {
+          "id": "cbc98fe1-ce91-468b-a797-edb4b6bfa6d1",
+          "issue_key": null,
+          "artifact_id": null,
+          "artifact_name": "",
+          "direct_session_id": "s-alpha",
+          "broadcast_id": null,
+          "author": {
+            "kind": "user",
+            "id": "alice"
+          },
+          "body": "A message to the role that has reached no session.",
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "created_at": "2026-12-21T15:23:45.647443Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "mentions": [
+            {
+              "target": "role:r-alpha",
+              "delivery": "steer",
+              "session_id": null
+            }
+          ],
+          "deliveries": [
+            {
+              "comment_id": "cbc98fe1-ce91-468b-a797-edb4b6bfa6d1",
+              "target": "role:r-alpha",
+              "attempt": 1,
+              "delivery": "steer",
+              "session_id": "s-alpha",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "pending",
+              "error": null,
+              "resolve_error": null,
+              "reply_id": null,
+              "created_at": "2026-12-21T15:23:45.648887Z",
+              "requested_by": {
+                "kind": "user",
+                "id": "alice"
+              }
+            }
+          ],
+          "reply_block": null
+        }
+      },
+      "delivery": {
+        "attempt": 1,
+        "comment_id": "cbc98fe1-ce91-468b-a797-edb4b6bfa6d1",
+        "mode": "steer",
+        "target": "role:r-alpha"
+      }
+    },
+    "withheld": true
+  }
+]

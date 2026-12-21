@@ -959,12 +959,12 @@ type Background struct {
 	// change of the state of a `before_merge` check at an open head, or at a head an open pull
 	// request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
-	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
-	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
-	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message that
-	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
-	// postUndeliveredNotes).
+	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage) as a
+	// comment written by actor, a system actor of Dispatch's own, through the writer by which an
+	// issue write leaves a comment (postSystemMessage, queueIssueCommentAs), and answers the
+	// comment's id; a post made again under the same id writes no second comment. Dispatch's outbox
+	// posts the note that says a role-routed event was recorded undelivered with it
+	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and

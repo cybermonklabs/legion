@@ -862,10 +862,7 @@ func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
-		// A carried post's payload is built from its row (carriedCreatedEvent), and its owner is
-		// the one the relay wrote before this frame, if any.
 		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
-		payload.DirectSessionID = stored.DirectSessionID
 		created.Payload = payload
 	case map[string]any:
 		copied := maps.Clone(payload)
@@ -880,10 +877,89 @@ func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 	return created
 }
 
+// directPostPayload is the payload of a direct post's frame (this issue's spec, "The frame of a
+// direct post"): the post's id, its owners, its broadcast, its author and text, its thread, its
+// times and delete mark, its mention, its attempts and the block it answers, and no other key. A
+// comment mention's frame replays its stored event whole (mentionFrameEvent), anchor, turn,
+// resolve and suggestion marks, route marks, references and thread logins with it, and the edge
+// listener's rule passes no such frame on a session's own subject.
+type directPostPayload struct {
+	ID              string                  `json:"id"`
+	IssueKey        *string                 `json:"issue_key"`
+	ArtifactID      *string                 `json:"artifact_id"`
+	ArtifactName    string                  `json:"artifact_name"`
+	DirectSessionID *string                 `json:"direct_session_id"`
+	BroadcastID     *string                 `json:"broadcast_id"`
+	Author          model.Actor             `json:"author"`
+	Body            string                  `json:"body"`
+	BodyTruncated   bool                    `json:"body_truncated,omitempty"`
+	ReplyTo         *string                 `json:"reply_to"`
+	Answers         *string                 `json:"answers"`
+	AskID           *string                 `json:"ask_id"`
+	ThreadRootID    string                  `json:"thread_root_id,omitempty"`
+	CreatedAt       time.Time               `json:"created_at"`
+	EditedAt        *string                 `json:"edited_at"`
+	DeletedAt       *time.Time              `json:"deleted_at"`
+	DeletedBy       *model.Actor            `json:"deleted_by"`
+	Mentions        []model.Mention         `json:"mentions"`
+	Deliveries      []model.CommentDelivery `json:"deliveries"`
+	ReplyBlock      *model.ReplyBlock       `json:"reply_block"`
+}
+
+// directPostDeliveries is deliveries as a direct post's frame lists them: each attempt in the
+// whole comment delivery shape (CommentDeliverySchema), its urgency, requester, take, withdrawal
+// and command outcome where it has them, and [] for none.
+func directPostDeliveries(deliveries []model.CommentDelivery) []model.CommentDelivery {
+	if deliveries == nil {
+		return []model.CommentDelivery{}
+	}
+	return deliveries
+}
+
+// directPostPayloadOf is comment's payload in a direct post's frame read from its row, its
+// mentions and its attempts: a carried post's, which has no stored event to cut
+// (carriedCreatedEvent), and a Define side question's, which keeps no row (sendSystemFrame).
+func directPostPayloadOf(comment model.Comment) directPostPayload {
+	body, truncated := model.EventBody(comment.Body)
+	payload := directPostPayload{
+		ID: comment.ID, IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, DirectSessionID: comment.DirectSessionID,
+		BroadcastID: comment.BroadcastID, Author: comment.Author, Body: body, BodyTruncated: truncated, ReplyTo: comment.ReplyTo,
+		Answers: comment.Answers, AskID: comment.AskID, CreatedAt: comment.CreatedAt, EditedAt: comment.EditedAt,
+		DeletedAt: comment.DeletedAt, DeletedBy: comment.DeletedBy, Mentions: comment.Mentions,
+		Deliveries: directPostDeliveries(comment.Deliveries), ReplyBlock: comment.ReplyBlock,
+	}
+	if comment.ReplyTo != nil && comment.AskID == nil {
+		payload.ThreadRootID = *comment.ReplyTo
+	}
+	return payload
+}
+
+// directPostFrame is the event of the frame of an attempt of a direct post (this issue's spec,
+// "The frame of a direct post"): the header of created, and its payload, cut to the keys a direct
+// post's frame holds, carrying the post as stored holds it now - its body and its edit, as a
+// mention's frame carries them (mentionFrameEvent), and its owner, which the relay writes on a
+// carried post that no session owned before it builds the frame - and its attempts as they stand,
+// the one the frame delivers among them. created is the post's stored comment.created read by its
+// id (loadDirectPostCreatedEvent), or, for a carried post, which has none, the event its row makes
+// (carriedCreatedEvent). It answers a copy and writes nothing, so one event serves every attempt.
+func directPostFrame(created model.Event, stored model.Comment, deliveries []model.CommentDelivery) (model.Event, error) {
+	payload, ok := created.Payload.(directPostPayload)
+	if !ok {
+		return model.Event{}, fmt.Errorf("the comment.created of direct post %s carries a %T, not a direct post's payload", stored.ID, created.Payload)
+	}
+	payload.Body, payload.BodyTruncated = model.EventBody(stored.Body)
+	payload.EditedAt, payload.DirectSessionID = stored.EditedAt, stored.DirectSessionID
+	payload.Deliveries = directPostDeliveries(deliveries)
+	created.Payload = payload
+	return created, nil
+}
+
 // loadCommentCreatedEvent reads comment's comment.created event within the comment's owner, so
 // the read walks that owner's events by its (issue_key, seq) or (artifact_id, seq) index instead
 // of matching the payload id across the whole log. A comment has one comment.created event, and
-// every caller asks about a recent comment, so the walk starts from the owner's newest event.
+// every caller asks about a recent comment, so the walk starts from the owner's newest event. A
+// comment of no issue and no document, which no owner's events hold, is read by its id
+// (loadDirectPostCreatedEvent).
 //
 // The event names its owner's project as every reader of the log reads it (eventSelect, and the
 // outbox's readBatchSQL): the issue's or the document's, the value the append read from the same
@@ -893,26 +969,18 @@ func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 // retry, the delivery sweep, a keyed repeat), as the comment's create builds its first one from the
 // event it appended, and a frame of a document's comment has no issue: its event's project is all a
 // reader of the frame has to tell whose document it is.
-//
-// A comment of no issue and no document - a post of a direct conversation - has no owner whose
-// events a read could walk: its comment.created event is ownerless, like every event of a
-// session's lane. Each of its delivery intents names that event, as the create queues them in the
-// transaction that appended it and a Retry names it again (commitMentionRetryIntent), so the read
-// takes the event by the id its intents hold.
 func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
-	where := `e.id in (select i.event_id from delivery_intents i where i.post_kind = 'comment' and i.post_id = $1::uuid)`
-	var owner any = comment.ID
-	if comment.IssueKey != nil || comment.ArtifactID != nil {
-		ownerColumn, ownerID := commentEventOwner(comment)
-		where, owner = `e.`+ownerColumn+` = $1`, ownerID
+	if comment.IssueKey == nil && comment.ArtifactID == nil {
+		return s.loadDirectPostCreatedEvent(ctx, q, comment.ID)
 	}
+	ownerColumn, ownerID := commentEventOwner(comment)
 	var event model.Event
 	var actor, payload []byte
 	if err := q.QueryRow(ctx, eventSelect+`
-		where `+where+` and e.type = 'comment.created' and e.payload ->> 'id' = $2
+		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
 		order by e.seq desc
 		limit 1
-	`, owner, comment.ID).Scan(
+	`, ownerID, comment.ID).Scan(
 		&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type,
 		&actor, &event.Notify, &event.CreatedAt, &payload,
 	); err != nil {
@@ -924,6 +992,37 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	if err := json.Unmarshal(payload, &event.Payload); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
 	}
+	return event, nil
+}
+
+// loadDirectPostCreatedEvent reads the comment.created event of the direct post id, a post of no
+// issue and no document, by the post's id through events_comment_created_id (migration
+// 20261119020800): the event is ownerless, as every event of a session's lane is, so no owner's
+// events lead to it. Its payload is cut to the keys a direct post's frame holds (directPostPayload),
+// the one shape its readers take: the relay's frame (directPostFrame), and a Retry, whose intent
+// names the event. A carried post, which the copy or the mirror made from a message, has none
+// (pgx.ErrNoRows).
+func (s *server) loadDirectPostCreatedEvent(ctx context.Context, q queryer, id string) (model.Event, error) {
+	var event model.Event
+	var actor, payload []byte
+	if err := q.QueryRow(ctx, eventSelect+`
+		where e.type = 'comment.created' and e.payload ->> 'id' = $1
+		order by e.id
+		limit 1
+	`, id).Scan(
+		&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type,
+		&actor, &event.Notify, &event.CreatedAt, &payload,
+	); err != nil {
+		return model.Event{}, err
+	}
+	if err := json.Unmarshal(actor, &event.Actor); err != nil {
+		return model.Event{}, fmt.Errorf("decode the direct post's comment.created actor: %w", err)
+	}
+	var cut directPostPayload
+	if err := json.Unmarshal(payload, &cut); err != nil {
+		return model.Event{}, fmt.Errorf("decode the direct post's comment.created payload: %w", err)
+	}
+	event.Payload = cut
 	return event, nil
 }
 
@@ -1316,10 +1415,11 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 // its body: the work of POST /api/v1/comments/{id}/reply, POST /api/v2/comments/{id}/replies and
 // both versions of POST /comments/{id}/direct-replies, whose caller has already shown a bearer
 // credential. It answers the reply, an answered attempt's stored reply, the failed attempt, or the
-// refusal. followUp posts the body under the session's first reply once the attempt is answered,
-// as the message reply route does (replyAfterAnswer); followUpErr refuses a follow_up outside
-// its values. A command outcome is taken under the message reply route's rules: from the session
-// that took the attempt of a command post, on a newly written reply or error alone.
+// refusal, and to an id no comment has that a definition has, the definition's answer
+// (answerDefinitionFrame). followUp posts the body under the session's first reply once the attempt
+// is answered, as the message reply route does (replyAfterAnswer); followUpErr refuses a follow_up
+// outside its values. A command outcome is taken under the message reply route's rules: from the
+// session that took the attempt of a command post, on a newly written reply or error alone.
 func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput, followUp bool, followUpErr error) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -1405,6 +1505,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			// A Define side question's frame names its definition's id where a post's id stands,
+			// and no comment has it: the answer is the definition's (answerDefinitionFrame).
+			_ = tx.Rollback(r.Context())
+			if s.answerDefinitionFrame(w, r, actor, input.Body) {
+				return
+			}
 			writeError(w, r, apicode.CommentNotFound, "comment not found")
 			return
 		}

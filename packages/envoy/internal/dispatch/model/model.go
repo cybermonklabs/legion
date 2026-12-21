@@ -2341,11 +2341,11 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 // owner's history, and a session that follows the owner's topic is sent it.
 const RoleUndeliveredEventType = "role.undelivered"
 
-// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
+// SystemMessage is a comment Dispatch itself writes on an issue, as one of its own system actors
 // (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
-// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
+// that a post made again writes no second comment, IssueKey the issue it is posted on, and Body
+// its markdown. Dispatch's outbox posts the note that names the events a role did not take with
+// it.
 type SystemMessage struct {
 	ID       string
 	IssueKey string
@@ -3117,7 +3117,7 @@ const RewriteByPerson = "person"
 // AskRewriteEdit is the record of a rewrite an ask.edited carries: By is RewriteByPerson,
 // AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
 // whether the rewrite read the asking session's answer to Dispatch's side question, and
-// QuestionMessage the message that keeps that question and its answer, on the asking session's
+// QuestionMessage the direct post that keeps that question and its answer, on the asking session's
 // own conversation, absent where no side question was sent. Original is set on a refine alone, the
 // edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
 // that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
@@ -4164,6 +4164,10 @@ type Comment struct {
 	// RepliesToBlock is the node id comments.replies_to_block stores, null for a comment that
 	// names no block; ReplyBlock is read from it, and only for a comment that names one.
 	RepliesToBlock *string `json:"-"`
+	// BroadcastPosition is a broadcast copy's place in the order its sender listed the sessions
+	// (comments.broadcast_position), which a broadcast's read orders its copies by; nil on every
+	// other comment. No answer carries it.
+	BroadcastPosition *int `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and

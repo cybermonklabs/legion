@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,7 +68,8 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 // has only message.* events, so its header is read from the comment row, as a frame with no
 // stored event is built (sendSystemFrame): id and seq 0, not notifying, the post's author and
 // creation, its issue and that issue's project for a carried issue post and none for any other,
-// and no document; its payload is the post as its row and its attempts hold it. No reader keys a
+// and no document; its payload is the post as its row and its attempts hold it, cut to a direct
+// post frame's keys for a post of no issue and no document (directPostPayloadOf). No reader keys a
 // frame on its event's id or seq, only on delivery.comment_id and delivery.attempt.
 func (s *server) carriedCreatedEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
 	project := ""
@@ -82,10 +82,13 @@ func (s *server) carriedCreatedEvent(ctx context.Context, q queryer, comment mod
 	if err := hydrateCommentSides(ctx, q, sides); err != nil {
 		return model.Event{}, fmt.Errorf("read the carried post's mentions and attempts: %w", err)
 	}
+	var payload any = model.CommentEventPayload{Comment: sides[0]}
+	if comment.IssueKey == nil && comment.ArtifactID == nil {
+		payload = directPostPayloadOf(sides[0])
+	}
 	return model.Event{
 		Type: "comment.created", IssueKey: comment.IssueKey, Project: project,
-		Actor: comment.Author, CreatedAt: comment.CreatedAt,
-		Payload: model.CommentEventPayload{Comment: sides[0]},
+		Actor: comment.Author, CreatedAt: comment.CreatedAt, Payload: payload,
 	}, nil
 }
 
@@ -244,13 +247,13 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 
 	event := mentionFrameEvent(c.created, comment)
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
-		// A direct post's frame lists the post's attempts as they stand, the one it delivers
-		// among them, with the urgency each carries.
 		sides := []model.Comment{comment}
 		if err := hydrateCommentSides(ctx, c.s.deps.Store.Pool, sides); err != nil {
 			return resolvedDelivery{}, nil, fmt.Errorf("read the direct post's attempts for its frame: %w", err)
 		}
-		event = framedDeliveries(event, sides[0].Deliveries)
+		if event, err = directPostFrame(c.created, comment, sides[0].Deliveries); err != nil {
+			return resolvedDelivery{}, nil, err
+		}
 	}
 	frame, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
@@ -275,21 +278,6 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		connectedOnly: c.read.ConnectedOnly || isSessionSwitchComment(comment, target.Delivery),
 	}
 	return c.send, nil, nil
-}
-
-// framedDeliveries is event with its payload's deliveries replaced by deliveries: a copy, never a
-// write, since the caller may hand one event to every mention of its comment (mentionFrameEvent).
-func framedDeliveries(event model.Event, deliveries []model.CommentDelivery) model.Event {
-	switch payload := event.Payload.(type) {
-	case model.CommentEventPayload:
-		payload.Deliveries = deliveries
-		event.Payload = payload
-	case map[string]any:
-		copied := maps.Clone(payload)
-		copied["deliveries"] = deliveries
-		event.Payload = copied
-	}
-	return event
 }
 
 func (c *commentRelay) undoStopped(ctx context.Context) error {

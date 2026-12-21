@@ -19,21 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A broadcast is one human's message to many sessions. It is a grouping over the targeted
-// messages Dispatch already sends, not a second delivery mechanism: every recipient gets an
-// ordinary issue-less message aimed at its own session, carrying the broadcast's id, so each
-// recipient's thread, retry and reply work exactly as they do for a message sent from one
-// agent card. Nothing reads a broadcast to deliver it; the broadcast row only records what
-// the recipients share, and GET /api/v1/broadcasts/{id} and GET /api/v2/broadcasts/{id} read
-// their messages back (getBroadcast).
+// A broadcast is one human's message to many sessions. It is a grouping over the direct posts
+// Dispatch already sends, not a second delivery mechanism: every recipient gets an ordinary direct
+// post of its own session's conversation, carrying the broadcast's id, so each recipient's thread,
+// retry and answer work exactly as they do for a post sent from one agent card. Nothing reads a
+// broadcast to deliver it; the broadcast row only records what the recipients share, and GET
+// /api/v1/broadcasts/{id} and GET /api/v2/broadcasts/{id} read their copies back (getBroadcast),
+// each in a message's read shape, as the routes answered it when the copies were messages.
 //
 // A selected session that does not advertise the chosen mode is never switched to another
 // one: it is excluded before anything is written, and named in the create response. The mode
@@ -94,8 +92,8 @@ type broadcastSummary struct {
 	Replies    int `json:"replies"`
 }
 
-// broadcastRecipient is one session's copy of a broadcast: the message it was sent, with its
-// delivery attempts, and the replies threaded under it.
+// broadcastRecipient is one session's copy of a broadcast: the copy it was sent, in a message's
+// read shape, with its delivery attempts, and the replies threaded under it.
 type broadcastRecipient struct {
 	SessionID string          `json:"session_id"`
 	Message   shapedMessage   `json:"message"`
@@ -436,11 +434,13 @@ func excludedSummary(excluded []broadcastExclusion) string {
 	return strings.Join(reasons, "; ")
 }
 
-// writeBroadcast commits the broadcast, its keyed request's recovery point, and one targeted
-// message per recipient in a single transaction, so a send is never half-written, and returns the
-// events its messages owe the stream. Nothing is delivered here: a listener call never runs with a
-// transaction open (envoy_resolve.go). excluded is what the send left out, which the recovery point
-// keeps for a repeat's answer.
+// writeBroadcast commits the broadcast, its keyed request's recovery point, and one direct post
+// per recipient in a single transaction (queueDirectPost), so a send is never half-written, and
+// returns the events its copies owe the stream. Each copy names the broadcast and its place in the
+// order the sender listed the sessions, and carries the broadcast's own time, so every copy of one
+// broadcast shares it. Nothing is delivered here: a listener call never runs with a transaction
+// open (envoy_resolve.go). excluded is what the send left out, which the recovery point keeps for a
+// repeat's answer.
 func (s *server) writeBroadcast(
 	ctx context.Context,
 	actor model.Actor,
@@ -466,118 +466,54 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	// The recovery point right after its broadcast: a repeat that took the key over meanwhile
-	// refuses it here, and this transaction rolls back before it writes a message.
+	// refuses it here, and this transaction rolls back before it writes a copy.
 	if err := bindRequestKeyRecovery(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return broadcastRead{}, nil, err
 	}
-	events := make([]model.Event, 0, len(recipients))
-	sent.Recipients = make([]broadcastRecipient, 0, len(recipients))
+	_, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	copies := make([]model.Comment, len(recipients))
+	attempts := make([]model.CommentDelivery, len(recipients))
+	created := make([]*model.Event, len(recipients))
 	var intentIDs []string
 	for position, recipient := range recipients {
-		target := "session:" + recipient.sessionID
-		// Each copy's node goes in before its row, between the sender and the recipient, the
-		// parties of the thread the copy opens, dated with the broadcast's own time, which is the
-		// transaction's now() the copy's created_at defaults to; what that write states waits
-		// for its event.
-		messageID := uuid.NewString()
-		messageNode, err := planMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
+		copies[position], created[position], err = s.queueDirectPost(ctx, tx, ledger, ownDirectPost{
+			session: recipient.sessionID, body: body, delivery: delivery, author: actor,
+			broadcastID: &sent.ID, broadcastPosition: &position, createdAt: sent.CreatedAt,
+			attempt: attemptDelivery{requestedBy: &actor},
+		}, &attempts[position], &intentIDs)
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}
-		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, messageNode)
-			return nil
-		}); err != nil {
-			return broadcastRead{}, nil, err
-		}
-		message, err := scanMessage(tx.QueryRow(ctx, `
-			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
-			values ($1, null, $2, $3, $4, $5, $6)
-			returning `+messageColumns+`
-		`, messageID, author, body, target, sent.ID, position))
-		if err != nil {
-			return broadcastRead{}, nil, err
-		}
-		// Each copy is a direct message: its blocks are indexed, and it writes no mention, so
-		// its blocks hold none either and the write moves nothing. The copy is inserted above,
-		// so its body is read here rather than planned before the insert, as every other
-		// message write plans it (api.planItemWrite).
-		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.deps.Origins, message.CreatedAt, nil, nil); err != nil {
-			return broadcastRead{}, nil, err
-		}
-		// A broadcast message is a thread root that answers nothing, so its event says what
-		// every other root's does; the broadcast it belongs to is read from the message row.
-		// thread_logins is the copy's author - the sender, the one person whose Inbox an Agent
-		// row of this conversation can sit in once the session replies (api/thread_logins.go,
-		// directThreadLogins) - as every other direct message's names its root author: a reader
-		// that refetches an Inbox only for the logins an event names would otherwise refetch
-		// every viewer's on every broadcast.
-		payload := messageReplyThread{}.payload(message, model.ReferenceChanges{})
-		payload.ThreadLogins, err = messageThreadLogins(ctx, tx, message)
-		if err != nil {
-			return broadcastRead{}, nil, err
-		}
-		// The event, what the copy's node write stated under it, its claimed attempt 1 and its
-		// delivery intent, in one batch: the outbox relays each copy after the commit, keeping the
-		// claim so older builds' senders do not send it again.
-		var event model.Event
-		var attempt model.MessageDelivery
-		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.deps.Events.QueueAppend(b, messageEvent(message, "message.created", actor, payload), func(written model.Event) {
-				event = written
-			}); err != nil {
-				return err
-			}
-			graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
-			b.Queue("", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-				values ($1, 1, $2, $3, 'pending', now(), $4)
-				returning `+messageDeliveryColumns,
-				message.ID, delivery, recipient.sessionID, author,
-			).QueryRow(func(row pgx.Row) error {
-				var err error
-				attempt, err = scanMessageDelivery(row)
-				return err
-			})
-			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
-				postKind:      model.IntentPostBroadcast,
-				postID:        message.ID,
-				target:        target,
-				attempt:       1,
-				eventOwner:    messageEventOwnerKey(message, target),
-				addressee:     recipient.sessionID,
-				reason:        model.IntentReasonBroadcast,
-				delivery:      delivery,
-				connectedOnly: false,
-				dedupeID:      model.MessageIdempotencyKey(message.ID, delivery),
-			}, &intentIDs)
-			return nil
-		}); err != nil {
-			return broadcastRead{}, nil, err
-		}
-		events = append(events, event)
-		message.Deliveries = []model.MessageDelivery{attempt}
-		sent.Recipients = append(sent.Recipients, broadcastRecipient{
-			SessionID: recipient.sessionID, Message: newShapedMessage(message, false), Replies: []shapedMessage{},
-		})
 	}
+	// The test seam (server.beforeDeliveryCommit), once every statement of the write has run and
+	// before the commit, as writeComment runs it.
 	if s.beforeDeliveryCommit != nil {
-		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
-			PostKind:  model.IntentPostBroadcast,
-			PostID:    sent.ID,
-			IntentIDs: intentIDs,
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
+				PostKind:  model.IntentPostBroadcast,
+				PostID:    sent.ID,
+				IntentIDs: intentIDs,
+			})
 		}); err != nil {
 			return broadcastRead{}, nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := ledger.Commit(ctx); err != nil {
 		return broadcastRead{}, nil, err
+	}
+	sent.Recipients = make([]broadcastRecipient, len(recipients))
+	for position, recipient := range recipients {
+		copies[position].Deliveries = []model.CommentDelivery{attempts[position]}
+		sent.Recipients[position] = broadcastRecipient{
+			SessionID: recipient.sessionID, Message: newShapedMessage(messageOfComment(copies[position]), false), Replies: []shapedMessage{},
+		}
 	}
 	// One text, however many recipients: every copy holds the body the broadcast was sent with,
 	// and all of them share the one row keying on the text alone gives them, in the body mode
 	// every copy and the broadcast itself are read in.
 	s.storeBodyDisplayTrees(ctx, sent.ID, body)
-	return sent, events, nil
+	return sent, appendedEvents(created...), nil
 }
 
 // GET /api/v1/broadcasts
@@ -595,17 +531,18 @@ func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 
 // broadcastSummaries is one page of the broadcasts, newest first, limit of them from offset, each
 // with how many sessions it reached and how many of those answered: GET /api/v1/broadcasts reads
-// the newest 50, and GET /api/v2/broadcasts the page its query names.
+// the newest 50, and GET /api/v2/broadcasts the page its query names. A broadcast's copies are the
+// comments that name it, and a copy is answered once an attempt of it holds a reply.
 func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select b.id::text, b.author, b.body, b.delivery, b.created_at,
-		       count(distinct m.id),
+		       count(distinct c.id),
 		       -- Recipients who answered, not answered attempts: one recipient that answered a
 		       -- retry as well as the original attempt is one answer, never two.
-		       count(distinct m.id) filter (where d.reply_id is not null)
+		       count(distinct c.id) filter (where d.reply_id is not null)
 		from broadcasts b
-		left join messages m on m.broadcast_id = b.id
-		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
+		left join comments c on c.broadcast_id = b.id
+		left join comment_deliveries d on d.comment_id = c.id and d.reply_id is not null
 		group by b.id
 		order by b.created_at desc, b.id desc
 		limit $1 offset $2
@@ -698,56 +635,76 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	return read, nil
 }
 
-// loadBroadcastRecipients reads every message the broadcast sent in the sender's requested
-// order, each reply's block read for who. Messages created before positions existed, or by an
-// old server during a rolling deploy, have no position; their request order was never stored, so
-// they retain the created_at and id fallback order. created_at cannot order one current broadcast
-// because all of its rows share the one transaction's now().
+// loadBroadcastRecipients reads every copy the broadcast sent, in the sender's requested order,
+// each with its attempts and the replies threaded under it, oldest first, each reply's block read
+// for who, and answers each in a message's read shape (messageOfComment). A direct conversation's
+// thread is one level, so a copy's replies are the comments whose reply_to it is. Copies created
+// before positions existed, or by an old server during a rolling deploy, have no position; their
+// request order was never stored, so they retain the created_at and id fallback order. created_at
+// cannot order one current broadcast because all of its copies share the broadcast's time.
 func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+messageColumns+`
-		from messages
+	copies, err := s.readComments(ctx, `
+		select `+commentColumns+`
+		from comments
 		where broadcast_id = $1
 		order by broadcast_position nulls last, created_at, id
 	`, broadcastID)
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, len(copies))
+	for index, copied := range copies {
+		ids[index] = copied.ID
+	}
+	replies, err := s.readComments(ctx, `
+		select `+commentColumns+`
+		from comments
+		where reply_to = any($1::uuid[])
+		order by created_at, id
+	`, ids)
+	if err != nil {
+		return nil, err
+	}
+	posts, err := s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, append(copies, replies...))
+	if err != nil {
+		return nil, err
+	}
+	copies, replies = posts[:len(copies)], posts[len(copies):]
+	recipients := make([]broadcastRecipient, len(copies))
+	at := make(map[string]int, len(copies))
+	for index, copied := range copies {
+		at[copied.ID] = index
+		recipients[index].SessionID = deref(copied.DirectSessionID)
+		recipients[index].Message.Message = messageOfComment(copied)
+		recipients[index].Message.shape(reader)
+		recipients[index].Replies = []shapedMessage{}
+	}
+	for _, reply := range replies {
+		recipient := &recipients[at[*reply.ReplyTo]]
+		recipient.Replies = append(recipient.Replies, shapedMessage{Message: messageOfComment(reply)})
+	}
+	for index := range recipients {
+		for reply := range recipients[index].Replies {
+			recipients[index].Replies[reply].shape(reader)
+		}
+	}
+	return recipients, nil
+}
+
+// readComments is every comment query selects, its args bound, as scanComment reads each.
+func (s *server) readComments(ctx context.Context, query string, args ...any) ([]model.Comment, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
-	messages := []model.Message{}
+	comments := []model.Comment{}
 	for rows.Next() {
-		message, err := scanMessage(rows)
+		comment, err := scanComment(rows)
 		if err != nil {
 			return nil, err
 		}
-		messages = append(messages, message)
+		comments = append(comments, comment)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-	ids := make([]string, len(messages))
-	for index, message := range messages {
-		ids[index] = message.ID
-	}
-	deliveries, err := s.loadMessageDeliveries(ctx, s.deps.Store.Pool, ids)
-	if err != nil {
-		return nil, err
-	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
-	if err != nil {
-		return nil, err
-	}
-	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, messages, replies); err != nil {
-		return nil, err
-	}
-	recipients := make([]broadcastRecipient, len(messages))
-	for index, message := range messages {
-		message.Deliveries = deliveries[message.ID]
-		recipients[index].SessionID = strings.TrimPrefix(messageTarget(message.Target), "session:")
-		recipients[index].Message.Message = message
-		recipients[index].Message.shape(reader)
-		recipients[index].Replies = shapedMessages(replies[message.ID], reader)
-	}
-	return recipients, nil
+	return comments, rows.Err()
 }

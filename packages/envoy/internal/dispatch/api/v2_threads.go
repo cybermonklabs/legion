@@ -518,9 +518,14 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 // credential before the comment is read, as /api/v1 holds it, so a person's cookie is refused
 // whatever comment the path names.
 func (s *server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	// A Define side question's answer names its definition's id, which no comment has
+	// (answerDefinitionFrame).
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
-		!s.requireCommentV2(w, r, r.PathValue("id")) {
+		!s.requireHeldV2(w, r, id, "comment",
+			`select exists (select 1 from comments where id = $1) or exists (select 1 from definitions where id = $1)`,
+			errorf(apicode.CommentNotFound, "no comment has the id %s", id)) {
 		return
 	}
 	s.answerCommentDelivery(w, r, v2Body[commentReplyInput](r), v2Query[commentRepliesV2Query](r).FollowUp, nil)

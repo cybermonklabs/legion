@@ -185,9 +185,9 @@ func (r *storeWriterRig) askBlockOpened(ctx context.Context, document, block str
 
 // broadcastCopy is a broadcast's copy to one session (writeBroadcast), called as the broadcast
 // route calls it once its recipients are resolved: it writes the broadcast's row, which owns its
-// copies, then the copy's node, the copy's row, its message.created and the facts the node write
-// stated. It is called on the rig's direct server, so no delivery runs on the rig's one connection
-// behind it; the attempt it opens stays pending, and nothing here sweeps it.
+// copies, then the copy's node, the copy's row (a direct post), its comment.created and the facts
+// the node write stated. It is called on the rig's direct server, so no delivery runs on the rig's
+// one connection behind it; the attempt it opens stays pending, and nothing here sweeps it.
 func (r *storeWriterRig) broadcastCopy() storeWriter {
 	return storeWriter{
 		name: "writeBroadcast",
@@ -195,7 +195,7 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 			name: "the broadcast's row", order: ownerStep,
 			hold: holdTableWrites("broadcasts"), at: "insert into broadcasts (",
 			takes: []tableLock{{"broadcasts", rowExclusiveMode}},
-		}}, objectNodeSteps("the copy", "messages", "insert into messages (")...),
+		}}, objectNodeSteps("the copy", "comments", "insert into comments (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return storeWriterRun{write: func() error {
@@ -212,11 +212,11 @@ const attemptRowStatement = "select " + messageDeliveryColumns + " from message_
 
 // sessionReply is a session's reply to a message on the issue (insertSessionReply), through the
 // reply route: it takes the issue's owner lock (lockIssue) and then the attempt it answers `for
-// update`, then writes the reply's node, the reply's row, the message.answered and the facts the
-// node write stated. The attempt's row belongs to a projected table and names no node the reply
-// writes, so the written order lets it come before the reply's node, as a mention reply's
-// answered comment does (mentionReply). Each run answers a message of its own, sent to s1 and
-// delivered, since an attempt already answered takes no second reply.
+// update`, then writes the reply's node, the reply's row (a comment of the issue), the
+// comment.answered and the facts the node write stated. The attempt's row belongs to a projected
+// table and names no node the reply writes, so the written order lets it come before the reply's
+// node, as a mention reply's answered comment does (mentionReply). Each run answers a message of
+// its own, sent to s1 and delivered, since an attempt already answered takes no second reply.
 func (r *storeWriterRig) sessionReply() storeWriter {
 	// parent is the message the run under way answers, which its ready sends and its attempt's
 	// hold locks.
@@ -233,7 +233,7 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 				at:    attemptRowStatement,
 				takes: []tableLock{{"message_deliveries", rowShareMode}},
 			},
-		}, objectNodeSteps("the reply", "messages", "insert into messages (")...),
+		}, objectNodeSteps("the reply", "comments", "insert into comments (")...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			parent = createIssueMessage(t, r.handler, r.issue, map[string]any{
 				"body": "Does the reply take the lock order?", "target": "session:s1", "delivery": "steer",

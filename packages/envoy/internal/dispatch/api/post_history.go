@@ -72,10 +72,11 @@ func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
 // with the actor making the write, as a step of the caller's write phase. An edit makes it with
 // the body it replaces and a delete with the body it clears; a create makes it never, so the
 // history of a post nobody edited or deleted is empty. The row's edited_at is its column's
-// clock_timestamp(), which the statement takes when the write phase runs it.
+// clock_timestamp(), which the statement takes when the write phase runs it. The row names the
+// post's comment alone (post_body_history.comment_id): a message is a moved post, whose comment
+// has its id, and the mirror keeps its message's row beside it (post_body_history_mirror).
 func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (docs.WriteStep, error) {
-	_, column, err := postHistoryOwner(kind)
-	if err != nil {
+	if _, _, err := postHistoryOwner(kind); err != nil {
 		return nil, err
 	}
 	editedBy, err := encodeJSON(actor)
@@ -84,7 +85,7 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 	}
 	return func(b *store.WriteBatch) error {
 		b.Queue(fmt.Sprintf("keep the replaced body of %s %s", kind, itemID), `
-			insert into post_body_history (`+column+`, body, edited_by) values ($1, $2, $3)
+			insert into post_body_history (comment_id, body, edited_by) values ($1, $2, $3)
 		`, itemID, body, editedBy)
 		return nil
 	}, nil

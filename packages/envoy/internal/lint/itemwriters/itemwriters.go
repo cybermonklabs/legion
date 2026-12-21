@@ -160,11 +160,6 @@ var ItemRowWriters = map[string]map[string]string{
 			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
 			"person's Rewrite as it applies or refines (writeRunRewrite, rewriteDecisionBlock)",
 	},
-	"internal/dispatch/api/broadcasts.go": {
-		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
-			"conversation is no owner (store.OwnerOf), and nothing rewrites a direct message's " +
-			"body: only an issue message is edited or deleted",
-	},
 	"internal/dispatch/api/comment_actions.go": {
 		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
@@ -175,9 +170,11 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_create.go": {
 		"writeComment": "the owner's lock, taken inside the comment's transaction " +
 			"(lockCommentOwner)",
-		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
-			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
-			"write's that leaves a comment (writeIssue, lockIssueOwners)",
+		"queueCommentRow": "the owner's lock, which every caller of a comment with an owner holds: " +
+			"the comment route's, taken inside its transaction (createCommentFor, lockCommentOwner), " +
+			"the issue write's that leaves a comment (writeIssue, lockIssueOwners), and Dispatch's " +
+			"note on an issue (postSystemMessage, lockIssue); Dispatch's own direct post " +
+			"(queueDirectPost) has no owner (store.OwnerOf) and needs none",
 	},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",

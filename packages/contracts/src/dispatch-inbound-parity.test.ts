@@ -1280,6 +1280,9 @@ const LOOSER: readonly Sample[] = [
 const DIRECT_SESSION = "ses_direct";
 const DIRECT_TARGET = `session:${DIRECT_SESSION}`;
 const REVIEWER = { kind: "system", id: "dispatch-reviewer" };
+/** A person who wrote a post through Dispatch, whose credential proved who they are; a carried
+ *  post keeps the author a release before this one stored, which records no proof. */
+const PERSON = { ...USER, proven: true };
 
 /** One direct post, as the frame that delivers it to its session carries it. */
 interface DirectPost {
@@ -1301,6 +1304,9 @@ interface DirectPost {
   readonly broadcastId?: string;
   /** Whether the post has an attempt: a Define side question has none. */
   readonly attempted: boolean;
+  /** Whoever's write opened the attempt, where the attempt records one: a person's post names
+   *  its author, and Dispatch's own side question names nobody. */
+  readonly requestedBy?: Frame;
 }
 
 /**
@@ -1347,11 +1353,13 @@ function directPostFrame(post: DirectPost): Frame {
                 delivery: post.mode,
                 session_id: DIRECT_SESSION,
                 envelope_id: null,
+                duplicate: false,
                 state: "pending",
                 error: null,
                 resolve_error: null,
                 reply_id: null,
                 created_at: `${post.createdAt.slice(0, -1)}.5Z`,
+                ...(post.requestedBy === undefined ? {} : { requested_by: post.requestedBy }),
               },
             ]
           : [],
@@ -1368,32 +1376,35 @@ const DIRECT_POST_ROOT = "33333333-3333-4333-8333-333333333333";
 const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
   "direct post": directPostFrame({
     id: DIRECT_POST_ROOT,
-    author: USER,
+    author: PERSON,
     body: "Look at the build.",
     mode: "steer",
     createdAt: "2026-12-21T00:00:00Z",
-    header: { id: 61, seq: 2, notify: true, createdAt: "2026-12-21T00:00:01Z" },
+    header: { id: 61, seq: 2, notify: false, createdAt: "2026-12-21T00:00:01Z" },
     attempted: true,
+    requestedBy: PERSON,
   }),
   "reply in a direct conversation": directPostFrame({
     id: "44444444-4444-4444-8444-444444444444",
-    author: USER,
+    author: PERSON,
     body: "And the deploy after it.",
     mode: "steer",
     createdAt: "2026-12-21T00:01:00Z",
-    header: { id: 62, seq: 3, notify: true, createdAt: "2026-12-21T00:01:01Z" },
+    header: { id: 62, seq: 3, notify: false, createdAt: "2026-12-21T00:01:01Z" },
     root: DIRECT_POST_ROOT,
     attempted: true,
+    requestedBy: PERSON,
   }),
   "broadcast copy": directPostFrame({
     id: "55555555-5555-4555-8555-555555555555",
-    author: USER,
+    author: PERSON,
     body: "The release goes out at noon.",
     mode: "steer",
     createdAt: "2026-12-21T00:02:00Z",
-    header: { id: 63, seq: 4, notify: true, createdAt: "2026-12-21T00:02:01Z" },
+    header: { id: 63, seq: 4, notify: false, createdAt: "2026-12-21T00:02:01Z" },
     broadcastId: "66666666-6666-4666-8666-666666666666",
     attempted: true,
+    requestedBy: PERSON,
   }),
   "Ask Rewrite side question": directPostFrame({
     id: "77777777-7777-4777-8777-777777777777",
@@ -1421,16 +1432,30 @@ const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
     createdAt: "2026-12-20T23:00:00Z",
     header: { id: 0, seq: 0, notify: false, createdAt: "2026-12-20T23:00:00Z" },
     attempted: true,
+    requestedBy: USER,
   }),
 };
 
-/** Each direct post's frame, read as a host reads its parts: the event, the payload and the line. */
+/** Each direct post's frame, read as a host reads its parts: the event, the payload and the line.
+ *  The payload is sampled without its author's proof mark and its attempts' requester: today's
+ *  reader keeps `proven` and `requested_by` where the recorded one drops them, on purpose and on
+ *  every comment a proven person writes (`InboundActorSchema`, `commentDeliveryFields`), so neither
+ *  is a difference a direct post makes. */
 function directPostSamples(): Sample[] {
   return Object.entries(DIRECT_POST_BASES).flatMap(([kind, frame]) => {
     const event = frame.event as Frame;
+    const payload = event.payload as Frame;
+    const { proven: _proven, ...author } = payload.author as Frame;
+    const deliveries = (payload.deliveries as Frame[]).map(
+      ({ requested_by: _requestedBy, ...delivery }) => delivery
+    );
     return [
       { parser: "event", name: `the ${kind}'s event`, frame: event },
-      { parser: "targetedComment", name: `the ${kind}'s payload`, frame: event.payload },
+      {
+        parser: "targetedComment",
+        name: `the ${kind}'s payload`,
+        frame: { ...payload, author, deliveries },
+      },
       { parser: "targetedDelivery", name: `the ${kind}'s delivery`, frame: frame.delivery },
     ];
   });

@@ -420,6 +420,42 @@ func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 	}
 }
 
+// TestAFillPassesADirectPostsEvents writes, between two issues' events, a direct post's
+// comment.created and a session's comment.answered in its conversation: comments of no issue, no
+// document and no project, which no search source holds. Neither starts a version, as a message of
+// no issue starts none, so the fill writes the rows of both issues and moves its cursor past them.
+// A rule that read a direct post's event as a comment of a project stops the fill at the first.
+func TestAFillPassesADirectPostsEvents(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedProject(t, database)
+	broker := events.NewBroker()
+	ctx := t.Context()
+	before := textversionstest.WriteIssue(t, database, broker, 1)
+	session := "s-direct"
+	post := uuid.NewString()
+	direct := func(eventType, id string, author model.Actor, body string, replyTo *string) model.Event {
+		return model.Event{Type: eventType, Actor: author, Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: id, DirectSessionID: &session, Author: author, Body: body, ReplyTo: replyTo,
+		}}}
+	}
+	posted := textversionstest.CommitEvents(t, database, broker,
+		direct("comment.created", post, model.Actor{Kind: "user", ID: "alice"}, "Look at the build.", nil),
+		direct("comment.answered", uuid.NewString(), model.Actor{Kind: "session", ID: session}, "It is green.", &post))
+	after := textversionstest.WriteIssue(t, database, broker, 2)
+
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("the fill answered %v; want it to pass the direct post's events", err)
+	}
+	textversionstest.RequireOnlyRowsOf(t, database, append(before, after...))
+	if rows := textversionstest.RowsOf(t, database, posted...); rows != 0 {
+		t.Fatalf("the direct post's events have %d rows, want none", rows)
+	}
+	if got := readCursorRow(t, database).eventID; got != after[len(after)-1].ID {
+		t.Fatalf("the cursor is at event %d; want %d, the second issue's last", got, after[len(after)-1].ID)
+	}
+}
+
 // TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone writes an issue with no primary
 // document as the API writes one: its issue.created, and an issue.updated that retitles it, each
 // name "" as the issue's primary_artifact_id. Each starts a version that names no document

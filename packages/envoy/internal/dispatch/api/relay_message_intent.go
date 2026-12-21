@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -161,13 +162,47 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		}, nil
 	}
 	m.message, m.pending = pending.message, pending
+	if m.message.IssueKey == nil {
+		if m.pending.frame, err = m.s.carriedPostFrame(ctx, m.message, m.pending); err != nil {
+			return resolvedDelivery{}, nil, err
+		}
+	}
 	m.isConnectedOnly = pending.connectedOnly || isSessionSwitch(m.message, pending.resolved.Delivery)
 	return resolvedDelivery{
 		target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
-		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
+		wanted: contracts.ExpectsReplyOptional, frame: m.pending.frame, connectedOnly: m.isConnectedOnly,
 	}, nil, nil
+}
+
+// carriedPostFrame is the frame of pending, an attempt of message, a carried post that no issue
+// owns - a direct message, a reply in one, a broadcast's copy, or a message to a role - as every
+// frame of a post of no issue and no document is sent: a comment.created built from the post's
+// comment row and its attempts (carriedCreatedEvent), with the delivery line of a comment's attempt
+// whose target is the attempt's own, session:<id> or role:<name>. The send keeps the message's key.
+func (s *server) carriedPostFrame(ctx context.Context, message model.Message, pending pendingMessageDelivery) (json.RawMessage, error) {
+	comment, err := s.loadComment(ctx, s.deps.Store.Pool, message.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the comment of carried post %s: %w", message.ID, err)
+	}
+	created, err := s.carriedCreatedEvent(ctx, s.deps.Store.Pool, comment)
+	if err != nil {
+		return nil, err
+	}
+	frame, err := json.Marshal(struct {
+		Event    model.Event `json:"event"`
+		Delivery any         `json:"delivery"`
+	}{
+		Event: created,
+		Delivery: map[string]any{
+			"attempt": pending.attempt, "mode": pending.resolved.Delivery, "comment_id": comment.ID, "target": messageTarget(message.Target),
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode the carried post's frame: %w", err)
+	}
+	return frame, nil
 }
 
 func (m *messageRelay) undoStopped(ctx context.Context) error {

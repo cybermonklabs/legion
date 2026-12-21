@@ -562,7 +562,8 @@ type broadcastAnswer struct {
 }
 
 // broadcast sends a broadcast to s-alpha and s-beta under a key of its own, as the dashboard sends
-// one: a copy for each, each an ownerless message on its session's own lane.
+// one: a copy for each, each a direct post of its session's conversation, on that session's lane,
+// whose one mention's intent names the copy's comment.created.
 func (rig *inventoryRig) broadcast(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		body := inventoryBody("An inventory broadcast")
@@ -578,8 +579,8 @@ func (rig *inventoryRig) broadcast(version string) func(*testing.T) inventoryWri
 				answer := decodeBody[broadcastAnswer](t, response)
 				expectation := inventoryExpectation{postKind: model.IntentPostBroadcast, postID: answer.ID}
 				for _, recipient := range answer.Recipients {
-					expectation.intents = append(expectation.intents, messageIntent(model.IntentPostBroadcast, recipient.Message.ID,
-						"session:"+recipient.SessionID, 1, model.IntentReasonBroadcast, "agent:"+recipient.SessionID))
+					expectation.intents = append(expectation.intents, mentionIntent(recipient.Message.ID,
+						"session:"+recipient.SessionID, 1, "comment.created", "agent:"+recipient.SessionID))
 				}
 				if len(expectation.intents) != 2 {
 					t.Fatalf("the broadcast answered %d recipients, want s-alpha and s-beta: %s", len(expectation.intents), response.Body.String())

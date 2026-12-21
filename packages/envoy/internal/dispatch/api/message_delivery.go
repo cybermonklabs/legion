@@ -782,7 +782,7 @@ type messageReplyInput struct {
 //
 // One plan serves both rows the route can insert - the reply to the attempt, and a follow-up
 // posted under a reply the session already made (replyAfterAnswer) - because at most one of
-// them is written and both carry this body, in this conversation's issue.
+// them is written and both carry this body, in this conversation.
 type messageReplyPlan struct {
 	replyRowPlan
 	// block is the block of the answered message the reply names, nil when it names none; a
@@ -790,47 +790,71 @@ type messageReplyPlan struct {
 	block *namedBlock
 	// body is the reply row's, which its index and its references were planned for.
 	body string
-	// node is the write of the reply's node, planned for the reserved id (planMessageNode).
-	node graphstore.Uncaused
+	// parent is the comment of the message the reply answers, whose conversation the reply joins
+	// at the head of its thread (thread), and stored what the reply is in the node and tuple store
+	// (commentStoreWrite), planned for the reserved id.
+	parent model.Comment
+	thread commentThreadTarget
+	stored commentStoreWrite
 }
 
-// planMessageReply plans one session reply above every row lock the route takes: the block the
-// reply names, with the words of it the reply quotes (quote, occurrence), and the index its
-// message owes, and the reply's own index and references, for an id and a created_at reserved
-// here. Nothing it plans is written here.
+// planMessageReply plans one session reply above every row lock the route takes: the comment of
+// the message it answers, the head of that comment's thread, the block the reply names, with the
+// words of it the reply quotes (quote, occurrence), and the index that comment owes, and the
+// reply's own index, references and node, for an id and a created_at reserved here. The reply is a
+// comment of the message's conversation (insertSessionReply): a message is a moved post, whose
+// comment has its id. Nothing it plans is written here.
 //
 // The reply row is not inserted yet, so the document its `#id`s resolve against is handed over,
-// named by the fields that row will hold (planPendingItem, refs.PendingSource), as
-// createStoredMessage hands it over for a row it has only queued. The named block is addressed
-// here for the same reason: the read that gives a stored reply its block would find no row yet.
-// A direct message writes no mention, so its blocks hold none and it moves nothing. who is the
-// session replying, which a block it may not see is refused to.
+// named by the fields that row will hold (planPendingItem, refs.PendingSource), as the comment
+// reply route hands it over (planCommentReply). The named block is addressed here for the same
+// reason: the read that gives a stored reply its block would find no row yet. who is the session
+// replying, which a block it may not see is refused to.
 func (s *server) planMessageReply(
 	ctx context.Context, tx pgx.Tx, who model.Actor, message model.Message, body string, inReplyToBlock, quote *string, occurrence *int,
 ) (messageReplyPlan, error) {
 	plan := messageReplyPlan{body: body}
+	var err error
+	if plan.parent, err = s.loadComment(ctx, tx, message.ID); err != nil {
+		return plan, err
+	}
+	if plan.thread, err = s.threadHeadOf(ctx, tx, commentOwner(plan.parent), plan.parent); err != nil {
+		plan.refusal, err = deferredRefusal(err)
+		return plan, err
+	}
 	if inReplyToBlock != nil {
-		repair, block, err := s.planReplyBlock(ctx, tx, who, refs.ItemMessage, message.ID, *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
+		repair, block, err := s.planReplyBlock(ctx, tx, who, refs.ItemComment, message.ID, *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
 		if err != nil {
 			plan.refusal, err = deferredRefusal(err)
 			return plan, err
 		}
-		plan.parentIndex, plan.block = repair, block
+		plan.parentIndex, plan.block, plan.thread.ReplyBlock = repair, block, block
 		plan.replyBlock = block.replyBlock(message.IssueKey, "", "")
 	}
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now()`).Scan(&plan.id, &plan.createdAt); err != nil {
+	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, clock_timestamp()`).Scan(&plan.id, &plan.createdAt); err != nil {
 		return plan, err
 	}
-	// The reply's node, in its message's issue's project or between its thread's parties
-	// (planMessageNode); a follow-up answers the first reply, in the same thread and issue.
-	var err error
-	if plan.node, err = planMessageNode(ctx, tx, plan.id, message.IssueKey, &message.ID, who, message.Target, plan.createdAt); err != nil {
+	// The reply belongs to what its parent belongs to, in that one's project, or, in a direct
+	// conversation, between the parties of its head, as the comment reply route scopes one.
+	project, parties, err := graphstore.ScopeOf(ctx, tx, plan.parent.IssueKey, plan.parent.ArtifactID)
+	if err != nil {
 		return plan, err
 	}
-	plan.changes, plan.write, err = s.planPendingItem(
-		ctx, tx, who, refs.ItemMessage, plan.id, plan.body, refs.PendingSource{IssueKey: message.IssueKey},
-		plan.createdAt, message.IssueKey != nil, nil,
-	)
+	if plan.parent.IssueKey == nil && plan.parent.ArtifactID == nil {
+		head := plan.parent
+		if plan.parent.ReplyTo != nil {
+			if head, err = s.loadComment(ctx, tx, *plan.parent.ReplyTo); err != nil {
+				return plan, err
+			}
+		}
+		project, parties = graphstore.CommentScope("", "", deref(plan.parent.DirectSessionID), "", head.Author)
+	}
+	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, graphstore.VisibilityProject, nil, plan.parent.ArtifactID, project, parties); err != nil {
+		return plan, err
+	}
+	plan.changes, plan.write, err = s.planPendingItem(ctx, tx, who, refs.ItemComment, plan.id, plan.body, refs.PendingSource{
+		IssueKey: plan.parent.IssueKey, ArtifactID: plan.parent.ArtifactID, ReplyTo: plan.thread.ReplyTo, AskID: plan.thread.AskID,
+	}, plan.createdAt, true, nil)
 	return plan, err
 }
 
@@ -902,7 +926,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	// session's answer, kept with the definition, and no message (definitions.go). Only /api/v1's
 	// route reaches here with such an id: /api/v2's reads the message its path names first
 	// (requireMessageV2), and a definition's id names none.
-	if s.answerDefinitionFrame(w, r, actor, input) {
+	if s.answerDefinitionFrame(w, r, actor, input.Body) {
 		return
 	}
 	// The message's target and the session its attempt names are read before the transaction,
@@ -1130,14 +1154,15 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		// The session answered, so the message reached it whatever the attempt recorded: a failed
 		// attempt (a stale receipt, an error the session itself reported) reads as sent and answered.
-		// So the session that attempt names is a node of the store from this write on, as a
-		// settle's is, written in the same batch as the attempt's update. The store records no
-		// delivery of a message yet, though a message is a node, so the answer states the
-		// session's node alone and no delivered_to (queueAnsweredDelivery).
+		// The attempt is answered on its comment, whose mirror answers the message's. So the
+		// session that attempt names is a node of the store from this write on, as a settle's is,
+		// written in the same batch as the attempt's update. The store records no delivery of a
+		// carried post until the census states its node, so the answer states the session's node
+		// alone and no delivered_to (queueAnsweredDelivery).
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null
-				where message_id = $1 and attempt = $2
+				update comment_deliveries set reply_id = $3, state = 'sent', error = null
+				where comment_id = $1 and attempt = $2
 			`, message.ID, input.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
 				session: attempt.SessionID, was: attempt.State,
@@ -1276,17 +1301,21 @@ func followUpRequested(r *http.Request) (bool, error) {
 	return false, errorf(apicode.MessageInput, "follow_up must be true or false")
 }
 
-// insertSessionReply writes a session's reply to parent in parent's conversation - its issue,
-// or none, and its target - with the reply's references and its message.answered event. A reply
-// naming a block of parent stores it and previews that block's text in place of the parent's.
+// insertSessionReply writes a session's reply to parent, a message, as a comment of its
+// conversation - its issue or its direct conversation, at the head of its thread, answering parent
+// - with the reply's references and its comment.answered event, as the comment reply route writes
+// a delivery callback's reply (answerCommentDelivery). parent is a moved post, so the reply is
+// one too, and the mirror carries it to the message side. A reply naming a block of parent stores
+// it. A carried post to a role that no session owns takes the replying session as its owner first
+// (moveCarriedOwner), so the reply and its event are of that session's conversation.
 //
 // plan carries the row: its id and created_at, written explicitly because its index and its
 // references were planned for them before this insert ran, the body, the block it names with the
-// words of it the reply quotes (replyQuote), the step that writes its index and the write of its
-// node (planMessageReply). A follow-up names no block, and its thread and issue are the first
-// reply's, so the plan's serves both rows the route can insert. Nothing of the body and nothing
-// of the reply's own row is read here, so this write holds the transaction id for its own
-// statements alone, which the xid window tests count.
+// words of it the reply quotes (replyQuote), the step that writes its index and its node
+// (planMessageReply). A follow-up names no block, and its thread is the first reply's, so the
+// plan's serves both rows the route can insert. Nothing of the body and nothing of the reply's own
+// row is read here, so this write holds the transaction id for its own statements alone, which the
+// xid window tests count. It answers the reply in a message's read shape (messageOfComment).
 func (s *server) insertSessionReply(
 	ctx context.Context, tx pgx.Tx, parent model.Message, actor model.Actor, plan messageReplyPlan,
 ) (model.Message, model.Event, error) {
@@ -1294,22 +1323,29 @@ func (s *server) insertSessionReply(
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	// The reply's node goes in before its row. The node write and the row's insert go to the
-	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
-	// a message's node and row: the node write adds no round trip while the reply holds its
-	// transaction id. What that write states is appended in the batch that appends the
-	// message.answered event below (appendCausingEvent).
+	conversation := plan.parent
+	if carriedWithNoOwner(conversation) {
+		if err := moveCarriedOwner(ctx, tx, conversation, actor.ID); err != nil {
+			return model.Message{}, model.Event{}, err
+		}
+		conversation.DirectSessionID = &actor.ID
+	}
+	nodeKind, nodeAddress := plan.stored.rowNode()
 	quote, occurrence := replyQuote(plan.replyBlock)
-	var reply model.Message
+	var reply model.Comment
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, plan.node)
+		if !plan.stored.unprojected {
+			graphstore.QueueNodes(b, plan.stored.written)
+		}
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			returning `+messageColumns+`
-		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.nodeID(), quote, occurrence, plan.createdAt).QueryRow(func(row pgx.Row) error {
+			insert into comments (id, issue_key, artifact_id, direct_session_id, author, body, reply_to, ask_id, replies_to_block,
+			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			returning `+commentColumns+`
+		`, plan.id, conversation.IssueKey, conversation.ArtifactID, conversation.DirectSessionID, author, plan.body, plan.thread.ReplyTo,
+			plan.thread.AskID, plan.block.nodeID(), quote, occurrence, parent.ID, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
-			reply, err = scanMessage(row)
+			reply, err = scanComment(row)
 			return err
 		})
 		return nil
@@ -1317,37 +1353,36 @@ func (s *server) insertSessionReply(
 		return model.Message{}, model.Event{}, err
 	}
 	// The block was read above the route's locks, where this row did not exist yet, so the
-	// reply carries it from the plan rather than reading it back (createStoredMessage).
+	// reply carries it from the plan rather than reading it back (planCommentReply).
 	reply.ReplyBlock = plan.replyBlock
-	replyParent := messageReplyParentOf(parent)
-	if plan.block != nil {
-		replyParent.ReplyBody = messageReplyPreview(plan.block.excerpt)
-	}
 	// The reply's blocks, the mentions each holds and its own references were planned above the
 	// route's locks; their statements run here as one batch of their own, where the index of a
 	// reply this route wrote has always run.
 	if err := store.RunWrite(ctx, tx, plan.write); err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	thread, err := replyParent.thread(ctx, tx)
+	payload, err := s.commentEventPayload(ctx, tx, &reply, "", plan.thread.eventThread(""), plan.changes)
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	payload := thread.payload(reply, plan.changes)
-	payload.ThreadLogins, err = messageThreadLogins(ctx, tx, reply)
+	if payload.ThreadLogins, err = commentThreadLogins(ctx, tx, reply); err != nil {
+		return model.Message{}, model.Event{}, err
+	}
+	event, err := s.appendEvent(ctx, tx, ownerOf(reply.IssueKey, reply.ArtifactID).event("comment.answered", actor, payload))
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	event, err := s.appendCausingEvent(ctx, tx, messageEvent(reply, "message.answered", actor, payload), plan.node)
-	if err != nil {
-		return model.Message{}, model.Event{}, err
-	}
-	if reply.IssueKey != nil {
-		if err := refs.Stamp(ctx, tx, "message", reply.ID, event.ID); err != nil {
-			return model.Message{}, model.Event{}, err
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
+		if plan.stored.unprojected {
+			return nil
 		}
+		graphstore.QueueCaused(b, plan.stored.written, event.ID)
+		return graphstore.QueueAuthored(b, graphstore.KindComment, reply.ID, actor, reply.CreatedAt, event.ID)
+	}); err != nil {
+		return model.Message{}, model.Event{}, err
 	}
-	return reply, event, nil
+	return messageOfComment(reply), event, nil
 }
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in

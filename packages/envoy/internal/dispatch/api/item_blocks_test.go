@@ -477,6 +477,50 @@ func messageBlockLayout(t *testing.T, database *store.Store, messageID string) s
 	return strings.Join(parts, " | ")
 }
 
+// commentBlockExcerpts reads a comment's current blocks in body order as <id>:<type>:<excerpt>, as
+// messageBlockLayout reads a message's, failing the test while the comment is still owed an index,
+// or when a block's making and changing times are not the comment's created_at or its node is not
+// the comment's.
+func commentBlockExcerpts(t *testing.T, database *store.Store, commentID string) string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select b.block_id, b.type, b.excerpt, b.made_at = c.created_at and b.changed_at = c.created_at
+		       and b.node_id = 'comment/' || c.id::text || '#' || b.block_id
+		from comment_blocks b join comments c on c.id = b.comment_id
+		where b.comment_id = $1 and b.position is not null order by b.position
+	`, commentID)
+	if err != nil {
+		t.Fatalf("read the blocks of comment %s: %v", commentID, err)
+	}
+	defer rows.Close()
+	parts := []string{}
+	for rows.Next() {
+		var id, nodeType, excerpt string
+		var facts bool
+		if err := rows.Scan(&id, &nodeType, &excerpt, &facts); err != nil {
+			t.Fatalf("scan a block of comment %s: %v", commentID, err)
+		}
+		if !facts {
+			t.Fatalf("block %s of comment %s: made_at, changed_at or node_id disagree with the comment", id, commentID)
+		}
+		parts = append(parts, id+":"+nodeType+":"+excerpt)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the blocks of comment %s: %v", commentID, err)
+	}
+	var owed bool
+	var sum *string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select owed_at is not null, body_sha256 from comment_block_state where comment_id = $1
+	`, commentID).Scan(&owed, &sum); err != nil {
+		t.Fatalf("read the block state of comment %s: %v", commentID, err)
+	}
+	if owed || sum == nil {
+		t.Fatalf("comment %s is owed a block index after its write (owed=%v, body_sha256=%v)", commentID, owed, sum)
+	}
+	return strings.Join(parts, " | ")
+}
+
 // blockOf reports whether node is a block of the comment or message kind id: the source a
 // graph read lists for a mention the item writes, in place of the item (R7).
 func blockOf(node model.GraphNode, kind, id string) bool {

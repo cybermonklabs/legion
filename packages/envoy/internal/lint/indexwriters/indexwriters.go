@@ -194,7 +194,6 @@ var IndexPasses = map[string]string{
 	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
-	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
 	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It
@@ -333,12 +332,20 @@ var IndexPasses = map[string]string{
 	// names now or an ask.follower_added event ever named (recordedSessions). It writes the nodes
 	// the store lacks of them, and a node another write made it leaves alone.
 	"graphcensus/backfill_sessions.go#writeSessionBatch": "the sessions a row names now or an ask.follower_added event ever named (recordedSessions)",
-	// The backfill of the project of every node: the rows of the issues, documents, asks and
-	// messages that their marker does not mark, each read again under its owner lock before its node is
+	// The backfill of the project of every node: the rows of the issues, documents and asks that
+	// their marker does not mark, each read again under its owner lock before its node is
 	// written, and the comment and block nodes that name no project, each with the row its
 	// project is read from.
-	"graphcensus/projects_backfill.go#writeObjectBatch": "the issue, document, ask and message rows their marker does not mark",
+	"graphcensus/projects_backfill.go#writeObjectBatch": "the issue, document and ask rows their marker does not mark",
 	"graphcensus/projects_backfill.go#writeScopeBatch":  "the comment and block nodes that name no project, and the rows their project is read from",
+	// The comment pass of the block-index tick's object pass, over what the copy and the mirror
+	// leave. The owner moves restate a comment's parties from the row's own owner, which the mirror's
+	// trigger set for an earlier build's write and recorded in comment_owner_moves; the walk of the
+	// direct posts gives a node an earlier build's census stated with no parties the parties its row
+	// names, as writeScopeBatch fills a project. Each reads the store only for whether the comment's
+	// node stands and, for the walk, whether it holds a scope, and writes nothing the row does not say.
+	"graphcensus/comment_pass.go#restateOwnerMoveBatch": "each comment_owner_moves row, the comments row it names with its thread head, and whether the store holds that comment's node",
+	"graphcensus/comment_pass.go#fillDirectPostParties": "a batch of direct posts from comment_parties_cursor on, each comments row with its thread head, and whether its node holds a project or parties",
 	// The block-index tick's sweep of a document the release before this one removed without
 	// stating its node gone. What decides is the store's own row of the node: a document node not
 	// gone at an issue's address that no artifacts row stands behind (graphcensus'

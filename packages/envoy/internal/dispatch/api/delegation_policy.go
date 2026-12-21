@@ -31,8 +31,8 @@ const (
 )
 
 // A route file's declaration grants its operation to its successor too. A row grants a computation
-// read to each version that mounts it, unless a route file answers for the row: that file's
-// declaration grants the read then, so both versions of one operation admit alike.
+// read, or the write it states, to each version that mounts it, unless a route file answers for
+// the row: that file's declaration grants it then, so both versions of one operation admit alike.
 func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	position := make(map[string]int, len(table))
 	answered := map[string]bool{}
@@ -113,6 +113,31 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 		case answered[name]:
 			faults = append(faults, name+" states a computation read that the /api/v1 route file answering for it must declare")
 		}
+	}
+	// A row that no /api/v1 route file answers for states its write delegation itself (Delegates),
+	// and both of its mounts admit it alike.
+	for at, route := range table {
+		if !route.columns || route.Delegates == "" {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		switch {
+		case answered[name]:
+			faults = append(faults, name+" states a write delegation that the /api/v1 route file answering for it must declare")
+			continue
+		case delegationMembers(route.Delegates) == nil:
+			faults = append(faults, name+" names no text answer operation")
+			continue
+		case route.Method != http.MethodPost || route.Body.Kind != bodyJSON:
+			faults = append(faults, name+" does not read a text answer's JSON body")
+			continue
+		}
+		grant := admission{operation: route.Delegates}
+		if previous, held := admitted[at]; held && previous != grant {
+			faults = append(faults, name+" is named by incompatible delegation operations")
+			continue
+		}
+		admitted[at] = grant
 	}
 	if len(faults) != 0 {
 		slices.Sort(faults)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -41,10 +42,10 @@ import (
 //     holds the old wording, who asked, why and whether the agent's answer was read, and is quiet.
 //   - Beside the model call, when a session opened the ask and the listener reads it live with a
 //     host that advertises btw, Dispatch sends it one side question as its own system actor: a
-//     message to that session, on its own conversation and not on the issue, whose text names the
-//     ask (createStoredMessage). An answer within the side question's wait refines the applied
-//     rewrite with a second quiet ask.edited, while the ask still holds the run's rewrite; else the
-//     refine writes nothing and fails nothing. The message thread keeps the reply.
+//     direct post to that session, on its own conversation and not on the issue, whose text names
+//     the ask (postRewriteSideQuestion). An answer within the side question's wait refines the
+//     applied rewrite with a second quiet ask.edited, while the ask still holds the run's rewrite;
+//     else the refine writes nothing and fails nothing. The conversation keeps the answer.
 //
 // The run emits ask.rewriting when it starts, then ask.edited or ask.rewrite_failed, all quiet:
 // no session gets them as a card, and the browser's live socket carries them.
@@ -81,10 +82,10 @@ type askRewriteRun struct {
 }
 
 // waitingSideQuestion is a side question a run sent the asking session that has no answer yet and
-// whose wait has not ended: its message, its words and when its wait ends on the server's clock.
+// whose wait has not ended: its post, its words and when its wait ends on the server's clock.
 type waitingSideQuestion struct {
-	message, question string
-	deadline          time.Time
+	post, question string
+	deadline       time.Time
 }
 
 // The refusals of POST /asks/{id}/rewrites beside its path's and its caller's.
@@ -195,7 +196,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		values ($1, $2, 'rewriting', $3, $4)
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
-			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
+			question_comment = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval
 		returning started_at`,
@@ -280,20 +281,20 @@ func (s *server) runningAskRewrite(ctx context.Context, q queryer, askID string)
 }
 
 // waitingAskRewriteQuestion is the side question the ask's last run sent that still waits: sent
-// less than sideQuestionWait ago, with no session's reply and not every delivery attempt failed
-// (the ends of awaitSideAnswer), nil where there is none.
+// less than sideQuestionWait ago, with no session's post in its thread and not every delivery
+// attempt failed (the ends of awaitSideAnswer), nil where there is none.
 func (s *server) waitingAskRewriteQuestion(ctx context.Context, q queryer, askID string) (*waitingSideQuestion, error) {
 	var (
 		waiting waitingSideQuestion
 		left    float64
 	)
 	err := q.QueryRow(ctx, `
-		select m.id::text, m.body, extract(epoch from m.created_at + $2::interval - now())::float8
-		from ask_rewrites r join messages m on m.id = r.question_message
-		where r.ask_id = $1 and m.created_at > now() - $2::interval
-			and not exists (select 1 from messages reply where reply.in_reply_to = m.id and reply.author->>'kind' = 'session')
-			and not coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = m.id), false)`,
-		askID, intervalOf(sideQuestionWait)).Scan(&waiting.message, &waiting.question, &left)
+		select c.id::text, c.body, extract(epoch from c.created_at + $2::interval - now())::float8
+		from ask_rewrites r join comments c on c.id = r.question_comment
+		where r.ask_id = $1 and c.created_at > now() - $2::interval
+			and not exists (select 1 from comments reply where reply.reply_to = c.id and reply.author->>'kind' = 'session')
+			and not coalesce((select bool_and(state = 'failed') from comment_deliveries where comment_id = c.id), false)`,
+		askID, intervalOf(sideQuestionWait)).Scan(&waiting.post, &waiting.question, &left)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -416,7 +417,7 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 	)
 	if reason == "" {
 		edit := model.AskRewriteEdit{
-			By: model.RewriteByPerson, AskedBy: run.person, AgentAnswer: true, QuestionMessage: side.message,
+			By: model.RewriteByPerson, AskedBy: run.person, AgentAnswer: true, QuestionMessage: side.post,
 			Original: &applied.original,
 		}
 		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
@@ -518,28 +519,29 @@ func modelFailure(failed *reviewer.ModelError) string {
 }
 
 // sideAnswer is the asking session's answer to a run's side question, the zero Answer where none
-// came, and the message that holds the question, "" where none was sent.
+// came, and the direct post that holds the question, "" where none was sent.
 type sideAnswer struct {
-	answer  reviewer.Answer
-	message string
+	answer reviewer.Answer
+	post   string
 }
 
 // askRewriteSideQuestion asks the asking session the run's one side question where it takes one
 // now (sideQuestionSession: live, its host advertising btw), on a goroutine of its own, so the run
 // calls the model without waiting for the listener's answer or the session's: a session that is
-// not live would hold the run for the whole wait and answer nothing. The question goes as a
-// message from Dispatch to that session, kept on its own conversation, whose text names the ask
-// by its address, so the reference graph links the two; the session's reply is kept in the same
-// thread. A run that finds an earlier run's question still waiting (askRewriteRun.waiting) sends
-// none and waits for the answer to that one until that question's wait ends. The lookup and the
-// send run on ctx and the wait for the answer on waiting, until deadline. It answers the channel
-// the goroutine sends its one sideAnswer on, the zero sideAnswer where no question goes out.
+// not live would hold the run for the whole wait and answer nothing. The question goes as a direct
+// post from Dispatch to that session, kept on its own conversation, whose text names the ask by
+// its address, so the reference graph links the two; the session's answer is kept in the same
+// conversation. A run that finds an earlier run's question still waiting (askRewriteRun.waiting)
+// sends none and waits for the answer to that one until that question's wait ends. The lookup and
+// the send run on ctx and the wait for the answer on waiting, until deadline. It answers the
+// channel the goroutine sends its one sideAnswer on, the zero sideAnswer where no question goes
+// out.
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
 	s.detached.Go(func() {
 		switch {
 		case run.waiting != nil:
-			answers <- s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, run.waiting.message, run.waiting.question, run.waiting.deadline)
+			answers <- s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, run.waiting.post, run.waiting.question, run.waiting.deadline)
 		case s.sideQuestionSession(ctx, subject.Writer):
 			answers <- s.sendRewriteSideQuestion(ctx, waiting, run, subject, deadline)
 		default:
@@ -549,42 +551,77 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 	return answers
 }
 
-// sendRewriteSideQuestion is askRewriteSideQuestion's goroutine where it asks: the question sent,
-// and its answer awaited (awaitRewriteSideQuestion).
+// sendRewriteSideQuestion is askRewriteSideQuestion's goroutine where it asks: the question posted
+// (postRewriteSideQuestion), and its answer awaited (awaitRewriteSideQuestion).
 func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
 	question, err := reviewer.RewriteQuestion(s.askAddress(ctx, run.askID), subject.Text)
 	if err != nil {
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	target, delivery := "session:"+subject.Writer, "btw"
-	input := createMessageInput{Body: question, Target: &target, Delivery: &delivery}
-	if _, err := validateCreateMessage(&input); err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
-		return sideAnswer{}
-	}
-	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
+	post, err := s.postRewriteSideQuestion(ctx, subject.Writer, question)
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	return s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, message.ID, question, deadline)
+	return s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, post, question, deadline)
 }
 
-// awaitRewriteSideQuestion keeps message, the side question asked as question, on the run's row,
-// and waits on waiting until deadline for writer's answer to it.
-func (s *server) awaitRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, writer, message, question string, deadline time.Time) sideAnswer {
+// postRewriteSideQuestion writes question as Dispatch's reviewer's direct post to writer, sent
+// btw, which wants an answer, in a transaction of its own (queueDirectPost), and answers the post's
+// id: the outbox relays its attempt after the commit. The question takes the comment routes'
+// bound on a body (itemblocks.Check).
+func (s *server) postRewriteSideQuestion(ctx context.Context, writer, question string) (string, error) {
+	question = pmdoc.LineFeeds(question)
+	if err := blockBoundError(itemblocks.Check("body", question)); err != nil {
+		return "", err
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	var (
+		attempt model.CommentDelivery
+		intents []string
+	)
+	post, created, err := s.queueDirectPost(ctx, tx, ledger, ownDirectPost{
+		session: writer, body: question, delivery: "btw", author: reviewerActor,
+	}, &attempt, &intents)
+	if err != nil {
+		return "", err
+	}
+	if s.beforeDeliveryCommit != nil {
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.beforeDeliveryCommit(ctx, tx, deliveryWrite{PostKind: model.IntentPostComment, PostID: post.ID, IntentIDs: intents})
+		}); err != nil {
+			return "", err
+		}
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return "", err
+	}
+	s.publish(ctx, appendedEvents(created)...)
+	return post.ID, nil
+}
+
+// awaitRewriteSideQuestion keeps post, the side question asked as question, on the run's row
+// (ask_rewrites.question_comment), and waits on waiting until deadline for writer's answer to it.
+func (s *server) awaitRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, writer, post, question string, deadline time.Time) sideAnswer {
 	if _, err := s.deps.Store.Pool.Exec(ctx, `
-		update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, message); err != nil {
+		update ask_rewrites set question_comment = $3 where ask_id = $1 and run = $2`, run.askID, run.run, post); err != nil {
 		slog.Warn("dispatch: record a rewrite's side question", "ask", run.askID, "error", err)
 	}
-	answer := reviewer.Answer{Question: question, Text: s.awaitSideAnswer(waiting, message, writer, deadline)}
-	return sideAnswer{answer: answer, message: message}
+	answer := reviewer.Answer{Question: question, Text: s.awaitSideAnswer(waiting, post, writer, deadline)}
+	return sideAnswer{answer: answer, post: post}
 }
 
-// awaitSideAnswer waits until deadline for session's reply to the message id, and answers its
-// body; "" where no reply came in time, where every delivery attempt failed, where the reply was
-// an error report, or where ctx ended, as it does once no run reads the answer.
+// awaitSideAnswer waits until deadline for session's first post in the thread of the direct post
+// id, its answer, and answers its body; "" where no answer came in time, where every delivery
+// attempt failed, where the answer was an error report, or where ctx ended, as it does once no
+// run reads the answer.
 func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadline time.Time) string {
 	for {
 		var (
@@ -593,16 +630,16 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		)
 		err := s.deps.Store.Pool.QueryRow(ctx, `
 			select
-				coalesce((select body from messages
-					where in_reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
+				coalesce((select body from comments
+					where reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
 					order by created_at, id limit 1), ''),
-				coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = $1::uuid), false)`,
+				coalesce((select bool_and(state = 'failed') from comment_deliveries where comment_id = $1::uuid), false)`,
 			id, session).Scan(&body, &failed)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return ""
 		case err != nil:
-			slog.Warn("dispatch: read the answer to a side question", "message", id, "error", err)
+			slog.Warn("dispatch: read the answer to a side question", "post", id, "error", err)
 			return ""
 		case body != "":
 			return body

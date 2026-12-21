@@ -66,26 +66,6 @@ func messageThreadRoot(ctx context.Context, tx pgx.Tx, messageID string, inReply
 	return root, nil
 }
 
-// messageThreadLogins is a written message's thread_logins: every login whose Inbox the message
-// can have moved. An issue message moves a Replies row, so it names the logins with a row on its
-// thread root (messageThreadRoot), found up in_reply_to as the user_threads trigger finds it
-// (0095's user_threads_message). An issue-less message is a direct conversation, which keeps no
-// user_threads row: it moves the Agent row of the person who opened the thread
-// (api/replies_agent.go, myAgentRootFilter), so it names that root author's canonical login, and
-// [] when a session or the system opened the thread and no Agent row holds it
-// (directThreadLogins). tx must hold the message's insert, or have queued it: neither half reads
-// the message's own row.
-func messageThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) ([]string, error) {
-	if message.IssueKey == nil {
-		return directThreadLogins(ctx, tx, message)
-	}
-	root, err := messageThreadRoot(ctx, tx, message.ID, message.InReplyTo)
-	if err != nil {
-		return nil, err
-	}
-	return events.ThreadLogins(ctx, tx, root)
-}
-
 // directThreadLogins is a direct (issue-less) message's thread_logins: the canonical login of its
 // thread root's author, which is the one Inbox an Agent row of this thread can sit in, and [] when
 // that author is not a person. The root is found with messageThreadCTE, the walk the issue

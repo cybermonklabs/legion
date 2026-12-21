@@ -809,18 +809,6 @@ func (p messageReplyParent) thread(ctx context.Context, tx pgx.Tx) (messageReply
 	return messageReplyThread{ReplyBody: p.ReplyBody, ThreadTarget: threadTarget}, nil
 }
 
-// messageReplyParentOf is the reply parent an already-loaded message makes, for a caller that
-// holds the row rather than an id a request supplied.
-func messageReplyParentOf(message model.Message) messageReplyParent {
-	return messageReplyParent{
-		ID:        message.ID,
-		ReplyBody: messageReplyPreview(message.Body),
-		Target:    message.Target,
-		InReplyTo: message.InReplyTo,
-		Deleted:   message.DeletedAt != nil,
-	}
-}
-
 // loadMessageReplyParent validates a reply's parent and returns it. A reply stays in its
 // parent's conversation: on an issue, the parent is a message of that issue; in an issue-less
 // agent conversation, the parent is issue-less and its thread root is targeted at the same

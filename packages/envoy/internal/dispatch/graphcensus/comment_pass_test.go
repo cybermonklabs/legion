@@ -82,10 +82,10 @@ func writeMovedPostWithEvent(t *testing.T, writes addressingWrites, post movedPo
 }
 
 // writePartylessCommentNode states the node of comment id as a build before this one's census
-// states a comment's node from the comments row alone (refs.CommentsNamingNoNode at that build):
-// its facts, who wrote it and its base attributes, with no project and no parties, and names it on
-// the row.
-func writePartylessCommentNode(t *testing.T, database *store.Store, id string, author model.Actor, at time.Time) {
+// states a comment's node from the comments row alone (refs.CommentsNamingNoNode at that build),
+// caused by cause: its facts, who wrote it and its base attributes, with no project and no
+// parties, and names it on the row.
+func writePartylessCommentNode(t *testing.T, database *store.Store, id string, author model.Actor, at time.Time, cause int64) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -93,9 +93,9 @@ func writePartylessCommentNode(t *testing.T, database *store.Store, id string, a
 		t.Fatalf("begin the partyless node's write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	node, tuples := graphstore.CommentFacts(nil, id, author, at, graphstore.NoEvent, "", "", "", nil)
+	node, tuples := graphstore.CommentFacts(nil, id, author, at, cause, "", "", "", nil)
 	nodes := []graphstore.Node{node}
-	if authors, facts, named := graphstore.AuthorFacts(graphstore.KindComment, id, author, at, graphstore.NoEvent); named {
+	if authors, facts, named := graphstore.AuthorFacts(graphstore.KindComment, id, author, at, cause); named {
 		nodes, tuples = append(nodes, authors...), append(tuples, facts...)
 	}
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
@@ -167,7 +167,7 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	writeMovedPost(t, database, rolePost)
 	partyless := movedPost{id: uuid.NewString(), author: alice, createdAt: at.Add(4 * time.Minute), directSession: &otherSession}
 	writeMovedPost(t, database, partyless)
-	writePartylessCommentNode(t, database, partyless.id, alice, partyless.createdAt)
+	writePartylessCommentNode(t, database, partyless.id, alice, partyless.createdAt, graphstore.NoEvent)
 
 	before := storeCensusOf(t, database)
 	if comments := censusKind(t, before, "comment"); comments.RowDifferences == 0 {

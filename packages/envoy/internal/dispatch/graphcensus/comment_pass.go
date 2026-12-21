@@ -97,10 +97,10 @@ func restateMovedOwners(ctx context.Context, database *store.Store, budget *int)
 // one whose parties the store refuses (partiesRefused), which the census names. Either way its move
 // is deleted.
 //
-// It takes the owner lock of every comment of the batch first (refs.LockCommentOwners), as every
-// writer of a comments row does, though a post on no issue and no document, which is every post
-// whose owner moves, takes none. A move the trigger records again after the read, at a later time,
-// is left for the next run: the delete names the time it read.
+// It takes the lock every comment of the batch stands under first (refs.LockCommentOwners), as
+// every writer of a comments row does: a post on no issue and no document, which is every post
+// whose owner moves, stands under its own row. A move the trigger records again after the read, at
+// a later time, is left for the next run: the delete names the time it read.
 func restateOwnerMoveBatch(ctx context.Context, database *store.Store, ids []string) (int64, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

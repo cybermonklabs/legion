@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The frame corpus's verdicts cover each frame release 1 sends for a direct post, as the capture
+  records it: a direct post, a reply in its conversation, a broadcast copy, an Ask Rewrite side
+  question, a Define side question and a carried direct post. A direct post's frame keeps its stored
+  `comment.created` header, which notifies nobody.
+time: 2026-12-21T16:00:00Z
+custom:
+  Issue: INFRA-9373

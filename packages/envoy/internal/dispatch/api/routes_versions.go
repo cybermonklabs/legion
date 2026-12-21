@@ -490,6 +490,11 @@ type routeRow struct {
 	// that file's declaration instead (routeDecl.DelegationRead), so both versions admit alike
 	// (applyDelegationPolicy).
 	DelegationRead bool
+	// Delegates is the text answer operation a delegated token may call this row as, at each
+	// version that mounts it: a row no /api/v1 route file answers for states it here, where a
+	// route file's declaration states it for its successor (routeDecl.Delegation,
+	// applyDelegationPolicy).
+	Delegates delegationWrite
 
 	// CLI lists the commands that call this operation, with the inputs that select and fill
 	// each command. Only /api/v2 publishes these bindings.

@@ -140,7 +140,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 								{"duplicate error first", `"error":"delivery failed","ERROR":null`},
 								{"duplicate error last", `"error":null,"ERROR":"delivery failed"`},
 							}
-							if operation.kind == "message" {
+							if operation.name == "message delivery reply" {
 								cases = append(cases, bodyCase{"command outcome", `"command_outcome":"ran"`}, bodyCase{"mixed-case command outcome", `"COMMAND_OUTCOME":"ran"`},
 									bodyCase{"duplicate command outcome first", `"command_outcome":"ran","COMMAND_OUTCOME":null`},
 									bodyCase{"duplicate command outcome last", `"command_outcome":null,"COMMAND_OUTCOME":"ran"`})
@@ -317,7 +317,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 					suffix = "/replies"
 				}
 				operation := delegationOperation{name: "authorized role holder reply", method: http.MethodPost,
-					path: prefix + "/messages/" + message.ID + suffix, kind: "message", event: "message.answered",
+					path: prefix + "/messages/" + message.ID + suffix, kind: "comment", event: "comment.answered",
 					body: map[string]any{"attempt": 1, "body": "The session holding the role answers."}}
 				before := delegationEffectSnapshot(t, rig)
 				replyRefused(t, "another subject's role delivery", rig.send(t, operation.method, operation.path, operation.body, ""))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -154,6 +157,73 @@ func (s *server) awaitDirectPostAttempts(ctx context.Context, comment *model.Com
 			comment.Deliveries = []model.CommentDelivery{settled}
 			return settled.State != model.DeliveryStatePending, nil
 		})
+}
+
+// ownDirectPost is a direct post Dispatch writes itself, in a write's own transaction: a
+// broadcast's copy to one of its sessions (writeBroadcast), or an Ask Rewrite side question to the
+// session that asked (sendRewriteSideQuestion). It starts a conversation with session, by author,
+// in mode delivery; a copy names its broadcast, its place in the order the sender listed the
+// sessions, and the broadcast's time, which every copy of one broadcast shares. attempt is what
+// attempt 1 carries beside its mode.
+type ownDirectPost struct {
+	session, body, delivery string
+	author                  model.Actor
+	broadcastID             *string
+	broadcastPosition       *int
+	createdAt               time.Time
+	attempt                 attemptDelivery
+}
+
+// queueDirectPost queues post on ledger, in tx, as a person's direct post is written
+// (writeComment): its node, between its author and its session (graphstore.CommentScope), and its
+// row; its one mention, of its session, and that mention's attempt 1, pending and claimed, which
+// attempt receives once the batch runs; its blocks and references; its comment.created, on its
+// session's lane; and attempt 1's delivery intent, whose id intents receives, which the outbox
+// relays after the commit. A conversation's root holds no owner lock, since no other write of it
+// can precede its row. It answers the post as its write leaves it, its attempts not yet read, and
+// its queued event.
+func (s *server) queueDirectPost(
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, post ownDirectPost, attempt *model.CommentDelivery, intents *[]string,
+) (model.Comment, *model.Event, error) {
+	mentions := []model.Mention{mentionForTarget("session:"+post.session, post.delivery)}
+	comment := model.Comment{
+		ID: commentRowID(), DirectSessionID: &post.session, BroadcastID: post.broadcastID, BroadcastPosition: post.broadcastPosition,
+		Author: post.author, Body: post.body, Mentions: mentions, Deliveries: []model.CommentDelivery{},
+	}
+	reads, err := readNewComment(ctx, tx, comment)
+	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	if !post.createdAt.IsZero() {
+		reads.createdAt = post.createdAt
+	}
+	reads.project, reads.parties = graphstore.CommentScope("", "", post.session, "", post.author)
+	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
+	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	if err := queueExec(ledger, `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, $2, $3, $4)
+	`, comment.ID, mentions[0].Target, mentions[0].Delivery, mentions[0].SessionID); err != nil {
+		return model.Comment{}, nil, err
+	}
+	if err := queueMentionAttempt(ledger, comment.ID, mentions[0], post.attempt, attempt); err != nil {
+		return model.Comment{}, nil, err
+	}
+	references, err := s.queueCommentReferences(ctx, tx, ledger, comment, reads)
+	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	event, err := s.queueCommentCreated(ctx, tx, ledger, sessionOwner(post.session), &comment, "", commentThreadTarget{}, "",
+		references, commentResolution{mentions: mentions}, stored, reads)
+	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	if err := queueMentionIntents(ledger, comment, mentions, post.attempt, intents); err != nil {
+		return model.Comment{}, nil, err
+	}
+	return comment, event, nil
 }
 
 // directPostOwner is what owns the comment a path's {id} names, read without a lock: whether it
@@ -300,49 +370,25 @@ type directReplyInput struct {
 	Occurrence     *int                               `json:"occurrence"`
 }
 
-// answerDirectReplyV1 is POST /api/v1/comments/{id}/direct-replies, which reads its own body and
-// its ?follow_up= (answerDirectReply).
-func (s *server) answerDirectReplyV1(w http.ResponseWriter, r *http.Request) {
+// answerDirectReply is POST /comments/{id}/direct-replies at both versions, whose body and query
+// the route decoded: the session's answer to an attempt of a post of a direct conversation, taken
+// as the comment reply route takes an answer to a mention (answerCommentDelivery), with no project
+// check: the conversation holds none. A comment an issue or a document owns is 400
+// COMMENT_NOT_DIRECT naming the comment reply route of the request's version. An id no comment
+// holds is a Define side question's definition, whose answer that route keeps with the
+// definition, or else 404 COMMENT_NOT_FOUND.
+func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.ReplyForbidden, "an answer at direct-replies is a session's, made with an agent's credential") {
 		return
 	}
-	var input directReplyInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	followUp, followUpErr := followUpRequested(r)
-	s.answerDirectReply(w, r, input, followUp, followUpErr)
-}
-
-// answerDirectReplyV2 is POST /api/v2/comments/{id}/direct-replies, whose body and query the
-// route decoded (answerDirectReply).
-func (s *server) answerDirectReplyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "an answer at direct-replies is a session's, made with an agent's credential") {
-		return
-	}
-	s.answerDirectReply(w, r, v2Body[directReplyInput](r), v2Query[commentRepliesV2Query](r).FollowUp, nil)
-}
-
-// answerDirectReply is POST /comments/{id}/direct-replies at both versions: the session's answer
-// to an attempt of a post of a direct conversation, taken as the comment reply route takes an
-// answer to a mention (answerCommentDelivery), with no project check: the conversation holds
-// none. A comment an issue or a document owns is 400 COMMENT_NOT_DIRECT naming the comment reply
-// route of the request's version, and an id no comment holds 404 COMMENT_NOT_FOUND.
-func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request, input directReplyInput, followUp bool, followUpErr error) {
 	id := r.PathValue("id")
 	direct, owner, _, found, err := s.directPostOwner(r.Context(), id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !found {
-		writeError(w, r, apicode.CommentNotFound, fmt.Sprintf("no comment has the id %s", id))
-		return
-	}
-	if !direct {
+	if found && !direct {
 		route := "POST /api/v2/comments/{id}/replies"
 		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			route = "POST /api/v1/comments/{id}/reply"
@@ -350,6 +396,7 @@ func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request, input
 		writeError(w, r, apicode.CommentNotDirect, "comment "+id+" belongs to an issue or a document: answer it at "+route)
 		return
 	}
+	input := v2Body[directReplyInput](r)
 	reply := commentReplyInput{
 		Actor: input.Actor, Target: input.Target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
 		CommandOutcome: input.CommandOutcome, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
@@ -357,7 +404,7 @@ func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request, input
 	if reply.Target == nil && owner != nil {
 		reply.Target = new("session:" + *owner)
 	}
-	s.answerCommentDelivery(w, r, reply, followUp, followUpErr)
+	s.answerCommentDelivery(w, r, reply, v2Query[commentRepliesV2Query](r).FollowUp, nil)
 }
 
 // agentCommentsQuery is the query of GET /agents/{session_id}/comments: one page, and unread=true

@@ -36,6 +36,7 @@ const (
 	ShapeDirectFollowUp      MessageShape = "a direct message with its answer and its follow-up reply"
 	ShapeRoleTwoSessions     MessageShape = "a direct message to a role whose two attempts reached two sessions in turn"
 	ShapeRoleNoSession       MessageShape = "a direct message to a role that no attempt has brought to a session yet"
+	ShapePendingDirect       MessageShape = "a person's direct message to a session whose one attempt is pending"
 	ShapeUnaddressed         MessageShape = "a direct message whose target names no session or role"
 	ShapeBroadcast           MessageShape = "a broadcast with three copies"
 	ShapeEdited              MessageShape = "an edited message with its history"
@@ -82,8 +83,8 @@ func (s MessageShapes) IDs() []string {
 // tables that name a message, as the base's own writers leave them, on what on names, and answers
 // the ids it wrote. Each pending attempt gets the base's delivery_intents row, unclaimed and with
 // no event, so a relay can send it: the targeted message's last attempt, the role post no attempt
-// has reached, the broadcast's third copy and the Ask Rewrite side question. It writes no project,
-// issue or session, so a database takes it once.
+// has reached, the person's direct message still pending, the broadcast's third copy and the Ask
+// Rewrite side question. It writes no project, issue or session, so a database takes it once.
 func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) MessageShapes {
 	t.Helper()
 	w := &shapeWriter{t: t, ctx: context.Background(), database: database, on: on, shapes: MessageShapes{}}
@@ -127,6 +128,9 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 
 	roleNone := w.message(ShapeRoleNoSession, seededMessage{author: w.person, body: "A message to the role that has reached no session.", target: &toRole})
 	w.attempt(roleNone, nil, toRole, seededAttempt{delivery: "steer", session: "", state: "pending"})
+
+	pending := w.message(ShapePendingDirect, seededMessage{author: w.person, body: "A direct message still on its way.", target: toSession(0)})
+	w.attempt(pending, nil, *toSession(0), seededAttempt{delivery: "steer", session: on.Sessions[0], state: "pending"})
 
 	unaddressedTarget := "seed-target"
 	unaddressed := w.message(ShapeUnaddressed, seededMessage{author: w.person, body: "A message whose target names no session or role.", target: &unaddressedTarget})

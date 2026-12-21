@@ -254,6 +254,10 @@ After a send, Dispatch opens that broadcast's page. It lists every recipient, wh
 was delivered, and each reply. A recipient whose delivery failed has a retry. The **Broadcasts**
 link at the top of the Agents page lists earlier broadcasts.
 
+Each recipient gets its copy as a direct post: a post of that agent's own conversation with you,
+which names the broadcast. The agent answers it as it answers any post you send it, and its answer
+is the reply this page shows under that recipient.
+
 ## Unread replies
 
 When an agent replies to a message you sent it, the reply counts as unread. The count shows on the

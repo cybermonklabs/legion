@@ -148,12 +148,12 @@ const undeliveredWindowsQuery = `
 
 var undeliveredMessageNamespace = uuid.MustParse("6d3f4b2e-9a0c-5e1f-8b7a-2c4d6e8f0a1b")
 
-// messageID is the id of w's message: derived from its issue, its role, the moment it opened and
-// the events it names, so every post of the same notes, by any process and after any restart,
-// names the one message and the issue message writer stores it once
-// (api.Background.PostSystemMessage). A note that joined after the window's message was posted
-// changes the set its next read finds unposted, so it is posted in a message of its own that names
-// it, rather than marked posted under one that does not.
+// messageID is the id of w's note: derived from its issue, its role, the moment it opened and the
+// events it names, so every post of the same notes, by any process and after any restart, names
+// the one comment and the issue comment writer stores it once (api.Background.PostSystemMessage).
+// A note that joined after the window's comment was posted changes the set its next read finds
+// unposted, so it is posted in a comment of its own that names it, rather than marked posted under
+// one that does not.
 func (w undeliveredWindow) messageID() string {
 	key := []byte(w.issueKey + "\x00" + w.role + "\x00" + strconv.FormatInt(w.openedAt.UnixMicro(), 10))
 	for _, note := range w.notes {
@@ -162,20 +162,20 @@ func (w undeliveredWindow) messageID() string {
 	return uuid.NewSHA1(undeliveredMessageNamespace, key).String()
 }
 
-// postUndeliveredNotes posts one message for each window of events recorded undelivered to a role
+// postUndeliveredNotes posts one comment for each window of events recorded undelivered to a role
 // that has ended (undeliveredNoteWindow), on the window's issue, naming every event of the window
-// (undeliveredMessage), and marks the window's notes posted with the message's id. The message is
-// written by the outbox's own system actor through the issue message route's own writer
-// (Deps.PostIssueMessage), so it wakes no route and reaches no role, which is the very thing that
-// did not take the events: a person reads it on the issue. It runs with the expiry pass
-// (passKeptExpiries), under the publisher hold, and reports full when it read a whole batch of
-// windows and failed when its read failed.
+// (undeliveredMessage), and marks the window's notes posted with the comment's id
+// (outbox_role_undelivered_notes.comment_id). The comment is written by the outbox's own system
+// actor through the API's issue comment writer (Deps.PostIssueMessage), so it wakes no route and
+// reaches no role, which is the very thing that did not take the events: a person reads it on the
+// issue. It runs with the expiry pass (passKeptExpiries), under the publisher hold, and reports
+// full when it read a whole batch of windows and failed when its read failed.
 //
 // A window's state is all in outbox_role_undelivered_notes, so a window a process opened is posted
 // by whichever process holds the hold once it has ended, a process that restarted meanwhile
-// included. Each window's message has an id of its own (undeliveredWindow.messageID), which the
+// included. Each window's comment has an id of its own (undeliveredWindow.messageID), which the
 // writer stores once, so a post made again - by a process that died between the post and its mark,
-// or that lost the hold in between - finds the message the first post wrote, and the window is
+// or that lost the hold in between - finds the comment the first post wrote, and the window is
 // marked posted with it. A post that failed counts an attempt on each of the window's notes and
 // waits retry.Delay of that count before the window is read again. The windows are read, and each
 // mark written, only while the hold is this process's; the mark of a post that succeeded is written
@@ -189,7 +189,7 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 	windows, err := dueUndeliveredWindows(ctx, deps, instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: read the windows of undelivered events due a message", "error", err)
+			slog.Error("dispatch outbox: read the windows of undelivered events due a note", "error", err)
 		}
 		return false, true
 	}
@@ -197,17 +197,17 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 		if ctx.Err() != nil || o.pastDeadline(hold) {
 			return false, false
 		}
-		messageID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
+		commentID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
 			ID: window.messageID(), IssueKey: window.issueKey, Body: undeliveredMessage(window),
 		})
 		if err != nil {
 			if lostToContextEnd(ctx, err) {
 				return false, false
 			}
-			slog.Error("dispatch outbox: post the message about events undelivered to a role",
+			slog.Error("dispatch outbox: post the note about events undelivered to a role",
 				"issue_key", window.issueKey, "role", window.role, "events", len(window.notes), "error", err)
 			if err := backOffUndeliveredWindow(ctx, deps, instance, window, retry.Delay(window.failures+1)); err != nil {
-				slog.Error("dispatch outbox: back off the message about events undelivered to a role",
+				slog.Error("dispatch outbox: back off the note about events undelivered to a role",
 					"issue_key", window.issueKey, "role", window.role, "error", err)
 			}
 			continue
@@ -215,15 +215,15 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 		// A post that succeeded is marked even when the pass's context has ended, so the next pass
 		// does not post it again.
 		mark, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-		err = markUndeliveredWindowPosted(mark, deps, instance, window, messageID)
+		err = markUndeliveredWindowPosted(mark, deps, instance, window, commentID)
 		cancel()
 		if err != nil {
 			slog.Error("dispatch outbox: mark the events undelivered to a role posted",
-				"issue_key", window.issueKey, "role", window.role, "message_id", messageID, "error", err)
+				"issue_key", window.issueKey, "role", window.role, "comment_id", commentID, "error", err)
 			continue
 		}
-		slog.Info("dispatch outbox: posted the message about events undelivered to a role",
-			"issue_key", window.issueKey, "role", window.role, "events", len(window.notes), "message_id", messageID)
+		slog.Info("dispatch outbox: posted the note about events undelivered to a role",
+			"issue_key", window.issueKey, "role", window.role, "events", len(window.notes), "comment_id", commentID)
 	}
 	return len(windows) == batchSize, false
 }
@@ -254,12 +254,15 @@ func dueUndeliveredWindows(ctx context.Context, deps Deps, instance uuid.UUID) (
 	return windows, nil
 }
 
-func markUndeliveredWindowPosted(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, messageID string) error {
+// markUndeliveredWindowPosted marks window's notes posted by the comment commentID, in the comment
+// column alone: the note is a comment that starts a conversation and has no message side, and the
+// mirror names a moved post's message beside it (outbox_role_undelivered_notes_mirror).
+func markUndeliveredWindowPosted(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, commentID string) error {
 	_, err := deps.Store.Pool.Exec(ctx, `
-		update outbox_role_undelivered_notes set posted_at = now(), message_id = $3::uuid, next_attempt_at = null
+		update outbox_role_undelivered_notes set posted_at = now(), comment_id = $3::uuid, next_attempt_at = null
 		where event_id = any($1) and role = $2 and posted_at is null
 		  and exists (select 1 from duty_holds where name = $5 and holder = $4 and expires_at > now())
-	`, window.eventIDs(), window.role, messageID, instance, publisherHold)
+	`, window.eventIDs(), window.role, commentID, instance, publisherHold)
 	return err
 }
 
@@ -281,7 +284,7 @@ func (w undeliveredWindow) eventIDs() []int64 {
 }
 
 // A window's events are named in lists of at most undeliveredMessageListItems events and
-// undeliveredMessageListUnits UTF-16 units. The issue message writer refuses a body with a block
+// undeliveredMessageListUnits UTF-16 units. The issue comment writer refuses a body with a block
 // over contracts.DispatchBlockUnits (32,000 units; itemblocks.Check), and a Markdown list is one
 // block however many items it holds, so the events of a long window go in several lists, each led
 // by a paragraph that ends the list before it. An item names one reference, and a document's can

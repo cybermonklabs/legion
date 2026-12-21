@@ -164,7 +164,6 @@ var storeWriteCallSites = map[string]string{
 	// QueueCaused; a route that appends its event at once queues the cause in the event's own
 	// batch, appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives
 	// each of them through it.
-	"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
@@ -224,8 +223,8 @@ var storeWriteCallSites = map[string]string{
 	"refs/comment_nodes.go#Queue":                           "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_roles.go#writeRoleBatch":          "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_sessions.go#writeSessionBatch":    "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-	// The backfill's passes over the project of every node: the nodes of the issues, documents,
-	// asks and messages that their marker does not mark, in one node write (PlanUncaused,
+	// The backfill's passes over the project of every node: the nodes of the issues, documents
+	// and asks that their marker does not mark, in one node write (PlanUncaused,
 	// QueueNodes) and Caused over each run of the batch's nodes of one cause (a row's own create
 	// event, or the sentinel), after the owner locks a document's removal takes (lockObjectOwners)
 	// and under them, and the project of the comment and block nodes written before a node named
@@ -233,6 +232,14 @@ var storeWriteCallSites = map[string]string{
 	// under the revision fence (lockBlockDocuments).
 	"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// The comment pass of the block-index tick's object pass, beside the comment batch above: the
+	// restatement of the parties of a comment whose owner the mirror's trigger moved, one Write
+	// that keeps the node's cause after the comments' owner locks (a post on no issue and no
+	// document stands under its own row), and the walk of the direct posts, which fills the
+	// parties of a node that holds none (graphstore.FillScopes, as writeScopeBatch fills a
+	// comment's project).
+	"graphcensus/comment_pass.go#restateOwnerMoveBatch": "graphcensus#TestTheCommentPassTakesTheStoreLockOrder",
+	"graphcensus/comment_pass.go#fillDirectPostParties": "graphcensus#TestTheCommentPassTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
 	// each orphaned node gone as a release whose removal states the node gone states it: the
 	// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.
