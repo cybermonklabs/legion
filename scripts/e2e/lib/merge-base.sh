@@ -1,21 +1,19 @@
 # shellcheck shell=bash
-# Sourced by dispatch-openapi-document.sh and broker-boot-recovery.sh; no settings are read here.
+# Sourced by broker-boot-recovery.sh, cache-remake-kind.sh, dispatch-openapi-document.sh,
+# dispatch-served-addresses.sh, issue-create-clients.sh, issue-create-receiver.sh and
+# issue-pod-start-kind.sh; no settings are read here.
 
-# merge_base_sha STATUS BODY prints the SHA from GitHub's compare response only for an
-# HTTP 200 with a 40-digit lowercase hexadecimal merge_base_commit.sha. A refusal prints
-# the HTTP status and the first 500 bytes of BODY to stderr, with nothing on stdout.
-merge_base_sha() {
-  local status=$1 body=$2 sha
-  if [ "$status" != 200 ]; then
-    printf 'GitHub compare HTTP %s: %s\n' "$status" "$(head -c 500 -- "$body")" >&2
-    return 1
-  fi
-  if ! sha=$(jq -r '.merge_base_commit.sha // empty' <"$body") || ! [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
-    printf 'GitHub compare HTTP %s did not give a 40-digit lowercase hexadecimal merge_base_commit.sha: %s\n' \
-      "$status" "$(head -c 500 -- "$body")" >&2
-    return 1
-  fi
-  printf '%s\n' "$sha"
+# merge_base_with_main ROOT HEAD WORK prints the merge base of commit HEAD with main, as git reads
+# it from the commits alone. It fetches main's history and HEAD's, without trees or files
+# (--filter=tree:0), from ROOT's origin into a bare repository of its own, WORK/merge-base.git, and
+# leaves the checkout at ROOT unchanged, shallow or not. HEAD must be on origin. A failed fetch or
+# merge-base leaves git's words on stderr, prints nothing on stdout and returns git's status.
+merge_base_with_main() {
+  local root=$1 head=$2 repo=$3/merge-base.git remote
+  remote=$(git -C "$root" remote get-url origin) || return
+  git init -q --bare "$repo" || return
+  git -C "$repo" fetch -q --no-tags --filter=tree:0 "$remote" '+refs/heads/main:refs/heads/main' "$head" || return
+  git -C "$repo" merge-base refs/heads/main "$head"
 }
 
 # fetch_base_commit ROOT SHA leaves the checkout ROOT untouched when it already has the commit

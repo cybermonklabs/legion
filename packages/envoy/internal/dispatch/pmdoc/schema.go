@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -288,6 +287,11 @@ func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) e
 		if err := validateAttributeValue(typeName, name, attr, attr.Default); err != nil {
 			return fmt.Errorf("type %q attribute %q default: %w", typeName, name, err)
 		}
+		// A default sets the value of every block that names none, so it is held to the bound a
+		// write that sets a value is held to.
+		if _, ok := minutesAttributeValue(attr.Default); attr.Kind == BlockAttributeMinutes && !ok {
+			return fmt.Errorf("type %q attribute %q default: %w", typeName, name, minutesRefusal(name))
+		}
 		if items, _ := stringSlice(attr.Default); attr.Kind == BlockAttributeBlockList && len(items) > 0 {
 			return fmt.Errorf("type %q attribute %q default must be absent or [], since a block[] default would point every new block at the same blocks", typeName, name)
 		}
@@ -317,8 +321,11 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 			return fmt.Errorf("must be a bool, got %T", value)
 		}
 	case BlockAttributeMinutes:
-		if _, ok := minutesAttributeValue(value); !ok {
-			return fmt.Errorf("attribute %q must be a non-negative safe whole number of minutes", name)
+		// A value no document holds, refused in the writer's words (encodeTypedAttribute). The
+		// check reads value and nothing else: a manifest's compile runs it on a default, at init
+		// before any manifest is installed and at Install while another is.
+		if _, ok := heldMinutesValue(value); !ok {
+			return heldMinutesRefusal(name)
 		}
 	case BlockAttributeEnum:
 		text, ok := value.(string)
@@ -451,51 +458,6 @@ func validateBlockPointerValues(values []string) error {
 	return nil
 }
 
-// Minutes use the integer domain JavaScript can hold exactly, including zero. coreNumber also
-// reads the numeric representations JSON and Yjs give back; neither changes the minute count.
-const maxWholeMinutes = 9_007_199_254_740_991
-
-func minutesAttributeValue(value any) (float64, bool) {
-	n, ok := coreNumber(value)
-	if !ok || !(n >= 0 && n <= maxWholeMinutes && math.Trunc(n) == n) {
-		return 0, false
-	}
-	if n == 0 {
-		return 0, true // Normalize negative zero as JavaScript's written form does.
-	}
-	return n, true
-}
-
-var minutesAttributePattern = regexp.MustCompile(`^(?:([0-9]+)h)?(?:([0-9]+)m)?$`)
-
-// parseMinutesAttributeValue is the one reader of written minutes: hours, minutes, or both,
-// without signs, spaces, fractions or days. The editor's minutes-attribute.ts uses the same grammar.
-func parseMinutesAttributeValue(name, raw string) (float64, error) {
-	if raw == "" || !minutesAttributePattern.MatchString(raw) {
-		return 0, fmt.Errorf("attribute %q must use whole hours and minutes (45m, 2h or 1h30m)", name)
-	}
-	hours, minutes, hasHours := strings.Cut(raw, "h")
-	if !hasHours {
-		minutes, hours = hours, ""
-	}
-	var total uint64
-	for index, digits := range [2]string{hours, strings.TrimSuffix(minutes, "m")} {
-		if digits == "" {
-			continue
-		}
-		scale := uint64(1)
-		if index == 0 {
-			scale = 60
-		}
-		part, err := strconv.ParseUint(digits, 10, 53)
-		if err != nil || part > (maxWholeMinutes-total)/scale {
-			return 0, fmt.Errorf("attribute %q exceeds the safe whole-minute range", name)
-		}
-		total += part * scale
-	}
-	return float64(total), nil
-}
-
 func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	text, ok := raw.(string)
 	if !ok {
@@ -514,7 +476,15 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		}
 		return value, nil
 	case BlockAttributeMinutes:
-		return parseMinutesAttributeValue(name, text)
+		// A base-10 integer with no sign: strconv.ParseUint refuses a sign, a fraction, a unit and a
+		// space, and heldMinutesValue a count no document holds. A write's parse then refuses a
+		// count outside 1..contracts.MinutesAttributeMax the write does not keep (refuseSetMinutes).
+		parsed, err := strconv.ParseUint(text, 10, 64)
+		minutes, ok := heldMinutesValue(float64(parsed))
+		if err != nil || !ok {
+			return nil, minutesRefusal(name)
+		}
+		return minutes, nil
 	case BlockAttributeStringList:
 		var value []string
 		if err := json.Unmarshal([]byte(text), &value); err != nil {
@@ -540,6 +510,25 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 	default:
 		return nil, fmt.Errorf("has unknown kind %q", attr.Kind)
 	}
+}
+
+// parseStoredTypedAttributeValue is parseTypedAttributeValue for the parse of a document already
+// stored, which is every parse but a write's (writtenReader): it also reads a `minutes` value
+// written as a base-10 integer followed by one `m` as that many minutes, any count a document holds
+// (heldMinutesValue), `0m` and `12000m` among them, and refuses every other value as
+// parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
+// version-16 build that stored the form, and every build since that cannot create the attribute
+// yet, wrote a size as its total minutes followed by one `m`, any whole count from 0, and the
+// documents they stored still exist: the read of `<n>m`, and of a count outside
+// 1..contracts.MinutesAttributeMax, is theirs. A write reads a value of an attribute this build
+// cannot create yet in that build's write grammar instead (parseUncreatedMinutesAttribute), and
+// writes it back in this form (encodeTypedAttribute); a write of one this build creates reads the
+// plain count alone (parseTypedAttributeValue).
+func parseStoredTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
+	if text, ok := raw.(string); ok && attr.Kind == BlockAttributeMinutes {
+		raw = strings.TrimSuffix(text, "m")
+	}
+	return parseTypedAttributeValue(typeName, name, attr, raw)
 }
 
 // parentCount refuses values, the references the attribute name holds, when name is
@@ -656,7 +645,8 @@ func (a BlockAttributeSchema) InMarkdown() bool {
 
 // typedAttributeValues is a typed block's declared attributes, their written values and the kind
 // its type declares each under, in declaration order, leaving out one the block does not hold and
-// one the markdown never carries (InMarkdown).
+// one the markdown never carries (InMarkdown). A `minutes` value carries its count as digits too
+// (minutesDigits), which the JSON gives as a number.
 func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeValue, error) {
 	values := make([]model.BlockAttributeValue, 0, len(typ.Attributes))
 	for _, attribute := range typ.Attributes {
@@ -675,9 +665,11 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 		if err != nil {
 			return nil, err
 		}
-		values = append(values, model.BlockAttributeValue{
-			Name: name, Value: encoded, Kind: string(definition.Kind),
-		})
+		listed := model.BlockAttributeValue{Name: name, Value: encoded, Kind: string(definition.Kind)}
+		if definition.Kind == BlockAttributeMinutes {
+			listed.Minutes = minutesDigits(value)
+		}
+		values = append(values, listed)
 	}
 	if len(values) == 0 {
 		return nil, nil
@@ -754,13 +746,24 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		}
 		return strconv.FormatBool(flag), nil
 	case BlockAttributeMinutes:
-		minutes, ok := minutesAttributeValue(value)
+		minutes, ok := heldMinutesValue(value)
 		if !ok {
-			return "", fmt.Errorf("%w: typed block %q attribute %q must be a non-negative safe whole number of minutes", ErrSchema, blockType, name)
+			return "", fmt.Errorf("%w: typed block %q attribute %q %s", ErrSchema, blockType, name, heldMinutesRule)
 		}
+		// Every rendering of a document re-encodes each value a typed block holds here, a value an
+		// edit leaves unchanged among them. Where this build creates the attribute, it writes the
+		// plain decimal integer, as the parse reads it back. Where it cannot create it yet, it
+		// writes the stored form, the count followed by one `m`, the one the version-16 build that
+		// stored the form reads (parseStoredTypedAttributeValue): an API or markdown write of this
+		// build sets and changes a value as that build does (refuseSetMinutes), and a page of that
+		// build sets and changes values through the room, whose check of a browser's Yjs update
+		// (docs/page_update_check.go) holds a value only to a count a document may hold, so the two
+		// builds, serving one store, each read every value the other wrote.
 		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
-		encoded = append(encoded, 'm')
+		if bridgesMinutes(Element{Kind: AttributeElement, Block: blockType, Name: name}) {
+			encoded = append(encoded, 'm')
+		}
 		return string(encoded), nil
 	case BlockAttributeStringList:
 		items, ok := stringSlice(value)

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "seed",
     srcs = [
@@ -48,14 +50,12 @@ go_test(
         "seededname_test.go",
         "store_contract_test.go",
     ],
+    # Its plain build runs the stores against fakes in the process, so it runs in the sandbox and
+    # Bazel can reuse its result. Its live tests, which start NATS containers through
+    # testcontainers, are seed_natslive_test's.
     deadline = 1800,  # keep
     embed = [":seed"],
     race = "on",  # keep
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/fixtureenv",

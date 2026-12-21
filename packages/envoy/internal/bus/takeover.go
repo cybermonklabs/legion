@@ -440,8 +440,13 @@ func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 // fresh mode (SessionConsumers.Info). A consumer that does not exist and no record that counts is
 // no floor known, which is no error. Every other failure of a read is its error,
 // ErrConsumerNotGranted for a consumer read the connection's user may not make among them.
+//
+// The reads go through one SessionConsumers handle for the life of the client (sessionReader):
+// the listener's durable asks this of every copy it holds back for a session's consumer
+// (cmd/listener's consumer_hold.go), and a handle per read would build the fresh mode's
+// selection store and read this machine's name again for each of them.
 func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64, bool, error) {
-	consumers := sessionConsumersOn(c, 0, nil)
+	consumers := c.sessionReader()
 	info, err := consumers.Info(ctx, sessionID)
 	if err == nil {
 		return ackFloor(info), true, nil
@@ -454,6 +459,14 @@ func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64
 		return 0, false, err
 	}
 	return consumers.resumeFloor(ctx, sessionID, state.id)
+}
+
+// sessionReader is the SessionConsumers handle this client's own consumer reads go through
+// (SessionReadFloor), built once on first use. It is this client's connection, with no inactive
+// threshold and no logger of its own, so it creates nothing and writes no line: it reads.
+func (c *Client) sessionReader() *SessionConsumers {
+	c.sessionReaderOnce.Do(func() { c.sessionReaderHandle = sessionConsumersOn(c, 0, nil) })
+	return c.sessionReaderHandle
 }
 
 // FirstStoredMessageSince reads the first message the notification stream holds on subject that

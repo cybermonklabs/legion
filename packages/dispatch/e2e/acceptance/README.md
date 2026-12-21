@@ -77,6 +77,26 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/block-graph.sh
 ```
 
+`e2e/acceptance/file-views.sh` uploads each file of `e2e/fixtures/file-kinds/` to a new issue of a
+running server, as an agent, under the type `e2e/fixtures/file-kinds/types.tsv` declares for it,
+reads each one back through its version address byte for byte, and prints `PAGE <name> <address>`
+for each file's page, so a person opens on that server each view of an uploaded file
+(INFRA-3895). Each check line names the check of INFRA-3895's `verification.md` that `types.tsv`
+names for the file. Its inputs are `DISPATCH_URL`, the bearer (`DISPATCH_TOKEN` or
+`DISPATCH_TOKEN_FILE`), `PROJECT`, and two optional ones:
+
+- `KEEP=1` leaves the issue, `File views acceptance <UTC minute>`, open for a person to read its
+  pages; unset, the script closes it on exit, also when a check fails.
+- `RECORDER`, the address written in place of `__RECORDER__` in a fixture that holds it; such a
+  fixture with `RECORDER` unset is a `FAIL`.
+
+Against `bun run dispatch:local`:
+
+```bash
+DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE KEEP=1 \
+  bash packages/dispatch/e2e/acceptance/file-views.sh
+```
+
 `e2e/acceptance/verification.sh` drives the verification rules the same way, through the HTTP API
 and the same real CLI. It covers a `plan_task` and a `check` that serve a spec's `requirement`, and
 the `serves` and `needs` edges `GET /api/v1/references` lists for them; every attribute a `check`
@@ -510,6 +530,30 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
 
+`e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
+Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container logs, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
+`AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.
+For each aid and window it prints one line with the count of each outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank ceil(0.9 n), the largest where there are fewer than 10 values, and the line says so; a failed or abandoned press enters no time.
+It exits 0 when every after window it read is ready, 3 when one is not, with when to read again, and 2 with `UNKNOWN` and what it could not read when an input is unset, a read fails or the RUM answer is cut short.
+From the repository root:
+
+```bash
+RUM_ENV=<RUM environment> AFTER_BUILD=<entry chunk path> BEFORE_BUILD=none AID=rewrite \
+  bash packages/dispatch/e2e/acceptance/model-aid-timing.sh visible
+LOGGING_PROJECT=<project> AFTER_BUILD=<server commit> BEFORE_BUILD=none AID=rewrite \
+  bash packages/dispatch/e2e/acceptance/model-aid-timing.sh server
+```
+
+`FIXTURE`, where set, names a directory of saved answers it reads in place of the network; `cd packages/dispatch && bun test e2e/__tests__/model-aid-timing.test.ts` runs it over the five of `e2e/acceptance/model-aid-timing.fixture/`, whose figures are worked out by hand.
+
+`e2e/acceptance/page-weight-rum.sh` reads in production on which pages people's browsers fetched a JavaScript file whose name matches `FILES`, for each view path group of `VIEWS`, with `pup rum aggregate` over `FROM` to `TO`; `packages/dispatch/README.md`, "Page weight", gives its inputs and exit codes.
+From the repository root:
+
+```bash
+DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCard)-' VIEWS='/settings,/agents' \
+  bash packages/dispatch/e2e/acceptance/page-weight-rum.sh --expect-none
+```
+
 `e2e/acceptance/stores-moved-staging.sh` is the driver of the check `c-stores-moved-staging`.
 It checks the machine-readable clauses from one completed `staging.yaml` run, its jobs, and its `staging-test-stores-moved-<run id>` artifact.
 This verifier serves exactly `STAGING_TEST_NAME=stores-moved`, not arbitrary staging tests.
@@ -884,8 +928,8 @@ the two runs that need a network dropping TEST-NET-1, which skip with the reason
 network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,
 a named pipe or a process substitution under an inherited `TMOUT`. Each row carries its own
 timeout. The row of `outside-path-reach-input.test.ts` that runs the script under zsh skips where
-zsh is missing, so a local run needs zsh for that row; CI's `dispatch-ui-harness` job (in
-`.github/workflows/ci-job-dispatch-ui.yaml`), which runs that file, installs it.
+zsh is missing, so a local run needs zsh for that row; ci.yaml's test-arm64 legs, which run that
+file in //packages/dispatch:bun_test_harness_cached, install it.
 
 `e2e/acceptance/outside-edge-refusals.sh` is the HTTPS refusal check of an outside edge: it asks the
 edge's one IPv4 address, on 443, for each path and Host the edge must not forward, and reads
@@ -918,6 +962,7 @@ They stay out of stdout and stderr in all three browser runs: owner-command, alr
 The grants probe is read only from an existing service holder's own metadata, before and after the run, and no run reads a full member's list of credential grants.
 Three holder-contract families carry the mixed grants case: they reject every unsafe or changed holder read and keep each driver row's verdict.
 When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+One more case runs the tailnet leg under a `TMPDIR` of 120 bytes or more: the stand-in helper, as the Go helper does, refuses a socket path past 107 bytes, and the leg's helper rows still pass, since the leg makes its scratch directory under `/tmp` when its sockets would not fit under `TMPDIR`.
 That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
 It checks free space without reserving it.

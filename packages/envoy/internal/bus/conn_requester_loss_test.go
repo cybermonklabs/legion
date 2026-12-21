@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -20,10 +19,10 @@ import (
 // from a status listener registered before the cut, while the connection is still down. The time
 // from the cut is logged for diagnosis alone.
 //
-// At the base, the requester's request was nats.go's own (RequestMsgWithContext), which waits
-// through the drop, since nats.go fails no request that waits for its reply when its connection
-// drops, so the read waits out its own bound, jetStreamPlaceWait, and fails at the loss's
-// assertion.
+// A requester that made its request with nats.go's own RequestMsgWithContext would wait through the
+// drop, since nats.go fails no request that waits for its reply when its connection drops: the
+// read would wait out its own bound, the shared wait's (testwait.Context), and the row would fail
+// at the shared give-up.
 func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the row bounds the answer to 100 ms after nats.go reports the drop.
 	_, uri := testnats.Start(t)
@@ -43,7 +42,7 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 	}); err != nil {
 		t.Fatalf("watch the selection bucket's reads: %v", err)
 	}
-	if err := admin.Flush(); err != nil {
+	if err := admin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch of the selection bucket's reads: %v", err)
 	}
 
@@ -59,8 +58,10 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 	}
 	store := consumernames.NewKVStore(ConnRequester{Conn: conn})
 	report := watchDropReport(t, conn)
-	ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
-	defer cancel()
+	// The read's bound is the shared wait's, not a span of the row's own: the row waits for the
+	// read to reach the server before it cuts, which a loaded machine can delay, and a read whose
+	// bound ended first would answer that end, not the loss.
+	ctx := testwait.Context(t)
 	proxy.FreezeServerReplies()
 	answered := make(chan jetStreamPlaceAnswer, 1)
 	go func() {

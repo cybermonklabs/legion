@@ -67,9 +67,11 @@ type Runtime interface {
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
 	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
 	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
-	// relaunches that replace a live process — prompt retirement and the registration deadline —
-	// retire it with Suspend first; a relaunch after a death calls none, since the process is gone
-	// and Spawn and Resume never start a second process on the claim.
+	// relaunches that replace a live process — prompt retirement, the registration deadline, and
+	// the replacement of a process found on a stale plugin, at a stale address, at a reviewer's
+	// moved head, stalled past its backstop or in a controller turn past its bound — retire it with
+	// Suspend first; a relaunch after a death calls none, since the process is gone and Spawn and
+	// Resume never start a second process on the claim.
 	Suspend(ctx context.Context, loc Locator) error
 	// Release ends the claim, whether or not a process runs for it. The process k.Locator records,
 	// while it is still the claim's, is sent a shutdown frame over the claim's connection and given
@@ -105,7 +107,12 @@ type Runtime interface {
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
-	// refusal of the shim's own is ErrStartAtRefused.
+	// refusal of the shim's own is ErrStartAtRefused. The shim runs the start's commands within the
+	// runtime's slow-command budget (slow_command_timeout_seconds), the adoption's: a snapshot of
+	// the working copy and a `jj new` that writes it (workspace.StartAtBranch) each read or write
+	// every file of the checkout, which for a large repository under a slow filesystem takes a
+	// minute or more. The stream waits that budget and the RPC timeout for the answer
+	// (stream.Conn.StartAtBranch).
 	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
@@ -608,6 +615,19 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
+// IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
+// wait for a role-init that prepares its recorded review commits, were role a review role on issue:
+// that pod's uid, the one reason role waits by there (the Sandbox runtime's
+// Contracts.ReviewRolesGap), and true. It reads no role's definition: whether role is a review role
+// on issue (a role of type review the deployment or the issue's plan defines) is the caller's to
+// read, which internal/daemon's readPodPlanRoles reads only for a role this answers true for. The
+// pod's record of its maker decides it, as that rule reads the record: a missing, an unreadable or
+// a lower record; the image the pod runs decides nothing. A runtime with no pods (tmux) does not
+// implement it.
+type IssuePodReviewCommits interface {
+	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
+}
+
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
 // ignore merged heads of a workspace read, and that pod's uid.
 // The daemon gives such a pod DriftMergedHeads when the issue's record names a merged head.
@@ -637,7 +657,7 @@ func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
 
 // OtherSlot says whether a claim's slot has another name than its step's role, such as a
 // numbered own-role agent (`implementer-2`) or a legacy/injected cross-role alias.
-// New keyed steps on another role use that role's own claim (record.PlanStep.RunsAsAgent).
+// New keyed steps on another role use that role's own claim (record.PlaceAgents).
 // A role-named claim or an absent slot returns false.
 func OtherSlot(slot claim.Agent, role claim.Role) bool {
 	return slot != "" && claim.Role(slot) != role
@@ -800,16 +820,123 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
+// GatewayClassWriter writes the gateway-class mark (the pod-template label
+// `legion.dev/gateway-class: high` and its fencing counter annotation) on one Sandbox's pod
+// template, and finds at a daemon's boot every Sandbox of the project whose mark differs from what
+// its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
+// on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
+// the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
+// is fenced to one Sandbox. The daemon's boot calls SetGatewayClassBoot before its listing, so its
+// runner of the rows runs while the listing applies, and GatewayClassDifferences once its listing
+// has applied, queuing one row per difference. The Sandbox runtime implements it; tmux, whose
+// processes run in no pod, implements nothing here, and under it a row finishes with no act.
+type GatewayClassWriter interface {
+	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
+	// server, then what target wants (the record of its issue, or the boot's id for the
+	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
+	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
+	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
+	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
+	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
+	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
+	// or a raise of its counter that failed otherwise, or a read of the Sandbox that ctx ended,
+	// never Kubernetes' answer to the patch, which the answer carries.
+	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
+	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
+	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
+	SetGatewayClassBoot(bootID int64) error
+	// GatewayClassDifferences lists the project's Sandboxes and pods through the API server: it
+	// answers one target for each Sandbox whose template's mark differs from what its target wants
+	// (for the controller, the boot's id SetGatewayClassBoot set, an error where none is set), each
+	// naming the uid read, and logs each pod whose own label differs from its Sandbox template's.
+	// It writes nothing and raises no record's counter.
+	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
+}
+
+// GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an
+// issue key (the Sandbox its claims share, of this project's issue or of another project's, an
+// operator's spawn), the project controller's Sandbox, or a Sandbox named by its name (an issue
+// Sandbox that maps to no key, or a repository cache's or the image probe's). SandboxUID, where
+// set, is the uid of the Sandbox the target's writer read: a write finds a Sandbox of another uid
+// under the name gone, so a write prepared from one Sandbox never lands on its replacement.
+type GatewayClassTarget struct {
+	Issue      string
+	Controller bool
+	Sandbox    string
+	SandboxUID string
+}
+
+// Validate is an error unless t names exactly one target.
+func (t GatewayClassTarget) Validate() error {
+	named := 0
+	for _, set := range []bool{t.Issue != "", t.Controller, t.Sandbox != ""} {
+		if set {
+			named++
+		}
+	}
+	if named != 1 {
+		return fmt.Errorf("a gateway-class target names %d of an issue (%q), the controller (%t) and a Sandbox (%q), want exactly one",
+			named, t.Issue, t.Controller, t.Sandbox)
+	}
+	return nil
+}
+
+// GatewayClassOutcome is what one write of the gateway-class mark did (GatewayClassWrite), a closed
+// set the daemon's run of a row switches on.
+type GatewayClassOutcome int
+
+const (
+	// GatewayClassWritten is a write Kubernetes accepted: the template carries the mark its target
+	// wants.
+	GatewayClassWritten GatewayClassOutcome = iota + 1
+	// GatewayClassNothingToWrite is a template that already carried the mark its target wants, or a
+	// newer one: no patch was sent.
+	GatewayClassNothingToWrite
+	// GatewayClassGone is a target whose Sandbox is gone: none of its name, one being deleted, or
+	// one of another uid than the target names. Nothing was written.
+	GatewayClassGone
+	// GatewayClassRefused is a patch Kubernetes refused, or whose answer was lost: the write is
+	// still due, and the caller's follow-up, naming GatewayClassWrite.SandboxUID, is its fresh
+	// write.
+	GatewayClassRefused
+	// GatewayClassUnpinned is a target that named no uid: no patch was made, and the caller queues
+	// a write naming GatewayClassWrite.SandboxUID, the uid read.
+	GatewayClassUnpinned
+)
+
+func (o GatewayClassOutcome) String() string {
+	switch o {
+	case GatewayClassWritten:
+		return "written"
+	case GatewayClassNothingToWrite:
+		return "nothing to write"
+	case GatewayClassGone:
+		return "gone"
+	case GatewayClassRefused:
+		return "refused"
+	case GatewayClassUnpinned:
+		return "unpinned"
+	}
+	return fmt.Sprintf("GatewayClassOutcome(%d)", int(o))
+}
+
+// GatewayClassWrite is the answer of one write of the gateway-class mark: what it did, and the uid
+// of the Sandbox it read, which a refused or unpinned write's next row names. A gone write names
+// the uid the target named, the Sandbox it was for.
+type GatewayClassWrite struct {
+	Outcome    GatewayClassOutcome
+	SandboxUID string
+}
+
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
 // nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
 // exception). The idle release and
 // the close of a left pod with a live claim make it before they take the pod, and take it only
-// when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
-// is named by its token, since two claims of one issue can hold one role (record.WorkerClaim),
-// and its process must run in the issue's pod:
-// its shim reads the workspace with the jj it already works with. This includes a current reviewer,
+// when the read finds no work. The caller names the live claim by its token, not its role:
+// multiple claims of one role can run in the same issue pod.
+// Its shim reads the workspace with the jj it already works with. This includes a current reviewer,
 // whose local edits must be counted before the pod is taken; for a legacy or unrecorded-contract
 // reviewer whose shim answers clean, the Sandbox runtime also reads the ordinary issue workspace
 // through another reader of the pod its process runs in, so an earlier own-clone generation cannot
@@ -935,15 +1062,13 @@ type WorkspaceWork struct {
 	// so a line that names what the read found names the heads it was weighed against too
 	// (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
+	// OriginHeld are the commits the read's first answer listed as work that a branch or a tag on
+	// origin names as the runtime read origin after it, in the order it found them: the pod clone's
+	// own view of origin is its last fetch, which misses a ref pushed since, so the runtime read the
+	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
+	// runtime's leaveOutOriginHeld). nil where it left nothing out.
+	OriginHeld []string
 }
-
-// StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
-// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
-// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
-// that cannot finish in this long fails, since the shim ends its commands at the budget and the
-// stream waits no longer than the budget and the RPC timeout for the answer
-// (stream.Conn.StartAtBranch).
-const StartAtBranchTimeout = 2 * time.Minute
 
 // StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
 // Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
@@ -1184,26 +1309,37 @@ func (k Known) Validate() error {
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
 // the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
-// commits a reviewer's launch is given: the head of the issue's pull request the daemon records
-// and the pull request's base tip read from the forge (internal/daemon's specs reads them,
-// reviewCommits); "" for every other role and for a launch with no repository. The Sandbox runtime
-// tells a pod's reviewer them as workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its
-// role-init fills any of them the shared object store lacks before its shim starts
+// commits a review role's launch is given, the reviewer's or that of a role of type review the
+// deployment or the plan of Issue defines, the plan's definition deciding where both define the
+// name (plan.RoleCommits): the recorded head of the pull request internal/daemon's
+// recordedReviewPR selects (the task pull request of the step the claim's agent runs as its role,
+// or the issue's pull request
+// where its agent runs no step) and that pull request's base tip read from the forge
+// (internal/daemon's specs reads them, reviewCommits); "" for every other role, for a review claim
+// whose agent runs a step of another role, and for a launch with no repository. The Sandbox
+// runtime tells a pod's review role them as workspace.ReviewHeadEnv and workspace.ReviewBaseEnv,
+// and its role-init fills any of them the shared object store lacks before its shim starts
 // (internal/launcher's prepareReviewObjects). The tmux runtime ignores them: the daemon fills them
 // itself and puts the variables in Env before the launch (internal/daemon's reviewerEnvironment).
 // Neither moves the issue workspace's checkout. They are the commits of this launch alone: a
-// reviewer whose record's head has moved since is started again, on its session, at the new head
-// (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the settings
-// give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan of Issue
-// names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model named to
-// Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines, which the
-// plan's definition decides even where the deployment defines a role of that name: such a launch
-// takes none of the settings the deployment keys by the role's name, so a runtime names none of
-// the overlays `role_config_files` names for it.
+// review role whose recorded head has moved since is started again, on its session, at the new
+// head (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the
+// settings give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan
+// of Issue names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model
+// named to Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines,
+// which the plan's definition decides even where the deployment defines a role of that name: such
+// a launch takes none of the settings the deployment keys by the role's name, so a runtime names
+// none of the overlays `role_config_files` names for it.
 // MergedHeads are the final heads of the issue's merged pull requests at launch.
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
-// Other runtimes carry none.
+// Other runtimes carry none. PhaseCommits is the launch's one answer to whether Role commits in
+// its phase on Issue, which also says whether Role is a review role given ReviewHead and
+// ReviewBase (plan.ReviewWorker). internal/daemon's specs sets it for each worker's launch.
+// supervise's Machine.spawnSpec keeps the answer the builder gave, reads it itself where the
+// builder gave none (the controller's launch, or a test builder's), and so writes one into every
+// spec it hands a runtime. The Sandbox runtime takes it from the spec and reads it nowhere else: it
+// refuses a spec that carries none. Other runtimes do not read it.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1231,6 +1367,14 @@ type SpawnSpec struct {
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool
+	PhaseCommits      PhaseCommits
+}
+
+// PhaseCommits is a launch's answer to whether its role commits to its issue's shared working copy
+// in its phase (plan.RoleCommits): Commits, where Known. The zero value is no answer.
+type PhaseCommits struct {
+	Known   bool
+	Commits bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

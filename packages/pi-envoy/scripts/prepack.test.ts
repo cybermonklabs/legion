@@ -61,6 +61,7 @@ describe("omp.skills / prepack manifest contract", () => {
         "dispatch-writing-specs",
         "envoy",
         "plain-words",
+        "spec-statement-review",
         "thermonuclear-code-quality",
         "thermonuclear-deep-review",
         "using-dispatch",
@@ -243,28 +244,6 @@ describe("the dispatch CLI the package ships", () => {
         stderr: help.stderr.toString(),
         usage: help.stdout.toString().startsWith("Usage: dispatch "),
       }).toEqual({ exitCode: 0, stderr: "", usage: true });
-    });
-
-    test("carries AskGate's prompt files inlined, so no session reads them from disk", async () => {
-      // The prompts are imported `with { type: "text" }` and inlined by `bun build`; `files` ships
-      // only dist and bin, so a prompt that failed to inline would leave the gate with no text at all.
-      const bundle = await readFile(path.join(unpacked, "dist/envoy.js"), "utf8");
-      const askgate = path.join(PACKAGE_ROOT, "extensions/askgate");
-      for (const prompt of [
-        "askgate-system.md",
-        "askgate-request.md",
-        "askgate-upload.md",
-        "rules.md",
-        "rule-check-system.md",
-        "rule-check.md",
-        "rule-check-request.md",
-      ]) {
-        // The bundle holds each prompt as a JavaScript string, so one long line of it is the probe.
-        const [line] = readFileSync(path.join(askgate, prompt), "utf8")
-          .split("\n")
-          .filter((text) => text.trim().length > 40);
-        expect({ prompt, inlined: bundle.includes(line) }).toEqual({ prompt, inlined: true });
-      }
     });
   });
 });

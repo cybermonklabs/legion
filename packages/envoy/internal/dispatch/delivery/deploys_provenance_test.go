@@ -113,7 +113,11 @@ func (r provenanceRig) listing(id int64, attempt int, jobs ...githubJob) {
 		r.t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", id, fetched, r.settings.Production())
-	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, rows, JobsComplete(rows)); err != nil {
+	current, err := StoredRunAttempt(r.ctx, r.pool, "acme/widgets", id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, current, rows, JobsComplete(rows)); err != nil {
 		r.t.Fatalf("store attempt %d's listing of run %d: %v", attempt, id, err)
 	}
 }
@@ -590,7 +594,7 @@ func TestAJobListedWithoutItsAttemptOrStartIsReadAgainWithEveryAttempt(t *testin
 				t.Fatal(err)
 			}
 			rows := RunJobs("acme/widgets", 100, fetched, rig.settings.Production())
-			if err := UpsertRunJobs(rig.ctx, rig.pool, "acme/widgets", 100, rows, JobsComplete(rows)); err != nil {
+			if err := UpsertRunJobs(rig.ctx, rig.pool, "acme/widgets", 100, new(2), rows, JobsComplete(rows)); err != nil {
 				t.Fatal(err)
 			}
 			if written := rig.record(); written != 0 {
@@ -1052,7 +1056,7 @@ func TestAListingThatNamesNoApplyStepRefusesTheJob(t *testing.T) {
 	rig := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}
 	rig.record(0)
 	storeDeployRunAttempt(t, ctx, pool, 200, 1, started.Add(-5*time.Minute), started.Add(-5*time.Minute), &completed, "success")
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 200, []DeliveryRunJob{{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 200, new(1), []DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 200, Name: settings.ProductionJobNames[0], RunAttempt: new(1), StartedAt: &started,
 		CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
 	}}, true); err != nil {
@@ -1077,12 +1081,12 @@ func TestAJobsFactsAndStepsStayAsAListingFirstFoundThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", 100, fetched, Production{JobNames: settings.ProductionJobNames})
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, rows, JobsComplete(rows)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), rows, JobsComplete(rows)); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Date(2026, 12, 15, 12, 5, 0, 0, time.UTC)
 	for _, minute := range []int{10, 11} {
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, []DeliveryRunJob{{
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: 100, Name: name, JobID: 1001, RunAttempt: new(1), StartedAt: &started,
 			CompletedAt: new(time.Date(2026, 12, 15, 12, minute, 0, 0, time.UTC)), Conclusion: new(DeliveryJobConclusionSuccess),
 		}}, true); err != nil {

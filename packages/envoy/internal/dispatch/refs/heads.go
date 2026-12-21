@@ -42,9 +42,10 @@ const BlockExcerptRunes = 480
 // line without the mark, read as a whole text, would lose a second mark it starts with. Every
 // other line is cut as a piece (mentions.HeadRefsOfPiece), whose leading U+FEFF is text. The
 // display tree must use the same rule, reading a piece through pmdoc.PieceMarkdown. The caller
-// keeps piece beside the line in a `json:"-"` field until that read: Candidate.FirstLinePiece,
-// displaymodel.MyReplyRow.SubjectPiece or the person page row's TitlePiece
-// (api/person_nodes.go). A caller that reads no tree discards piece.
+// keeps piece beside the line until that read: Candidate.FirstLinePiece, which no answer carries,
+// and displaymodel.MyReplyRow.SubjectPiece and the person page row's TitlePiece
+// (api/person_nodes.go), which an answer carries only beside the line's tree. A caller that reads
+// no tree discards piece.
 func FirstLine(body string, origins text.Origins) (line string, piece bool) {
 	return FirstLineWithin(body, origins, firstLineRunes)
 }

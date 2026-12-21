@@ -12,6 +12,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
@@ -27,10 +28,11 @@ go_test(
         "settings_test.go",
         "workflow_test.go",
     ],
-    tags = ["native-envoy-go"],
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":github",
         "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/githubname/githubnametest",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/cipher/oauthwire",

@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useSending } from "../../hooks/useSending";
 import {
@@ -239,6 +240,8 @@ function CommentBody({
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
+  // In the Conversation tab's first card, the byline is the tab's first screen.
+  const firstScreen = useTurnFirstScreen();
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -305,7 +308,8 @@ function CommentBody({
         </div>
       ) : null}
       <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
+        {/* A flex item, so the box that holds the byline's text. */}
+        <span {...firstScreen}>
           <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={deleted} />
         </span>
@@ -519,8 +523,11 @@ export function ThreadCard({
       </button>
     ) : null;
   const heldReply = useHeldSend(replyMutationKey);
+  // Whether the reply composer keeps a draft, which only the closed card says (`keptReply`): an
+  // open card reads no name, so the first or last character typed in its own composer does not
+  // draw every reply of the thread again.
   const unsentReply = useUnsentDrafts().useKept(
-    replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
+    expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
   /* Mounted while the card is expanded, under the thread's reply send name, so a reply still

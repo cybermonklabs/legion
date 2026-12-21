@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -51,13 +52,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The driver's inputs, which scripts/e2e/admission-pass-load.sh sets for each arm's run.
@@ -306,8 +310,11 @@ type loadIssue struct {
 	rank              string
 	seq               int64
 	pr                int
-	completion        bool
-	session           string
+	// head is the commit at the head of the issue's pull request, one of the seed repository's
+	// commits on legion/<key> (seedRepository), "" for an issue with no pull request.
+	head       string
+	completion bool
+	session    string
 	// blockers is the open issues the root's blocked_by links name: each root of the seeded line
 	// waits on one, so only the roots a step mints compete for the free slots. Every event of the
 	// root carries them unchanged, and nil is an issue that names none.
@@ -531,10 +538,12 @@ type loadRig struct {
 	in   loadInputs
 	seed *loadSeed
 	// seedMu holds the seed's map and the draw's source, which the publishers share.
-	seedMu   sync.Mutex
-	rng      *rand.Rand
-	board    *liveDispatch
-	notices  *noticeListener
+	seedMu  sync.Mutex
+	rng     *rand.Rand
+	board   *liveDispatch
+	notices *noticeListener
+	// reviews is the reviews the daemon's review submission route creates on GitHub's stand-in.
+	reviews  githubReviews
 	js       jetstream.JetStream
 	stream   jetstream.Stream
 	observer *loadEventObserver
@@ -545,6 +554,9 @@ type loadRig struct {
 	proxy    *delayProxy
 
 	home, stateDir, config, logPath, envoyURL string
+	// seedRepo is the repository every issue's repository starts from, and seedSHA the commit its
+	// main stands at (seedRepository).
+	seedRepo, seedSHA string
 	// standinLog is the stand-ins' stderr, which the run's output keeps (standinOMP).
 	standinLog   string
 	env          []string
@@ -786,6 +798,7 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 	r.openDatabase()
 	r.openStream()
 	r.startBoard()
+	r.seedRepo, r.seedSHA = r.seedRepository()
 	r.seedRecords()
 	r.writeConfig()
 	r.seedBootWork()
@@ -794,17 +807,18 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 
 // seedBootWork writes what a production daemon's records hold of the boot's own work, with the
 // engine the arm's configuration builds (engineConfig), on the direct connection, never through
-// the delay proxy. The step_starts row of every run the seed stands in, as a production daemon
-// holds one for each run in progress: the engine's own boot pass over the runs no start counted
-// (workflow.Engine.OpenUncountedRuns), in one transaction. And the once-only record of the cutover
-// merger repair (event id cutover-merger-repair:<project>, which a production daemon's
-// processed_events holds since its first boot of that release): the real fact, applied once
-// through the engine, as the daemon's repairCutoverMergers applies it. This engine holds no pod
-// records (Config.Pods), so its repair owes no merger; the daemon's would owe none either, since
-// the repair owes only a merger the idle release suspended and every seeded claim is
-// operator-suspended. Without these records every boot opens a run for each running issue and
-// repairs the whole project, work no production boot does; with them each boot opens none and
-// takes the repair as a duplicate, as a production boot does.
+// the delay proxy. The engine's own boot pass over the runs no start counted
+// (workflow.Engine.OpenUncountedRuns), in one transaction, which opens none: the seed writes the
+// step_starts row of every run it stands in (seedRecords' recordtest.SeedAt), as a production
+// daemon holds one for each run in progress. And the once-only record of the cutover merger repair
+// (event id cutover-merger-repair:<project>, which a production daemon's processed_events holds
+// since its first boot of that release): the real fact, applied once through the engine, as the
+// daemon's repairCutoverMergers applies it. This engine holds no pod records (Config.Pods), so its
+// repair owes no merger; the daemon's would owe none either, since the repair owes only a merger
+// the idle release suspended and every seeded claim is operator-suspended. Without these records
+// every boot opens a run for each running issue and repairs the whole project, work no production
+// boot does; with them each boot opens none and takes the repair as a duplicate, as a production
+// boot does.
 // The boot's other steps up to the consumers' start keep no once-only record: they run at every
 // boot, as production's do.
 func (r *loadRig) seedBootWork() {
@@ -814,7 +828,7 @@ func (r *loadRig) seedBootWork() {
 	if err != nil {
 		t.Fatalf("load the arm's configuration %s: %v", r.config, err)
 	}
-	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
 	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
@@ -957,7 +971,9 @@ func (r *loadRig) startBoard() {
 	for _, i := range r.seed.issues {
 		r.placeOnBoard(i)
 	}
-	server := httptest.NewServer(http.HandlerFunc(r.serveBoard))
+	// A build that refuses the shared bearer is on dispatch_token_broker (writeConfig), and its boot
+	// reads whoami and publishes its controller with the token it trades at the package's broker.
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(r.serveBoard)))
 	t.Cleanup(server.Close)
 	r.board.url = server.URL
 	r.notices = newNoticeListener()
@@ -1019,11 +1035,15 @@ func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
 }
 
 // seedRecords writes every recorded issue of the seed into the arm's database as the daemon holds
-// it at its boot: each slot holder its tree's root with its slot, its lifecycle open, its pull
-// request and its worker's claim, operator-suspended with its session kept (the boot resumes no
-// such claim); a completion root's planner mid-launch with its start's task pending, so the boot
-// starts its stand-in; each running child's implementer operator-suspended; each root of the line
-// in todo. Phase rows match the seeded claims, so the boot owes no entry repair.
+// it at its boot, each past admitted standing at its phase as the workflow leaves it there
+// (recordtest.SeedAt): each slot holder its tree's root with its slot, its lifecycle open, its pull
+// request and its worker's claim on the open run of its step, operator-suspended with its session
+// kept (the boot resumes no such claim); each reviewer's entry on its run (recordtest.SeedEntry),
+// its claim and a completion root's planner's mid-launch, so the boot launches each again, the
+// planner with its start's task pending; each running child's implementer operator-suspended; each
+// parent of running children in awaiting_children, its wait holding its task's start of
+// implementing; each root of the line in todo. Phase rows match the seeded claims, so the boot owes
+// no entry repair.
 func (r *loadRig) seedRecords() {
 	t := r.t
 	ctx := t.Context()
@@ -1063,14 +1083,29 @@ func (r *loadRig) seedRecords() {
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
 				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
 			}
+			// WriteIssue writes a new issue at admitted. An issue the seed stands at a working phase
+			// (planning, implementing, testing, reviewing) is seeded there with its default plan and
+			// the open run of its place, as the workflow's entry into the phase writes them: the
+			// engine reads a planner or reviewer of an issue at admitted as having no open step, and
+			// gives it no phase task. A parent in awaiting_children is seeded there with its default
+			// plan's one task running at the start its wait holds, the wait's owner
+			// (record.ChildrenWait.Owner, which SeedAt names): the store refuses a wait whose owner is
+			// no task of the issue's generation, and a wait holds its owner's start only where the
+			// owner runs at that start's place (record.Issue.WaitHolds), so a task at no act leaves the
+			// parent standing at admitted.
 			if i.phase == phase.AwaitingChildren {
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
+				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
+					Reason: "the seeded tree waits for its open children", Since: time.Now().Add(-time.Hour)})
 			}
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
-				return err
+			switch i.phase {
+			case phase.Admitted:
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+					return err
+				}
+			default:
+				if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
+					return err
+				}
 			}
 			// What Dispatch says of a blocked root and of its blocker, as the blockers mirror
 			// writes it from an event: the boot listing and every later event say the same.
@@ -1081,11 +1116,13 @@ func (r *loadRig) seedRecords() {
 				}
 			}
 			if i.role != "" {
-				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
-				if i.role == claim.RoleReviewer {
-					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Review "+i.key, time.Now().Add(-time.Hour)
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}); err != nil {
+					return err
 				}
-				if err := records.PutPhase(ctx, tx, row); err != nil {
+			}
+			if i.role == claim.RoleReviewer {
+				if _, err := recordtest.SeedEntry(ctx, tx, records, i.key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review " + i.key},
+					time.Now().Add(-time.Hour)); err != nil {
 					return err
 				}
 			}
@@ -1098,7 +1135,7 @@ func (r *loadRig) seedRecords() {
 			slot++
 			if i.pr != 0 && !i.completion {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: idleRigHead(i.key),
+					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: i.head,
 					HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
 				}); err != nil {
 					return err
@@ -1130,7 +1167,12 @@ func (r *loadRig) seedRecords() {
 		if i.role == claim.RoleReviewer {
 			held.GivenEntry, held.ServedEntry = 1, 1
 		}
-		if i.completion {
+		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
+		// not finish, which the boot launches again: the load completes the planners and approves
+		// each reviewer's pull request with the session its stand-in registers. An operator-suspended
+		// claim is one nothing wakes (Job admission-pass-load-d9rnd: no reviewer stand-in registered
+		// within 5 minutes on either arm).
+		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
 		}
@@ -1172,7 +1214,7 @@ func (r *loadRig) writeConfig() {
 	t := r.t
 	var wrapper string
 	wrapper, r.standinLog = standinOMP(t, r.home, r.in.contract, r.in.standin)
-	seedRepo, seedSHA := r.seedRepository()
+	seedRepo, seedSHA := r.seedRepo, r.seedSHA
 	gitRoot := filepath.Join(r.home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
 	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
@@ -1182,10 +1224,11 @@ func (r *loadRig) writeConfig() {
 	git.Run(r.home, fixturegit.InitBare(local, "main")...)
 	// A full fetch, not --depth=1: git refuses a clone's refs from a shallow origin ("shallow roots
 	// are not allowed to be updated"), so the daemon's `jj git clone` would track no main, and every
-	// launch's workspace would be refused for an untracked main@origin.
-	git.Run(local, "git", "fetch", seedRepo, "refs/heads/main:refs/heads/main")
+	// launch's workspace would be refused for an untracked main@origin. Every branch, so each pull
+	// request's head is a commit the daemon can fetch.
+	git.Run(local, "git", "fetch", seedRepo, "refs/heads/*:refs/heads/*")
 	proxy, ca := loopbackGitHub(t, gitRoot, seedSHA, r.serveGitHub)
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1213,6 +1256,13 @@ func (r *loadRig) writeConfig() {
 	query := dsn.Query()
 	query.Set("pool_max_conns", strconv.Itoa(loadPoolConns))
 	dsn.RawQuery = query.Encode()
+	// Each arm's build says how its daemon presents itself to Dispatch: a build carrying the boot's
+	// refusal of the shared bearer trades at the package's broker, and an older one keeps the
+	// bearer, which it may not take the broker beside under tmux.
+	broker := ""
+	if archivedRefusesTheSharedBearer(t, r.in.legion) {
+		broker = "dispatch_token_broker: true\n"
+	}
 	body := fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -1222,7 +1272,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
@@ -1232,24 +1282,34 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, r.envoyURL,
+`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, broker, r.envoyURL,
 		r.in.natsURL, r.cap, int(loadControllerWake.Seconds()), loadProject, wrapper, app("implement"), app("review"))
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
+	tmuxPath, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxOnlyDir(t, tmuxPath), r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
+	if broker != "" {
+		r.env = sharedScratchBroker().withDaemonIdentity(r.env)
+	}
+	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})
 }
 
 // seedRepository makes the one commit every issue's repository starts from, in a repository of
-// the run's own.
+// the run's own, and one commit on it for each issue's pull request, on legion/<key>: a reviewer's
+// launch reads its pull request's base and head commits from GitHub and fetches both
+// (readReviewBase, workspace.PrepareReviewObjects), so neither may be a made-up ID.
 func (r *loadRig) seedRepository() (string, string) {
 	work := r.t.TempDir()
 	repo := filepath.Join(work, "seed")
@@ -1262,12 +1322,23 @@ func (r *loadRig) seedRepository() (string, string) {
 	tree := git.Run(repo, "git", "write-tree")
 	sha := git.Run(repo, "git", "commit-tree", tree, "-m", "Seed the admission load fixture")
 	git.Run(repo, "git", "update-ref", "refs/heads/main", sha)
+	for _, i := range r.seed.issues {
+		if i.pr == 0 {
+			continue
+		}
+		i.head = git.Run(repo, "git", "commit-tree", tree, "-p", sha, "-m", "The work of "+i.key)
+		git.Run(repo, "git", "update-ref", "refs/heads/legion/"+i.key, i.head)
+	}
 	return repo, sha
 }
 
-// serveGitHub serves the seeded pull requests' real read surfaces. In particular an approval
-// cannot settle while the daemon's merge-state read gets 404, even though its event was applied.
+// serveGitHub serves the seeded pull requests' real read surfaces and the reviews the daemon
+// creates. In particular an approval cannot settle while the daemon's merge-state read gets 404,
+// even though its event was applied.
 func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
+	if r.reviews.serve(w, req) {
+		return true
+	}
 	number, pull := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo+"/pulls/")
 	if !pull || req.Method != http.MethodGet || strings.Contains(number, "/") {
 		return false
@@ -1283,9 +1354,9 @@ func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"number": n, "state": "open", "merged": false, "draft": false,
 		"mergeable": true, "mergeable_state": "clean",
-		"head": map[string]any{"ref": "legion/" + issue.key, "sha": idleRigHead(issue.key),
+		"head": map[string]any{"ref": "legion/" + issue.key, "sha": issue.head,
 			"repo": map[string]string{"full_name": liveRepo}},
-		"base":                map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
+		"base":                map[string]any{"ref": "main", "sha": r.seedSHA, "repo": map[string]string{"full_name": liveRepo}},
 		"requested_reviewers": []any{}, "requested_teams": []any{},
 	})
 	return true
@@ -1567,7 +1638,7 @@ func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) str
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
 	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": idleRigHead(holder.key),
+		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": holder.head,
 		"check_runs": []map[string]any{{"name": "unit", "id": 73}}, "generation": n,
 		"snapshot": fmt.Sprintf("%s-settled-%d", holder.key, n), "settled_at": time.Now().UnixMilli(),
 		"failed": group(), "passed": group("unit"), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
@@ -1582,7 +1653,7 @@ func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) str
 }
 
 func (r *loadRig) publishPush(holder *loadIssue, n int) string {
-	return r.publishBranchPush("legion/"+holder.key, idleRigHead(holder.key), n)
+	return r.publishBranchPush("legion/"+holder.key, holder.head, n)
 }
 
 func (r *loadRig) publishBasePush(n int) string {
@@ -1632,23 +1703,27 @@ func (r *loadRig) publishGitHubKind(kind string, n int) {
 	r.publish("github", subject, "github", fmt.Sprintf("mixed-%s-%d", kind, n), "GitHub "+kind, string(data))
 }
 
-// publishApproval publishes the review App's approval of reviewer's pull request head, with the
-// Legion footer naming the reviewer's session (intake/testdata/github/review.json's shape).
-func (r *loadRig) publishApproval(reviewer *loadIssue) string {
-	n := strconv.Itoa(reviewer.pr)
-	head := idleRigHead(reviewer.key)
-	payload, err := json.Marshal(map[string]string{
-		"kind": "review", "action": "submitted", "repo": liveRepo, "number": n, "title": reviewer.key, "parent_kind": "pr",
-		"author": "legion-review[bot]", "url": "https://github.com/" + liveRepo + "/pull/" + n + "#review", "state": "approved",
-		"review_id": n, "submitted_at": time.Now().UTC().Format(time.RFC3339), "commit_id": head, "head_sha": head,
-		"body": fmt.Sprintf("Approved: the head is the code this review read.\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q,\"entry\":1} -->", reviewer.session, head),
-	})
-	if err != nil {
+// submitApproval is reviewer's approval of its pull request's head, submitted as its reviewer
+// does, with the session and secret its stand-in reported: a grant, and POST
+// /legion/v1/reviews/submit, which posts the review as the review App at the head the record
+// holds and applies it with its record as the reviewer's.
+func (r *loadRig) submitApproval(reviewer *loadIssue) {
+	r.t.Helper()
+	report := r.standin(r.token(reviewer.key, claim.RoleReviewer))
+	status, body := r.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: report.SessionID, Secret: report.Secret, Tree: reviewer.tree, Issue: reviewer.key})
+	if status != http.StatusOK {
+		r.t.Fatalf("the grant of %s's reviewer = %d %s", reviewer.key, status, body)
+	}
+	var granted api.GrantResponse
+	if err := json.Unmarshal(body, &granted); err != nil {
 		r.t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", strings.ReplaceAll(liveRepo, "/", "."), reviewer.pr)
-	return r.publish("github", subject, "github", "review-"+reviewer.key+"-approved",
-		fmt.Sprintf("review approved on %s#%d", liveRepo, reviewer.pr), string(payload))
+	status, body = r.request(http.MethodPost, "/legion/v1/reviews/submit", api.ReviewSubmitRequest{
+		GrantID: granted.GrantID, Event: record.ReviewApprove, Body: "Approved: the head is the code this review read.",
+	})
+	if status != http.StatusOK {
+		r.t.Fatalf("the reviewer's approval of %s#%d = %d %s", liveRepo, reviewer.pr, status, body)
+	}
 }
 
 // publishWake publishes one wake report of the Envoy listener (intake/decode.go's
@@ -1802,7 +1877,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 			if len(approvals) > 0 && n%max(1, int(window.Seconds()*r.in.githubRate/10)) == 0 {
 				reviewer := r.issue(approvals[0])
 				approvals = approvals[1:]
-				r.publishApproval(reviewer)
+				r.submitApproval(reviewer)
 				return
 			}
 			r.publishChecks(r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 && !i.completion }), n+1)
@@ -1935,14 +2010,14 @@ func (r *loadRig) standin(token claim.Token) standinReport {
 	return report
 }
 
-// complete completes root's planning as its planner does: the planner's handoff record on the
-// board, a grant, and POST /legion/v1/handoff/complete (handoff_records_live_test.go's
-// handoffClaimant.complete), with the session and secret its stand-in reported. It reads the next
-// start's outbox row and the slot's grant from the database as the answer comes.
+// complete completes root's planning as its planner does: a grant, and POST
+// /legion/v1/handoff/complete with its plan report (handoff_records_live_test.go's
+// handoffClaimant.complete), with the session and secret its stand-in reported, which the daemon
+// writes to the board as the plan record. It reads the next start's outbox row and the slot's
+// grant from the database as the answer comes.
 func (r *loadRig) complete(root *loadIssue) loadCompletionTiming {
 	r.t.Helper()
 	report := r.standin(r.token(root.key, claim.RolePlanner))
-	handoff := r.board.handoff(root.key, "plan", report.SessionID)
 	status, body := r.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: report.SessionID, Secret: report.Secret, Tree: root.key, Issue: root.key})
 	if status != http.StatusOK {
 		r.t.Fatalf("the grant of %s's planner = %d %s", root.key, status, body)
@@ -1953,7 +2028,7 @@ func (r *loadRig) complete(root *loadIssue) loadCompletionTiming {
 	}
 	timing := loadCompletionTiming{Issue: root.key, Sent: time.Now()}
 	status, body = r.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: granted.GrantID, Summary: "The plan is written.", HandoffID: handoff, HandoffVersion: 1,
+		GrantID: granted.GrantID, Summary: "The plan is written.", Report: handoffReport(root.key, report.SessionID, "plan"),
 	})
 	timing.Answered, timing.Status = time.Now(), status
 	if status != http.StatusOK {

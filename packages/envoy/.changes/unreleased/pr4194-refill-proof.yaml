@@ -6,8 +6,8 @@ body: |-
   The
   `recreate-live` scenario runs a shape again, up to three attempts, when the shape missed the
   window it observes (INVALID); a PASS or a FAIL ends it, and its line names each earlier
-  attempt. A new CI job, `envoy-refill`, runs every scenario of the script when a change touches
-  what it reads.
+  attempt. CI runs every scenario of the script, as the Bazel test
+  `//packages/envoy/scripts:e2e_refill`, when a change reaches what it reads.
 time: 2026-11-17T02:11:57Z
 custom:
     Issue: pr4194

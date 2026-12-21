@@ -24,6 +24,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -47,7 +49,7 @@ var testOrigins = text.NewOrigins("https://dispatch.example")
 
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // testServiceDeps are the dependencies every document service of this package's tests is built
@@ -5927,16 +5929,27 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("load live document: %v", err)
 	}
 	// The settlement Shutdown runs stops once it holds the document's locks, and stays stopped
-	// past the shutdown budget, as a settlement that renders 1 MiB under load does.
+	// past the shutdown budget, as a settlement that renders 1 MiB under load does. The budget is a
+	// fake clock's, which the settlement moves past its end once it holds those locks, so the
+	// budget ends while the settlement is stopped there, however long a loaded machine takes to
+	// reach them; Shutdown's own drain, which the settlement runs under, ends at the test's give-up
+	// rather than ShutdownDrainBudget's 9 s of the wall clock, so it does not end that settlement
+	// first. A budget of 300 ms on the wall clock ran out first on a loaded runner, while the
+	// settlement still read the document's latest version, and Shutdown never ran it to its locks.
+	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
+	budget := clocktest.New(time.Now())
+	ctx, cancel := budget.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var enteredOnce sync.Once
 	service.afterSettleLock = func(string) {
-		enteredOnce.Do(func() { close(entered) })
+		enteredOnce.Do(func() {
+			close(entered)
+			budget.Advance(300 * time.Millisecond)
+		})
 		<-release
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
 	err := service.Shutdown(ctx)
 	close(release)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -6167,6 +6180,28 @@ func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (
 		return DocumentStamp{Version: 1}, nil
 	}
 	return s.VersionedStore.DocumentStamp(ctx, room)
+}
+
+// DocumentStamps answers every room as DocumentStamp answers it: the same injected failure or
+// stand-in stamp, else the store's own batch.
+func (s failingVersionedStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	if s.respectContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	if s.loadUpdate != nil {
+		stamps := make([]DocumentStamp, len(rooms))
+		for index := range stamps {
+			stamps[index] = DocumentStamp{Version: 1}
+		}
+		return stamps, nil
+	}
+	return s.VersionedStore.DocumentStamps(ctx, rooms)
 }
 
 func (s failingVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -6419,6 +6454,30 @@ func joinedReplaceTextNaming(service *Service, artifactID, markdown string, acto
 		return err
 	})
 	return canonical, err
+}
+
+// ownTextUpload is an upload of a document's own text with a line added, beside a browser's copy
+// of a typed block that repeats the block's id, whose opening line opens with opening, `{#<id> `.
+// act reads the document's text and uploads it so, as alice, with the ids the parse mints counted
+// minted-1, minted-2, ... (installCounterIDs); want is the text the document then reads, before
+// being the text act read. The upload's id repair keeps the id for the first block in document
+// order, whose paragraph, unchanged, keeps its own id, so the copy, the last block opening with
+// opening, takes minted-1.
+func ownTextUpload(opening string) (act func(*testing.T, *Service, string) error, want func(before string) string) {
+	act = func(t *testing.T, service *Service, artifactID string) error {
+		current, err := service.Text(context.Background(), artifactID)
+		if err != nil {
+			return err
+		}
+		installCounterIDs(t, "minted")
+		_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}
+	want = func(before string) string {
+		copied := strings.LastIndex(before, opening)
+		return before[:copied] + "{#minted-1 " + before[copied+len(opening):] + "\nAn added line.\n"
+	}
+	return act, want
 }
 
 func joinedApplyOps(service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {

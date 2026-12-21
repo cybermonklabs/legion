@@ -64,11 +64,16 @@ type Client interface {
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
-	// ISSUE_CHANGED rather than written over. The daemon's own queued writes (the outbox's status
-	// row) and every route that writes a status for its caller (set_status, release_children,
-	// rerun_child) go through it; the todo that starts a next change goes marked
-	// (SetStatusMarked), and through it only where Dispatch does not serve that route.
+	// ISSUE_CHANGED rather than written over. The outbox's status row writes through it, but the
+	// todo that starts a next change goes marked (SetStatusMarked), and through it only where
+	// Dispatch does not serve that route.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
+	// SetStatusAtKeyed is SetStatusAt under key (IdempotencyKeyHeader), whose answer reads as a
+	// Verdict (VerdictOf): every status write the daemon makes for a caller who asked for it goes
+	// through it (api's sendOwnWrite; record.OwnWriteAsker names who asks), under the key it
+	// recorded with who asked before the write, and sends a write that did not settle again under
+	// that key.
+	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	// SetAcceptanceStatus is SetStatusAt for the daemon's own acceptance of an issue, retro or
 	// done, sent with refuse_open_foreign_children: Dispatch refuses it while a child of another
 	// project is open under the issue (409 ForeignChildOpen, an *Error naming each in its Issues),
@@ -115,6 +120,10 @@ type Client interface {
 	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
 	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
+	// EventsPage is one page of the issue's event log after a sequence, as EventsAfter reads it a
+	// page at a time: the boot's catch-up of check states reads an issue's log page by page, so each
+	// page read and the applications of its events have a deadline of their own.
+	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	// IssueEvent reads one event of the issue's event log by its global id (GET
 	// /api/v1/issues/{key}/events?ids={id}), as Dispatch stores it: the event and true, false where
 	// Dispatch stores no event of that id on that issue, and an error for every answer that is
@@ -146,14 +155,16 @@ type Client interface {
 	// one, and every approved review below version that is no person's, which the reader passes
 	// over. A Dispatch that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
-	Handoff(ctx context.Context, id string) (Handoff, error)
+	// WriteHandoff writes one handoff record under the session the write names, keyed by its
+	// Idempotency-Key, and answers the record Dispatch holds for it (HTTPClient.WriteHandoff).
+	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	// PutGatedSteps publishes the design-gate steps the deployment gates onto project's Dispatch
 	// project row, in the order it gates them; an empty list is a deployment that gates none.
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	// PutDesignGates publishes the document each of the issue's design-gate steps records onto
 	// the issue's Dispatch row, replacing whatever set it holds; an empty list is an issue whose
 	// gates record none.
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error
+	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	// PutRoleHolders publishes the session that holds each Legion role of the issue onto the
 	// issue's Dispatch row, replacing whatever set it holds; an empty list is an issue where no
 	// session holds a role.
@@ -181,6 +192,14 @@ type Client interface {
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
+	// OutageJoin adds one undelivered obligation, with the last start error it knows or the text
+	// that says none is recorded, to the project's one outage item, through Dispatch's dedicated
+	// route, POST /api/v2/projects/{key}/legion-outages, opening the item's issue first if it has
+	// none. It answers the issue's key.
+	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
+	// OutageEnd closes the item's issue through Dispatch's ordinary close; a repeat closes nothing.
+	// An end that arrives before its item's join opened the issue is refused to be retried.
+	OutageEnd(ctx context.Context, project string, item, effect int64) error
 }
 
 // DesignGateDocument is one entry of an issue's design-gate publication, as Dispatch's route
@@ -1098,9 +1117,10 @@ var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event a
 // (NoRoute), or with a 405, which is what a build without the route answers. ArtifactChanges wraps
 // it around Dispatch's own refusal, so errors.Is finds it and the message keeps what Dispatch
 // said. It is no reason to stop asking: while a release of Dispatch rolls out, two builds serve,
-// and the next attempt can reach the one with the route (packages/envoy/cmd/dispatch/README.md,
-// two builds at once), so a caller retries it as any failure of the read, and records the pair
-// unreadable only once its bounded attempts have all failed.
+// and the next attempt can reach the one with the route (the routes rule in
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). A caller
+// retries it as any failure of the read and records the pair unreadable only once its bounded
+// attempts have all failed.
 var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 
 // ErrDocumentNotFound is a Dispatch that holds no document of the id a read of one document
@@ -1146,27 +1166,38 @@ func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
 
-// Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
-// the issue carrying it, its phase word (plan, implement, test or review; phase.Handoff), its
-// version among that phase's records, and the actor that wrote it. The record's text is not read
-// here: the daemon holds a completion to who wrote which record, and what a handoff says is the
-// next role's to read with `dispatch handoff-read`.
+// Handoff is one phase handoff record Dispatch keeps on an issue, as the daemon wrote it for a
+// completion: the issue carrying it, its phase word (plan, implement, test or review;
+// phase.Handoff), its version among that phase's records, the actor that wrote it, and the session
+// of the step it reports.
 type Handoff struct {
-	ID       string
-	IssueKey string
-	Phase    string
-	Version  int
-	Author   HandoffAuthor
+	ID          string
+	IssueKey    string
+	Phase       string
+	Version     int
+	Author      HandoffAuthor
+	StepSession string
 }
 
-// HandoffAuthor is the actor that wrote a handoff record: Kind is `session` for a record a session
-// wrote with `dispatch handoff-write`, ID that session.
+// HandoffAuthor is the actor that wrote a handoff record: Kind is `session`, ID the session that
+// wrote it — the daemon's own, on a record it wrote of a step (Handoff.StepSession), and the
+// step's own, on a record that session wrote itself.
 type HandoffAuthor struct {
 	Kind string
 	ID   string
 }
 
-func (a HandoffAuthor) IsSession(id string) bool { return a.Kind == "session" && a.ID == id }
+// HandoffWrite is one handoff record the daemon writes for a completion (HTTPClient.WriteHandoff):
+// Issue's record of the phase word Phase, written for Session, the session of the completing
+// claim, with Body, the completion's report, under Key, the Idempotency-Key every retry of that
+// completion carries.
+type HandoffWrite struct {
+	Issue   string
+	Phase   string
+	Session string
+	Body    string
+	Key     string
+}
 
 // Caller is who Dispatch takes a credential for, as GET /api/v1/whoami answers a credential that is
 // not a person's browser session (its whoamiAgent): Session is the session the credential proved,

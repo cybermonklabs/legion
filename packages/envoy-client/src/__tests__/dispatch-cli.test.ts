@@ -9,25 +9,29 @@ import {
   test,
 } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ArtifactBlock, DispatchToolSpec } from "@legion/contracts";
 import {
+  CHECK_STATES_UNSETTLED,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_READ_ONLY_TOKEN,
   dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
@@ -41,6 +45,8 @@ import {
   runDispatchCli,
 } from "../dispatch-cli";
 import { DRY_RUN_HELP } from "../dispatch-command";
+import { hostedDispatch } from "../dispatch-commands/host-session";
+import { dispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
 import {
@@ -49,6 +55,7 @@ import {
   stillRunningText,
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
+import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -103,7 +110,7 @@ const printedBlockCapRefusal = (block: number, units: number) =>
 
 /** How the Dispatch server refuses a body whose block `block` is an ask block, worded as
  *  `itemblocks.DecisionBlock` words it: the card such a block draws is one nobody can answer
- *  where it stands, so the body is refused however short it is (INFRA-1201). */
+ *  where it stands, so the body is refused however short it is. */
 function decisionBlockRefusal(block: number): string {
   return (
     `body block ${block} (ask) holds an ask block, which nobody can answer where it stands: ` +
@@ -377,7 +384,8 @@ let blocksServer = { tableRows: true };
  *  `after` and `limit` as Dispatch pages them. `queries` records each events request's query. */
 let eventLog = { last: 40, served: 40, queries: [] as string[] };
 /** DSP-1's handoffs as the handoff routes store them, oldest first: each write the next version
- *  of its phase, written by the actor it names, its body kept as the text sent. */
+ *  of its phase, written by the actor it names, its body kept as the text sent; step_session is
+ *  the session of the step a handoff the issue's Legion daemon wrote reports. */
 const handoffs: {
   id: string;
   issue_key: string;
@@ -386,6 +394,7 @@ const handoffs: {
   author: unknown;
   created_at: string;
   body: string;
+  step_session?: string;
 }[] = [];
 /** The store ends every document with a line feed, so a text without one comes back with one. */
 const keptText = (markdown: string): Response =>
@@ -413,8 +422,7 @@ const server = Bun.serve({
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     // An upload is multipart where it carries a file and JSON where it carries inline content,
     // as the route takes both: a file's part is recorded as the text it carried, since the
-    // recorder below parses every body as JSON and would throw on those bytes
-    // (`dispatch-askgate.test.ts` reads an upload the same way).
+    // recorder below parses every body as JSON and would throw on those bytes.
     if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "POST") {
       const sent = request.headers.get("content-type")?.startsWith("multipart/")
         ? (await request.formData()).get("file")
@@ -1239,6 +1247,24 @@ describe("the dispatch CLI", () => {
     );
   });
 
+  test("handoff-read names the step's session after the daemon that wrote the handoff for it", async () => {
+    handoffs.push({
+      author: { id: "legion-daemon:DSP", kind: "session", proven: true },
+      body: '{"head":"abc"}',
+      created_at: "2026-10-26T00:00:01Z",
+      id: "00000000-0000-4000-8000-000000000001",
+      issue_key: "DSP-1",
+      phase: "test",
+      step_session: "ses-tester",
+      version: 1,
+    });
+    const read = await run(["handoff-read", "DSP-1", "--phase", "test"], omp);
+    expect(read.code).toBe(0);
+    expect(read.stdout).toBe(
+      'DSP-1 test handoff, version 1 (id 00000000-0000-4000-8000-000000000001), written by session legion-daemon:DSP for session ses-tester at 2026-10-26T00:00:01Z\n{"head":"abc"}\n'
+    );
+  });
+
   test("handoff-write refuses a body that is not one JSON object, dry run included, sending nothing", async () => {
     for (const argv of [
       ["handoff-write", "DSP-1", "--phase", "plan", "--body-file", "-"],
@@ -1252,6 +1278,102 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // A test handoff whose wait for the check states runs out is answered 503
+  // CHECK_STATES_UNSETTLED, which Dispatch keeps under the call's key. Here the first attempt hears
+  // nothing past the client's silence cut (20 s, on Bun's fake clock), the poll under its key finds
+  // that run still in flight, and the next poll gets the refusal the run stored: the command prints
+  // it and exits 1, starting no attempt that a later settle could let through, and nothing is
+  // recorded. A second command mints its own key and records version 1.
+  test("handoff-write reports 503 CHECK_STATES_UNSETTLED without retrying into a later settle", async () => {
+    const path = "/api/v1/issues/DSP-1/handoffs/test";
+    const argv = ["handoff-write", "DSP-1", "--phase", "test", "--body-file", "-"];
+    const keys: string[] = [];
+    const inFlight = {
+      code: IDEMPOTENCY_KEY_IN_FLIGHT,
+      error: "an earlier request with this key is still running",
+    };
+    const unsettled = {
+      code: CHECK_STATES_UNSETTLED,
+      error:
+        "the check states the results of DSP-1 changed are not all published 30s after this handoff began, so nothing was recorded: write the handoff again",
+    };
+    // Each attempt of the test handoff is answered in turn under the key it carries: the first
+    // never, so the client cuts it off; then the run still in flight; then the refusal the run
+    // stored. Any other request goes to the stand-in Dispatch.
+    const scripted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST" || new URL(request.url).pathname !== path) {
+        return fetch(request);
+      }
+      const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+      keys.push(key);
+      switch (keys.length) {
+        case 1: {
+          const { promise, reject } = Promise.withResolvers<Response>();
+          const signal = init?.signal;
+          if (signal?.aborted) reject(signal.reason);
+          else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return await promise;
+        }
+        case 2:
+          return Response.json(inFlight, {
+            status: 409,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: key, "Retry-After": "1" },
+          });
+        case 3:
+          return Response.json(unsettled, {
+            status: 503,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: key, [IDEMPOTENCY_REPLAYED_HEADER]: "?1" },
+          });
+        default:
+          // A retry after the stored refusal would now succeed and persist in the real
+          // stand-in's handoff store. The empty-store assertion must detect that mistake too.
+          return fetch(request);
+      }
+    }) as typeof fetch;
+
+    jest.useFakeTimers();
+    let ended: { code: number; stdout: string; stderr: string } | undefined;
+    try {
+      const call = run(argv, omp, '{"tested":"H1"}', { fetchImpl: scripted }).then((result) => {
+        ended = result;
+      });
+      await turnsUntil("the first attempt to go out", () => keys.length === 1, {
+        each: () => jest.advanceTimersByTime(1),
+      });
+      jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
+      await turnsUntil("the command to end", () => ended !== undefined, {
+        each: () => jest.advanceTimersByTime(100),
+      });
+      await call;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(ended?.code, ended?.stdout).toBe(1);
+    expect(ended?.stdout).toContain(`${CHECK_STATES_UNSETTLED}: `);
+    expect({ attempts: keys.length, keys: new Set(keys).size }).toEqual({ attempts: 3, keys: 1 });
+    expect(handoffs).toEqual([]);
+
+    const fresh: string[] = [];
+    const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "POST" && new URL(request.url).pathname === path) {
+        fresh.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+      }
+      return fetch(request);
+    }) as typeof fetch;
+    const again = await run(argv, omp, '{"tested":"H1"}', { fetchImpl: counted });
+    expect(again).toEqual({
+      code: 0,
+      stdout:
+        "Recorded the test handoff of DSP-1, version 1 (id 00000000-0000-4000-8000-000000000001)\n",
+      stderr: "",
+    });
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(keys[0]);
+    expect(handoffs).toHaveLength(1);
+  });
+
   test("an empty session id counts as unset", async () => {
     const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_HOST: "omp",
@@ -1263,17 +1385,22 @@ describe("the dispatch CLI", () => {
   });
 
   // The CLI asks a route no build answered three more times, 1, 2 and 4 s apart (jittered), before
-  // it says so: the test waits those seconds.
-  test("answers against a Dispatch without the route says its build is older than the answers route, exit 1", async () => {
-    const { code, stdout } = await run(["answers"], omp);
-    expect(code).toBe(1);
-    expect(stdout).toBe(
-      `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
-    );
-    expect(requests.map((request) => request.path)).toEqual(
-      Array(4).fill("/api/v1/agents/ses-1/answers")
-    );
-  });
+  // it says so: the test waits those seconds, past Bun's 5000 ms default, so the row takes
+  // test:main's guard of its own and a bare `bun test` of this file holds it too.
+  test(
+    "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
+    async () => {
+      const { code, stdout } = await run(["answers"], omp);
+      expect(code).toBe(1);
+      expect(stdout).toBe(
+        `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
+      );
+      expect(requests.map((request) => request.path)).toEqual(
+        Array(4).fill("/api/v1/agents/ses-1/answers")
+      );
+    },
+    TEST_MAIN_GUARD_MS
+  );
 
   test("an unknown flag is refused in command syntax, with an example", async () => {
     const { code, stdout } = await run(["message", "--issue", "X", "--isue", "Y"], omp);
@@ -1284,10 +1411,9 @@ describe("the dispatch CLI", () => {
   });
 
   // An empty key or id is refused before any request, naming the flag: sent, an empty `--issue`
-  // asked `PATCH /api/v1/issues/`, which no route serves, and came back seven seconds later as a
-  // refusal about a rolling release; an empty `--retract` or `--comment` asked
-  // `POST /api/v1/results//retract` or `POST /api/v1/comments//resolve`, which Dispatch's router
-  // answers with a redirect to the cleaned path, printed as a page that blames the Dispatch URL.
+  // would ask `PATCH /api/v1/issues/`, which no route serves; an empty `--retract` or `--comment`
+  // would ask `POST /api/v1/results//retract` or `POST /api/v1/comments//resolve`, which Dispatch's
+  // router answers with a redirect to the cleaned path.
   test("an empty --issue, --retract or --comment is refused before any request, naming the flag", async () => {
     for (const [argv, command, flag, noun] of [
       [
@@ -1381,7 +1507,7 @@ describe("the dispatch CLI", () => {
 
   // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
   // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
-  // tells it from a write Dispatch refused (a near copy, an AskGate block), which exits 1.
+  // tells it from a write Dispatch refused (a near copy), which exits 1.
   test("a command missing a required argument is a usage error, exit 2", async () => {
     const { code, stdout } = await run(["issue", "--project", "DSP"], omp);
     expect(code).toBe(2);
@@ -1687,7 +1813,7 @@ describe("the dispatch CLI", () => {
     expect(uploaded.map((request) => request.body)).toEqual([rows]);
   });
 
-  // INFRA-370: `dispatch comment` and `dispatch message` carry no length of their own. A body of
+  // `dispatch comment` and `dispatch message` carry no length of their own. A body of
   // 40,000 characters in paragraphs posts whole, because Dispatch bounds a body block by block,
   // and the command sends the text it was handed, not a cut of it.
   test("a comment and a message of 40,000 characters in paragraphs are posted whole", async () => {
@@ -1748,7 +1874,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // INFRA-5491 R10: the call reads a link at another address of its server against the origins
+  // The call reads a link at another address of its server against the origins
   // the server names (`GET /api/v1/whoami`), but a dry run asks Dispatch nothing, that read
   // included: it reads the link against the configured address alone, and refuses it as the
   // call refuses a link at another server.
@@ -1780,7 +1906,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // INFRA-4224 R3: an upload's dry run asks Dispatch how it would store its inline text, as the
+  // An upload's dry run asks Dispatch how it would store its inline text, as the
   // call does, and is refused for the text's spelling exactly as the call is: the same exit, the
   // same refusal on the same stream. It stores nothing.
   test("an upload's dry run refuses a text Dispatch would respell, exactly as the call does", async () => {
@@ -1902,8 +2028,7 @@ describe("the dispatch CLI", () => {
   // A markdown file sent with --path is stored as a document, so Dispatch refuses one past the
   // bytes one document holds with the same CAP_EXCEEDED as inline text (verified on a local
   // stack: the call exits 1 with DOCUMENT_TOO_LARGE). Its dry run refuses it with the call's code
-  // and message, as R3 of INFRA-4224 asks for a text the call refuses for its size, and uploads
-  // nothing. The tester found at c66bcb82 that the dry run printed the arguments and exited 0.
+  // and message, as for any text the call refuses for its size, and uploads nothing.
   test("an upload's dry run refuses a markdown --path file past the document limit with the call's code and message", async () => {
     writeFileSync(join(stateDir, "big.md"), PAST_DOCUMENT_LIMIT);
     const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "big.md"];
@@ -1929,7 +2054,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // INFRA-4224 R3: 12,000 list items, 48 KB, make more elements than one document may hold.
+  // 12,000 list items, 48 KB, make more elements than one document may hold.
   // Dispatch's upload refuses them 413 CAP_EXCEEDED, and so does its round trip, in the upload's
   // own words (markdownRoundTrip in packages/envoy/internal/dispatch/api), which this fake
   // answers. The call refuses the inline text with that refusal before its upload, and its dry run
@@ -2002,7 +2127,7 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  // INFRA-4224 R3 (spec v24): Dispatch's round trip refuses, in its upload's own status, code and
+  // Dispatch's round trip refuses, in its upload's own status, code and
   // words, every text that upload refuses for the text alone (markdown_round_trip_test.go measures
   // the two equal, and these are the words it measured). A markdown --path file holding one that
   // the command does not refuse itself - its size, a U+0000 and a byte that is not UTF-8, which it
@@ -2042,7 +2167,7 @@ describe("the dispatch CLI", () => {
     });
   }
 
-  // INFRA-4224 R3 (spec v27): the command reads every file and stdin a flag names as bytes
+  // The command reads every file and stdin a flag names as bytes
   // (`readFileText`, the `dispatch` entry's reader, run here with stdin's bytes handed to it), and
   // refuses bytes that are not UTF-8, which a lenient read stored as U+FFFD, with Dispatch's own
   // refusal of such a byte (`unstorableText`'s INVALID_UTF8): the field the flag sets, the first
@@ -2094,7 +2219,7 @@ describe("the dispatch CLI", () => {
     stdout: (field) => notUtf8(field, "0xFF", 11),
   };
 
-  // INFRA-4224 R3 (spec v27): for the same bytes, `dispatch artifact --content-file <file>`,
+  // For the same bytes, `dispatch artifact --content-file <file>`,
   // `--content-file -` (stdin), `--content <text>` where the bytes are UTF-8, and a markdown
   // `--path` file get the same refusal, in the order the `--path` file's upload refuses it
   // (`documentBytesRefusal`): the size first, then the first U+0000 or byte that is not UTF-8,
@@ -2102,8 +2227,8 @@ describe("the dispatch CLI", () => {
   // the field the upload names: `content` for inline text, `file` for a `--path` file. The dry run
   // and the call print the same stdout and exit 1, and neither sends anything: no round trip is
   // asked. Inline text holding U+0000, which only an in-process caller can give, is checked as a
-  // text read is (review round 13 of INFRA-4224): its dry run once passed it, since this fake's
-  // round trip keeps the text. The first three texts are the rows of
+  // text read is: this fake's round trip keeps the text, so a dry run that left it to the round
+  // trip would pass it. The first three texts are the rows of
   // packages/envoy/internal/dispatch/api/testdata/text-refusals.json whose `command` is
   // ["inline"], and the fourth its row of UTF-8 holding U+0000. Any other command's field is no
   // document: a comment's body is refused at its first U+0000 or byte that is not UTF-8 only for
@@ -2137,7 +2262,7 @@ describe("the dispatch CLI", () => {
     await commentPostedAsRead(file, "Looks good.\u0000\n");
   });
 
-  // INFRA-4224 R3: with Dispatch off (no Dispatch in the environment and no envoy.json), the dry
+  // With Dispatch off (no Dispatch in the environment and no envoy.json), the dry
   // run and the call refuse the same bytes from `--content-file <file>`, `--content-file -`
   // (stdin), `--content <text>` where the bytes are UTF-8, and a markdown `--path` file alike, as
   // they do with Dispatch on: UTF-8 holding U+0000, a text of UTF-8 past the bytes one document
@@ -2145,9 +2270,8 @@ describe("the dispatch CLI", () => {
   // nothing on stderr, and no request. Each is refused once the flags are read, before anything
   // that needs Dispatch, so no client is built and the call is never refused for Dispatch being
   // off; a file these checks pass is (the test of the dry run's warning with Dispatch off). The
-  // inline text is an in-process caller's (review round 13 of INFRA-4224): its call once exited 2
-  // for Dispatch being off where its dry run refused the size with exit 1, or passed the U+0000
-  // with a warning.
+  // inline text is an in-process caller's, and is refused alike too: its call does not exit 2 for
+  // Dispatch being off, and its dry run refuses the U+0000 rather than passing it with a warning.
   test("with Dispatch off an upload's bytes from --content-file, stdin, inline --content or a markdown --path file are refused alike by the dry run and the call", async () => {
     const off = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };
     await uploadRefusedEveryWay(
@@ -2178,41 +2302,21 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // With DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run runs no step, so a markdown --path file that
-  // is not there, which the check made once the flags are read leaves, is never read: the dry run
-  // prints the arguments and sends nothing.
-  test("with DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run of a markdown --path file that is not there prints the arguments", async () => {
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--path", "gone.md"];
-    const dry = await run([...argv, "--dry-run"], { ...omp, DISPATCH_DRY_RUN_LOCAL: "1" });
-    expect(dry).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ issue: "DSP-1", name: "a.md", path: "gone.md" }, null, 2)}\n`,
-      stderr: "",
-    });
-    expect(requests).toEqual([]);
-  });
-
   // A markdown --path file that is neither a regular file nor a directory is not read, as a file
-  // Dispatch stores as its bytes is not (review round 13 of INFRA-4224): a FIFO stats with size 0,
-  // and the check made once the flags are read waited forever on its read, so AskGate's own dry run
-  // (DISPATCH_DRY_RUN_LOCAL=1) hung where it had returned at once. With the variable and without
-  // it, the dry run prints the arguments, writes nothing on stderr and sends no request: the dry
-  // run's step asks no file round trip about a file it holds no bytes of. A read that waits fails
-  // the test by its timeout.
-  test("an upload's dry run of a markdown --path file that is a FIFO prints the arguments without reading it, with DISPATCH_DRY_RUN_LOCAL=1 and without", async () => {
+  // Dispatch stores as its bytes is not: a FIFO stats with size 0, and a read of one that no
+  // process writes waits forever. The dry run prints the arguments, writes nothing on stderr and
+  // sends no request: the dry run's step asks no file round trip about a file it holds no bytes
+  // of. A read that waits fails the test by its timeout.
+  test("an upload's dry run of a markdown --path file that is a FIFO prints the arguments without reading it", async () => {
     execFileSync("mkfifo", [join(stateDir, "f.md")]);
     const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--path", "f.md", "--dry-run"];
     const json = `${JSON.stringify({ issue: "DSP-1", name: "a.md", path: "f.md" }, null, 2)}\n`;
-    for (const local of ["1", undefined]) {
-      requests.length = 0;
-      const named = `DISPATCH_DRY_RUN_LOCAL=${local ?? "unset"}`;
-      const dry = await run(argv, { ...omp, DISPATCH_DRY_RUN_LOCAL: local });
-      expect(dry, named).toEqual({ code: 0, stdout: json, stderr: "" });
-      expect(requests, named).toEqual([]);
-    }
+    const dry = await run(argv, omp);
+    expect(dry).toEqual({ code: 0, stdout: json, stderr: "" });
+    expect(requests).toEqual([]);
   });
 
-  // INFRA-4224: the call of a markdown --path file asks the file round trip about the bytes it
+  // The call of a markdown --path file asks the file round trip about the bytes it
   // would send, with and without --force, as its dry run does, and throws Dispatch's refusal
   // before it uploads. This fake's upload refuses the file in other words, which neither prints.
   test("the call of a markdown --path file whose file round trip Dispatch refuses prints that refusal as its dry run does, and uploads nothing", async () => {
@@ -2246,7 +2350,7 @@ describe("the dispatch CLI", () => {
     }
   });
 
-  // INFRA-4224: without --force the call reads whether the issue holds the name, and it reads it
+  // Without --force the call reads whether the issue holds the name, and it reads it
   // only after its check of the text, the check its dry run makes. So a text that check refuses,
   // inline or in a markdown --path file, under a name the issue holds, gets the text's refusal
   // from the call, which reads no held name for it, as from its dry run, which reads none at all:
@@ -2350,7 +2454,7 @@ describe("the dispatch CLI", () => {
     });
   }
 
-  // INFRA-4224 R3 (spec v26): under --force the upload may replace a document the owner holds, and
+  // Under --force the upload may replace a document the owner holds, and
   // a replacement is judged against the document it replaces, by looser rules than a new
   // document's seed: an ask the write leaves unchanged is not held to its content rule. So under
   // --force the round trip asks for none of a new document's refusals (no `new_document`), and
@@ -2444,9 +2548,15 @@ describe("the dispatch CLI", () => {
   // holds answers with the live token in hand once its wait ends, and the round trip still has its
   // reserve to be sent and answered. A client stopped by the dry run's deadline alone, with the
   // client's own minute as its budget, gives the credential the whole 600 ms, and the round trip
-  // then goes out on a deadline already spent.
+  // then goes out on a deadline already spent. The row runs on Bun's fake clock, which the dry
+  // run's deadline and the credential's share of it keep time by, while the broker and Dispatch
+  // answer over real sockets: the clock stands at the share until Dispatch has answered, so how
+  // long a loaded machine takes over the round trip spends none of the reserve.
   test("an upload's dry run leaves the round trip its reserve after a credential that answers only when its wait ends", async () => {
+    jest.useFakeTimers();
     let trades = 0;
+    // The broker has the renewal: from then on only the credential's share of the deadline is left.
+    let renewing = false;
     const broker = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -2455,7 +2565,10 @@ describe("the dispatch CLI", () => {
         // The first trade's token is good for 200 s, so the client renews it at its half life
         // (`renewalAt`): the test moves the clock past that before the second dry run, while the
         // token is still live; the broker holds each renewal.
-        if (trades > 1) return await new Promise<Response>(() => {});
+        if (trades > 1) {
+          renewing = true;
+          return await new Promise<Response>(() => {});
+        }
         return Response.json({
           access_token: fixtureSecret("live"),
           issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -2479,15 +2592,38 @@ describe("the dispatch CLI", () => {
       // puts the second dry run past the token's half-life renewal while it is still live.
       expect(await run([...UPLOAD, "--dry-run"], pod, NOTES)).toEqual(passed);
       setSystemTime(new Date(Date.now() + 150_000));
-      expect(await run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 600 })).toEqual(
-        passed
+      const second = run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 600 });
+      let answered = false;
+      second.then(
+        () => {
+          answered = true;
+        },
+        () => {
+          answered = true;
+        }
       );
+      await turnsUntil("the renewal the broker holds", () => renewing);
+      // A millisecond short of the credential's share, 300 ms of the dry run's 600, the second
+      // round trip has not gone.
+      jest.advanceTimersByTime(299);
+      await turn();
+      expect(requests).toHaveLength(1);
+      // At the share the round trip goes with the live token, and the clock stands there until
+      // Dispatch answers: a credential given the whole 600 ms sends nothing while it stands, which
+      // the wait names.
+      jest.advanceTimersByTime(1);
+      await turnsUntil(
+        "the second dry run's answer, at the credential's share of 600 ms",
+        () => answered
+      );
+      expect(await second).toEqual(passed);
       expect(trades).toBe(2);
       expect(requests).toEqual([
         { method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) },
         { method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) },
       ]);
     } finally {
+      jest.useRealTimers();
       setSystemTime();
       forgetBrokerClients();
       broker.stop(true);
@@ -2629,8 +2765,8 @@ describe("the dispatch CLI", () => {
     }
   });
 
-  // A dry run whose round trip cannot run passes and says why on stderr: an AskGate that runs the
-  // call after a failed dry run would post the write unreviewed. The JSON stays alone on stdout.
+  // A dry run whose round trip cannot run passes and says why on stderr. The JSON stays alone on
+  // stdout.
   test("an upload's dry run passes when the round trip fails, naming the failure on stderr", async () => {
     const cases = [
       {
@@ -2688,15 +2824,6 @@ describe("the dispatch CLI", () => {
       );
       expect(dry.stderr, argv.join(" ")).toEndWith(" The call is refused for the same reason.\n");
     }
-    expect(requests).toEqual([]);
-  });
-
-  // AskGate reads the arguments alone: with DISPATCH_DRY_RUN_LOCAL=1 the dry run asks Dispatch
-  // nothing, and the call refuses a respelled text itself.
-  test("with DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run checks the arguments alone, sending nothing", async () => {
-    roundTrip = (markdown) => Response.json({ markdown: markdown.replace("* one", "- one") });
-    const dry = await run([...UPLOAD, "--dry-run"], { ...omp, DISPATCH_DRY_RUN_LOCAL: "1" }, NOTES);
-    expect(dry).toEqual({ code: 0, stdout: NOTES_JSON, stderr: "" });
     expect(requests).toEqual([]);
   });
 
@@ -2845,10 +2972,10 @@ describe("the dispatch CLI", () => {
   // A cache or a front that answers a write by its URL with another call's stored answer gives a
   // 2xx that names no key back, and Dispatch's keyed layer names the key back on every answer it
   // gives a keyed write: such a 2xx is never the call's answer, whatever it holds, so the command
-  // says the write may or may not have taken effect, and exits 1. At 7735fa52b4 the command printed
-  // such an answer as this call's write ("Created ACME-7: Another call's title", "Posted comment
-  // <another call's id>", exit 0) while nothing of this call was stored. The stand-in answers each
-  // route with its least declared answer, and the write with another call's, naming no key back.
+  // says the write may or may not have taken effect, and exits 1. It never prints such an answer
+  // as this call's write ("Created ACME-7: Another call's title", "Posted comment <another call's
+  // id>", exit 0). The stand-in stores nothing of this call: it answers each route with its least
+  // declared answer, and the write with another call's, naming no key back.
   for (const { argv, route, other, shown } of [
     {
       argv: ["issue", "--project", "ACME", "--title", "This call's title", "--force"],
@@ -3393,9 +3520,9 @@ describe("the dispatch CLI", () => {
     });
   });
 
-  // A replace with no with was sent and read as an empty one, which deleted the text its find
-  // matched; one whose new text stood under markdown did the same. Both exit 2 before anything is
-  // sent, naming the operation and the field.
+  // Sent, a replace with no with would be read as an empty one and delete the text its find
+  // matches; one whose new text stands under markdown would do the same. Both exit 2 before
+  // anything is sent, naming the operation and the field.
   describe("doc-edit replace", () => {
     test("refuses a replace with no with before it sends anything", async () => {
       const { code, stdout } = await run(
@@ -3462,9 +3589,9 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // Sent, an empty `--project` of a search searched every project, and said nothing of it. An
-  // empty variable of a step is how one is written, so it is refused before any request, naming
-  // the flag; a search of every project leaves the flag out.
+  // Sent, an empty `--project` of a search would search every project. An empty variable of a step
+  // is how one is written, so it is refused before any request, naming the flag; leaving the flag
+  // out searches every project on purpose.
   test("dispatch search refuses an empty --project, naming the flag, and searches every project without one", async () => {
     const empty = await run(["search", "--query", "broker token", "--project", ""], omp);
     expect({ code: empty.code, lines: empty.stdout.split("\n").slice(0, 2) }).toEqual({
@@ -3782,8 +3909,7 @@ describe("the dispatch entry as its own process", () => {
 
   // Exit 2, not 1: an argument this CLI refuses before it calls Dispatch is a usage error, and 1
   // is any other failure, a write Dispatch refused among them (`skill://using-dispatch`, "Exit 2 is a
-  // usage error"). The browser row this replaced asserted 1 until cybermonklabs/legion#2781 made
-  // the codes distinct.
+  // usage error").
   //
   // The row runs the entry as a child process, and bun's unwritten 5,000 ms per-test default is a
   // limit on that work rather than on a hang. Measured in a 2-CPU pod: 0.37 s idle; under 16 busy
@@ -3816,10 +3942,9 @@ describe("the dispatch entry as its own process", () => {
   });
 
   // The row runs the entry as a child process twice over, once per command, and bun's unwritten
-  // 5,000 ms per-test default is a limit on that work rather than on a hang. Under 16 busy loops
-  // (8 x nproc) in a 2-CPU pod it timed out at 5,261.76 ms, 1 run of 3 with this file alone, where
-  // it costs 0.70 s idle and 6.81 s at most over 23 whole-suite runs under those loops. A child
-  // that never exits fails the wait for it by name.
+  // 5,000 ms per-test default is a limit on that work rather than on a hang: in a 2-CPU pod it
+  // costs 0.70 s idle and 6.81 s at most over 23 whole-suite runs under 16 busy loops (8 x nproc).
+  // A child that never exits fails the wait for it by name.
   test("exits nonzero on the server's block-cap refusal, printing it and nothing of its own", async () => {
     const refusal = printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1);
     const body = "x".repeat(DISPATCH_BLOCK_UNITS + 1);
@@ -3837,12 +3962,11 @@ describe("the dispatch entry as its own process", () => {
     }
   });
 
-  // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY,
-  // INFRA-1201), and what the writer reads is the whole of the server's message, which says
-  // where the question belongs. The refusal now opens with the server's code, because
-  // `skill://using-dispatch` has every agent branch on the code and the command printed none
-  // (dispatch://INFRA-1523); the message that INFRA-1201's row was written for follows it
-  // unchanged. It runs the entry twice over too, as the row above does.
+  // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY), and
+  // what the writer reads is the whole of the server's message, which says where the question
+  // belongs. The refusal opens with the server's code, because `skill://using-dispatch` has every
+  // agent branch on the code, and the server's message follows it unchanged. It runs the entry
+  // twice over too, as the row above does.
   test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
     const refusal = `DECISION_BLOCK_IN_BODY: ${decisionBlockRefusal(2)}`;
     const body = 'The mirror is behind.\n\n:::ask{urgency="med"}\nWhich region first?\n:::';
@@ -4186,8 +4310,7 @@ describe("the dispatch CLI's envoy.json", () => {
         ...child,
       });
       expect(stdout).toStartWith("dispatch: DISPATCH_HOST is not set.");
-      // An agent in a Python cell reads this first. With a made-up session id, the CLI finds no
-      // AskGate record, so the write posts with no review.
+      // An agent in a Python cell reads this first.
       expect(stdout).toContain("From an agent's session, send the command as a bash call.");
       expect(stdout).toContain("set DISPATCH_SESSION_ID to the id of your own session");
       expect(code).toBe(2);
@@ -4255,7 +4378,7 @@ describe("the dispatch CLI's envoy.json", () => {
     const { code, stdout } = await run(["projects"], fromFile);
 
     expect(stdout).toBe(
-      `dispatch: ${old} is not read: mkdir -p ${join(stateDir, ".envoy")} && mv ${old} ${join(stateDir, ".envoy", "envoy.json")}\nCORE Core\nSMOKE684 Smoke\n`
+      `dispatch: warning: ${old} is not read: mkdir -p ${join(stateDir, ".envoy")} && mv ${old} ${join(stateDir, ".envoy", "envoy.json")}\nCORE Core\nSMOKE684 Smoke\n`
     );
     expect(code).toBe(0);
   });
@@ -4586,14 +4709,26 @@ describe("the dispatch CLI's subscription note", () => {
 });
 
 // A reader of a transcript, the skill-scenario scorer among them, finds a refusal the CLI printed
-// even when a pipe hid its exit: each path below is the real CLI's, and its first line is the one
-// refusal cliRefusals reads. The CLI's other `dispatch:` lines refuse nothing.
+// even when a pipe hid its exit, and reads the CLI's other `dispatch: ` lines as no refusal.
 describe("cliRefusals", () => {
   const fromFile = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };
   /** The one refusal `stdout` holds: its first line, and the command it names. */
-  const refusal = (stdout: string, command: string | null) => [
-    { line: stdout.split("\n")[0], command },
-  ];
+  const refusal = (stdout: string, command: string | null) => {
+    const end = stdout.indexOf("\n");
+    return [{ line: end === -1 ? stdout : stdout.slice(0, end), command }];
+  };
+  /** Where a printed warning's physical line ends: CRLF, or one of LF, CR, U+2028 and U+2029. */
+  const lineBoundary = /\r\n|[\n\r\u2028\u2029]/;
+
+  /** readEnvoyConfig's deviceOf for the notice tests: each directory that exists is on device 1,
+   *  and `oldDirectory` on device 2 when `across` is set, so its notice is the cross-filesystem
+   *  one. */
+  function devices(oldDirectory: string, across: boolean): DeviceOf {
+    return async (directory) => {
+      if (!existsSync(directory)) return undefined;
+      return across && directory === oldDirectory ? 2 : 1;
+    };
+  }
 
   test("an argument check's refusal names its command, in the call and in its dry run (exit 2)", async () => {
     for (const argv of [
@@ -4628,6 +4763,28 @@ describe("cliRefusals", () => {
       const { code, stdout } = await run(argv, env);
       expect(code, name).toBe(2);
       expect(stdout, name).toStartWith("dispatch: ");
+      expect(cliRefusals(stdout), name).toEqual(refusal(stdout, null));
+    }
+    expect(requests).toEqual([]);
+  });
+
+  // A usage refusal can end with the OpenCode-era user file's notice, `<file> is not read: mkdir -p
+  // …`, after its own reason: it is still one refusal, for a missing chosen file and for
+  // DISPATCH_TOKEN_FILE set with no DISPATCH_URL alike.
+  test("a usage refusal that ends with the OpenCode-era file's notice is still a refusal (exit 2)", async () => {
+    const old = join(stateDir, ".config", "opencode", "envoy.json");
+    mkdirSync(join(stateDir, ".config", "opencode"), { recursive: true });
+    writeFileSync(old, JSON.stringify({ dispatch: { enabled: true } }));
+    const tokenFile = join(stateDir, "token");
+    writeFileSync(tokenFile, "t\n");
+    const cases: [string, Record<string, string | undefined>][] = [
+      ["no envoy.json", fromFile],
+      ["DISPATCH_TOKEN_FILE with no DISPATCH_URL", { ...fromFile, DISPATCH_TOKEN_FILE: tokenFile }],
+    ];
+    for (const [name, env] of cases) {
+      const { code, stdout } = await run(["projects"], env);
+      expect(code, name).toBe(2);
+      expect(stdout, name).toContain(`; ${old} is not read: mkdir -p `);
       expect(cliRefusals(stdout), name).toEqual(refusal(stdout, null));
     }
     expect(requests).toEqual([]);
@@ -4691,6 +4848,324 @@ describe("cliRefusals", () => {
     expect(moved.code).toBe(0);
     expect(moved.stdout).toStartWith("dispatch: ");
     expect(cliRefusals(moved.stdout)).toEqual([]);
+  });
+
+  test("checkout warnings keep their category for every physical line boundary", async () => {
+    for (const [name, separator] of [
+      ["LF", "\n"],
+      ["CR", "\r"],
+      ["CRLF", "\r\n"],
+      ["U+2028", "\u2028"],
+      ["U+2029", "\u2029"],
+    ] as const) {
+      const root = makeDirectory();
+      const home = join(root, "home");
+      const chosen = join(home, ".config", "legion", "envoy.json");
+      mkdirSync(dirname(chosen), { recursive: true });
+      writeFileSync(
+        chosen,
+        JSON.stringify({
+          dispatch: { enabled: true, serverUrl: `http://127.0.0.1:${server.port}`, token: TOKEN },
+        })
+      );
+      stateDir = join(
+        root,
+        `a${separator}dispatch: refused${separator}dispatch projects was not called: 1 problem`
+      );
+      const old = join(stateDir, ".opencode", "envoy.json");
+      mkdirSync(dirname(old), { recursive: true });
+      writeFileSync(old, "{}");
+      const config = await readEnvoyConfig(chosen, { HOME: home }, { cwd: stateDir });
+      if (config.kind !== "read") throw new Error(config.error);
+      expect(config.warnings, name).toHaveLength(1);
+
+      requests.length = 0;
+      const moved = await run(["projects"], { ...fromFile, HOME: home });
+      expect(moved.code, name).toBe(0);
+      expect(moved.stderr, name).toBe("");
+      const projects = "CORE Core\nSMOKE684 Smoke\n";
+      expect(moved.stdout, name).toEndWith(projects);
+      const warning = moved.stdout.slice(0, -projects.length);
+      expect(warning, name).toEndWith("\n");
+      const physicalLines = warning.slice(0, -1).split(lineBoundary);
+      expect(physicalLines.length, name).toBeGreaterThan(1);
+      for (const line of physicalLines) {
+        expect(line, name).toStartWith("dispatch: warning: ");
+      }
+      expect(warning, name).toContain(`${separator}dispatch: warning: dispatch: refused`);
+      expect(warning, name).toContain(
+        `${separator}dispatch: warning: dispatch projects was not called: 1 problem`
+      );
+      const restored = warning
+        .slice(0, -1)
+        .replace(new RegExp(`(^|${lineBoundary.source})dispatch: warning: `, "g"), "$1");
+      expect(config.warnings, name).toEqual([restored]);
+      expect(cliRefusals(moved.stdout), name).toEqual([]);
+      for (const line of moved.stdout.split("\n")) {
+        expect(cliRefusals(line), `${name}: ${JSON.stringify(line)}`).toEqual([]);
+      }
+
+      const missing = join(home, "missing.json");
+      const refused = await run(["projects"], {
+        ...fromFile,
+        HOME: home,
+        ENVOY_CONFIG_FILE: missing,
+      });
+      expect(refused.code, name).toBe(2);
+      expect(refused.stderr, name).toBe("");
+      expect(refused.stdout, name).toStartWith(warning);
+      const genuine = refused.stdout.slice(warning.length);
+      expect(genuine, name).toBe(`dispatch: no envoy.json at ${missing}: Dispatch is off\n`);
+      for (const line of genuine.split(lineBoundary)) {
+        expect(line, name).not.toStartWith("dispatch: warning: ");
+      }
+      expect(cliRefusals(refused.stdout), name).toEqual(refusal(genuine, null));
+      expect(cliRefusals(`${genuine}${warning}`), name).toEqual(refusal(genuine, null));
+      expect(requests, name).toEqual([
+        { method: "GET", path: "/api/v1/projects", body: undefined },
+      ]);
+    }
+  });
+
+  test("remote-checking dry runs categorize checkout warnings without categorizing refusals", async () => {
+    const chosen = join(stateDir, ".config", "legion", "envoy.json");
+    mkdirSync(dirname(chosen), { recursive: true });
+    writeFileSync(
+      chosen,
+      JSON.stringify({
+        dispatch: { enabled: true, serverUrl: `http://127.0.0.1:${server.port}`, token: TOKEN },
+      })
+    );
+    const old = join(stateDir, ".opencode", "envoy.json");
+    mkdirSync(dirname(old), { recursive: true });
+    writeFileSync(old, "{}");
+    const argv = [
+      "artifact",
+      "--issue",
+      "DSP-1",
+      "--name",
+      "notes.md",
+      "--content",
+      "ok",
+      "--dry-run",
+    ];
+    const passed = await run(argv, fromFile);
+    expect(passed.code, `${passed.stdout}${passed.stderr}`).toBe(0);
+    expect(passed.stderr).toStartWith(`dispatch: warning: ${old} is not read: mkdir -p `);
+    expect(passed.stdout).toBe(
+      `${JSON.stringify({ issue: "DSP-1", name: "notes.md", content: "ok" }, null, 2)}\n`
+    );
+    expect(JSON.parse(passed.stdout)).toEqual({ issue: "DSP-1", name: "notes.md", content: "ok" });
+    expect(cliRefusals(passed.stderr)).toEqual([]);
+    expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody("ok") }]);
+
+    requests.length = 0;
+    roundTrip = (markdown) => Response.json({ markdown: markdown.replace("ok", "changed") });
+    const refused = await run(argv, fromFile);
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toBe(passed.stderr);
+    expect(refused.stdout).toStartWith(
+      "dispatch artifact was not called: 1 problem\n- Dispatch stores this text under another spelling:"
+    );
+    for (const line of refused.stdout.split("\n")) {
+      expect(line).not.toStartWith("dispatch: warning: ");
+    }
+    expect(cliRefusals(`${refused.stderr}${refused.stdout}`)).toEqual(
+      refusal(refused.stdout, "artifact")
+    );
+    expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody("ok") }]);
+
+    requests.length = 0;
+    const off = await run(argv, { ...fromFile, HOME: makeDirectory("empty-home") });
+    expect(off.code).toBe(0);
+    expect(off.stdout).toBe(passed.stdout);
+    expect(off.stderr).toStartWith(
+      `${passed.stderr}dispatch: warning: the dry run could not ask Dispatch about the text: `
+    );
+    expect(off.stderr).toEndWith(" The call is refused for the same reason.\n");
+    expect(cliRefusals(off.stderr)).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  test("path-led refusals whose directory holds legacy notice wording remain refusals", async () => {
+    for (const phrase of [
+      "a is not read: mkdir -p b",
+      "a is not read, and is on another filesystem than b",
+    ]) {
+      for (const [kind, contents] of [
+        ["chosen-file disabled", { dispatch: { enabled: false } }],
+        [
+          "checkout disabled",
+          {
+            dispatch: { enabled: true, serverUrl: `http://127.0.0.1:${server.port}`, token: TOKEN },
+          },
+        ],
+        // enabled: true selects the default server; a token alone leaves the address missing.
+        ["chosen-file missing-server", { dispatch: { token: TOKEN } }],
+      ] as const) {
+        const name = `${kind}, ${phrase}`;
+        const home = makeDirectory();
+        stateDir = join(home, phrase, kind);
+        mkdirSync(stateDir, { recursive: true });
+        const chosen =
+          kind === "checkout disabled"
+            ? join(home, ".config", "legion", "envoy.json")
+            : join(stateDir, "envoy.json");
+        mkdirSync(dirname(chosen), { recursive: true });
+        writeFileSync(chosen, JSON.stringify(contents));
+        if (kind === "checkout disabled") {
+          const checkout = join(stateDir, ".envoy", "envoy.json");
+          mkdirSync(dirname(checkout), { recursive: true });
+          writeFileSync(checkout, JSON.stringify({ dispatch: { enabled: false } }));
+        }
+        const { code, stdout, stderr } = await run(["projects"], {
+          ...fromFile,
+          HOME: home,
+          ENVOY_CONFIG_FILE: chosen,
+        });
+        expect(code, name).toBe(2);
+        expect(stderr, name).toBe("");
+        expect(stdout, name).toStartWith("dispatch: /");
+        expect(stdout, name).toContain(phrase);
+        expect(stdout, name).toEndWith(
+          kind === "chosen-file missing-server"
+            ? "names no Dispatch server, and DISPATCH_URL is not set: Dispatch is off\n"
+            : "sets dispatch.enabled to false: Dispatch is off\n"
+        );
+        expect(cliRefusals(stdout), name).toEqual(refusal(stdout, null));
+      }
+    }
+    expect(requests).toEqual([]);
+  });
+
+  // Older checkout notices on one line may name a space or a quote and still read as no refusal,
+  // and a path may hold the other form's words before its own form's. The refusal after them is
+  // the command's for a chosen file in that checkout that turns Dispatch off, which starts with
+  // the same path. Each name runs as a case of its own, so a name with no space tests the
+  // cross-filesystem notice's comma apart from the space.
+  test.each([
+    "x y",
+    "sq'x",
+    "q?x",
+    "a b/it's here",
+    "a is not read, and is on another filesystem than b",
+    "a is not read: mkdir -p b",
+  ])("legacy checkout notices on one line preserve a following refusal: %s", async (name) => {
+    const cwd = join(makeDirectory(), name);
+    const oldDirectory = join(cwd, ".opencode");
+    mkdirSync(oldDirectory, { recursive: true });
+    writeFileSync(join(oldDirectory, "envoy.json"), "{}");
+    const notices: string[] = [];
+    for (const otherFilesystem of [false, true]) {
+      const config = await readEnvoyConfig(
+        join(cwd, "chosen.json"),
+        { HOME: cwd },
+        { cwd, deviceOf: devices(oldDirectory, otherFilesystem) }
+      );
+      if (config.kind !== "read") throw new Error(config.error);
+      expect(config.warnings).toHaveLength(1);
+      notices.push(...config.warnings.map((warning) => `dispatch: ${warning}`));
+    }
+    const [notice, across] = notices;
+    expect(across).not.toBe(notice);
+    expect(cliRefusals(`${notice}\n${across}\n`)).toEqual([]);
+    const file = join(cwd, "envoy.json");
+    writeFileSync(file, JSON.stringify({ dispatch: { enabled: false } }));
+    const off = await hostedDispatch(
+      { path: file, error: null },
+      { HOME: cwd },
+      { cwd, session: "ses-1" }
+    );
+    if (!("problem" in off)) throw new Error(`${file} left Dispatch on`);
+    expect(off.problem).toStartWith(`dispatch: ${file} `);
+    expect(cliRefusals(`${notice}\n${off.problem}\n`)).toEqual([
+      { line: off.problem, command: null },
+    ]);
+  });
+
+  test("each produced move notice preserves genuine refusals", async () => {
+    const home = makeDirectory("space path");
+    const cwd = join(home, "checkout");
+    mkdirSync(cwd);
+    const oldDirectory = join(home, ".config", "opencode");
+    mkdirSync(oldDirectory, { recursive: true });
+    writeFileSync(join(oldDirectory, "envoy.json"), "{}");
+    // DISPATCH_TOKEN_FILE's notice says only that the variable is set, and a Dispatch that
+    // nothing addresses is off before any token is read, so no file is written at this path.
+    const tokenFile = join(home, "token");
+    const cases = [
+      ["normal", { HOME: home }, false],
+      ["cross-filesystem", { HOME: home }, true],
+      ["profile", { HOME: home, CLAUDE_CONFIG_DIR: join(home, "profile") }, false],
+      ["XDG", { HOME: home, XDG_CONFIG_HOME: join(home, "relocated-config") }, false],
+    ] as const;
+    for (const [form, env, across] of cases) {
+      const marker = {
+        normal: " is not read: mkdir -p ",
+        "cross-filesystem": " is not read, and is on another filesystem than ",
+        profile: " is not read for this profile;",
+        XDG: " is not read under XDG_CONFIG_HOME=",
+      }[form];
+      const opening = `${join(oldDirectory, "envoy.json")}${marker}`;
+      const chosen = envoyConfigPath(form === "profile" ? "claude" : "command", env);
+      const config = await readEnvoyConfig(chosen, env, {
+        cwd,
+        deviceOf: devices(oldDirectory, across),
+      });
+      if (config.kind !== "read") throw new Error(config.error);
+      if (config.missing === null) throw new Error(`${form}: the chosen file is not missing`);
+      expect(config.missing.oldUserFileNotice, form).toBeString();
+      expect(config.missing.oldUserFileNotice, form).toStartWith(opening);
+      for (const [kind, settingsEnv, opening] of [
+        ["missing config", env, "no envoy.json at "],
+        [
+          "DISPATCH_TOKEN_FILE",
+          { ...env, DISPATCH_TOKEN_FILE: tokenFile },
+          "DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not",
+        ],
+      ] as const) {
+        // Resolved as the dispatch command resolves Dispatch (hostedDispatch), which refuses the
+        // call with `dispatch: ` and this notice.
+        const label = `${form}, ${kind}`;
+        const settings = await dispatchSettings(settingsEnv, config, { tokenFiles: true });
+        expect(settings.enabled, label).toBe(false);
+        if (settings.enabled) throw new Error(`${label}: Dispatch is on`);
+        expect(settings.notice, label).not.toBeNull();
+        if (settings.notice === null) throw new Error(`${label}: ${settings.error}`);
+        expect(settings.notice, label).toStartWith(opening);
+        expect(settings.notice, label).toEndWith(`; ${config.missing.oldUserFileNotice}`);
+        const stdout = `dispatch: ${settings.notice}\n`;
+        expect(cliRefusals(stdout), label).toEqual(refusal(stdout, null));
+      }
+
+      const label = `${form}, dangling link`;
+      mkdirSync(dirname(chosen), { recursive: true });
+      symlinkSync(join(home, "missing-target"), chosen);
+      try {
+        const danglingConfig = await readEnvoyConfig(chosen, env, {
+          cwd,
+          deviceOf: devices(oldDirectory, across),
+        });
+        if (danglingConfig.kind !== "read") throw new Error(danglingConfig.error);
+        if (danglingConfig.missing === null) {
+          throw new Error(`${label}: the chosen file is not missing`);
+        }
+        expect(danglingConfig.missing.link, label).not.toBeNull();
+        expect(danglingConfig.missing.oldUserFileNotice, label).toStartWith(opening);
+        const settings = await dispatchSettings(env, danglingConfig, { tokenFiles: true });
+        expect(settings.enabled, label).toBe(false);
+        if (settings.enabled) throw new Error(`${label}: Dispatch is on`);
+        expect(settings.notice, label).not.toBeNull();
+        if (settings.notice === null) throw new Error(`${label}: ${settings.error}`);
+        expect(settings.notice, label).toStartWith("no envoy.json at ");
+        expect(settings.notice, label).toContain("(a link to ");
+        expect(settings.notice, label).toEndWith(`; ${danglingConfig.missing.oldUserFileNotice}`);
+        const stdout = `dispatch: ${settings.notice}\n`;
+        expect(cliRefusals(stdout), label).toEqual(refusal(stdout, null));
+      } finally {
+        rmSync(chosen);
+      }
+    }
   });
 
   // A refusal the CLI prints before it reaches Dispatch, but `dispatch proxy`'s or
@@ -4762,16 +5237,6 @@ describe("cliRefusals", () => {
       expect(cliRefusals(stdout)).toEqual([]);
     }
     expect(cliRefusals("It said: dispatch message was not called: 1 problem")).toEqual([]);
-  });
-
-  test("a host the command does not accept is refused by name, with the three it accepts", async () => {
-    const { code, stdout } = await run(["projects"], {
-      DISPATCH_HOST: "opencode",
-      DISPATCH_SESSION_ID: "ses-1",
-    });
-    expect(code).toBe(2);
-    expect(stdout).toBe('dispatch: DISPATCH_HOST is "opencode", not omp, claude or codex.\n');
-    expect(requests).toEqual([]);
   });
 });
 

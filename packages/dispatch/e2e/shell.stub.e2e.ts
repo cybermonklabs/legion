@@ -20,6 +20,14 @@ import { createIssue, createProject } from "./api";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
 
+declare global {
+  interface Window {
+    /** Whether this document began a navigation of its own; unset where the browser has no
+     *  Navigation API to say so. */
+    __dispatchNavigationBegun?: boolean;
+  }
+}
+
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const unreachable = await createIssue({ project: "CORE", title: "Unreachable page" });
@@ -44,7 +52,7 @@ const test = stubbed(async () => {
 //
 // It takes no `scene`: every `whoami` is this row's own refusal, the app never opens, and so no
 // read of it reaches the API. There is nothing for a recording to answer.
-test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED @pr", async ({
+test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED", async ({
   page,
 }) => {
   let refused = 0;
@@ -82,7 +90,7 @@ test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_R
   expect(refused).toBe(shown);
 });
 
-test("a page chunk that fails on every load reloads three times and then shows the failed download @pr", async ({
+test("a page chunk that fails on every load reloads three times and then shows the failed download", async ({
   page,
   scene,
 }) => {
@@ -107,7 +115,7 @@ test("a page chunk that fails on every load reloads three times and then shows t
 // During a rolling deploy the load balancer can send a page's HTML to one server and its entry
 // chunk to another that never built it. Nothing of the app has run, so only the page itself can
 // recover: it reloads, and the next load asks for both again.
-test("a page whose entry chunk is missing once reloads and renders the app @pr", async ({
+test("a page whose entry chunk is missing once reloads and renders the app", async ({
   baseURL,
   page,
   scene,
@@ -123,7 +131,7 @@ test("a page whose entry chunk is missing once reloads and renders the app @pr",
 // three times and then stays blank rather than reloading for ever.
 //
 // It takes no `scene`: nothing of the app ever runs, so no read of it reaches the API.
-test("a page whose entry chunk is missing on every load reloads three times and stops @pr", async ({
+test("a page whose entry chunk is missing on every load reloads three times and stops", async ({
   baseURL,
   page,
 }) => {
@@ -141,7 +149,7 @@ test("a page whose entry chunk is missing on every load reloads three times and 
 
 // One budget for the whole tab: a page chunk's failures that already reloaded the page three times
 // leave none for the entry chunk, so the two recoveries cannot hand the page back and forth.
-test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr", async ({
+test("a missing entry chunk after a page chunk spent the tab's reloads stays", async ({
   baseURL,
   page,
   scene,
@@ -149,6 +157,16 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr
   await page.route(/\/assets\/IssuePage-[^/]+\.js$/u, (route) => route.abort());
   let entryMissing = false;
   const counts = await missEntryChunk(page, () => entryMissing, baseURL ?? "");
+  // Each document notes, from before its own scripts run, whether it began a navigation of its
+  // own: the Navigation API's `navigate` event fires in the task that begins one, the recovery's
+  // `location.reload()` included (`web/index.html`).
+  await page.addInitScript(() => {
+    if (!("navigation" in window) || !(window.navigation instanceof EventTarget)) return;
+    window.__dispatchNavigationBegun = false;
+    window.navigation.addEventListener("navigate", () => {
+      window.__dispatchNavigationBegun = true;
+    });
+  });
 
   await page.goto(`/issues/${scene.unreachable}`, { waitUntil: "commit" });
   // The issue page's code failed, reloaded the page three times, and failed again.
@@ -158,10 +176,15 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr
   entryMissing = true;
   await page.reload({ waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBe(5);
-  // The recovery's reload starts from the failed-asset handler of the load that just happened,
-  // so a sixth document request would already be out; this window is four frames of margin for
-  // it, and the wall clock is the measurement because there is no reload to await.
-  await page.waitForTimeout(250);
+  // The recovery's reload would start from the entry chunk's failed-asset handler, and the
+  // document's `load` comes after that error event, so by then a reload is begun or never will
+  // be: begun and not yet committed, this document noted it; committed, its document request
+  // was counted on the way.
+  await page.waitForLoadState("load");
+  expect(
+    await page.evaluate(() => window.__dispatchNavigationBegun),
+    "the document whose entry chunk is missing began a navigation of its own, or could not say"
+  ).toBe(false);
   expect(counts).toEqual({ documents: 5, entryRequests: 5 });
   await expect(page.locator("#root")).toBeEmpty();
 });
@@ -173,7 +196,7 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr
 //
 // The recording is what answers the reads of the load that does open; the row names nothing of
 // the seeding, so it binds the fixture under a name that says why it is here.
-test("an entry chunk's reloads and a page chunk's share the tab's three @pr", async ({
+test("an entry chunk's reloads and a page chunk's share the tab's three", async ({
   baseURL,
   page,
   scene: _recording,
@@ -195,7 +218,7 @@ test("an entry chunk's reloads and a page chunk's share the tab's three @pr", as
 // The main stylesheet is linked after the inline recovery script, so one a server that never built
 // it fails to serve reloads the page as a missing entry chunk does, rather than leaving the app
 // running unstyled.
-test("a page whose main stylesheet fails once reloads and renders styled @pr", async ({
+test("a page whose main stylesheet fails once reloads and renders styled", async ({
   baseURL,
   page,
   scene,
@@ -234,7 +257,7 @@ test("a page whose main stylesheet fails once reloads and renders styled @pr", a
 // reload would swap the blank page for the browser's offline page.
 //
 // It takes no `scene`: nothing of the app ever runs, so no read of it reaches the API.
-test("a page whose entry chunk fails while the browser is offline does not reload @pr", async ({
+test("a page whose entry chunk fails while the browser is offline does not reload", async ({
   baseURL,
   page,
 }) => {
@@ -254,7 +277,7 @@ test("a page whose entry chunk fails while the browser is offline does not reloa
 // The recovery is for this build's own assets. A script another origin serves (a browser
 // extension's, or a third party's) is not this build's, whatever its path, so its failure to load
 // neither reloads a page the reader is using nor spends the tab's budget.
-test("a script from another origin that fails under an /assets/ path leaves the page alone @pr", async ({
+test("a script from another origin that fails under an /assets/ path leaves the page alone", async ({
   baseURL,
   page,
   scene,
@@ -286,7 +309,7 @@ test("a script from another origin that fails under an /assets/ path leaves the 
 // A column that is only as tall as the viewport at its minimum pushes the footer and the lower
 // links off the bottom of the screen, where a reader reaches them only by scrolling to the end
 // of the page.
-test("the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport @pr", async ({
+test("the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport", async ({
   page,
   scene,
 }) => {
@@ -314,7 +337,7 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
 // The right gutter is reserved for the collapsed-margin rail, and that rail only exists where
 // the route has a margin. Reading the raw preference instead left 80px of padding on the right
 // of the Inbox, beside nothing.
-test("a route with no margin reserves no gutter for a margin rail @pr", async ({ page, scene }) => {
+test("a route with no margin reserves no gutter for a margin rail", async ({ page, scene }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(`/issues/${scene.withMargin}`);
   await page.getByRole("button", { name: "Hide margin" }).click();

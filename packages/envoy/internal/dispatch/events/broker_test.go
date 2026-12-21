@@ -2,7 +2,6 @@ package events
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -137,6 +136,30 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{
 			name:  "a named version",
 			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
+			quiet: false,
+		},
+		// A check state a release that withheld check.state_changed stored before the settler
+		// started is quiet, and so is a state of no result the settler marks quiet from the row it
+		// replaces; a change of a check's state is not, a state of no result its payload does not
+		// mark among them.
+		{
+			name:  "a check state of the backlog",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
+			quiet: true,
+		},
+		{
+			name:  "that check state as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "quiet": true}},
+			quiet: true,
+		},
+		{
+			name:  "a change of a check's state to no result, with no quiet mark",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("no"), Reason: "no_result"}},
+			quiet: false,
+		},
+		{
+			name:  "that change as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
 			quiet: false,
 		},
 	}
@@ -963,117 +986,5 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
 			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
 		}
-	}
-}
-
-// The stored and returned issue events carry the revision left by their transaction.
-func TestIssueEventsCarryTheRankRevision(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	seedEventOwners(t, db)
-	broker := NewBroker()
-	for _, tc := range []struct {
-		name, update string
-		want         int64
-	}{
-		{"title", `update issues set title = 'renamed' where key = 'PP-1'`, 0},
-		{"rank", `update issues set rank = 'A' where key = 'PP-1'`, 1},
-		{"title again", `update issues set title = 'renamed again' where key = 'PP-1'`, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			tx, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(context.WithoutCancel(ctx))
-			if _, err := tx.Exec(ctx, tc.update); err != nil {
-				t.Fatal(err)
-			}
-			event, err := broker.Append(ctx, tx, model.Event{
-				IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1"}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			payload, ok := event.Payload.(model.IssueEventPayload)
-			if !ok || payload.RankRevision == nil || *payload.RankRevision != tc.want {
-				t.Fatalf("returned payload = %#v, want revision %d", event.Payload, tc.want)
-			}
-			var raw []byte
-			if err := tx.QueryRow(ctx, `select payload from events where id = $1`, event.ID).Scan(&raw); err != nil {
-				t.Fatal(err)
-			}
-			var stored struct {
-				RankRevision *int64 `json:"rank_revision"`
-			}
-			if err := json.Unmarshal(raw, &stored); err != nil || stored.RankRevision == nil || *stored.RankRevision != tc.want {
-				t.Fatalf("stored payload = %s (%v), want revision %d", raw, err, tc.want)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-// A setting change or a visibility change and its project event commit the same revision.
-func TestProjectEventsCarryTheRankRevision(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, change string
-		event        model.Event
-	}{
-		{"setting", `insert into project_rank_orders (project_key, rank_order) values ('PP', 'board_rank_alone')`, model.Event{
-			ProjectKey: new("PP"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Project{Key: "PP", RankOrder: "board_rank_alone"},
-		}},
-		{"visibility", `update projects set visibility = 'private' where key = 'PP'`, model.Event{
-			ProjectKey: new("PP"), Type: "project.access_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.ProjectAccessEventPayload{Project: "PP", Change: model.AccessVisibilityChanged},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			db := storetest.Open(t)
-			seedEventOwners(t, db)
-			ctx := t.Context()
-			tx, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(context.WithoutCancel(ctx))
-			if _, err := tx.Exec(ctx, tc.change); err != nil {
-				t.Fatal(err)
-			}
-			event, err := NewBroker().Append(ctx, tx, tc.event)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var returned *int64
-			switch payload := event.Payload.(type) {
-			case model.Project:
-				returned = payload.RankRevision
-			case model.ProjectAccessEventPayload:
-				returned = payload.RankRevision
-			}
-			if returned == nil || *returned != 1 {
-				t.Fatalf("returned project payload = %#v, want revision 1", event.Payload)
-			}
-			var stored struct {
-				RankRevision *int64 `json:"rank_revision"`
-			}
-			var raw []byte
-			if err := tx.QueryRow(ctx, `select payload from events where id = $1`, event.ID).Scan(&raw); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(raw, &stored); err != nil || stored.RankRevision == nil || *stored.RankRevision != 1 {
-				t.Fatalf("stored project payload = %s (%v), want revision 1", raw, err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-		})
 	}
 }

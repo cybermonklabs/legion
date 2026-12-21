@@ -58,7 +58,7 @@
  * clock.
  * The only fixed waits are the check's own 35 s, 10 s and 20 s: the cut is restored 20 s after it
  * began, whatever its writes are doing, and a cut whose writes did not end inside it, or whose
- * 3,050 comments (written by SQL as `e2e/scale-seed.ts` writes its own) left fewer than 3,001 events
+ * 3,050 comments (written by `e2e/scale-seed.ts`'s SQL writer, `writeCommentsWithEvents`) left fewer than 3,001 events
  * in the log, fails its precondition rather than pass.
  *
  * The server's time for each request of the two first loads that reads several links is not read

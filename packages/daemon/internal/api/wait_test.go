@@ -1,0 +1,518 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func newWaitWorker(t *testing.T) (*harness, *workflow.Engine, liveClaim) {
+	t.Helper()
+	h, engine, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	return h, engine, newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+}
+
+func declareWorkerWait(t *testing.T, c liveClaim, text string) *WaitView {
+	t.Helper()
+	response := c.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, WaitingOn: text,
+		WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("declare wait = %d: %s", response.Code, response.Body)
+	}
+	var answer WaitResponse
+	decodeInto(t, response, &answer)
+	if answer.Wait == nil || answer.Wait.ID == "" {
+		t.Fatalf("declaration returned no wait: %+v", answer)
+	}
+	return answer.Wait
+}
+
+func storedWorkerRun(t *testing.T, c liveClaim) record.Run {
+	t.Helper()
+	var run record.Run
+	var found bool
+	if err := store.TransactWith(t.Context(), c.h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		run, found, err = record.NewStore().RunOfClaim(ctx, tx, c.issue, 1, c.token)
+		return err
+	}); err != nil || !found {
+		t.Fatalf("read worker run: found %t, error %v", found, err)
+	}
+	return run
+}
+
+func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	before := storedWorkerRun(t, worker)
+	wait := declareWorkerWait(t, worker, "  the check result  ")
+	after := storedWorkerRun(t, worker)
+	if after.Ref != before.Ref || after.Wait == nil || after.Wait.ID != wait.ID || after.Claim != worker.token {
+		t.Fatalf("wait changed its run: before %+v, after %+v, answer %+v", before, after, wait)
+	}
+	if wait.WaitingOn != "the check result" || wait.Task != before.Ref.Task().String() || wait.Attempt != before.Ref.Starts() || wait.DeclaredAt.IsZero() {
+		t.Fatalf("wait lost its declaration or run stamps: %+v", wait)
+	}
+	if wait.TakenDelivery == "" || wait.TakenDelivery != worker.claimNow(t).Pending.ID {
+		t.Fatalf("wait names no confirmed work delivery: %+v", wait)
+	}
+	h.supervisor.restart(t, worker.token)
+	if got := worker.owed(t).Wait; got == nil || got.ID != wait.ID {
+		t.Fatalf("same-session restart lost wait: %+v", got)
+	}
+}
+
+func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, wake, session, code, message string
+		status                                   int
+	}{
+		{name: "empty text", text: "  ", code: "WAIT_TEXT_REQUIRED", status: http.StatusBadRequest},
+		{name: "invalid time", text: "the check", wake: "tomorrow", code: "WAIT_TIME_INVALID", status: http.StatusBadRequest},
+		{name: "too soon", text: "the check", wake: time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339), code: "WAIT_TOO_SOON", status: http.StatusBadRequest},
+		{name: "too far", text: "the check", wake: time.Now().UTC().Add(24*time.Hour + time.Minute).Format(time.RFC3339), code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
+		{name: "another session", text: "the check", session: "another-session", message: claim.SameAgentRefusal.Message, status: claim.SameAgentRefusal.Status},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, worker := newWaitWorker(t)
+			wake, session := tc.wake, tc.session
+			if wake == "" {
+				wake = time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			}
+			if session == "" {
+				session = worker.session
+			}
+			response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+				ClaimToken: worker.token, SessionID: session, Secret: worker.secret, WaitingOn: tc.text, WakeAt: wake,
+			}, nil)
+			if tc.message != "" {
+				wantRefusal(t, response, tc.status, tc.message)
+			} else {
+				refused(t, response, tc.status, tc.code)
+			}
+			if run := storedWorkerRun(t, worker); run.Wait != nil {
+				t.Fatalf("refused declaration wrote a wait: %+v", run.Wait)
+			}
+			var timers int
+			if err := h.store.Pool().QueryRow(t.Context(), "select count(*) from outbox where kind = 'wait_due'").Scan(&timers); err != nil || timers != 0 {
+				t.Fatalf("refused declaration queued %d timers, error %v", timers, err)
+			}
+		})
+	}
+}
+
+func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
+	h, engine, worker := newWaitWorker(t)
+	first := declareWorkerWait(t, worker, "the first result")
+	second := declareWorkerWait(t, worker, "the second result")
+	if first.ID == second.ID {
+		t.Fatal("replacement reused the declaration id")
+	}
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: first.ID, DeliveryKey: "old-news",
+	}, nil)
+	var answer WaitNewsResponse
+	decodeInto(t, response, &answer)
+	if response.Code != http.StatusOK || answer.Ended {
+		t.Fatalf("old news ended replacement: %d, %+v", response.Code, answer)
+	}
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "old-wait-time", intake.WaitDue{Issue: worker.issue, ID: first.ID}, engine); err != nil {
+		t.Fatal(err)
+	}
+	if got := worker.owed(t).Wait; got == nil || got.ID != second.ID {
+		t.Fatalf("old event cancelled replacement: %+v", got)
+	}
+	response = h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: second.ID, DeliveryKey: "new-news",
+	}, nil)
+	decodeInto(t, response, &answer)
+	if response.Code != http.StatusOK || !answer.Ended || worker.owed(t).Wait != nil {
+		t.Fatalf("current news failed to end its wait: %d, %+v", response.Code, answer)
+	}
+}
+
+// A wait's obligation is named <agent token>/<wait id>, and an agent token holds /, so the id the
+// route mints must hold none.
+func TestADeclaredWaitsIDHoldsNoSlash(t *testing.T) {
+	_, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the check result")
+	if strings.Contains(wait.ID, "/") {
+		t.Fatalf("the declared wait's id %q holds /", wait.ID)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID {
+		t.Fatalf("the stored wait %+v is not the one answered, %q", run.Wait, wait.ID)
+	}
+}
+
+func TestWaitNewsOfAWaitIDThatHoldsASlashIsRefusedAndEndsNoWait(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the check result")
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: wait.ID + "/" + wait.ID,
+	}, nil)
+	if message := refused(t, response, http.StatusBadRequest, "WAIT_ID_INVALID"); !strings.Contains(message, "a wait id may not hold /") {
+		t.Fatalf("the refusal %q does not say a wait id may not hold /", message)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt != nil {
+		t.Fatalf("the refused news changed the stored wait: %+v", run.Wait)
+	}
+}
+
+// An update ask reaches a waiting worker under the key the daemon publishes it with
+// (record.UpdateAskKey, the outbox's updateAsk), and the listener's role arbiter forwards it to the
+// holder under that key behind its own prefix (envoy.role.forward.). The worker's news report names
+// either form, and the route answers that it was the claim's own update ask without applying news:
+// the declared wait stays open on its stored run and in the owed answer. The forwarded key of
+// another claim, the role's second agent on the issue, is no update ask of this claim: the report
+// takes the ordinary news path, which ends the wait and answers no update ask.
+func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the remote check")
+	other, err := claim.AgentToken(testProject, worker.issue, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	news := func(key string) WaitNewsResponse {
+		t.Helper()
+		response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: wait.ID, DeliveryKey: key,
+		}, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("news under %q = %d: %s", key, response.Code, response.Body)
+		}
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		return answer
+	}
+
+	own := record.UpdateAskKey(worker.token, 71)
+	for _, key := range []string{own, "envoy.role.forward." + own} {
+		if answer := news(key); !answer.UpdateAsk || answer.Ended {
+			t.Fatalf("the claim's own update ask under %q = %+v, want it answered as an update ask with the wait not ended", key, answer)
+		}
+		if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt != nil || run.Wait.EndCause != "" {
+			t.Fatalf("the claim's own update ask under %q ended its stored wait: %+v", key, run.Wait)
+		}
+		if got := worker.owed(t).Wait; got == nil || got.ID != wait.ID {
+			t.Fatalf("the claim's own update ask under %q took the wait out of the owed answer: %+v", key, got)
+		}
+	}
+
+	if answer := news("envoy.role.forward." + record.UpdateAskKey(other, 71)); answer.UpdateAsk || !answer.Ended {
+		t.Fatalf("another claim's update-ask key = %+v, want ordinary news that ends the wait", answer)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt == nil ||
+		run.Wait.EndCause != "news reached the session" {
+		t.Fatalf("another claim's update-ask key left the stored wait %+v, want it ended by news", run.Wait)
+	}
+	if got := worker.owed(t).Wait; got != nil {
+		t.Fatalf("the owed answer still names the wait %+v after ordinary news ended it", got)
+	}
+}
+
+func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T) {
+	h, engine, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the result")
+	run := storedWorkerRun(t, worker)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := record.NewStore().EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+		return (workflow.WaitReconciler{Engine: engine}).SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TransactWith(t.Context(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		kept, found, err := record.NewStore().Run(ctx, tx, run.Ref)
+		if err == nil && (!found || kept.Ref != run.Ref || kept.Wait == nil || kept.Wait.ID != wait.ID || kept.Wait.EndCause != "run ended" || kept.Wait.EndedAt == nil) {
+			t.Fatalf("ended run lost its original wait record: %+v, found %t", kept, found)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check",
+		WakeAt: time.Now().UTC().Add(24*time.Hour - time.Minute).Format(time.RFC3339),
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("wait inside the maximum = %d: %s", response.Code, response.Body)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.EndedAt != nil {
+		t.Fatalf("wait inside the maximum was not recorded: %+v", run)
+	}
+}
+
+func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *testing.T) {
+	now := time.Now().UTC()
+	h, engine, _ := newWorkflowHarness(t, workflow.Config{
+		Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(),
+		Clock: func() time.Time { return now },
+	})
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	wait := declareWorkerWait(t, worker, "the remote check")
+	run := storedWorkerRun(t, worker)
+	now = wait.WakeAt
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "current-wait-time", intake.WaitDue{Issue: worker.issue, ID: wait.ID}, engine); err != nil {
+		t.Fatal(err)
+	}
+	ended := storedWorkerRun(t, worker)
+	if ended.Ref != run.Ref || ended.Wait == nil || ended.Wait.EndCause != "its time came" || ended.Wait.EndedAt == nil {
+		t.Fatalf("time wake changed the run or left the wait standing: %+v", ended)
+	}
+	var branch, text string
+	if err := h.store.Pool().QueryRow(t.Context(), `select coalesce(payload->>'branch', ''), payload->>'task'
+		from outbox where kind = 'supervise' and payload->>'waitId' = $1`, wait.ID).Scan(&branch, &text); err != nil {
+		t.Fatal(err)
+	}
+	// A start names a branch only where it is a task's own (record.SuperviseRequest.Branch, which
+	// validateOutboxPayload refuses for the issue's own branch): a start that names none works on
+	// the issue's own branch, so that is the branch it queues.
+	if branch == "" {
+		branch = claim.IssueBranch(worker.issue)
+	}
+	if branch != run.Branch || text == "" || !strings.Contains(text, wait.WaitingOn) {
+		t.Fatalf("time wake lost its branch or wait text: branch %q, task %q, run %+v", branch, text, run)
+	}
+}
+
+// A worker that declares a wait in the turn of a task of no entry, such as the task a wait's time
+// sends, still works the entry its role last served, and the declaration records that entry beside
+// the task it took. So the level resume a relaunch queues for that entry, and that task sent again,
+// hand the worker no new work, and neither ends the wait.
+func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
+	h, engine, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	run := storedWorkerRun(t, worker)
+	entry, generation := run.Entry.Entry, run.Ref.Generation()
+	if entry != 2 {
+		t.Fatalf("the worker's run %+v stands on entry %d, want the seeded 2", run, entry)
+	}
+	takeTask(t, h, worker.token, "outbox:entry", "the phase's task", entry, generation)
+	takeTask(t, h, worker.token, "outbox:wait-time", "the time of the last wait came", 0, generation)
+
+	wait := declareWorkerWait(t, worker, "the remote check")
+	if wait.TakenEntry != entry || wait.TakenDelivery != "outbox:wait-time" {
+		t.Fatalf("the declaration took entry %d and delivery %q, want entry %d and outbox:wait-time", wait.TakenEntry, wait.TakenDelivery, entry)
+	}
+	standing := func(after string) {
+		t.Helper()
+		if stored := storedWorkerRun(t, worker); stored.Wait == nil || stored.Wait.ID != wait.ID || stored.Wait.EndedAt != nil {
+			t.Fatalf("%s ended the wait: %+v", after, stored.Wait)
+		}
+	}
+
+	held := worker.claimNow(t)
+	if held.Pending == nil || held.Pending.ID != "outbox:wait-time" {
+		t.Fatalf("the claim holds %+v, want the task it took", held.Pending)
+	}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		id, holds, err := engine.WaitHoldsSend(ctx, tx, held, *held.Pending)
+		if err != nil || holds {
+			return err
+		}
+		return engine.EndWaitAtSend(ctx, tx, held, *held.Pending, id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	standing("the send of the task the worker took")
+
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return workflow.StartOrOwe(ctx, tx, record.NewStore(), worker.issue, record.SuperviseRequest{Op: "start", Tree: worker.issue,
+			Role: claim.RoleImplementer, Generation: generation, Phase: phase.Implementing, Task: "the phase's task", Entry: entry,
+			ResumeTask: true}, time.Now().UTC())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	standing("the level resume of the entry the role serves")
+}
+
+// A worker that declares a wait while the daemon has queued its claim a task of a newer entry
+// still works the entry its role last served: the claim was given the newer entry
+// (supervise.Claim.GivenEntry), but no turn of the worker confirmed it. The declaration takes the
+// served entry, so the send of the queued task is new work, which ends the wait rather than being
+// held by it as a repeat of the work the declaration took.
+func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *testing.T) {
+	h, engine, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	generation := storedWorkerRun(t, worker).Ref.Generation()
+	takeTask(t, h, worker.token, "outbox:entry", "the phase's task", 2, generation)
+
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return workflow.StartOrOwe(ctx, tx, record.NewStore(), worker.issue, record.SuperviseRequest{Op: "start", Tree: worker.issue,
+			Role: claim.RoleImplementer, Generation: generation, Phase: phase.Implementing, Task: "the next entry's task", Entry: 3},
+			time.Now().UTC())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row, start := queuedStart(t, h, worker.issue, claim.RoleImplementer)
+	queueTask(t, h, worker.token, fmt.Sprintf("outbox:%d", row), start.Task, start.Entry, start.Generation)
+	queued := worker.claimNow(t)
+	if queued.GivenEntry != 3 || queued.ServingEntry(claim.RoleImplementer) != 2 || queued.Pending == nil || !queued.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the claim was given entry %d, serves entry %d and holds %+v; want the queued 3 unconfirmed and the served 2: the case's premise",
+			queued.GivenEntry, queued.ServingEntry(claim.RoleImplementer), queued.Pending)
+	}
+
+	wait := declareWorkerWait(t, worker, "the remote check")
+	if wait.TakenEntry != 2 {
+		t.Errorf("the declaration took entry %d, want 2, the entry its role served: entry 3 was queued, not taken", wait.TakenEntry)
+	}
+
+	var holds bool
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		id, held, err := engine.WaitHoldsSend(ctx, tx, queued, *queued.Pending)
+		holds = held
+		if err != nil || held || id == "" {
+			return err
+		}
+		return engine.EndWaitAtSend(ctx, tx, queued, *queued.Pending, id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if holds {
+		t.Errorf("the send of the entry-3 task queued before the declaration was held by the wait, want it sent and the wait ended")
+	}
+	if stored := storedWorkerRun(t, worker); stored.Wait == nil || stored.Wait.ID != wait.ID || stored.Wait.EndedAt == nil ||
+		!strings.HasPrefix(stored.Wait.EndCause, "new work") {
+		t.Errorf("the wait after the send of new work = %+v, want %s ended by that send", stored.Wait, wait.ID)
+	}
+}
+
+// Each refusal of a wait route that no workflow judges writes one log line, which names the route,
+// the claim, and the refusal's code or sentence, and never the secret. The workflow logs each
+// refusal of a declaration it judges itself.
+func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	idle := newLiveClaim(t, h, worker.issue, claim.RoleTester)
+	// A daemon that runs no workflow (no Options.Handlers) records no wait.
+	plain := newHarness(t)
+	alone := newLiveClaim(t, plain, worker.issue, claim.RoleImplementer)
+	wake := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	const waitRoute, newsRoute = "/legion/v1/claims/wait", "/legion/v1/claims/wait-news"
+	for _, tc := range []struct {
+		name, route string
+		h           *harness
+		body        any
+		status      int
+		token       claim.Token
+		names       string
+	}{
+		{name: "a wake time that is no time", route: waitRoute, h: h, status: http.StatusBadRequest, token: worker.token, names: "code=WAIT_TIME_INVALID",
+			body: WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check", WakeAt: "tomorrow"}},
+		{name: "no wake time", route: waitRoute, h: h, status: http.StatusBadRequest, token: worker.token, names: `reason="wakeAt is required"`,
+			body: WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check"}},
+		{name: "a wrong secret", route: waitRoute, h: h, status: claim.InvalidSecret.Status, token: worker.token,
+			names: `reason="` + claim.InvalidSecret.Message + `"`,
+			body:  WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: "wrong", WaitingOn: "the check", WakeAt: wake}},
+		{name: "another session", route: waitRoute, h: h, status: claim.SameAgentRefusal.Status, token: worker.token,
+			names: `reason="` + claim.SameAgentRefusal.Message + `"`,
+			body:  WaitRequest{ClaimToken: worker.token, SessionID: "another-session", Secret: worker.secret, WaitingOn: "the check", WakeAt: wake}},
+		{name: "a claim that works no stored run", route: waitRoute, h: h, status: http.StatusConflict, token: idle.token, names: "code=WAIT_NOT_OPEN_PHASE",
+			body: WaitRequest{ClaimToken: idle.token, SessionID: idle.session, Secret: idle.secret, WaitingOn: "the check", WakeAt: wake}},
+		{name: "a daemon that runs no workflow", route: waitRoute, h: plain, status: http.StatusInternalServerError, token: alone.token,
+			names: "code=FACTS_UNAVAILABLE",
+			body:  WaitRequest{ClaimToken: alone.token, SessionID: alone.session, Secret: alone.secret, WaitingOn: "the check", WakeAt: wake}},
+		{name: "news with a wrong secret", route: newsRoute, h: h, status: claim.InvalidSecret.Status, token: worker.token,
+			names: `reason="` + claim.InvalidSecret.Message + `"`,
+			body:  WaitNewsRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: "wrong", WaitID: "wait-1"}},
+		{name: "news that names no wait", route: newsRoute, h: h, status: http.StatusBadRequest, token: worker.token, names: `reason="waitId is required"`,
+			body: WaitNewsRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}},
+	} {
+		response := tc.h.request(http.MethodPost, tc.route, tc.body, nil)
+		if response.Code != tc.status {
+			t.Fatalf("%s = %d: %s, want %d", tc.name, response.Code, response.Body, tc.status)
+		}
+		if lines := tc.h.serverLog.lines(`msg="api: refused a wait request"`, "route="+tc.route+" ", "claim="+string(tc.token)+" ", tc.names); len(lines) != 1 {
+			t.Fatalf("%s logged %q, want one line naming %s; the whole log is %s", tc.name, lines, tc.names, tc.h.serverLog.String())
+		}
+	}
+	for _, logged := range []string{h.serverLog.String(), plain.serverLog.String()} {
+		if strings.Contains(logged, worker.secret) || strings.Contains(logged, idle.secret) || strings.Contains(logged, alone.secret) {
+			t.Fatalf("the log %s carries a claim's secret", logged)
+		}
+	}
+}
+
+// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
+// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
+// and attempt, and its claim.
+func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id string, run record.Run) {
+	t.Helper()
+	want := WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
+		Kind: record.PlaceMerge, Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim}
+	if view == nil {
+		t.Fatalf("%s names no wait, want %+v", reader, want)
+	}
+	got := WaitView{ID: view.ID, Issue: view.Issue, Generation: view.Generation, Task: view.Task, Kind: view.Kind,
+		Position: view.Position, Attempt: view.Attempt, Claim: view.Claim}
+	if got != want {
+		t.Fatalf("%s names the wait %+v, want %+v", reader, got, want)
+	}
+}
+
+// A merger in merging whose merge waits on a hold it cannot move, such as the merge window,
+// declares its wait, and the wait is recorded on the run the merger works: the merge run of the
+// task that merges, which is the claim's stored run (record.Store.RunOfClaim) as a step's run is
+// its worker's. The owed answer, which the plugin reads before it sends a reminder, carries that
+// wait. The issue and its task stand unheld in merging with the pull request open, so the merger
+// owes its merge before and after the declaration: the hold is the wait's text, not a hold the
+// daemon records.
+func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Merging)
+	recordPullRequest(t, h, record.PullRequestOpen)
+	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
+	run := storedWorkerRun(t, merger)
+	if run.Ref.Kind() != record.PlaceMerge || run.Role != claim.RoleMerger || run.Claim != merger.token ||
+		run.Mark != record.RunOpen || run.Wait != nil {
+		t.Fatalf("the merger works %+v, want its own open merge run with no wait", run)
+	}
+	const owes = "the merging phase of LEGION-208"
+	if before := merger.owed(t); !before.Owes || before.Work != owes || before.Wait != nil {
+		t.Fatalf("the merger is told %+v before it declares, want its merge owed and no wait", before)
+	}
+
+	wait := declareWorkerWait(t, merger, "the merge window opens at 09:00 UTC")
+
+	requireWaitOnMergeRun(t, "the declaration's answer", wait, wait.ID, run)
+	if wait.WaitingOn != "the merge window opens at 09:00 UTC" || wait.TakenDelivery == "" ||
+		wait.TakenDelivery != merger.claimNow(t).Pending.ID {
+		t.Fatalf("the declaration's answer %+v lost its text or the merger's confirmed work", wait)
+	}
+	stored := storedWorkerRun(t, merger)
+	if stored.Ref != run.Ref || stored.Claim != merger.token || stored.Wait == nil || stored.Wait.ID != wait.ID ||
+		stored.Wait.Session != merger.session || stored.Wait.EndedAt != nil {
+		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v",
+			stored, wait.ID, merger.session, run.Ref)
+	}
+	owed := merger.owed(t)
+	if !owed.Owes || owed.Work != owes {
+		t.Fatalf("the waiting merger is told %+v, want its merge still owed", owed)
+	}
+	requireWaitOnMergeRun(t, "the owed answer", owed.Wait, wait.ID, run)
+}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -154,7 +155,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, RunJobs("acme/widgets", 700, fetched, settings.Production()), true); err != nil {
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.wantRun, RunJobs("acme/widgets", 700, fetched, settings.Production()), true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
@@ -406,7 +407,7 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			if err != nil {
 				r.t.Fatal(err)
 			}
-			if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 1700, RunJobs("acme/widgets", 1700, fetched, r.settings.Production()), true); err != nil {
+			if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 1700, nil, RunJobs("acme/widgets", 1700, fetched, r.settings.Production()), true); err != nil {
 				r.t.Fatal(err)
 			}
 			r.record(1)
@@ -489,7 +490,7 @@ func (r deployAttemptRig) skipped(id int64, attempt int) {
 		r.t.Fatal(err)
 	}
 	jobs := RunJobs("acme/widgets", id, fetched, r.settings.Production())
-	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, jobs, JobsComplete(jobs)); err != nil {
+	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, &attempt, jobs, JobsComplete(jobs)); err != nil {
 		r.t.Fatalf("store attempt %d's skipped production job of run %d: %v", attempt, id, err)
 	}
 }
@@ -565,7 +566,16 @@ func storeProductionJobListing(t *testing.T, ctx context.Context, pool *store.Po
 		t.Fatal(err)
 	}
 	jobs := RunJobs("acme/widgets", id, fetched, settings.Production())
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, jobs, JobsComplete(jobs)); err != nil {
+	current, err := StoredRunAttempt(ctx, pool, "acme/widgets", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = UpsertRunJobs(ctx, pool, "acme/widgets", id, &attempt, jobs, JobsComplete(jobs))
+	if !sameAttempt(&attempt, current) {
+		if !errors.Is(err, ErrRunAttemptMoved) {
+			t.Fatalf("store attempt %d's noncurrent job of run %d: %v; want ErrRunAttemptMoved", attempt, id, err)
+		}
+	} else if err != nil {
 		t.Fatalf("store attempt %d's production job of run %d: %v", attempt, id, err)
 	}
 }
@@ -637,7 +647,7 @@ func TestADeployOfTwoProductionJobsKeepsTheFirstToPass(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := RunJobs("acme/widgets", id, fetched, settings.Production())
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, rows, JobsComplete(rows)); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, new(1), rows, JobsComplete(rows)); err != nil {
 			t.Fatalf("store the jobs of run %d: %v", id, err)
 		}
 	}
@@ -721,7 +731,7 @@ func TestAListingReadUnderAnOlderRuleDoesNotDeployWhatTheCurrentRuleRefuses(t *t
 	}
 	for _, rule := range []Production{older, settings.Production()} {
 		rows := RunJobs("acme/widgets", 100, fetched, rule)
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, rows, JobsComplete(rows)); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), rows, JobsComplete(rows)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1140,7 +1150,7 @@ func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule P
 		t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", id, fetched, rule)
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, rows, JobsComplete(rows)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, &attempt, rows, JobsComplete(rows)); err != nil {
 		t.Fatalf("store attempt %d's listing of run %d: %v", attempt, id, err)
 	}
 }

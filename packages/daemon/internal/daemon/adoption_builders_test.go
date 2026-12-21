@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -65,8 +66,8 @@ const (
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it but for the background read: the App identity and the turn answer
-// (adoptingWithNoBackgroundRead), the phase check (Deps.PhaseHolds), the root architect's two
+// as daemon_supervision.go wires it but for the background read: the App identity and the turn
+// answer (adoptingWithNoBackgroundRead), the step check (Deps.StepStands), the root architect's two
 // answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
 // reports (workflowRuntime.terminal).
 type adoptionRig struct {
@@ -98,12 +99,12 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	t.Cleanup(st.Close)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: adoptionProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, adoptionProject, quietLogger())
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = answers.phaseHolds
+	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	adoptingWithNoBackgroundRead(sup)
@@ -118,6 +119,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 			acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }
@@ -215,6 +217,13 @@ func (r *adoptionRig) worker(token claim.Token) *fake.Conn {
 func (r *adoptionRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
+}
+
+// complete is a phase worker's completion as the completion route applies it (applyCompletion),
+// keyed by its id, which the workflow takes.
+func (r *adoptionRig) complete(id string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, id, fact, r.engine, r.admission)
 }
 
 // run runs every start row the outbox holds past the last one the rig ran, oldest first, as the
@@ -455,6 +464,9 @@ func aReadmissionAdoptsForThePhaseOwnerAlone(r *adoptionRig) {
 	}
 	r.restoreClaims()
 
+	// The root closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets the todo take today's re-admission.
+	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
 	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
 	// The owner's start waits for the child's own admission slot (workflow.StartOrOwe), which the
@@ -540,7 +552,7 @@ func aPhaseStartWaitsOutATurn(r *adoptionRig) {
 
 	// The planner is in the turn it completes planning from.
 	r.handle(issue.Key, claim.RolePlanner, supervise.StreamTurnStart{Claim: planner})
-	r.apply("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
+	r.complete("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
 		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})
 	start := theOneStartRow(r.t, r.pool, issue.Key)
 	if start.role != claim.RoleImplementer || start.stands != phase.Implementing || start.task == "" {

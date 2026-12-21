@@ -57,9 +57,9 @@ func seedRenameRecords(t *testing.T, pool *store.Pool, project string, seeds ...
 	closed := opened.Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for at, seed := range seeds {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: seed.key, Project: project, Tree: seed.key, Title: seed.key,
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: seed.key, Project: project, Tree: seed.key, Title: seed.key,
 				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", HandedOver: true, Rank: "A",
-				LastDispatchSeq: 1, Repo: seed.repo, DefaultBranch: "main", GitHubRepo: seed.repo}); err != nil {
+				LastDispatchSeq: 1, Repo: seed.repo, DefaultBranch: "main", GitHubRepo: seed.repo}, phase.Done); err != nil {
 				return err
 			}
 			if seed.branch != "" {
@@ -673,7 +673,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: stateDir, repositories: transferredRepositories(),
 		log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st,
-		project: "legion", stateDir: stateDir}
+		project: "legion", stateDir: stateDir, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.podEnded = w.podEndsOn(rt)
 
 	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleArchitect,
@@ -767,7 +767,7 @@ func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 			w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: transferredRepositories(),
 				log: quietLogger(), launched: map[string]ghbranch.Repository{strings.ToLower(key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}}
 			runner := &outbox{pool: pool, records: record.NewStore(), project: "legion", dispatchProject: "LEGION", supervisor: sup,
-				trees: closeAuthority{authorized: tc.authorized}, log: quietLogger(), now: time.Now}
+				trees: closeAuthority{authorized: tc.authorized}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			runner.podEnded = w.podEndsOn(rt)
 
 			if err := runner.execute(ctx, mustOutboxRow(t, key, record.IssueSuspend{Tree: key, Generation: 1, TreeGeneration: 1}, time.Now())); err != nil {

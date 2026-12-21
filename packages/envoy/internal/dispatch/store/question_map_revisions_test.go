@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
@@ -747,21 +747,21 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		delDoc, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "deleted-doc", false)
 		movedTo, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "deleted-doc-moved", false)
 		stay := append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), docKey("doc1A", doc1A)}, unrelated...)
-		// The delete's insert of the mark for a document never deleted: the document rises.
+		// An earlier build's insert of the mark for a document never deleted: the document rises.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
 			execSQL(t, ctx, pool, "mark the document deleted", `
 				insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
 				values ($1::uuid, now(), '{"kind":"user","id":"alice"}'::jsonb, 1)
 			`, delDoc)
 		})
-		// The restore's clear of the mark, which keeps the row: the document rises.
+		// That build's restore's clear of the mark, which keeps the row: the document rises.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
 			execSQL(t, ctx, pool, "clear the mark", `
 				update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1::uuid
 			`, delDoc)
 		})
-		// The delete's upsert (api's deletedMarkStatement) setting the mark again on the cleared row
-		// and counting the delete: the document rises.
+		// That build's upsert setting the mark again on the cleared row and counting the delete:
+		// the document rises.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
 			execSQL(t, ctx, pool, "mark the document deleted again", `
 				insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
@@ -1319,9 +1319,8 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
-			t.Fatalf("deadlock (40P01): %v", err)
+		if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			t.Fatalf("deadlock (%s): %v", pgerrcode.DeadlockDetected, err)
 		}
 		t.Fatalf("opposite-order bump failed: %v", err)
 	}

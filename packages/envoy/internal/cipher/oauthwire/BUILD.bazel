@@ -4,6 +4,7 @@ go_library(
     name = "oauthwire",
     srcs = [
         "connection.go",
+        "delegation.go",
         "oauthwire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthwire",
@@ -18,6 +19,6 @@ go_test(
         "projects_test.go",
         "valid_for_test.go",
     ],
-    tags = ["native-envoy-go"],
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [":oauthwire"],
 )

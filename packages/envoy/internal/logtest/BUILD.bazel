@@ -14,7 +14,6 @@ go_library(
 go_test(
     name = "logtest_test",
     srcs = ["recorder_test.go"],
-    tags = ["native-envoy-go"],
     deps = [
         ":logtest",
         "//packages/envoy/internal/testwait",

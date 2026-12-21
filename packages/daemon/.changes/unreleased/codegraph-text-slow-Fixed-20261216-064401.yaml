@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  The worker image's codegraph-text-check stage no longer runs past Bun's 5 s
+  test deadline in the row that checks every advice line of the CodeGraph bundle,
+  as it did on loaded CI runners. That row lexes the bundle a stretch at a time,
+  not one character at a time, and the forbidden-text matcher no longer copies
+  each pattern for each line; both return the same literals and matches as
+  before. The checkpoint test makes its SQLite database in the test process with
+  no fsync, not in a second Node process. The test no longer removes its scratch
+  directory in an afterAll hook, which also ran past 5 s in CI: the image build's
+  step already deletes that directory when it exits.
+time: 2026-12-16T06:44:01Z
+custom:
+    Issue: codegraph-text-slow

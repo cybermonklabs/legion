@@ -132,8 +132,8 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 
 	t.Run("the change's own #42 is not the linked acme/deploy#42 it follows", func(t *testing.T) {
 		rig := newWaitRig(t, "")
-		seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-			Title: "root", Phase: phase.Merging, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1})
+		seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+			Title: "root", Phase: phase.Merging, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1}, phase.Merging)
 		seedTreeLifecycle(t, rig.pool, waitRoot)
 		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
 		seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 41,
@@ -152,7 +152,7 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 		clearedRead(rig, linkedAt)
 
 		rig.standIn(waitRoot, phase.Retro, "retro")
-		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer)})
 		rig.pullRequestMerges(waitRoot, 42, waitLaterMerge, headTwo)
 		if got := rig.issue(waitRoot); got.Phase != phase.Retro || got.NextChange != changeGeneration || got.Merge.Number != 42 ||
 			!strings.EqualFold(got.Merge.Repo, waitRepo) {
@@ -169,7 +169,7 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 		if ended := rig.stored(waitRoot).Ended; ended != nil {
 			t.Fatalf("the stored wait's end after the read = %+v, want none: change %d opened %s#42", ended, changeGeneration, waitRepo)
 		}
-		if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: changeGeneration,
+		if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer), Generation: changeGeneration,
 			Summary: "retro done", Commit: headTwo}); result.Refusal != nil {
 			t.Fatalf("the change's retro completion = %+v, want it taken", result.Refusal)
 		}

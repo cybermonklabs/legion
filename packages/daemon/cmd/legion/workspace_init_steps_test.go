@@ -345,7 +345,12 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 				t.Fatalf("the provision exited %d; the log:\n%s", code, log)
 			}
 			last := "workspace-init: " + v.workspace("LEGION-42") + " on legion/LEGION-42 from main"
-			requireSteps(t, log, wall, tc.steps, last, tc.failed)
+			// Every provision that succeeds turns watchman on as its last step, whatever path it took.
+			steps := tc.steps
+			if !tc.failed {
+				steps = append(slices.Clone(tc.steps), "jj-fsmonitor")
+			}
+			requireSteps(t, log, wall, steps, last, tc.failed)
 		})
 	}
 

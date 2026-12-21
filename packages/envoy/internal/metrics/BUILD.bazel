@@ -11,8 +11,9 @@ go_test(
     name = "metrics_test",
     srcs = [
         "metrics_test.go",
+        "series_test.go",
         "stalled_scrape_test.go",
     ],
     embed = [":metrics"],
-    tags = ["native-envoy-go"],
+    deps = ["//packages/envoy/internal/testwait"],
 )

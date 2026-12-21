@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -56,6 +57,7 @@ type DroppedWake struct {
 	Kind, Detail, Task string
 	RetroRun           uint64
 	RetroWake          bool
+	WaitID             string
 	// CheckOpenedAt names the still-open check whose worker this resume brings back between looks.
 	CheckOpenedAt time.Time
 }
@@ -140,7 +142,7 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // A wake of such a role reads as a wake of a role outside the set, which cancels the release
 // (releaseOvertaken), and its start is the role's one start, in the pod that stayed: the cancel
 // queues no resume of a role whose start is queued at the generation that role's start serves
-// (startQueued over IssueRun.StartOf: the tree's run for a root's architect, the issue's own for
+// (StartQueuedTx over IssueRun.StartOf: the tree's run for a root's architect, the issue's own for
 // every other role, as a wake reads it before it takes anything). A role of this kind with no
 // start queued, as where no
 // wake of it was taken, is resumed as a role of the set is, or recorded stopped by the pause while
@@ -275,7 +277,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		return ReleaseCancelled{}, err
 	}
 	var cancelled ReleaseCancelled
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
@@ -360,7 +362,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		// claims: the cancel resumes it, or records it stopped by the pause while the project is
 		// paused, as it does a claim of the set.
 		for _, r := range unrecordedReleased {
-			queued, err := startQueued(ctx, tx, issue, r.token, standing.run.StartOf(issue, r.role))
+			queued, err := StartQueuedTx(ctx, tx, issue, r.token, standing.run.StartOf(issue, r.role))
 			if err != nil {
 				return err
 			}
@@ -427,10 +429,8 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
 // issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
 // where the deployment releases no pod), the claim of the worker of each of an issue's steps that
-// take work, read in the cancel's transaction (OpenWorkers: the role of each such step, the
-// workflow's workflow.OpenWorkers, and the claim the record gives that role's step,
-// record.WorkerClaim), and whether such a worker gets a backstop (GetsBackstop), neither of which
-// the store restates.
+// take work, read from their stored runs (OpenWorkers), and whether a worker gets a backstop
+// (GetsBackstop). The workflow supplies both rules.
 // At is required of every cancel, since whether the project is paused is read inside the cancel's
 // own transaction; a cancel made while the project runs reads nothing else of it. For the same
 // reason a cancel whose Backstop is above zero needs both rules, OpenWorkers and GetsBackstop, and
@@ -524,10 +524,8 @@ type ReleaseCancelled struct {
 // OpenWorkers and GetsBackstop: the cancel refused one that lacks either before its transaction
 // (checkBackstopRules). Those workers are claims (ReleaseCancelPause.OpenWorkers), read once for
 // the cancel, and a released claim is one of them by its token: two claims of one issue can hold
-// one role (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim),
-// and only one of them works the step. A wake taken since is left open: it is the launch the role
-// is owed, and its start row runs at the resume. The caller holds the issue's lock and held's row
-// for share.
+// one role, but each wake and queued start belongs to one claim. The caller holds the issue's lock
+// and the pause row for share.
 func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string, held Pause, claims []releasedClaimRow,
 	standing issueStanding, paused ReleaseCancelPause) error {
 	at := paused.At.UTC()
@@ -555,7 +553,7 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 				return err
 			}
 			if gets {
-				rec.Backstop = &PodWakeBackstop{Project: project, Issue: issue, Role: r.role, ArmedAt: at, DueAt: at.Add(paused.Backstop)}
+				rec.Backstop = &PodWakeBackstop{Project: project, Issue: issue, Claim: r.token, Role: r.role, ArmedAt: at, DueAt: at.Add(paused.Backstop)}
 			}
 		}
 		if _, err := RecordPauseStopTx(ctx, tx, rec); err != nil {
@@ -751,11 +749,7 @@ type releasedClaimRow struct {
 	generation uint64
 }
 
-// stillReleasedClaims are the claims among suspended, the tokens of the claims a release's own
-// stops suspended (issue_releases.suspended), or of the claims its stops that the mark does not
-// record stopped (unrecordedStops), that are still suspended as `released`, in token order. Two
-// claims of one issue can hold one role (record.WorkerClaim), and only the ones the release
-// suspended are its to resume: another claim of the role an earlier release left released is not.
+// stillReleasedClaims reads only the claims this release stopped, in token order.
 func stillReleasedClaims(ctx context.Context, tx pgx.Tx, project, issue string, suspended []string) ([]releasedClaimRow, error) {
 	if len(suspended) == 0 {
 		return nil, nil
@@ -885,8 +879,9 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 				and `+startNamesClaim("w.claim")+`
 			returning outbox.id, w.claim as claim, outbox.payload->>'wakeKind' as kind,
 				coalesce(outbox.payload->>'task', '') as task, outbox.payload->>'wakeDetail' as detail,
-				coalesce((outbox.payload->>'retroWake')::boolean, false) as retro_wake)
-		select w.claim, w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false)
+				coalesce((outbox.payload->>'retroWake')::boolean, false) as retro_wake,
+				coalesce(outbox.payload->>'waitId', '') as wait_id)
+		select w.claim, w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false), coalesce(s.wait_id, '')
 		from woken w left join started s on s.claim = w.claim
 		order by w.id desc, s.id desc`,
 		project, issue, wake, claims, last)
@@ -900,7 +895,7 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 		var start int64
 		var detail *string
 		var got DroppedWake
-		if err := rows.Scan(&token, &role, &got.Kind, &start, &got.Task, &detail, &got.RetroWake); err != nil {
+		if err := rows.Scan(&token, &role, &got.Kind, &start, &got.Task, &detail, &got.RetroWake, &got.WaitID); err != nil {
 			return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 		}
 		if _, seen := dropped[claim.Token(token)]; seen {

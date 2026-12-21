@@ -742,9 +742,10 @@ func blockMoved(before, after []byte) bool {
 //
 // A change also moves the facts of the issue the pull request left. The attribution re-resolves a
 // stored pull request and rewrites its issue_key, to another issue or to none
-// (delivery.AttributePullRequests), and a pull request can be deleted, and the change row of
-// either names the repository, the number and the merge times alone (migration 0100), so nothing
-// the page reads of the pull request names the issue that held it. That issue's stored merged_at
+// (delivery.AttributePullRequests, and a head write's copy of its issue,
+// delivery.UpsertPullRequestHead), and a pull request can be deleted, and the change row of either
+// names the repository, the number and the merge times alone (migration 0100), so nothing the page
+// reads of the pull request names the issue that held it. That issue's stored merged_at
 // is the earliest merge of its pull requests (metrics' readMergeTimes), so the change moved it
 // only where the pull request's merge before the change, the change's t_old, is the stored
 // merge, and no pull request of the issue merged at that moment any more (lostMerges).

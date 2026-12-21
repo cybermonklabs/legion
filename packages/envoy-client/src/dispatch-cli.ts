@@ -1,16 +1,7 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  askgateState,
-  bytesDigest,
-  consumeMarker,
-  type FileDigest,
-  fileOperands,
-  gatedWrite,
-  operandPath,
-} from "./askgate-marker";
-import { newAskCount } from "./askgate-new-asks";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   commandHelp,
   commandName,
@@ -22,9 +13,13 @@ import {
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
+  callDispatch,
+  callSession,
+  dryRunDispatch,
   hostedDispatch,
   hostSessionDirectory,
   unhostedDispatch,
@@ -37,7 +32,8 @@ import {
   documentFileRead,
   uploadedFile,
 } from "./dispatch-commands/stored-text";
-import { type DispatchToolName, dispatchCommands } from "./dispatch-commands/table";
+import { type DispatchToolName, dispatchCommands, hostlessTools } from "./dispatch-commands/table";
+import { ENVOY_CREDENTIAL_COMMAND } from "./dispatch-envoy-credential-command";
 import {
   checkDispatchCall,
   dispatchServerUrls,
@@ -71,11 +67,11 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
-import type { SectionOff } from "./envoy-config";
+import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
-import { sessionDispatchSettings, sessionEnvoySettings } from "./session-settings";
+import { sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
 
@@ -157,10 +153,6 @@ export function dispatchCommandUserAgent(moduleUrl: string): string {
  *  (`fitOutput`), and the rest goes to a file the output names. */
 const CLAUDE_OUTPUT_MAX = 25_000;
 
-/** Why a file that changed after AskGate read it is refused or posts unreviewed. */
-const SAME_MESSAGE =
-  "AskGate reads the files of a message's calls before any of them runs, so it did not see that change.";
-
 /** What the CLI prints when the call reached Dispatch but its local record could not be written. */
 const STATE_WRITE_FAILED = "dispatch: Dispatch took the call, but this session's state";
 
@@ -168,25 +160,28 @@ function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
-/** How a gated write gets AskGate's marker, as a refusal or a warn-mode warning tells the agent. */
-const LITERAL_FORM =
-  "AskGate reviews a Dispatch write, and lets it post, only when it is sent as one bash call of literal words: `dispatch <command> <words…>`. Each word is plain text, text in single quotes (also over more than one line), or text in double quotes with no `$`, backtick or `\\`. A `\\` at the end of a line continues the command. Before it, one `cd <path> &&` is permitted; after it, one `2>&1`, one here-document opened with a quoted delimiter (`<<'EOF'`) and one `| head -n N` or `| tail -n N`. For text with `$` or a backtick in it, use `--<field>-file - <<'EOF'`. A variable, `~`, a glob, an assignment, another redirect (`2>/dev/null`, `> file`), another pipe, another command (`;`, `&&`, `||`), a loop, xargs, `bash -c`, a script, an alias, or a process that a program or an eval cell starts carries no marker.";
-
 /** A line that refuses a call before it reaches Dispatch, each at the start of the line:
  *  `dispatch <command> was not called: …` (an argument problem of a spec command or of
- *  `dispatch login`, exit 2, wherever it is found; AskGate's block of a write wears the same line
- *  and exits 1), or a usage refusal (exit 2), which is `dispatch: ` and its reason: a spec
- *  command's, and `dispatch proxy`'s refusal of its session or of Dispatch's configuration. The
- *  proxy's own refusals (`dispatch proxy: …`) and `dispatch login`'s answers at the broker
- *  (`dispatch login: …`) are of neither form. The CLI's other `dispatch: ` lines refuse nothing:
- *  a result's warning (`dispatch: warning: `), the note that the session's state was not written
- *  (STATE_WRITE_FAILED), and the notice of a file that is not read, printed beside a result. */
+ *  `dispatch login`, exit 2, wherever it is found), or a usage refusal (exit 2), which is
+ *  `dispatch: ` and its reason: a spec command's, and `dispatch proxy`'s refusal of its session
+ *  or of Dispatch's configuration. The proxy's own refusals (`dispatch proxy: …`) and
+ *  `dispatch login`'s answers at the broker (`dispatch login: …`) are of neither form. The CLI's
+ *  other `dispatch: ` lines refuse nothing: a warning (`dispatch: warning: `, including every
+ *  physical line of a file-not-read notice), the note that the session's state was not written
+ *  (STATE_WRITE_FAILED), older file-not-read notices matched by their form's start and fixed
+ *  ending, and the line that says how many pictures of a result are not written to a file where
+ *  no host runs the command (`unwrittenPicturesText`). File-not-read notices can precede a result
+ *  or a refusal. */
 const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
-  "dispatch: warning: ",
+  DISPATCH_WARNING_PREFIX,
   STATE_WRITE_FAILED,
-  // readEnvoyConfig's warnings: the OpenCode-era `.opencode/envoy.json` beside a checkout.
-  /^dispatch: \S+ is not read(?:: | for this profile| under | and is on another filesystem )/,
+  // An older checkout notice on one line, of either form. A path-led refusal also starts with
+  // `dispatch: /`, and a path can hold the other form's words, so each form is held to its own
+  // fixed ending.
+  /^dispatch: \/.+? is not read: mkdir -p .*\/\.envoy\/envoy\.json'?$/,
+  /^dispatch: \/.+? is not read, and is on another filesystem than .* on the machine that owns it$/,
+  /^dispatch: \d+ pictures? of this result (?:is|are) not written to a file: /,
 ];
 
 export interface CliRefusal {
@@ -221,9 +216,12 @@ export function cliRefusals(text: string): CliRefusal[] {
  *  itself has landed: one attempt, no retry, since the read is best effort. */
 const SUBSCRIPTIONS_TIMEOUT_MS = 1_500;
 
-/** Why the session's Dispatch is off, in the words the call is refused with after `dispatch: `. */
-function dispatchOffText(off: SectionOff): string {
-  return off.error === null ? off.notice : `dispatch config: ${off.error}`;
+/** The CLI's line beside a result that shows `count` pictures, where no host runs the command:
+ *  no session's directory holds them, and the result's text names each picture's address. */
+function unwrittenPicturesText(count: number): string {
+  const pictures =
+    count === 1 ? "1 picture of this result is" : `${count} pictures of this result are`;
+  return `dispatch: ${pictures} not written to a file: a command with no host keeps no session's files.`;
 }
 
 /**
@@ -273,31 +271,6 @@ export function fitOutput(
   return room >= 0 ? `${text.slice(0, room)}\n${after}` : after.slice(0, limit);
 }
 
-/**
- * One spec command: parses `argv` into a Dispatch tool's arguments, runs that tool once as
- * the host session the environment names, and prints what the model reads. The host plugin sets
- * `DISPATCH_HOST`, `ENVOY_CONFIG_FILE` (the envoy.json it chose) and the session's id in the
- * agent's shell (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's QA override
- * `ENVOY_SESSION_ID` wins over it as it does on the session's claim; `DISPATCH_SESSION_ID`
- * elsewhere); an empty variable counts as unset. With `DISPATCH_HOST` unset,
- * `CLAUDE_CODE_CHILD_SESSION=1`, which Claude Code sets in every Bash and hook process it runs, is
- * host `claude`: a Claude Code subagent's Bash can lack what the bridge's `SessionStart` hook
- * writes to `CLAUDE_ENV_FILE` (Claude Code issue 46696). Under Codex the session's id is
- * `CODEX_THREAD_ID`, which Codex sets in every shell command it runs; no Codex hook can export a
- * variable into those shells, so the Codex plugin's own `dispatch` shim sets `DISPATCH_HOST=codex`,
- * and with `DISPATCH_HOST` unset a shell that carries `CODEX_THREAD_ID` and not
- * `CLAUDE_CODE_CHILD_SESSION=1` is host `codex` too (`fallbackHost`).
- *
- * The envoy.json it reads is the one its session's plugin chose: with `DISPATCH_HOST` set, the file
- * `ENVOY_CONFIG_FILE` names (each plugin sets the two together), else its host's own rule
- * (`envoyConfigPath(host)`); with `DISPATCH_HOST` unset and `CLAUDE_CODE_CHILD_SESSION=1`, Claude
- * Code's rule. Recomputing the file from a shell's other variables would follow ones a launcher or
- * an outer session left there. Memory a long-lived host kept across calls lives in the session's
- * state directory.
- *
- * The one call that runs as no session is a CI job's `dispatch result --project`
- * (`jobResultCommand`, dispatch-commands/job-result.ts), which reads none of the above.
- */
 /**
  * The host this command runs under. `DISPATCH_HOST` names it, else Claude Code's
  * `CLAUDE_CODE_CHILD_SESSION=1` or the Codex CLI's `CODEX_THREAD_ID`, which each sets in every
@@ -409,6 +382,32 @@ async function runProxyCommand(
   });
 }
 
+/**
+ * One spec command: parses `argv` into a Dispatch tool's arguments, runs that tool once as
+ * the host session the environment names, and prints what the model reads. The host plugin sets
+ * `DISPATCH_HOST`, `ENVOY_CONFIG_FILE` (the envoy.json it chose) and the session's id in the
+ * agent's shell (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's QA override
+ * `ENVOY_SESSION_ID` wins over it as it does on the session's claim; `DISPATCH_SESSION_ID`
+ * elsewhere); an empty variable counts as unset. With `DISPATCH_HOST` unset,
+ * `CLAUDE_CODE_CHILD_SESSION=1`, which Claude Code sets in every Bash and hook process it runs, is
+ * host `claude`: a Claude Code subagent's Bash can lack what the bridge's `SessionStart` hook
+ * writes to `CLAUDE_ENV_FILE` (Claude Code issue 46696). Under Codex the session's id is
+ * `CODEX_THREAD_ID`, which Codex sets in every shell command it runs; no Codex hook can export a
+ * variable into those shells, so the Codex plugin's own `dispatch` shim sets `DISPATCH_HOST=codex`,
+ * and with `DISPATCH_HOST` unset a shell that carries `CODEX_THREAD_ID` and not
+ * `CLAUDE_CODE_CHILD_SESSION=1` is host `codex` too (`commandHost`).
+ *
+ * The envoy.json it reads is the one its session's plugin chose: with `DISPATCH_HOST` set, the file
+ * `ENVOY_CONFIG_FILE` names (each plugin sets the two together), else its host's own rule
+ * (`envoyConfigPath(host)`); with `DISPATCH_HOST` unset, the rule of whichever host `commandHost`
+ * found (`sessionConfigFile(host, env)`), Codex's included. Recomputing the file from a shell's other
+ * variables would follow ones a launcher or an outer session left there. Memory a long-lived host
+ * kept across calls lives in the session's state directory.
+ *
+ * Calls that no host session runs: a CI job's `dispatch result --project` (`jobResultCommand`,
+ * dispatch-commands/job-result.ts), `dispatch login`, and, where no host is found, each command
+ * that `DispatchCommand.hostless` marks (table.ts).
+ */
 export async function runDispatchCli(
   argv: readonly string[],
   rawEnv: Readonly<Record<string, string | undefined>>,
@@ -463,7 +462,7 @@ export async function runDispatchCli(
   /** Appends `text`, a refusal made before the call reached Dispatch, to the ledger of the
    *  session this call knows, if any: Codex's thread under Codex, else the first id of
    *  `SESSION_VARIABLES` that is set. */
-  const ledgerRefusal = (text: string, tool?: string, askgate?: ResultInput["askgate"]): void => {
+  const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
         ? env.CODEX_THREAD_ID
@@ -473,20 +472,14 @@ export async function runDispatchCli(
       appendResult(sessionDirectory(env, sessionId), {
         tool: tool ?? "dispatch",
         error: text.trimEnd(),
-        ...(askgate === undefined ? {} : { askgate }),
       });
     } catch {
       // The session's directory is unusable; the printed refusal stands on its own.
     }
   };
-  const refuse = (
-    text: string,
-    code: number,
-    tool?: string,
-    askgate?: ResultInput["askgate"]
-  ): number => {
+  const refuse = (text: string, code: number, tool?: string): number => {
     print(text);
-    ledgerRefusal(text, tool, askgate);
+    ledgerRefusal(text, tool);
     return code;
   };
 
@@ -495,6 +488,17 @@ export async function runDispatchCli(
   // standard output is the command's alone.
   if (argv[0] === PROXY_COMMAND) {
     return await runProxyCommand(argv.slice(1), env, rawEnv, io, ledgerHost);
+  }
+
+  // Nor `dispatch envoy-credential`: it reads the Envoy settings of a script, never Dispatch's
+  // host or session, and its standard output is the headers a caller feeds curl, so its own
+  // lines go to standard error and none to a session's ledger.
+  if (argv[0] === ENVOY_CREDENTIAL_COMMAND) {
+    return await envoyCredentialCommand(argv.slice(1), env, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      cwd: io.cwd,
+    });
   }
 
   // A CI job's call prints into its runner's log, a refusal of its argv included: a problem can
@@ -508,7 +512,7 @@ export async function runDispatchCli(
     return refuse(`dispatch: ${job ? printable(messageFor(error)) : messageFor(error)}`, USAGE);
   }
   if (parsed.kind === "help") {
-    print(parsed.tool === undefined ? commandsHelp() : commandHelp(parsed.tool));
+    print(parsed.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(parsed.tool));
     return OK;
   }
   if (parsed.kind === "refused") {
@@ -525,9 +529,9 @@ export async function runDispatchCli(
   // The local checks of a text alone run here, once the flags are read: before the arguments are
   // checked and before anything that needs Dispatch (its configuration, the refusal of a Dispatch
   // that is off, any client), so the dry run and the call refuse a text from this one step alike,
-  // with Dispatch on or off and whether or not DISPATCH_DRY_RUN_LOCAL is set, in Dispatch's own
-  // refusal and with its exit code, and send nothing. The command's table entry names the fields
-  // held to a Markdown document's rule (`DispatchCommand.documentFields`, `documentPathField`).
+  // with Dispatch on or off, in Dispatch's own refusal and with its exit code, and send nothing.
+  // The command's table entry names the fields held to a Markdown document's rule
+  // (`DispatchCommand.documentFields`, `documentPathField`).
   // Such a field's text, given inline or read from a file or stdin, is refused as the upload of a
   // Markdown `--path` file of the same bytes refuses it, the size first, then the first U+0000 or
   // byte that is not UTF-8 (`documentBytesRefusal`), whether or not the bytes read are UTF-8; a
@@ -545,15 +549,12 @@ export async function runDispatchCli(
   // as its upload is (`documentFileRead`), which reads it once, only where Dispatch stores it as a
   // Markdown document, and refuses it in the same order: past the bytes one document holds by its
   // size, then by the bytes read, then at the first U+0000 or byte that is not UTF-8. The bytes it
-  // read are handed on (`uploadBytes`). The dry run's step checks those bytes and does not read the
-  // file again. The call checks and sends them too, save where AskGate reviews it (`gatedWrite`,
-  // with AskGate on for this session): AskGate's check reads the file a second time for its
-  // digest, and the call sends the bytes that read took in place of these, which
-  // `documentFileBytes` checks again before they are sent. A file it cannot read is no refusal of
-  // its text, so it is left to what comes after: the argument check, and then the dry run's step,
-  // where it runs, and the call, which read the file and throw the read's own error. It does not
-  // read a FIFO, a device or a socket, whose read can wait forever, so the dry run's step asks
-  // Dispatch nothing about it, and the call uploads it unchecked, for Dispatch's upload to judge.
+  // read are handed on (`uploadBytes`). The dry run's step and the call check those bytes and do
+  // not read the file again. A file it cannot read is no refusal of its text, so it is left to
+  // what comes after: the argument check, and then the dry run's step, where it runs, and the
+  // call, which read the file and throw the read's own error. It does not read a FIFO, a device or
+  // a socket, whose read can wait forever, so the dry run's step asks Dispatch nothing about it,
+  // and the call uploads it unchecked, for Dispatch's upload to judge.
   const command = dispatchCommands[parsed.tool as DispatchToolName];
   const documentFields = command?.documentFields ?? [];
   if (parsed.kind === "unstorable") {
@@ -584,15 +585,18 @@ export async function runDispatchCli(
 
   if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
-  // `dispatch api` also runs where no host is found (`commandHost`), as in a GitHub Actions job,
-  // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
-  // keeps no session's state, and runs the call as the contract's command does (`sendApiCall`,
-  // dispatch-commands/api.ts) once the check every call has passed. No session runs it, so there
-  // is no session ledger: only the refusals made before a credential is resolved and its usage
-  // errors go to the ledger of the session the environment names, if any, under its tool; a
-  // failure of the credential, the broker's refusal of a trade among them, or of the request
-  // records nothing.
-  if (parsed.tool === "dispatch_api" && ledgerHost() === undefined) {
+  // A command that also runs where no host is found (`DispatchCommand.hostless`, table.ts), as in
+  // a GitHub Actions job or a program a systemd timer starts, runs there like `dispatch login`: it
+  // reads Dispatch from the environment alone (`unhostedDispatch`), keeps no session's state, and
+  // runs every check of its own as it does under a host. No session runs it, so there is no
+  // session ledger: only a refusal made before a credential is resolved, a usage error the flags
+  // or the missing credential make, goes to the ledger of the session the environment names, if
+  // any, under its tool; a refusal made after it, by the call's own checks, a failure of the
+  // credential, the broker's refusal of a trade among them, or of the request records nothing.
+  const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
+  // `dispatch api` runs the call as the contract's command does (`sendApiCall`,
+  // dispatch-commands/api.ts) once the check every call has passed.
+  if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({
       tool: parsed.tool,
       args: parsed.args,
@@ -607,7 +611,7 @@ export async function runDispatchCli(
       print(JSON.stringify(parsed.args, null, 2));
       return OK;
     }
-    const resolved = await unhostedDispatch(env);
+    const resolved = await unhostedDispatch(env, commandName(parsed.tool));
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
     const { url, credential } = resolved.config;
     try {
@@ -625,42 +629,65 @@ export async function runDispatchCli(
     }
   }
 
-  const hosted = hostSessionDirectory(ledgerHost(), env);
-  if ("problem" in hosted) return refuse(hosted.problem, USAGE, parsed.tool);
-  const { host, sessionId, file, dir } = hosted;
+  // Every other command acts as a session (`CallSession`): under a host, that host's session;
+  // with none, the session DISPATCH_SESSION_ID names, if any.
+  const session = callSession(hostless, ledgerHost(), env);
+  if ("problem" in session) return refuse(session.problem, USAGE, parsed.tool);
+  const { host, sessionId, dir } = session;
+  // With no host a write names the session DISPATCH_SESSION_ID names as its actor, and Dispatch
+  // refuses an actor that names another session than the one the credential proves, so a write
+  // with no session named is refused here, its dry run too, before anything is sent. An id Go's
+  // TrimSpace blanks names none: the actor would read `unknown` (`toolActor`).
+  if (
+    hostless &&
+    command?.hostless === "named session" &&
+    (sessionId === undefined || goTrimSpace(sessionId) === "")
+  ) {
+    return refuse(
+      `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names.`,
+      USAGE,
+      parsed.tool
+    );
+  }
 
   if (parsed.dryRun && !dryRunAsksDispatch(parsed.tool, parsed.args)) {
     // The call's own argument check, so the call refuses no arguments its dry run passed. It runs
     // with Dispatch off too, reading a dashboard-URL ref only against a server it knows. A call
     // whose dry run Dispatch answers (`dryRunAsksDispatch`: a `dispatch result` record) goes on
     // below, as the call itself does.
-    const resolved = await sessionDispatchSettings(file, env, {
+    const resolved = await dryRunDispatch(session, env, {
       cwd: io.cwd,
-      session: sessionId,
-      tokenFiles: true,
+      command: commandName(parsed.tool),
     });
-    const settings = resolved.dispatch;
+    // With no host, a refusal made once a credential is resolved goes to no ledger, as the call's
+    // own refusal goes to none; one made where none is set goes to the ledger, as every refusal
+    // before a credential does.
+    const refuseDryRun = (text: string, code: number): number => {
+      if (session.dir === undefined && "config" in resolved) {
+        print(text);
+        return code;
+      }
+      return refuse(text, code, parsed.tool);
+    };
     const checked = await checkDispatchCall({
       tool: parsed.tool,
       args: parsed.args,
       cwd: io.cwd,
       env,
-      serverUrls: settings.enabled ? dispatchServerUrls(settings) : [],
+      serverUrls: "config" in resolved ? dispatchServerUrls(resolved.config) : [],
     });
     if (checked.problems.length > 0) {
-      return refuse(new ToolInputError(parsed.tool, checked.problems).message, USAGE, parsed.tool);
+      return refuseDryRun(new ToolInputError(parsed.tool, checked.problems).message, USAGE);
     }
     // A command whose call asks Dispatch a question before it writes asks it here too, from the
     // session's Dispatch as the call resolves it, and is refused as the call is, with its output
     // and exit code (`DispatchCommand.dryRun`): `dispatch artifact` asks how Dispatch would store
     // its inline text, and whether Dispatch refuses a Markdown file's bytes, and refuses a text
-    // the call refuses for its spelling or for the text alone. With
-    // DISPATCH_DRY_RUN_LOCAL=1 it asks nothing, for a caller that reads the arguments alone
-    // (AskGate's own read). Nothing else the call reads (this session's state, Dispatch's other
-    // answers) is read here. Every line besides a refusal goes to stderr, so the standard output
-    // of a dry run that passes is the JSON alone.
+    // the call refuses for its spelling or for the text alone. Nothing else the call reads (this
+    // session's state, Dispatch's other answers) is read here. Every line besides a refusal goes
+    // to stderr, so the standard output of a dry run that passes is the JSON alone.
     const step = command?.dryRun;
-    if (step !== undefined && env.DISPATCH_DRY_RUN_LOCAL !== "1") {
+    if (step !== undefined) {
       const deadlineMs = io.dryRunDeadlineMs ?? DRY_RUN_DEADLINE_MS;
       const deadline = AbortSignal.timeout(deadlineMs);
       const verdict = await step({
@@ -671,13 +698,12 @@ export async function runDispatchCli(
         deadline,
         deadlineMs,
         client: () => {
-          for (const warning of resolved.warnings) io.stderr(`dispatch: ${warning}\n`);
-          if (!settings.enabled) {
-            throw new Error(file.path === null ? file.error : dispatchOffText(settings));
-          }
+          for (const warning of resolved.warnings) io.stderr(`${warning}\n`);
+          if ("off" in resolved) throw new Error(resolved.off);
           // The client stops at the dry run's deadline and asks once within it
           // (askOnceWithinDryRun).
-          return new DispatchClient(settings.url, settings.credential, io.fetchImpl ?? fetch, {
+          const { url, credential } = resolved.config;
+          return new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
             signal: deadline,
             ...askOnceWithinDryRun(deadlineMs),
             userAgent: io.userAgent,
@@ -687,10 +713,9 @@ export async function runDispatchCli(
       // The call prints what it throws as `messageFor` prints it, and exits 2 on a
       // `ToolInputError` and 1 on any other error, and so does its dry run.
       if (verdict.kind === "refused") {
-        return refuse(
+        return refuseDryRun(
           messageFor(verdict.refusal),
-          verdict.refusal instanceof ToolInputError ? USAGE : REFUSED,
-          parsed.tool
+          verdict.refusal instanceof ToolInputError ? USAGE : REFUSED
         );
       }
       if (verdict.warning !== undefined) io.stderr(`${verdict.warning}\n`);
@@ -699,18 +724,22 @@ export async function runDispatchCli(
     return OK;
   }
   // The session this call acts as is the session a broker trade writes under, and the command
-  // takes the token files (hostedDispatch).
-  const resolved = await hostedDispatch(file, env, { cwd: io.cwd, session: sessionId });
-  // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
-  // standard error, so its standard output is the object alone. `dispatch api`'s are held until
-  // its answer is known (`held`).
+  // takes the token files (callDispatch).
+  const resolved = await callDispatch(session, env, {
+    cwd: io.cwd,
+    command: commandName(parsed.tool),
+  });
+  // A call whose whole output is one JSON object (`printsJson`, or `dispatch delivery-rank`, which
+  // always prints its answer as JSON) prints the CLI's own lines on standard error, so its
+  // standard output is the object alone. `dispatch api`'s are held until its answer is known (`held`).
   const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);
     else print(line);
   };
-  // A checkout's OpenCode-era file, which is not read, is said on every call while it is there.
+  // A checkout's OpenCode-era file, which is not read, is said on every call that reads this
+  // session's Dispatch.
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
@@ -718,8 +747,7 @@ export async function runDispatchCli(
   // named once so that a field added here reaches them. A function rather than a value, so the
   // session's title file is read as a call is built: inside that call's try, which makes a
   // file that cannot be read the call's refusal (and the record's ledger entry), and for the
-  // record only after its AskGate check and its session prune, which can return first or remove
-  // the session's directory.
+  // record only after its session prune, which can remove the session's directory.
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
     "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
@@ -727,7 +755,8 @@ export async function runDispatchCli(
     cwd: io.cwd,
     host,
     sessionId,
-    sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
+    sessionTitle:
+      env.DISPATCH_SESSION_TITLE ?? (dir === undefined ? undefined : readSessionTitle(dir)),
     config,
     env,
     ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
@@ -759,119 +788,20 @@ export async function runDispatchCli(
     }
   }
 
-  // AskGate: a session a live Oh My Pi process records with its gate bound (its AskGate record in
-  // this directory) posts a gated write only with one marker the gate minted for this exact argv,
-  // whatever ran the CLI. A session no live process records needs none.
-  let uploadBytes: Uint8Array | undefined;
-  if (gatedWrite(parsed.tool, parsed.args, io.cwd)) {
-    const notCalled = `dispatch ${commandName(parsed.tool)} was not called:`;
-    try {
-      const gate = askgateState(dir);
-      if (gate.kind === "broken") {
-        return refuse(
-          `${notCalled} AskGate's record for this session, ${gate.problem}, so whether AskGate reviewed this write cannot be told.`,
-          REFUSED,
-          parsed.tool,
-          { mode: "block", why: gate.problem }
-        );
-      }
-      if (gate.kind === "on") {
-        // Each file the argv names, read once: its digest for the check, and an upload's bytes,
-        // which are then the bytes the upload sends, so nothing changes between the check and
-        // the send. Only a regular file is read; any other file has no digest, which matches no
-        // reviewed marker.
-        const files: FileDigest[] = [];
-        for (const file of fileOperands(argv)) {
-          let bytes: Buffer | undefined;
-          try {
-            const fd = openSync(
-              operandPath(io.cwd, file),
-              constants.O_RDONLY | constants.O_NONBLOCK
-            );
-            try {
-              if (fstatSync(fd).isFile()) bytes = readFileSync(fd);
-            } finally {
-              closeSync(fd);
-            }
-          } catch {
-            // Not there, or not this process's to open: no digest.
-          }
-          files.push({ ...file, sha256: bytes === undefined ? null : bytesDigest(bytes) });
-          if (file.flag === "--path" && file.operand === parsed.args.path) uploadBytes = bytes;
-        }
-        const spent = consumeMarker(gate.stores, argv, parsed.args, files, Date.now());
-        // The asks this write would open for a person, counted from the write's own text: the
-        // one number pi-envoy's record of an unmarked write carries, so a session holding a
-        // Dispatch token alone can count the asks that went out, or were refused, unreviewed.
-        // Each ask the call opens counts one; a `replace`'s `with`, which `newAsks` reads as
-        // every string the server might parse it as, counts as the most asks any one of those
-        // readings opens (`newAskCount`). The ledger carries the count and never the ask text.
-        // An upload's asks are in its file, whose bytes are already read above, and which the dry
-        // run's arguments name only by path. A re-upload's blocks are counted again: the write
-        // carries them.
-        const asksCarried = spent.ok
-          ? 0
-          : newAskCount(
-              parsed.tool,
-              uploadBytes === undefined
-                ? parsed.args
-                : { ...parsed.args, content: new TextDecoder().decode(uploadBytes) }
-            );
-        if (!spent.ok && gate.mode === "block") {
-          return refuse(
-            spent.changed === undefined
-              ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${LITERAL_FORM} Send the write again in that form, as a bash call of its own.`
-              : `${notCalled} AskGate is on for this session, and ${spent.why}. ${SAME_MESSAGE} Send the call again in a later message than the one that changes the file.`,
-            REFUSED,
-            parsed.tool,
-            { mode: "block", why: spent.why, asksCarried }
-          );
-        }
-        if (!spent.ok) {
-          // The ledger line that tells pi-envoy this write went out unreviewed is written before
-          // the write is sent, on its own: a ledger that cannot take it stops the write here, so
-          // no unreviewed write posts unrecorded.
-          try {
-            appendResult(dir, {
-              tool: parsed.tool,
-              askgate: { mode: "warn", why: spent.why, asksCarried },
-            });
-          } catch (error) {
-            return refuse(
-              `${notCalled} AskGate is on for this session in warn mode, and ${spent.why}. A write that posts unreviewed is first recorded in this session's ledger, and the ledger could not be written: ${messageFor(error)}.`,
-              REFUSED,
-              parsed.tool
-            );
-          }
-          print(
-            spent.changed === undefined
-              ? `dispatch: warning: AskGate is on for this session in warn mode, and ${spent.why}, so this write posts unreviewed. ${LITERAL_FORM} Send the next one in that form.`
-              : `dispatch: warning: AskGate is on for this session in warn mode, and ${spent.why}, so this write posts unreviewed. ${SAME_MESSAGE} Send a write in a later message than the call that changes its file.`
-          );
-        }
-      }
-    } catch (error) {
-      return refuse(
-        `${notCalled} AskGate's marker for this call could not be checked: ${messageFor(error)}.`,
-        REFUSED,
-        parsed.tool,
-        { mode: "block", why: messageFor(error) }
-      );
-    }
-  }
-
   // A result names an owner the session is not subscribed to, or the line that subscribes it,
   // only from the listener's record of the session's topics, read (Envoy's settings with it) once,
   // when a result first asks; with Envoy off, or no answer from it, a result says nothing about
-  // subscriptions. A session the listener has no record of holds none. The write has landed by
-  // the time a result asks, so nothing here may throw: any failure is null, never a refusal.
+  // subscriptions. A session the listener has no record of holds none, and with no host there is
+  // no session's envoy.json to read Envoy from. The write has landed by the time a result asks, so
+  // nothing here may throw: any failure is null, never a refusal.
   let topics: Promise<readonly string[] | null> | undefined;
   const readTopics = async (): Promise<readonly string[] | null> => {
+    if (session.file === undefined) return null;
     try {
-      const envoy = await sessionEnvoySettings(file, env, {
+      const envoy = await sessionEnvoySettings(session.file, env, {
         cwd: io.cwd,
         nats: false,
-        session: sessionId,
+        session: session.sessionId,
       });
       if (!envoy.enabled) return null;
       const listener = createEnvoyClient({
@@ -881,7 +811,7 @@ export async function runDispatchCli(
         timeoutMs: SUBSCRIPTIONS_TIMEOUT_MS,
         retry: false,
       });
-      return (await listener.getInterest(sessionId)).topics;
+      return (await listener.getInterest(session.sessionId)).topics;
     } catch (error) {
       return error instanceof EnvoyApiError && error.details.status === 404 ? [] : null;
     }
@@ -891,12 +821,15 @@ export async function runDispatchCli(
     return topics;
   };
 
-  let follows: Set<string>;
-  try {
-    pruneSessions(sessionStateRoot(env), Date.now());
-    follows = loadSessionMemory(dir, sessionId);
-  } catch (error) {
-    return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+  // With no host no session's state is kept: no state root is pruned, and nothing is remembered.
+  let follows = new Set<string>();
+  if (session.dir !== undefined) {
+    try {
+      pruneSessions(sessionStateRoot(env), Date.now());
+      follows = loadSessionMemory(session.dir, session.sessionId);
+    } catch (error) {
+      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+    }
   }
   const { tool, args } = parsed;
   let text: string;
@@ -912,9 +845,7 @@ export async function runDispatchCli(
       ...callFields(),
       tool,
       args,
-      // AskGate's bytes, where its check read the file, are the bytes it digested, so they are sent
-      // in place of those read once the flags were read.
-      ...defined("uploadBytes", uploadBytes ?? pathBytes),
+      ...defined("uploadBytes", pathBytes),
       subscriptions,
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
@@ -935,13 +866,18 @@ export async function runDispatchCli(
     for (const warning of result.warnings ?? []) {
       io.stderr(`${warning}\n`);
     }
-    try {
-      for (const image of result.images ?? []) {
-        const picture = writePicture(dir, image);
-        pictures.push(`- picture: ${picture.path} (${image.mimeType}, ${picture.bytes} bytes)`);
+    const images = result.images ?? [];
+    if (dir === undefined) {
+      if (images.length > 0) notes.push(unwrittenPicturesText(images.length));
+    } else {
+      try {
+        for (const image of images) {
+          const picture = writePicture(dir, image);
+          pictures.push(`- picture: ${picture.path} (${image.mimeType}, ${picture.bytes} bytes)`);
+        }
+      } catch (error) {
+        problems.push(messageFor(error));
       }
-    } catch (error) {
-      problems.push(messageFor(error));
     }
     const followed = followedAsk(result.details);
     if (followed !== null && !follows.has(followed.ask)) {
@@ -982,10 +918,12 @@ export async function runDispatchCli(
       code = error instanceof ToolInputError ? USAGE : REFUSED;
     }
   }
-  try {
-    recordOutcome(dir, sessionId, follows, entry);
-  } catch (error) {
-    problems.push(messageFor(error));
+  if (session.dir !== undefined) {
+    try {
+      recordOutcome(session.dir, session.sessionId, follows, entry);
+    } catch (error) {
+      problems.push(messageFor(error));
+    }
   }
   const kept = [...notes, ...problems.map(stateWriteFailed)];
   // An answer written as bytes takes standard output alone, as it came: nothing cuts it or moves
@@ -994,7 +932,9 @@ export async function runDispatchCli(
     writeBody(body, kept);
     return code;
   }
+  // With no host the output is never cut (below), so nothing is written to a file.
   const writeFull = (full: string): string => {
+    if (dir === undefined) return "not written, since a command with no host keeps no files";
     try {
       return writeLongOutput(dir, full);
     } catch (error) {

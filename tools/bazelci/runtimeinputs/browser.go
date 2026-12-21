@@ -1,22 +1,18 @@
 package runtimeinputs
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
-// BrowserLanes are the lanes a Dispatch browser shard runs.
-var BrowserLanes = [...]string{"full", "pull-request"}
-
 // PostgreSQLServerBinaries is the directory of the CI image's PostgreSQL server, which every
 // stack of a browser leg starts.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
 
-// browserTools are the programs a browser leg runs from PATH beside the runner's tools, which
-// LEGION_RUNNER_TOOLS already holds.
+// browserTools are the programs a browser leg must find on PATH; a missing one is an error.
+// LEGION_RUNNER_TOOLS hashes every one of them as well.
 var browserTools = [...]string{
 	"node", "openssl", "weed", "wget", "timeout", "setsid", "env",
 	"tee", "mkfifo", "awk", "tail", "cat", "tr", "cut", "basename",
@@ -26,8 +22,6 @@ var browserTools = [...]string{
 // Browser is what a Dispatch browser shard's targets run that the shard job supplies outside the
 // repository.
 type Browser struct {
-	// Lane is the shard's lane, one of BrowserLanes.
-	Lane string
 	// Root is the checkout, whose prepared contracts are read.
 	Root string
 	// Path is the list of directories searched for each tool, as PATH.
@@ -47,20 +41,7 @@ type Browser struct {
 // returns are Services' extraImages and extraSettings, so they enter LEGION_SERVICE_IMAGES and
 // LEGION_SERVICE_SETTINGS. A missing or empty input is an error.
 func BrowserService(b Browser) (images, settings map[string]any, err error) {
-	known := false
-	for _, lane := range BrowserLanes {
-		known = known || b.Lane == lane
-	}
-	if !known {
-		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
-	}
-	r := &runner{
-		host:      Host{Path: b.Path},
-		digests:   map[fileKey]fileDigest{},
-		libraries: map[string]map[string]string{},
-		hash:      sha256.New(),
-		buf:       make([]byte, 64<<10),
-	}
+	r := newRunner(Host{Path: b.Path})
 	at := func(name string) string { return filepath.Join(b.Root, name) }
 	requiredTree := func(path, name string) (any, error) {
 		files, err := r.tree(path)
@@ -111,7 +92,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	images = map[string]any{"dispatch-browser": b.Image}
+	images = map[string]any{"dispatch-browser": canonicalReference(b.Image)}
 	settings = map[string]any{"dispatch-browser": map[string]any{
 		"artifacts":         artifactsID,
 		"tools":             tools,

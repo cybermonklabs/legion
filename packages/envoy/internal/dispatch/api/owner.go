@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -86,11 +85,10 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 // refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
 // for one that is: an issue's document is 400 ARTIFACT_LINKED naming its issue, and a file of an
 // agent's conversation 400 ARTIFACT_AGENT_OWNED naming its session. documentOwnerFromRequest asks it
-// of the artifact it loads. The subscriber lists, and a removal by a caller that removes without
-// the person scope, ask it only once they have held the caller to the artifact's project
-// (seenDocument), so an issue's key reaches no such caller there that does not see the issue's
-// project; a person's removal reads the artifact by its id alone (removedDocument), so its
-// ARTIFACT_LINKED names the issue to the person whatever projects they see.
+// of the artifact it loads, and the subscriber lists and removals of the artifact they read
+// (pathDocument). Each of those reads answers a document hidden from its caller as one that does not
+// exist (withinSeenDocument), so an issue's key reaches no caller there that does not see the
+// issue's project.
 func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(
@@ -121,10 +119,7 @@ func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
-		select p.key, p.name, p.gated_steps, p.default_repo, p.proven_sessions, p.created_at,
-			`+deliveryrank.SettingColumn+`
-		from projects p`+deliveryrank.SettingJoin+`
-		where p.key = $1
+		select key, name, gated_steps, default_repo, proven_sessions, created_at from projects where key = $1
 	`, key).Scan(
 		&project.Key,
 		&project.Name,
@@ -132,7 +127,6 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 		&project.DefaultRepo,
 		&project.ProvenSessions,
 		&project.CreatedAt,
-		&project.RankOrder,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return model.Project{}, errorf(apicode.ProjectNotFound, "project not found")

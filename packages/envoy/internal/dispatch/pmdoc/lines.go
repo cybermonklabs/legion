@@ -79,10 +79,10 @@ func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budge
 
 // readContext is the context one parse of a document's markdown with reader runs in - the
 // front-matter opener no line closes (frontmatterAttempt), the write's budget, the mark of a
-// display or a stored version's reader, and the count of what the parse makes on it, nil for a
-// budget that counts no elements - with that count. Every read of a document's markdown starts
-// here, the read-only reader of a body the parse refuses included (FindDecisionCard), so each of
-// them hands goldmark the same context and reads the same tree.
+// display, a stored version's or a write's reader, and the count of what the parse makes on it,
+// nil for a budget that counts no elements - with that count. Every read of a document's markdown
+// starts here, the read-only reader of a body the parse refuses included (FindDecisionCard), so
+// each of them hands goldmark the same context and reads the same tree.
 func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
 	pc := parser.NewContext()
 	if unclosedFrontmatter {
@@ -96,6 +96,9 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	// A stored version's reader's parse is marked as one (parseStoredDirectiveOpen).
 	if reader.stored {
 		pc.Set(storedOpeningKey, true)
+	}
+	if reader.written {
+		pc.Set(writtenTextKey, true)
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
@@ -832,7 +835,7 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 		}
 	}
 	text = content.String()
-	if !endsSplit && (codeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
+	if !endsSplit && (CodeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
 		text = text[1 : len(text)-1]
 		if pieces != nil {
 			*pieces = piecesWithin(*pieces, 1, len(text)+1)
@@ -841,9 +844,10 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	return text, true
 }
 
-// codeSpanPadded reports whether a code span's text is one the parser takes a character off each
-// end of: both ends a space or a line feed, and something else between.
-func codeSpanPadded(text string) bool {
+// CodeSpanPadded reports whether text, a code span's as written between its backtick runs, is one
+// the parser takes a character off each end of: both ends a space or a line feed, and something
+// else between.
+func CodeSpanPadded(text string) bool {
 	return len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1]) && strings.Trim(text, " \n") != ""
 }
 

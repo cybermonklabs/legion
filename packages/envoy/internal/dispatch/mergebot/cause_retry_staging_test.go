@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -247,8 +246,8 @@ func TestMergeBotRedGroupTheFailureStartIsAttemptOnesOnGitHub(t *testing.T) {
 			http.NotFound(w, req)
 		}
 	}})
-	_, pem := githubapptest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging-attempt", PEM: pem}, base)
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging-attempt", PEM: pem}, base, ownTransport(t))
 	if err != nil {
 		t.Fatal(err)
 	}

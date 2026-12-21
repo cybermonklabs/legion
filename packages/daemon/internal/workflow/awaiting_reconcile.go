@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -128,7 +128,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 				"declared_seq", root.DeclaredSeq)
 			changed = true
 		default:
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				e.log.Debug("workflow: a root that handed work to a person starts no wait on that person", "issue", root.Key, "why", decision.Why)
 			})
 		}
@@ -590,7 +590,9 @@ func answerOfAct(ask record.RootAsk, seq int64, otherwise record.Answer) record.
 func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting, reason string) error {
 	// The root's task keeps its place (moveTask): the wait comes before its first step, so the task
 	// has not started, and awaiting_person, like admitted, is a phase of the architect before it.
-	root.Phase, root.Awaiting = phase.AwaitingPerson, &waiting
+	// The wait is the root's own state (record.Issue.Awaiting), which the one function reads over
+	// that admitted (derivedStanding), so the write gives no phase.
+	root.Awaiting = &waiting
 	if err := e.WriteIssue(ctx, tx, root); err != nil {
 		return err
 	}
@@ -795,8 +797,7 @@ func designApprovedAt(gate *record.DesignGate) bool {
 // Every sentence about the gate names step's own document (record.DesignStep.Document), which is
 // the document gate holds and the one whose version it prints: under a deployment that gates the
 // criteria step first, the step in question is not the spec, and a task saying "your spec" would
-// send the architect to the wrong document. The READY refusal names a step's document the same
-// way (Engine.handoff). The sentence about the act that answered — a person's review, or a newer
+// send the architect to the wrong document. The sentence about the act that answered — a person's review, or a newer
 // version — names the document that act was of, which need not be step's (answeredStep below).
 // gates are the root's rows by step, and step the step in question (stepInQuestion).
 func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate,

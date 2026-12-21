@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // Admission reads the priority Dispatch resolves (C1 and C2 of dispatch://INFRA-5636 v13, J1 and J3
@@ -292,7 +293,7 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 		moved := issue(t, pool, "LEGION-1").MovedAt
 
 		later := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return moved.Add(time.Hour) }}, nil)
+			Linger: time.Hour, Clock: func() time.Time { return moved.Add(time.Hour) }}, nil, workflowtest.Core)
 		apply(t, pool, admission, "out", resolvedEvent(t, "LEGION-1", "in_progress", "A", 2, resolvedFrom(record.P2), "resolved_priority"), later)
 		if got := issue(t, pool, "LEGION-1").MovedAt; !got.Equal(moved) {
 			t.Fatalf("LEGION-1's movement mark moved from %s to %s on an update of its resolved priority alone, want it kept", moved, got)
@@ -424,7 +425,7 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 				t.Fatalf("read %s: %v", key, err)
 			}
 			stored.Resolved = resolved
-			if err := record.NewStore().PutIssue(context.Background(), tx, *stored); err != nil {
+			if err := seedPut(context.Background(), tx, record.NewStore(), *stored); err != nil {
 				t.Fatalf("write %s: %v", key, err)
 			}
 		}
@@ -439,11 +440,11 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 	if holdsSlot(t, pool, "LEGION-983") {
 		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
 	}
-	// The grant took LEGION-A1 out of the line Dispatch's decision covered, so the line waits for a
-	// decision of its own (record.OrderLine), which the next pass asks for and its answer gives.
+	// The grant to the member that inherits P0 changed the holders the decision was read for, so the pass asked for
+	// a fresh read (record.LineFacts.RankRefresh), which the next pass orders the line by.
 	tick(t, pool, admission, "tick-2")
-	if holdsSlot(t, pool, "LEGION-B1") {
-		t.Fatal("LEGION-B1 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
+	if holdsSlot(t, pool, "LEGION-983") {
+		t.Fatal("LEGION-983 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
 	}
 	body := stateBody(t, pool)
 	line := issueView(t, body, "LEGION-983")["waitingLine"].(map[string]any)

@@ -1,14 +1,10 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
-)
-
-# The native event check's action file is included in this package's all_files.
-exports_files(
-    ["go-test-events-check/action.yml"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
@@ -22,12 +18,7 @@ filegroup(
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/dispatch-results:all_files",
-        "//.github/actions/go-cpu-report:all_files",
-        "//.github/actions/go-cpu-start:all_files",
-        "//.github/actions/go-test-events-upload:all_files",
         "//.github/actions/install-changie:all_files",
-        "//.github/actions/install-claude-code:all_files",
-        "//.github/actions/install-codex:all_files",
         "//.github/actions/install-crane:all_files",
         "//.github/actions/install-docker-plugin:all_files",
         "//.github/actions/install-elan:all_files",
@@ -50,4 +41,14 @@ filegroup(
         "//.github/actions/spec-check:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+harness_test(
+    name = "gofmt",
+    src = "//.github/scripts:gofmt-check.sh",
+    args = [".github/actions"],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
 )

@@ -78,6 +78,7 @@ type planted struct {
 func plantDatabase(t *testing.T, prefix string, tables bool, plant func(login string) []string) planted {
 	t.Helper()
 	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, prefix)
 	admin, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -185,6 +186,7 @@ func unrestricted(t *testing.T, ctx context.Context, conn *pgx.Conn, read func(p
 // which must fail naming the plant, so the plant is live in its database; the controls log the
 // error they get. Every statement the package runs then runs none of them.
 func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// A table of the name in a schema the search_path reaches first stands in for the one in

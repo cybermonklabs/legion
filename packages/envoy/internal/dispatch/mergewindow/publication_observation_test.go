@@ -14,10 +14,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -64,7 +64,7 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	s := newStay(t, false)
 	h := s.h
-	h.Issue("ACME-1", "ACME", 3, "M")
+	h.Issue("ACME-1", "ACME", 2, "0045")
 	// Refuse both patches and both publication reads, P's and Q's, since P's rank change
 	// changes Q's held summary too.
 	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 2)
@@ -224,7 +224,7 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	older := time.Now().UTC().Add(-time.Hour)
 	old := h.Evaluator
 	old.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older}}),
-		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -371,7 +371,7 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	// A process replacement resets both caches: an evaluator token minted by the
 	// first client has no installation provenance in a separately constructed client.
 	old := replica(h.Evaluator)
-	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	h.Settle(2, x.q, "ci-ok")
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -452,21 +452,7 @@ func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 
 			h.Pass()
 
-			requireFoundLines(t, logged, foundLine(lost, true))
-			if got := h.GitHub.Attempts(); got != writes {
-				t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-writes, h.Posted()[posted:])
-			}
-			var id int64
-			var conclusion, title string
-			var confirmed bool
-			if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
-				mergewindowtest.Repo, x.p).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != "success" || title != freeTitle(1) || !confirmed {
-				t.Fatalf("P's posted run = %d %s %q confirmed %t (%v), want the lost create's run %d, confirmed", id, conclusion, title, confirmed, err, lost.ID)
-			}
-			var unresolved int
-			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
-				t.Fatalf("P's unresolved check writes = %d (%v), want the lost create's attempt retired", unresolved, err)
-			}
+			requireLostCreateAdopted(t, h, logged, lost, writes, posted)
 		})
 	}
 }
@@ -493,6 +479,32 @@ func requireFoundLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("the runs of lost creates logged\n  %s\nwant\n  %s\nlog:\n%s", strings.Join(got, "\n  "), strings.Join(want, "\n  "), logged.String())
+	}
+}
+
+// requireLostCreateAdopted fails the test unless the pass just run took lost, the run of a create
+// whose answer was lost, as its head's posted run: GitHub received no write since the pass began,
+// when it had received attempts writes and posted runs; the pass logged lost's found line, adopted;
+// the head's verdict row names lost's run, conclusion and title, confirmed; and no write at the head
+// is left unresolved. The writes come first, so a pass that makes the run again fails naming the
+// second write.
+func requireLostCreateAdopted(t *testing.T, h *mergewindowtest.Harness, logged *logtest.Buffer, lost mergewindowtest.PostedCheckRun, attempts, posted int) {
+	t.Helper()
+	if got := h.GitHub.Attempts(); got != attempts {
+		t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-attempts, h.Posted()[posted:])
+	}
+	requireFoundLines(t, logged, foundLine(lost, true))
+	var id int64
+	var conclusion, title string
+	var confirmed bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
+		mergewindowtest.Repo, lost.Head).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != lost.Conclusion || title != lost.Title || !confirmed {
+		t.Fatalf("the posted run at %s = %d %s %q confirmed %t (%v), want the lost create's run %d %s %q, confirmed",
+			lost.Head, id, conclusion, title, confirmed, err, lost.ID, lost.Conclusion, lost.Title)
+	}
+	var unresolved int
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, lost.Head).Scan(&unresolved); err != nil || unresolved != 0 {
+		t.Fatalf("the unresolved check writes at %s = %d (%v), want the lost create's attempt retired", lost.Head, unresolved, err)
 	}
 }
 
@@ -870,7 +882,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			if row == "client timeout" {
 				old.GitHub = h.GitHubClient(githubapp.WithRequestTimeout(500 * time.Millisecond))
 			} else {
-				old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+				old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			}
 			arrived, release := make(chan struct{}), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
@@ -937,7 +949,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	x := newPair(t)
 	h := x.h
-	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()

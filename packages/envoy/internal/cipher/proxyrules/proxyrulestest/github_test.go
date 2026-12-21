@@ -1,18 +1,15 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_test.go
 //
 // The GitHub stand-in (github.go) does what it says it does, driven through the broker's own
-// GitHub App minter. The other stand-ins' rows, and the service helpers both files use, are in
-// airlocktest_test.go.
+// GitHub App minter. Its routes that leave the API, git and a job log's redirect, are in
+// github_routes_test.go, and a token's expiry on every route in github_expiry_test.go; the other
+// stand-ins' rows, and the service helpers these files use, are in airlocktest_test.go.
 package proxyrulestest
 
 import (
 	"context"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -23,8 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -67,7 +63,7 @@ func TestTheGitHubStandAnswersTheInstallationsItWasGiven(t *testing.T) {
 // answers for, and a key of this row's own, which is what the minter signs its App JWT with.
 func gitHubAppValue(t *testing.T) string {
 	t.Helper()
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatal(err)
@@ -102,79 +98,6 @@ func mintedGitHubToken(t *testing.T, value, owner string) string {
 		t.Fatalf("the minted value is no JSON object of installations: %v", err)
 	}
 	return held.Installations[owner].Token
-}
-
-// TestTheGitHubStandAnswersWhatATokenRequestAsked: the access_tokens answer is what the minter
-// checks its request against (its heldBy), so the stand-in has to say what the body it was sent
-// asked for - a selection of the repositories it named, and the permissions it named, with
-// metadata at read beside them, which GitHub grants with every installation token whatever the
-// body named - and "all" for a body that named no repositories at all. Against a stand-in that
-// answered the token alone, the minter would refuse every profile's token, since it refuses a
-// token that names no permissions.
-func TestTheGitHubStandAnswersWhatATokenRequestAsked(t *testing.T) {
-	service := newService(t, ServiceOptions{Plain: true})
-	service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}}).Answer)
-	client := clientOf(service)
-
-	for _, tc := range []struct {
-		name, body, selection string
-		repositories          []string
-		permissions           map[string]string
-	}{
-		{
-			name:         "a body naming repositories and permissions",
-			body:         `{"repositories":["proofs","widgets"],"permissions":{"contents":"read","metadata":"read"}}`,
-			selection:    "selected",
-			repositories: []string{"proofs", "widgets"},
-			permissions:  map[string]string{"contents": "read", "metadata": "read"},
-		},
-		{
-			name:        "a body naming permissions but not metadata, which the token holds at read all the same",
-			body:        `{"permissions":{"contents":"read"}}`,
-			selection:   "all",
-			permissions: map[string]string{"contents": "read", "metadata": "read"},
-		},
-		{
-			name:        "a body naming neither, which GitHub answers with all the installation holds",
-			selection:   "all",
-			permissions: standInGitHubPermissions,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.URL()+"/app/installations/7/access_tokens", strings.NewReader(tc.body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			status, body := answerOf(t, client, request)
-			if status != http.StatusCreated {
-				t.Fatalf("the token request answered %d: %s; want 201", status, body)
-			}
-			var answer struct {
-				Token               string `json:"token"`
-				RepositorySelection string `json:"repository_selection"`
-				Repositories        []struct {
-					Name string `json:"name"`
-				} `json:"repositories"`
-				Permissions map[string]string `json:"permissions"`
-			}
-			if err := json.Unmarshal([]byte(body), &answer); err != nil {
-				t.Fatalf("the answer is no installation token: %v", err)
-			}
-			names := make([]string, 0, len(answer.Repositories))
-			for _, repository := range answer.Repositories {
-				names = append(names, repository.Name)
-			}
-			if answer.RepositorySelection != tc.selection || !slices.Equal(names, tc.repositories) {
-				t.Errorf("the answer is a %q selection of %v; want %q of %v", answer.RepositorySelection, names, tc.selection, tc.repositories)
-			}
-			if !maps.Equal(answer.Permissions, tc.permissions) {
-				t.Errorf("the answer holds %v; want %v", answer.Permissions, tc.permissions)
-			}
-			if answer.Token == "" {
-				t.Error("the answer carries no token")
-			}
-		})
-	}
 }
 
 // TestTheGitHubStandHasTheMinterRefuseAScopeThatLeavesMetadataOut: GitHub grants metadata at read
@@ -495,107 +418,6 @@ func tokenRequests(seen []Request) int {
 	return count
 }
 
-// TestTheGitHubStandAnswersARepositoryOnlyToATokenThatReachesIt: a check spends a token of named
-// repositories at GitHub, so the stand-in has to answer the repository that token reaches and
-// refuse every other one - another repository of the same account, and a repository of another
-// account - and refuse a credential it never minted at all. A token of a scope that named no
-// repository reaches every repository of its own account and none of anyone else's, which is
-// the other scope it mints.
-func TestTheGitHubStandAnswersARepositoryOnlyToATokenThatReachesIt(t *testing.T) {
-	service := newService(t, ServiceOptions{Plain: true})
-	service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7, "zed-org": 9}}).Answer)
-	app := secrets.GitHubApp{Base: service.URL()}
-	value := gitHubAppValue(t)
-
-	named, err := app.Mint(t.Context(), secrets.MintRequest{Value: value, GitHub: acmeScope("proofs")})
-	if err != nil {
-		t.Fatalf("mint a token of one repository: %v", err)
-	}
-	// The record a check reads the scope back from: the token request named that one repository
-	// and nothing else.
-	asked := service.Requests()
-	if last := asked[len(asked)-1]; last.Path != "/app/installations/7/access_tokens" || !strings.Contains(last.Body, `"repositories":["proofs"]`) {
-		t.Fatalf("the stand-in was last asked %s %s with %s; want the token request for proofs alone", last.Method, last.Path, last.Body)
-	}
-	wide, err := app.Mint(t.Context(), secrets.MintRequest{Value: value, GitHub: acmeScope()})
-	if err != nil {
-		t.Fatalf("mint a token of every repository: %v", err)
-	}
-	namedToken := mintedGitHubToken(t, named.Value, "acme-org")
-	wideToken := mintedGitHubToken(t, wide.Value, "acme-org")
-
-	client := clientOf(service)
-	for _, tc := range []struct {
-		name, path, credential, full string
-		want                         int
-	}{
-		{"the repository the scope names", "/repos/acme-org/proofs", "Bearer " + namedToken, "acme-org/proofs", http.StatusOK},
-		{"that repository under GitHub's other scheme", "/repos/acme-org/proofs", "token " + namedToken, "acme-org/proofs", http.StatusOK},
-		{"another repository of the same account", "/repos/acme-org/widgets", "Bearer " + namedToken, "", http.StatusNotFound},
-		{"a repository of another account", "/repos/zed-org/proofs", "Bearer " + namedToken, "", http.StatusNotFound},
-		{"a credential this stand-in never minted", "/repos/acme-org/proofs", "Bea" + "rer ghs_no_token_of_this_runs", "", http.StatusUnauthorized},
-		{"any repository of the account, for a token that named none", "/repos/acme-org/widgets", "Bearer " + wideToken, "acme-org/widgets", http.StatusOK},
-		{"another account's repository, for that same token", "/repos/zed-org/proofs", "Bearer " + wideToken, "", http.StatusNotFound},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+tc.path, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			request.Header.Set("Authorization", tc.credential)
-			status, body := answerOf(t, client, request)
-			if status != tc.want {
-				t.Fatalf("the read of %s answered %d: %s; want %d", tc.path, status, body, tc.want)
-			}
-			if tc.full != "" && !strings.Contains(body, `"full_name":"`+tc.full+`"`) {
-				t.Errorf("the repository answered %s; want the one named %s", body, tc.full)
-			}
-		})
-	}
-}
-
-// TestTheGitHubStandRevokesATokenItMinted: a caller gives a token back as the token itself, which
-// is what the broker's minter does with a token it will not release, so the stand-in has to
-// answer that route as GitHub does: 204 with no body for a token it minted, which reaches
-// nothing afterwards, and 401 for a credential it never minted, as its repository route answers
-// one.
-func TestTheGitHubStandRevokesATokenItMinted(t *testing.T) {
-	service := newService(t, ServiceOptions{Plain: true})
-	service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}}).Answer)
-	minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{
-		Name: "legion-github-app", Value: gitHubAppValue(t), GitHub: acmeScope(),
-	})
-	if err != nil {
-		t.Fatalf("mint a github-app secret against the stand-in: %v", err)
-	}
-	token := mintedGitHubToken(t, minted.Value, "acme-org")
-	client := clientOf(service)
-	// ask is one call to the stand-in with credential, which is the whole of what the two routes
-	// below decide on.
-	ask := func(method, path, credential string) (int, string) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), method, service.URL()+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+credential)
-		return answerOf(t, client, request)
-	}
-
-	if status, body := ask(http.MethodGet, "/repos/acme-org/proofs", token); status != http.StatusOK {
-		t.Fatalf("the read with the minted token answered %d: %s; want 200 before the revoke", status, body)
-	}
-	if status, body := ask(http.MethodDelete, "/installation/token", token); status != http.StatusNoContent || strings.TrimSpace(body) != "" {
-		t.Fatalf("the revoke answered %d: %q; want 204 and no body", status, body)
-	}
-	if status, body := ask(http.MethodGet, "/repos/acme-org/proofs", token); status != http.StatusUnauthorized {
-		t.Fatalf("the read with the revoked token answered %d: %s; want 401, as a credential this stand-in never minted reads", status, body)
-	}
-	if status, body := ask(http.MethodDelete, "/installation/token", "ghs_no_token_of_this_runs"); status != http.StatusUnauthorized {
-		t.Fatalf("the revoke of a credential this stand-in never minted answered %d: %s; want 401", status, body)
-	}
-}
-
 // TestTheGitHubStandAnswersTheMintersOwnRevoke: the widening option is the one path that makes
 // the broker's minter revoke a token, so it is what proves the revoke route serves that minter.
 // The release is still refused with nothing released, the revoke is the last call the stand-in
@@ -625,245 +447,64 @@ func TestTheGitHubStandAnswersTheMintersOwnRevoke(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandsRoutesAnswerByWhatATokenHolds: the three routes a GitHub profile's reach is
-// read at answer by the permissions the token holds, as GitHub does: a deploy-key list needs
-// administration, an organization's installations need organization_administration, and a
-// commit status needs statuses at write, with 422 for a commit other than GitHubCommitSHA, the one
-// every repository holds. A token of another account, or of other repositories, finds nothing
-// there; a credential the stand never minted, and one the minter gave back, are refused as GitHub
-// refuses bad credentials. What a token holds is what the token route answered it holds.
-func TestTheGitHubStandsRoutesAnswerByWhatATokenHolds(t *testing.T) {
-	service := newService(t, ServiceOptions{Plain: true})
-	service.AnswerWith(NewGitHubStand(GitHubOptions{
-		Installations: map[string]int64{"acme-org": 7, "ada": 8},
-		Permissions: map[string]map[string]string{
-			"acme-org": {"metadata": "read", "administration": "read", "organization_administration": "read", "statuses": "write"},
-		},
-		DistinctTokens: true,
-	}).Answer)
-	client := clientOf(service)
-	// call is one request of the stand-in with token as its bearer, none for "", made for t.
-	call := func(t *testing.T, method, path, token, body string) (int, string) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), method, service.URL()+path, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if token != "" {
-			request.Header.Set("Authorization", "Bearer "+token)
-		}
-		return answerOf(t, client, request)
-	}
-	mint := func(asked string) string {
-		t.Helper()
-		status, body := call(t, http.MethodPost, "/app/installations/7/access_tokens", "", asked)
-		var answer struct {
-			Token string `json:"token"`
-		}
-		if status != http.StatusCreated || json.Unmarshal([]byte(body), &answer) != nil || answer.Token == "" {
-			t.Fatalf("the token request %s answered %d %s; want 201 and a token", asked, status, body)
-		}
-		return answer.Token
-	}
-	administrator := mint(`{"repositories":["proofs"],"permissions":{"administration":"read"}}`)
-	reader := mint(`{"repositories":["proofs"],"permissions":{"metadata":"read"}}`)
-	organization := mint(`{"permissions":{"organization_administration":"read"}}`)
-	statusWriter := mint(`{"repositories":["proofs"],"permissions":{"statuses":"write"}}`)
-	statusReader := mint(`{"repositories":["proofs"],"permissions":{"statuses":"read"}}`)
-	givenBack := mint(`{"repositories":["proofs"],"permissions":{"administration":"read"}}`)
-	if status, body := call(t, http.MethodDelete, "/installation/token", givenBack, ""); status != http.StatusNoContent {
-		t.Fatalf("the revoke answered %d %s; want 204", status, body)
-	}
-
-	const state = `{"state":"success","context":"stand-in"}`
-	commit := "/repos/acme-org/proofs/statuses/" + GitHubCommitSHA
-	for _, tc := range []struct {
-		name, token, method, path, body string
-		want                            int
-	}{
-		{"a deploy-key list, to a token holding administration", administrator, http.MethodGet, "/repos/acme-org/proofs/keys", "", http.StatusOK},
-		{"a deploy-key list, to a token without it", reader, http.MethodGet, "/repos/acme-org/proofs/keys", "", http.StatusForbidden},
-		{"a deploy-key list of a repository outside the token", administrator, http.MethodGet, "/repos/acme-org/widgets/keys", "", http.StatusNotFound},
-		{"a deploy-key list of another account's repository", administrator, http.MethodGet, "/repos/ada/proofs/keys", "", http.StatusNotFound},
-		{"an organization's installations, to a token holding organization_administration", organization, http.MethodGet, "/orgs/acme-org/installations", "", http.StatusOK},
-		{"an organization's installations, to a token without it", administrator, http.MethodGet, "/orgs/acme-org/installations", "", http.StatusForbidden},
-		{"another organization's installations", organization, http.MethodGet, "/orgs/ada/installations", "", http.StatusNotFound},
-		{"a commit status, to a token holding statuses at write", statusWriter, http.MethodPost, commit, state, http.StatusCreated},
-		{"a commit status for a commit the repository does not hold", statusWriter, http.MethodPost, "/repos/acme-org/proofs/statuses/" + strings.Repeat("0", 40), state, http.StatusUnprocessableEntity},
-		{"a commit status, to a token holding statuses at read", statusReader, http.MethodPost, commit, state, http.StatusForbidden},
-		{"a credential the stand never minted", "ghs_minted_by_nobody", http.MethodGet, "/repos/acme-org/proofs/keys", "", http.StatusUnauthorized},
-		{"a token the minter gave back", givenBack, http.MethodGet, "/repos/acme-org/proofs/keys", "", http.StatusUnauthorized},
+// TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag: GET /repos/{owner}/{repo}
+// and GET /repos/{owner}/{repo}/commits each answer with an ETag, and 304 and no body to the next
+// read under the same token that names that ETag in If-None-Match. A read under another token of
+// the same scope that names it is answered whole again, under a new ETag, as GitHub answers a
+// validator another credential was given; a token the stand never minted is refused 401.
+func TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag(t *testing.T) {
+	for _, route := range []struct{ path, holds string }{
+		{"/repos/acme-org/widgets", `"full_name":"acme-org/widgets"`},
+		{"/repos/acme-org/widgets/commits", GitHubCommitSHA},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if status, body := call(t, tc.method, tc.path, tc.token, tc.body); status != tc.want {
-				t.Errorf("%s %s answered %d %s; want %d", tc.method, tc.path, status, body, tc.want)
-			}
-		})
-	}
-}
-
-// appJWT is an App's JSON Web Token as GitHub reads one, signed with key: RS256, issued at iat by
-// the App 123456, ending at exp. githubappjwt.Sign writes one signed for ten minutes, the most
-// GitHub takes; this writes any span, so a row can sign one for longer.
-func appJWT(t *testing.T, key *rsa.PrivateKey, iat, exp time.Time) string {
-	t.Helper()
-	claims, err := json.Marshal(map[string]any{"iat": iat.Unix(), "exp": exp.Unix(), "iss": "123456"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(claims)
-	digest := sha256.Sum256([]byte(signing))
-	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return signing + "." + base64.RawURLEncoding.EncodeToString(signature)
-}
-
-// TestTheGitHubStandAnswersTheAppOnlyToItsKey: GET and HEAD /app are what a caller acting as the
-// App itself calls, with the App's JSON Web Token as its bearer, so the stand answers 200 to a
-// token the App's key (GitHubOptions.AppKey) verifies and that is signed for at most ten minutes,
-// as GitHub takes one, and 401 to every other credential: a token of another key, one signed for
-// eleven minutes, an installation token the stand minted, none at all, and any token at a stand
-// given no key. It records every call either way, so a check reads what reached it.
-func TestTheGitHubStandAnswersTheAppOnlyToItsKey(t *testing.T) {
-	appKey, _ := githubapptest.Key(t)
-	otherKey, _ := githubapptest.Key(t)
-	keyed := newService(t, ServiceOptions{Plain: true})
-	keyed.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, AppKey: &appKey.PublicKey}).Answer)
-	keyless := newService(t, ServiceOptions{Plain: true})
-	keyless.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}}).Answer)
-
-	now := time.Now()
-	signed, err := githubappjwt.Sign("123456", appKey, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherSigned, err := githubappjwt.Sign("123456", otherKey, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, body := answerOf(t, clientOf(keyed), func() *http.Request {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, keyed.URL()+"/app/installations/7/access_tokens", strings.NewReader(`{"permissions":{"metadata":"read"}}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return request
-	}())
-	var minted struct {
-		Token string `json:"token"`
-	}
-	if status != http.StatusCreated || json.Unmarshal([]byte(body), &minted) != nil || minted.Token == "" {
-		t.Fatalf("the token request answered %d %s; want 201 and a token", status, body)
-	}
-
-	for _, row := range []struct {
-		name       string
-		service    *Service
-		method     string
-		credential string
-		want       int
-	}{
-		{"GET with a token of the App's key", keyed, http.MethodGet, "Bearer " + signed, http.StatusOK},
-		{"HEAD with that token", keyed, http.MethodHead, "Bearer " + signed, http.StatusOK},
-		{"a token of another key", keyed, http.MethodGet, "Bearer " + otherSigned, http.StatusUnauthorized},
-		{"a token of the App's key signed for eleven minutes", keyed, http.MethodGet, "Bearer " + appJWT(t, appKey, now.Add(-time.Minute), now.Add(10*time.Minute)), http.StatusUnauthorized},
-		{"an installation token the stand minted", keyed, http.MethodGet, "Bearer " + minted.Token, http.StatusUnauthorized},
-		{"no credential", keyed, http.MethodGet, "", http.StatusUnauthorized},
-		{"a token of the App's key at a stand given no key", keyless, http.MethodGet, "Bearer " + signed, http.StatusUnauthorized},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			request, err := http.NewRequestWithContext(t.Context(), row.method, row.service.URL()+"/app", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if row.credential != "" {
-				request.Header.Set("Authorization", row.credential)
-			}
-			before := len(row.service.Requests())
-			if status, body := answerOf(t, clientOf(row.service), request); status != row.want {
-				t.Errorf("%s /app answered %d %s; want %d", row.method, status, body, row.want)
-			}
-			seen := row.service.Requests()[before:]
-			if len(seen) != 1 || seen[0].Method != row.method || seen[0].Path != "/app" {
-				t.Errorf("the stand recorded %+v; want the one %s /app", seen, row.method)
-			}
-		})
-	}
-}
-
-// TestTheGitHubStandListsATokensRepositories: GET /installation/repositories answers what a token
-// reaches in the shape GitHub answers it, a total_count and each repository's full_name, name and
-// owner's login: a token minted for named repositories lists those alone, and a token of every
-// repository lists the repositories GitHubOptions.Repositories gives its account, sorted by name.
-// A credential the stand never minted is refused 401.
-func TestTheGitHubStandListsATokensRepositories(t *testing.T) {
-	service := newService(t, ServiceOptions{Plain: true})
-	service.AnswerWith(NewGitHubStand(GitHubOptions{
-		Installations: map[string]int64{"acme-org": 7},
-		Repositories:  map[string][]string{"acme-org": {"widgets", "gadgets"}},
-	}).Answer)
-	client := clientOf(service)
-	call := func(t *testing.T, method, path, token, body string) (int, string) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), method, service.URL()+path, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if token != "" {
-			request.Header.Set("Authorization", "Bearer "+token)
-		}
-		return answerOf(t, client, request)
-	}
-	mint := func(asked string) string {
-		t.Helper()
-		status, body := call(t, http.MethodPost, "/app/installations/7/access_tokens", "", asked)
-		var answer struct {
-			Token string `json:"token"`
-		}
-		if status != http.StatusCreated || json.Unmarshal([]byte(body), &answer) != nil || answer.Token == "" {
-			t.Fatalf("the token request %s answered %d %s; want 201 and a token", asked, status, body)
-		}
-		return answer.Token
-	}
-	named := mint(`{"repositories":["widgets"],"permissions":{"metadata":"read"}}`)
-	wide := mint(`{"permissions":{"metadata":"read"}}`)
-
-	for _, row := range []struct {
-		name, token string
-		want        []string
-	}{
-		{"a token of one named repository", named, []string{"widgets"}},
-		{"a token of every repository", wide, []string{"gadgets", "widgets"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			status, body := call(t, http.MethodGet, "/installation/repositories?per_page=100", row.token, "")
-			var listed struct {
-				TotalCount   int `json:"total_count"`
-				Repositories []struct {
-					FullName string `json:"full_name"`
-					Name     string `json:"name"`
-					Owner    struct {
-						Login string `json:"login"`
-					} `json:"owner"`
-				} `json:"repositories"`
-			}
-			if status != http.StatusOK || json.Unmarshal([]byte(body), &listed) != nil {
-				t.Fatalf("GET /installation/repositories answered %d %s; want 200 and a listing", status, body)
-			}
-			var names []string
-			for _, repository := range listed.Repositories {
-				if repository.FullName != "acme-org/"+repository.Name || repository.Owner.Login != "acme-org" {
-					t.Errorf("the listing names %+v; want a repository of acme-org, its full_name acme-org/<name>", repository)
+		t.Run(route.path, func(t *testing.T) {
+			service := newService(t, ServiceOptions{Plain: true})
+			service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
+			scope := acmeScope("widgets")
+			scope.Value = githubname.ValueToken
+			mint := func() string {
+				t.Helper()
+				minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{Value: gitHubAppValue(t), GitHub: scope})
+				if err != nil || minted.Value == "" {
+					t.Fatalf("mint a token of acme-org/widgets: %q, %v", minted.Value, err)
 				}
-				names = append(names, repository.Name)
+				return minted.Value
 			}
-			if listed.TotalCount != len(row.want) || !slices.Equal(names, row.want) {
-				t.Errorf("the listing is %d repositories, %v; want %d, %v", listed.TotalCount, names, len(row.want), row.want)
+			first, second := mint(), mint()
+			read := func(token, etag string) (int, string, string) {
+				t.Helper()
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+route.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+token)
+				if etag != "" {
+					request.Header.Set("If-None-Match", etag)
+				}
+				answer, err := http.DefaultClient.Do(request)
+				if err != nil {
+					t.Fatalf("read %s: %v", route.path, err)
+				}
+				defer answer.Body.Close()
+				body := new(strings.Builder)
+				if _, err := io.Copy(body, answer.Body); err != nil {
+					t.Fatalf("read the answer: %v", err)
+				}
+				return answer.StatusCode, answer.Header.Get("ETag"), body.String()
+			}
+			status, etag, body := read(first, "")
+			if status != http.StatusOK || etag == "" || !strings.Contains(body, route.holds) {
+				t.Fatalf("the first read = %d, ETag %q, %s; want 200, an ETag and %s", status, etag, body, route.holds)
+			}
+			if status, again, body := read(first, etag); status != http.StatusNotModified || again != etag || body != "" {
+				t.Errorf("the same token's revalidation = %d, ETag %q, %q; want 304, the same ETag and no body", status, again, body)
+			}
+			if status, other, body := read(second, etag); status != http.StatusOK || other == "" || other == etag || !strings.Contains(body, route.holds) {
+				t.Errorf("another token's revalidation of that ETag = %d, ETag %q, %s; want 200, a new ETag and %s", status, other, body, route.holds)
+			}
+			if status, _, body := read("ghs_minted_by_nobody", etag); status != http.StatusUnauthorized {
+				t.Errorf("a credential the stand never minted read %s: %d %s; want 401", route.path, status, body)
 			}
 		})
-	}
-	if status, body := call(t, http.MethodGet, "/installation/repositories", "ghs_minted_by_nobody", ""); status != http.StatusUnauthorized {
-		t.Errorf("a credential the stand never minted read the listing: %d %s; want 401", status, body)
 	}
 }

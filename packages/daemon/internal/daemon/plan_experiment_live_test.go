@@ -271,10 +271,11 @@ func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 }
 
 // legionState runs the `legion state` this run built, with args, as an operator's shell runs it
-// against the daemon, and answers what it printed; a run that fails fails the proof.
+// against the daemon, and answers what it printed; a run that fails fails the proof. It presents
+// the daemon's operator bearer (--operator-token-file), which every state read needs.
 func (l *experimentLive) legionState(args ...string) string {
 	l.t.Helper()
-	command := exec.Command(l.legion, append([]string{"state"}, args...)...)
+	command := exec.Command(l.legion, append([]string{"state", "--operator-token-file", l.r.d.cfg.OperatorTokenFile}, args...)...)
 	command.Dir = l.cliHome
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.cliHome, "LEGION_DAEMON_URL=" + l.r.d.base}
 	var stdout, stderr bytes.Buffer

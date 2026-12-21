@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -47,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type layoutCaptureRun struct {
@@ -177,7 +179,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		envoyToken: "claude-layout-" + randomSuffix(t), repo: burstableLiveRepository}
 	r.tools.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
 	r.tools.envoyTokenFile = r.tools.secretFile("envoy-token", r.tools.envoyToken)
-	r.tools.dispatchTokenFile = r.tools.secretFile("dispatch-token", "placeholder-layout-dispatch")
 	r.board = newLiveDispatch(t, r.project)
 	r.front = serveRoleProfileDispatch(t, r.tools)
 	r.front.use(r.board, r.project)
@@ -196,7 +197,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		if _, ok := r.model.take(w, req); !ok {
 			return
 		}
-		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("WAITING on the capture driver's next task."))
+		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("Standing by for the capture driver's next task."))
 	}))
 	r.tools.natsURL = r.tools.startNATS()
 	r.tools.startListener()
@@ -273,7 +274,7 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 		Dir: r.work, Project: r.project, StateDir: filepath.Join(r.work, "state"), DSN: r.storeDSN,
 		Bind: r.tools.bind, AdvertiseHost: r.tools.host, Port: r.apiPort, WorkerStreamPort: r.streamPort,
 		DaemonURL: r.answers.url, EnvoyURL: r.tools.listener, DispatchURL: r.front.url, NatsURLs: []string{r.tools.natsURL},
-		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, DispatchFile: r.tools.dispatchTokenFile,
+		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, Broker: kindBrokerFromEnv(r.t),
 		Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, PodEnv: podEnv,
 		ProviderKeys: map[string]string{claudeKeyVariable: "ANTHROPIC_API_KEY_STANDIN"},
 	})
@@ -310,6 +311,7 @@ func (r *layoutCaptureRun) boot(name, image string) {
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
 				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
+
 			})
 			return rt, err
 		},
@@ -329,7 +331,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		HandedOver: true, Rank: "U"}
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
 			return err
 		}
 		if err := (&liveProof{records: records}).admit(ctx, tx, issue); err != nil || !configured {
@@ -354,7 +356,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			record.NameAgents(nil, nil, nil, rows)); err != nil {
 			return err
 		}
-		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log)
+		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log, workflowtest.Core)
 		return startRoles(ctx, tx, records, engine, member, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", issue, err)
@@ -393,10 +395,9 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	if err := json.Unmarshal(body, &granted); err != nil {
 		r.t.Fatalf("decode the implementer's completion grant: %v", err)
 	}
-	handoff := r.board.handoff(held.Issue, "implement", held.Session)
 	status, _ = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: granted.GrantID, Summary: "The capture task is ready for its configured checker.", Commit: repositoriesGitHubHead,
-		HandoffID: handoff, HandoffVersion: 1,
+		Report: handoffReport(held.Issue, held.Session, "implement"),
 	}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("advance %s from implementer to checker: status %d", held.Issue, status)
@@ -420,7 +421,7 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	})
 	r.writeJSON(filepath.Join(r.dir, "progression-"+held.Issue+".json"), map[string]any{
 		"at": time.Now().UTC(), "issue": held.Issue, "implementer": implementer, "session": held.Session,
-		"launchGeneration": held.Generation, "handoffID": handoff, "handoffVersion": 1, "commit": repositoriesGitHubHead,
+		"launchGeneration": held.Generation, "commit": repositoriesGitHubHead,
 		"completionStatus": status, "phaseAfter": phase.Step, "checker": checker,
 	})
 	r.suspend(implementer)
@@ -470,7 +471,7 @@ func (r *layoutCaptureRun) keepCheckerStep(dir string, held api.OperatorClaim) {
 		steps[1].Role != "checker" || steps[1].Type != planmodel.TypeTesting {
 		r.t.Fatalf("the checker is not running step 2 of implementer checker: phase %s, task %+v, steps %+v", issue.Phase, task, steps)
 	}
-	token, err := record.PlaceClaim(r.ptoken, issue.Key, held.Role, steps[1], true)
+	token, err := record.StepRunClaim(r.project, issue.Key, held.Role, steps[1], true)
 	if err != nil || token != held.Token {
 		r.t.Fatalf("the configured checker step runs on %s, not %s: %v", token, held.Token, err)
 	}
@@ -547,7 +548,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.keepCheckerStep(dir, held)
 	}
 	capture.DeliveredAt = time.Now().UTC()
-	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with WAITING on the capture driver."})
+	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)

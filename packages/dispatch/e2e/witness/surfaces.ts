@@ -13,8 +13,9 @@
  *  The agent bearer and the session cookies these reads carry never reach what they answer: a
  *  read answers statuses, codes, Markdown and trees, never a request's headers. */
 
-import { spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { request } from "node:http";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
@@ -76,14 +77,14 @@ export function processHook(
 }
 
 /** A process-local hook's listener and the dashboard host its server accepts. */
-export interface HookTarget {
+interface HookTarget {
   readonly port: number;
   readonly host: string;
   readonly label: string;
 }
 
 /** Calls a hook directly on the caller's port, without passing through the round-robin proxy. */
-export function hookAt(
+function hookAt(
   { port, host, label }: HookTarget,
   method: "GET" | "PUT" | "DELETE" | "POST",
   path: string,
@@ -167,6 +168,32 @@ export async function releaseAppendPause(
 /** What `process` did with the document's rooms (`GET .../_test/room-counters`). */
 export function roomCounters(artifactId: string, process: DispatchProcess): Promise<Answer> {
   return processHook(process, "GET", `/api/v1/artifacts/${artifactId}/_test/room-counters`);
+}
+
+/** What `process`'s schema-admission re-check did since it started
+ *  (`GET /api/v1/artifacts/_test/schema-rechecks`): its passes, the writable document sockets they
+ *  closed, and the live window that paces them, in milliseconds. */
+export interface SchemaRechecks {
+  readonly passes: number;
+  readonly closed: number;
+  readonly live_window_ms: number;
+}
+
+/** Reads `process`'s re-check counts (`SchemaRechecks`), refusing any answer but those. */
+export async function schemaRechecks(process: DispatchProcess): Promise<SchemaRechecks> {
+  const answer = await processHook(process, "GET", "/api/v1/artifacts/_test/schema-rechecks");
+  const body = answer.body as Partial<SchemaRechecks> | null;
+  if (
+    answer.status !== 200 ||
+    typeof body?.passes !== "number" ||
+    typeof body.closed !== "number" ||
+    typeof body.live_window_ms !== "number"
+  ) {
+    throw new Error(
+      `process ${process} answered its schema re-check counts ${answer.status} ${JSON.stringify(answer.body)}`
+    );
+  }
+  return { closed: body.closed, live_window_ms: body.live_window_ms, passes: body.passes };
 }
 
 /** One read of the document's live text on one process: its status, the error code of a refusal,
@@ -253,44 +280,85 @@ export async function servingBuild(
   };
 }
 
-/** The headless engine's tree of `markdown`, as a page that loads it starts from
- *  (`markdown-tree.ts`, run with bun), within `timeoutMs`. */
-export function markdownTree(markdown: string, timeoutMs = 60_000): Promise<DocumentJSON> {
+/** The worker's one headless reader (`markdown-tree.ts`, run with bun), with the reads it owes by
+ *  request id. */
+interface HeadlessReader {
+  readonly child: ChildProcessWithoutNullStreams;
+  readonly owed: Map<number, { resolve(tree: DocumentJSON): void; reject(error: Error): void }>;
+  next: number;
+}
+
+/** The worker's reader: undefined until the first read, and again once the reader has exited. */
+let reader: HeadlessReader | undefined;
+
+/** Each Markdown this worker has read, with its tree: a fixture's Markdown is read once for every
+ *  row of its case, and the engine answers one Markdown one way. */
+const trees = new Map<string, Promise<DocumentJSON>>();
+
+function headlessReader(): HeadlessReader {
+  if (reader !== undefined) return reader;
   const script = fileURLToPath(new URL("./markdown-tree.ts", import.meta.url));
   const child = spawn("bun", [script], { stdio: ["pipe", "pipe", "pipe"] });
-  const { promise, reject, resolve } = Promise.withResolvers<DocumentJSON>();
-  let out = "";
+  const started: HeadlessReader = { child, next: 0, owed: new Map() };
   let errors = "";
-  child.stdout.setEncoding("utf8");
+  const fail = (error: Error) => {
+    if (reader === started) reader = undefined;
+    for (const owed of started.owed.values()) owed.reject(error);
+    started.owed.clear();
+  };
   child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    out += chunk;
-  });
   child.stderr.on("data", (chunk: string) => {
     errors += chunk;
   });
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const answer = JSON.parse(line) as { id: number; tree?: DocumentJSON; error?: string };
+    const owed = started.owed.get(answer.id);
+    started.owed.delete(answer.id);
+    if (answer.tree === undefined)
+      owed?.reject(new Error(`the Markdown tree read failed: ${answer.error}`));
+    else owed?.resolve(answer.tree);
+  });
+  child.on("error", fail);
+  child.on("exit", (code, signal) =>
+    fail(new Error(`the Markdown reader exited ${code ?? signal}: ${errors.trim()}`))
+  );
+  child.stdin.on("error", () => {});
+  // The reader lives as long as the worker, and ends at its stdin's end when the worker does: no
+  // handle of it keeps the worker running.
+  child.unref();
+  for (const pipe of [child.stdin, child.stdout, child.stderr]) {
+    if ("unref" in pipe && typeof pipe.unref === "function") pipe.unref();
+  }
+  reader = started;
+  return started;
+}
+
+/** The headless engine's tree of `markdown`, as a page that loads it starts from, read by the
+ *  worker's one headless reader within `timeoutMs`. A read past it ends the reader, whose other
+ *  reads fail with it, and the next read starts another. */
+export function markdownTree(markdown: string, timeoutMs = 60_000): Promise<DocumentJSON> {
+  const kept = trees.get(markdown);
+  if (kept !== undefined) return kept;
+  const serving = headlessReader();
+  const id = serving.next++;
+  const { promise, reject, resolve } = Promise.withResolvers<DocumentJSON>();
   const timer = setTimeout(() => {
-    child.kill("SIGKILL");
+    serving.child.kill("SIGKILL");
     reject(new Error(`the Markdown tree read did not end within ${timeoutMs} ms`));
   }, timeoutMs);
-  child.on("error", (error) => {
-    clearTimeout(timer);
-    reject(error);
-  });
-  child.on("exit", (code) => {
-    clearTimeout(timer);
-    if (code !== 0) {
-      reject(new Error(`the Markdown tree read exited ${code}: ${errors.trim()}`));
-      return;
-    }
-    try {
-      resolve(JSON.parse(out) as DocumentJSON);
-    } catch (error) {
+  serving.owed.set(id, {
+    reject: (error) => {
+      clearTimeout(timer);
       reject(error);
-    }
+    },
+    resolve: (tree) => {
+      clearTimeout(timer);
+      resolve(tree);
+    },
   });
-  child.stdin.on("error", () => {});
-  child.stdin.end(markdown);
+  serving.child.stdin.write(`${JSON.stringify({ id, markdown })}\n`);
+  trees.set(markdown, promise);
+  promise.catch(() => trees.delete(markdown));
   return promise;
 }
 
@@ -472,9 +540,10 @@ interface KeptEdit extends Omit<StoredEdit, "update"> {
   readonly update: Uint8Array;
 }
 
-/** Every edit of `artifactId` the page's pending-edit store holds, from every client. A page that
- *  never opened the store holds none, and the read opens no database it would then find empty of
- *  the store its own open creates. */
+/** Every edit of `artifactId` the page's pending-edit store holds, from every client, in either
+ *  key form: a build before the kept rows keys a row by the document's id, and this tree's pages
+ *  by `"\u0001"` and the id (`pending-edits.ts`). A page that never opened the store holds none,
+ *  and the read opens no database it would then find empty of the store its own open creates. */
 export async function pendingRows(page: Page, artifactId: string): Promise<PendingRow[]> {
   const rows = await page.evaluate(async (id): Promise<StoredEdit[]> => {
     const name = "dispatch-pending-edits";
@@ -487,24 +556,25 @@ export async function pendingRows(page: Page, artifactId: string): Promise<Pendi
     const database = await opened.promise;
     try {
       if (!database.objectStoreNames.contains("edits")) return [];
-      const read = Promise.withResolvers<StoredEdit[]>();
-      const reading = database
-        .transaction("edits", "readonly")
-        .objectStore("edits")
-        .getAll(IDBKeyRange.bound([id], [id, []]));
-      reading.onerror = () => read.reject(reading.error);
-      reading.onsuccess = () => {
-        const found = reading.result as KeptEdit[];
-        read.resolve(
-          found.map((row) => ({
-            at: row.at,
-            clientId: row.clientId,
-            seq: row.seq,
-            update: Array.from(row.update),
-          }))
-        );
-      };
-      return await read.promise;
+      const store = database.transaction("edits", "readonly").objectStore("edits");
+      const forms = [id, `\u0001${id}`].map((storedId) => {
+        const read = Promise.withResolvers<StoredEdit[]>();
+        const reading = store.getAll(IDBKeyRange.bound([storedId], [storedId, []]));
+        reading.onerror = () => read.reject(reading.error);
+        reading.onsuccess = () => {
+          const found = reading.result as KeptEdit[];
+          read.resolve(
+            found.map((row) => ({
+              at: row.at,
+              clientId: row.clientId,
+              seq: row.seq,
+              update: Array.from(row.update),
+            }))
+          );
+        };
+        return read.promise;
+      });
+      return (await Promise.all(forms)).flat();
     } finally {
       database.close();
     }

@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -36,7 +38,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	read("pass.json", &manifest)
 	read("membership.json", &membership)
 	var logs testlog.Buffer
-	t.Run("boot_and_stop", func(t *testing.T) {
+	if !runOrSkip(t, "boot_and_stop", "no daemon ran whose receipts this test reads", func(t *testing.T) {
 		github := rateStandInFor(t, map[string][]rateInstallation{
 			"1": {{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
 			"2": {{id: "87", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
@@ -47,11 +49,18 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 			Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 			Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 		}
+		// The project's live record names acme/widgets, which the sampled reader's read lease on
+		// acme names; held, its task stopped, so no role works it.
+		live := runningRoot(cfg.Project+"-1", phase.Held)
+		live.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
+		putPreviousRun(t, cfg, previousRun{issues: []record.Issue{live}})
 		if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
 			t.Fatal(err)
 		}
 		testwait.Eventually(t, "the daemon's initial sampled pass to finish", func() bool { return len(rateLines(t, logs.String())) >= 2 })
-	})
+	}) {
+		t.Fatalf("the subtest boot_and_stop failed; the daemon's log:\n%s", logs.String())
+	}
 	// The subtest's boot helper has drained and stopped the actual workflow.
 	raw := logs.String()
 	var opened, closed githubrate.Receipt

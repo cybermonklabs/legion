@@ -57,26 +57,80 @@ var recoveryBackOffs = func() []time.Duration {
 	}
 }()
 
+// recoveryMoments holds, for each fake clock waitForRecovery moves, the moments it has seen that
+// fake stand at, until the test that first waited on the fake ends. Its mutex guards the map
+// alone: a fake's moments are read and written only in the question SetWhen asks, under that
+// fake's own lock.
+var recoveryMoments = struct {
+	sync.Mutex
+	stood map[*clocktest.Fake]*[]time.Time
+}{stood: map[*clocktest.Fake]*[]time.Time{}}
+
+// momentsStoodOn is clock's entry in recoveryMoments, which the first wait on clock makes and the
+// end of t drops.
+func momentsStoodOn(t *testing.T, clock *clocktest.Fake) *[]time.Time {
+	recoveryMoments.Lock()
+	defer recoveryMoments.Unlock()
+	stood, kept := recoveryMoments.stood[clock]
+	if !kept {
+		stood = new([]time.Time)
+		recoveryMoments.stood[clock] = stood
+		t.Cleanup(func() {
+			recoveryMoments.Lock()
+			defer recoveryMoments.Unlock()
+			delete(recoveryMoments.stood, clock)
+		})
+	}
+	return stood
+}
+
 // waitForRecovery waits for cond, as waitFor does, while the client's recovery runs on clock, the
 // client's clock (WithClock), which only this moves: at each ask, it moves clock to a back-off the
-// recovery has armed since the clock last moved, one of recoveryBackOffs from where it stands. So
-// a recovery whose attempt failed, as one whose run of the hooks the row superseded by closing the
-// connection under it, makes its next attempt at once rather than a back-off of the wall clock
-// later. A move fires every timer of the client's due by the moment it moves to, the back-off's and
-// any other armed on clock.
+// recovery has armed. So a recovery whose attempt failed, as one whose run of the hooks the row
+// superseded by closing the connection under it, makes its next attempt at once rather than a
+// back-off of the wall clock later.
+//
+// A recovery arms its back-off at a moment the clock stands at, one of recoveryBackOffs later.
+// The mover records each polled present and the deadlines pending before a selected move,
+// through its target. It keeps those positions back to RecoveryMaxBackoff before the present
+// (a back-off armed earlier has fired), and moves to the earliest armed deadline that lies one
+// of recoveryBackOffs after one of them. Read from the present alone, a back-off armed before a move
+// to another timer at a back-off's offset lies at an offset that is no back-off, and the recovery
+// waits on it for ever.
+//
+// Those moments are clock's, not one wait's (momentsStoodOn). A wait ends once cond holds, and
+// cond can hold while the recovery still waits on a back-off: SubOK holds once an attempt has bound
+// the subscription, and that attempt's run of the hooks can then fail and arm a back-off. A move
+// the wait made to another timer leaves that back-off at an offset from the present that is no
+// back-off. A close after the wait starts no recovery while that one runs (recover), so the next
+// wait on clock must find that back-off from the moment it was armed at, which only the earlier
+// wait saw.
 func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func() bool) {
 	t.Helper()
+	stood := momentsStoodOn(t, clock)
+	stand := func(at time.Time) {
+		if !slices.ContainsFunc(*stood, at.Equal) {
+			*stood = append(*stood, at)
+		}
+	}
+	isBackOffEnd := func(end time.Time) bool {
+		return slices.ContainsFunc(*stood, func(at time.Time) bool { return slices.Contains(recoveryBackOffs, end.Sub(at)) })
+	}
 	waitFor(t, desc, func() bool {
 		if cond() {
 			return true
 		}
 		clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			for _, backOff := range recoveryBackOffs {
-				if end := now.Add(backOff); slices.ContainsFunc(armed, end.Equal) {
-					return end, true
-				}
+			stand(now)
+			*stood = slices.DeleteFunc(*stood, func(at time.Time) bool { return now.Sub(at) > bus.RecoveryMaxBackoff })
+			end := slices.IndexFunc(armed, isBackOffEnd)
+			if end < 0 {
+				return now, false
 			}
-			return now, false
+			for _, passed := range armed[:end+1] {
+				stand(passed)
+			}
+			return armed[end], true
 		})
 		return false
 	})
@@ -320,7 +374,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe core role lane: %v", err)
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush core publisher: %v", err)
 	}
 
@@ -329,7 +383,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 		if err := publisher.Publish("notifications.role.recovery", []byte("recovered")); err != nil {
 			t.Fatalf("publish to recovered core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush recovered core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -373,7 +427,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0
@@ -406,7 +460,7 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -987,7 +1041,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	// the publisher's, so the server holds both queue members before the first
 	// publish. Core NATS drops a message with no subscriber.
 	for name, client := range map[string]*bus.Client{"first": first, "second": second} {
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush %s subscription: %v", name, err)
 		}
 	}
@@ -996,7 +1050,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 			t.Fatalf("publish queue test message: %v", err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush queue test messages: %v", err)
 	}
 	waitFor(t, "one queue delivery per role event", func() bool {

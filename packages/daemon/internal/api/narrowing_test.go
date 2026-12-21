@@ -144,8 +144,11 @@ func droppedAt(t *testing.T, contract int) string {
 // row rather than failing it. Two bands write no line where their contract alone says they
 // should: below assignmentsContract, assignmentPlanContract's band finds no assignment left to
 // take `plan` from, because the earlier band already took `assignments` whole, and so drops
-// nothing; and below slotsReadingContract, workingHolderTimesContract's band finds no reading left
-// to take `working.oldest` from, because the earlier band already took `admission.slots` whole.
+// nothing; below slotsReadingContract, workingHolderTimesContract's band finds no reading left
+// to take `working.oldest` from, because the earlier band already took `admission.slots` whole;
+// and below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
+// on the waiting line's member, because the earlier band rebuilt the member from its place and
+// its length.
 //
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
@@ -172,6 +175,9 @@ func narrowingsExpected(state State, contract int) []string {
 			continue
 		}
 		if narrowing.contract == entryNumber(workingHolderTimesContract) && strip < entryNumber(slotsReadingContract) {
+			continue
+		}
+		if narrowing.contract == entryNumber(declaredWaitLineContract) && strip < whyAndLineFieldsContract {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)
@@ -665,12 +671,13 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// Below assignmentsContract the plan's band finds no assignment left, and below
+		// Below assignmentsContract the plan's band finds no assignment left, below
 		// slotsReadingContract workingHolderTimesContract's band, of the plan band's kind, finds no
-		// reading left, so neither writes one (narrowingsExpected).
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-2+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's and the working holders' oldest's, the retired entries' own, the hold reason's and the caches source's: %v",
-				len(want), len(stateNarrowings())-2, want)
+		// reading left, and below whyAndLineFieldsContract declaredWaitLineContract's band finds no
+		// `waitingOn` left, so none of the three writes one (narrowingsExpected).
+		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-3+3 {
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's, the working holders' oldest's and the line member's declared wait's, the retired entries' own, the hold reason's and the caches source's: %v",
+				len(want), len(stateNarrowings())-3, want)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {
@@ -932,5 +939,28 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 
 	if !slices.ContainsFunc(state.Capabilities, func(row CapabilityState) bool { return row.Source == cachesSource }) {
 		t.Errorf("the strip wrote through to the state the source answered: its capability rows are %+v", state.Capabilities)
+	}
+}
+
+func TestACallerBelowTheContractIsServedNoTasks(t *testing.T) {
+	const key = "LEGION-209" // The state fixture's one-task issue.
+	const dropped = "the issues' tasks"
+	at := entryNumber(tasksContract)
+	state := taskStateFixture(t)
+	latest, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at)
+	if tasks, ok := issueViews(t, latest)[key]["tasks"].([]any); !ok || len(tasks) != 1 {
+		t.Errorf("%s served at %d carries %v; want one task", key, at, tasks)
+	}
+	if slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
+		t.Errorf("a caller at %d was told the daemon dropped tasks: %+v", at, logs)
+	}
+	earlier, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at-1)
+	for key, issue := range issueViews(t, earlier) {
+		if tasks, present := issue["tasks"]; present {
+			t.Errorf("%s served at %d carries tasks %v", key, at-1, tasks)
+		}
+	}
+	if !slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
+		t.Errorf("a caller at %d was not told the daemon dropped tasks: %+v", at-1, logs)
 	}
 }

@@ -1,4 +1,7 @@
 name: Release envoy-infra
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # The envoy-infra Pulumi plugin and the envoy-infra command (packages/envoy/infra), released
 # together on an envoy-infra-v* tag of the commit the run checked out, as two archives per target
@@ -13,10 +16,11 @@ on:
     # Every input the plugin's and the command's builds read: packages/envoy (their module, and the
     # Envoy module whose packages they compile in), the root go.work and go.work.sum and the go.mod
     # and go.sum of the workspace's other modules, which choose the versions they build with, the
-    # notices script that writes their archives' notices, the list of the targets they build, the
-    # Pulumi CLI install the smoke test runs, with the tool manifest that names both sources of that
-    # CLI's row and the fetch helper the install reads them through, and this workflow. Which of
-    # them cut a version, the version step decides from what the two compile.
+    # notices script that writes their archives' notices with the module it builds go-licenses
+    # from, the list of the targets they build, the Pulumi CLI install the smoke test runs, with the
+    # tool manifest that names both sources of that CLI's row and the fetch helper the install reads
+    # them through, and this workflow. Which of them cut a version, the version step decides from
+    # what the two compile.
     paths:
       - "packages/envoy/**"
       - "go.work"
@@ -26,12 +30,20 @@ on:
       - "tools/go.mod"
       - "tools/go.sum"
       - "scripts/go-third-party-notices.sh"
+      - "tools/pinned/go-licenses/go.mod"
+      - "tools/pinned/go-licenses/go.sum"
       - ".github/envoy-infra-targets.json"
       - ".github/actions/install-pulumi/**"
       - ".github/ci-tools.yaml"
       - ".github/scripts/ci-tools.sh"
       - ".github/workflows/release-envoy-infra.yaml"
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -56,8 +68,7 @@ env:
 jobs:
   # Says whether the run is on main, for build's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would release.
-  # .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says more. It holds
-  # no permission and checks nothing out.
+  # It holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -117,11 +128,11 @@ jobs:
           # .github/envoy-infra-targets.json lists, since GOOS and GOARCH decide which files, and so
           # which imports, a build compiles in; the go.mod and go.sum of each of those modules and
           # the go.work and go.work.sum binding them, which set the versions they build with; and
-          # the notices script and the target list, which decide what the archives hold. A commit
-          # touching none of them, such as one to the module's README or its live-test harness, cuts
-          # no version.
+          # the notices script, the module it builds go-licenses from and the target list, which
+          # decide what the archives hold. A commit touching none of them, such as one to the
+          # module's README or its live-test harness, cuts no version.
           infra=packages/envoy/infra
-          paths=(scripts/go-third-party-notices.sh .github/envoy-infra-targets.json)
+          paths=(scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum .github/envoy-infra-targets.json)
           # add <absolute path>: the path relative to the checkout. Every path the plugin builds
           # from must be one the push paths cover (packages/envoy, the root go.work and go.work.sum,
           # and the go.mod and go.sum of the workspace's other modules): any other path is refused,
@@ -130,7 +141,8 @@ jobs:
             case $1 in
               "$PWD"/packages/envoy/* | "$PWD"/go.work | "$PWD"/go.work.sum | \
                 "$PWD"/packages/daemon/go.mod | "$PWD"/packages/daemon/go.sum | \
-                "$PWD"/tools/go.mod | "$PWD"/tools/go.sum)
+                "$PWD"/tools/go.mod | "$PWD"/tools/go.sum | \
+                "$PWD"/tools/pinned/go-licenses/go.mod | "$PWD"/tools/pinned/go-licenses/go.sum)
                 paths+=("${1#"$PWD"/}") ;;
               *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover"; exit 1 ;;
             esac
@@ -162,15 +174,17 @@ jobs:
           # accepts its own tag at this commit and its "Create GitHub release" reuses a published
           # release and publishes a draft one. The workflow tags the commit it checked out and
           # commits no bump, so no package directory is given. Otherwise it bumps from the newest
-          # envoy-infra-v* tag. The notices script and the target list are runtime inputs of the
-          # archives, so any change to one needs a new tag rather than a CI-only rebuild.
+          # envoy-infra-v* tag. The notices script, the module it builds go-licenses from and the
+          # target list are runtime inputs of the archives, so any change to one needs a new tag
+          # rather than a CI-only rebuild.
           # release-bump.sh reads a --patch-path only when it is also one of the paths after --.
           .github/scripts/release-push.sh version envoy-infra-v \
-            --patch-path scripts/go-third-party-notices.sh --patch-path .github/envoy-infra-targets.json \
+            --patch-path scripts/go-third-party-notices.sh --patch-path tools/pinned/go-licenses/go.mod \
+            --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
             -- "${paths[@]}" >> "$GITHUB_OUTPUT"
       # The module's vet, both live-test tags included, and its unit tests, before anything is
-      # built: ci.yaml's envoy-infra-build job runs them on a pull request only when Bazel selects
-      # the job, so the release checks the behaviour it publishes itself, as
+      # built: ci.yaml's test legs run them as Bazel targets in a merge group only when its change
+      # reaches them, so the release checks the behaviour it publishes itself, as
       # release-envoy-listener.yaml runs its container smoke test in its docker job before
       # release_publish publishes. Vet compiles the live tests without running them; the unit tests
       # start no container, so this job needs no Docker.
@@ -242,7 +256,8 @@ jobs:
               ./cmd/envoy-infra)
             tar czf "assets/$cli.tar.gz" -C out "$cli/envoy-infra" "$cli/THIRD_PARTY_NOTICES"
           done
-      # The Pulumi CLI the envoy-smoke job's live tests run, checked against its SHA-256 before it
+      # The Pulumi CLI that the infra module's live tests run in ci.yaml's test-x86_64 legs
+      # (//packages/envoy/infra/host:host_pulumilive_test), checked against its SHA-256 before it
       # is unpacked (.github/actions/install-pulumi).
       - name: Install the Pulumi CLI
         if: steps.version.outputs.skip != 'true'

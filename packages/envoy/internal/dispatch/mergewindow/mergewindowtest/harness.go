@@ -2,12 +2,8 @@ package mergewindowtest
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha1"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -62,7 +58,8 @@ type PullStack struct {
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
+// the reviews incomplete by answering no pull request for their next page.
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -70,6 +67,7 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
+	MoreReviewPages               bool
 	Mergeable                     string
 }
 
@@ -128,13 +126,14 @@ type GitHub struct {
 	checkMints                         map[string]int
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
-	// installationLookupRepo, installationLookupStatus and installationLookupFailures are
-	// RefuseInstallationLookups'.
-	installationLookupRepo                               string
-	installationLookupStatus, installationLookupFailures int
 
 	// requiredChecks is RequireChecks' required-check list for the repository's rules answer.
 	requiredChecks []string
+	// codeOwners and changedFiles are RequireCodeOwnerReview's: the base's .github/CODEOWNERS at
+	// any commit ("" while the rules require no code owner's review), and a pull request's changed
+	// files, from the default branch's head to its head.
+	codeOwners   string
+	changedFiles func(base, head string) ([]string, error)
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -142,13 +141,6 @@ func (g *GitHub) CheckMints(repo string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.checkMints[repo]
-}
-
-// RefuseInstallationLookups makes the next count installation lookups of repo answer status.
-func (g *GitHub) RefuseInstallationLookups(repo string, status, count int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.installationLookupRepo, g.installationLookupStatus, g.installationLookupFailures = repo, status, count
 }
 
 // SetInstallation makes id the App's installation on every repository of owner, as GitHub's
@@ -413,17 +405,31 @@ func (g *GitHub) recordPullRead(r *http.Request) {
 	}
 }
 
-// pullAnswer answers a REST read of a pull request, or of its commits, as ServePullReads says. The
-// caller holds the fake's lock.
+// pullAnswer answers a REST read of a pull request, or of its commits, as ServePullReads says, and
+// of its files, as RequireCodeOwnerReview says. The caller holds the fake's lock.
 func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	number, tail, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"+Repo+"/pulls/"), "/")
 	n, err := strconv.Atoi(number)
 	p, held := g.pulls[n]
 	switch {
-	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits"):
+	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits" && tail != "files"):
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	case tail == "commits":
 		g.encode(w, http.StatusOK, []any{})
+	case tail == "files" && g.changedFiles == nil:
+		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	case tail == "files":
+		names, err := g.changedFiles(g.base, p.Head)
+		if err != nil {
+			g.t.Errorf("list the files of #%d at %s: %v", n, p.Head, err)
+			g.encode(w, http.StatusInternalServerError, map[string]any{"message": err.Error()})
+			return
+		}
+		files := make([]any, len(names))
+		for i, name := range names {
+			files[i] = map[string]any{"filename": name, "status": "modified"}
+		}
+		g.encode(w, http.StatusOK, files)
 	default:
 		headRepo := Repo
 		if p.Cross {
@@ -439,7 +445,7 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 }
 
 // CIRecords is the harness's fake of the listener's CI record. A head has no record until
-// Failed gives it one; Absent and Refuse can override that record.
+// Failed, Running or Lacks gives it one; Absent and Refuse can override that record.
 type CIRecords struct {
 	mu      sync.Mutex
 	states  map[string]cistore.State
@@ -452,13 +458,32 @@ type CIRecords struct {
 // the record holds passed, ci-ok, the check the harness's repository requires, among them, so a
 // head's record holds a passing run of each required check unless names fails it.
 func (c *CIRecords) Failed(head string, names ...string) {
+	c.give(head, "ci-ok", names, func(check *cistore.Check) { check.Conclusion = "failure" })
+}
+
+// Running gives head's record the checks names still running, each a run with no conclusion yet,
+// a record present again. Every other check the record holds passed, as Failed leaves them.
+func (c *CIRecords) Running(head string, names ...string) {
+	c.give(head, "ci-ok", names, func(check *cistore.Check) { check.Status, check.Conclusion = "in_progress", "" })
+}
+
+// Lacks gives head's record no run of the checks names, a record present again that holds a
+// passing run of lint. Every other check the record holds passed, as Failed leaves them.
+func (c *CIRecords) Lacks(head string, names ...string) {
+	c.give(head, "lint", names, nil)
+}
+
+// give is the record of head that Failed, Running and Lacks give it: a run of always and of each
+// of names where it has none, every run passed, then each run of names changed by named, or
+// removed where named is nil.
+func (c *CIRecords) give(head, always string, names []string, named func(*cistore.Check)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.states[head]
 	if state.Checks == nil {
 		state.Checks = map[string]cistore.Check{}
 	}
-	for _, name := range append([]string{"ci-ok"}, names...) {
+	for _, name := range append([]string{always}, names...) {
 		if _, known := state.Checks[name]; !known {
 			c.next.CheckRunID++
 			state.Checks[name] = cistore.Check{Name: name, CheckRunID: c.next.CheckRunID}
@@ -467,7 +492,11 @@ func (c *CIRecords) Failed(head string, names ...string) {
 	for name, check := range state.Checks {
 		check.Status, check.Conclusion = "completed", "success"
 		if slices.Contains(names, name) {
-			check.Conclusion = "failure"
+			if named == nil {
+				delete(state.Checks, name)
+				continue
+			}
+			named(&check)
 		}
 		state.Checks[name] = check
 	}
@@ -579,18 +608,70 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 }
 
-// Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
+// RequireCodeOwnerReview makes the fake GitHub's rules require one approving review and a code
+// owner's review, as cybermonklabs/legion's main ruleset does, with codeOwners the base's
+// .github/CODEOWNERS at every commit. It also makes the fake answer the REST read of each pull
+// request (ServePullReads) and of its changed files: the paths the origin's git diff names from
+// the merge base of the default branch's head and the pull request's head to that head, as GitHub
+// lists them. A complete pass (Reconcile) reads the rules, the file and each pull request's files
+// at its head.
+func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	defer h.GitHub.mu.Unlock()
+	h.GitHub.codeOwners, h.GitHub.servePulls = codeOwners, true
+	h.GitHub.changedFiles = func(base, head string) ([]string, error) {
+		out, err := h.Origin.run(context.Background(), h.Origin.Repository(), nil, "diff", "-z", "--name-only", base+"..."+head)
+		return slices.DeleteFunc(strings.Split(out, "\x00"), func(name string) bool { return name == "" }), err
+	}
+}
+
+// Issue writes issue key of project, open, at priority (none for a negative priority) and board
+// rank rank, as a new issue or over the one there. The window ranks it by that board rank, then
+// its creation time, then its key; its priority orders nothing.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
 	if err != nil {
 		h.t.Fatalf("issue key %q has no number", key)
 	}
+	var stored *int
+	if priority >= 0 {
+		stored = &priority
+	}
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
 	h.Exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
-		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, priority, rank)
+		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, stored, rank)
+}
+
+// BlockedBy records issue as blocked by each of targets: each target is a start prerequisite of
+// issue, and inherits its rank while both are unfinished.
+func (h *Harness) BlockedBy(issue string, targets ...string) {
+	h.t.Helper()
+	h.Exec(`insert into issue_links (issue_key, kind, target_key) select $1, 'blocked_by', unnest($2::text[])`, issue, targets)
+}
+
+// Done closes issue key: a link to or from it lends no rank any more.
+func (h *Harness) Done(key string) {
+	h.t.Helper()
+	h.Exec(`update issues set status = 'done', closed_at = now() where key = $1`, key)
+}
+
+// Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
+// blocked by issue: issue's unfinished dependency closure holds them all, so with n past
+// deliveryrank.MaxClosure the window reads no rank of issue.
+func (h *Harness) Dependents(issue, project string, n int) {
+	h.t.Helper()
+	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
+	h.Exec(`
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
+		from generate_series(1, $2::int) n`, project, n)
+	h.Exec(`
+		insert into issue_links (issue_key, kind, target_key)
+		select $1::text || '-' || n, 'blocked_by', $3::text from generate_series(1, $2::int) n`, project, n, issue)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
@@ -758,6 +839,38 @@ func (h *Harness) Retitle(n int, title string, labels ...string) {
 // alone makes the approval count.
 func (h *Harness) Approve(n int, commit string) {
 	h.t.Helper()
+	h.ApproveAs(n, "alice", commit)
+}
+
+// ApproveAs is Approve by reviewer, an account that can write to Repo, in place of alice.
+func (h *Harness) ApproveAs(n int, reviewer, commit string) {
+	h.t.Helper()
+	h.review(n, reviewer, commit, "APPROVED")
+	h.refresh()
+}
+
+// RequestChanges is reviewer's request for changes of pull request n at commit, reviewer an
+// account that can write to Repo, delivered as Approve delivers an approval: the fake GitHub holds
+// it as reviewer's latest opinion first, then its event is delivered, then the refresh that event
+// requests reads the writers' reviews.
+func (h *Harness) RequestChanges(n int, reviewer, commit string) {
+	h.t.Helper()
+	h.review(n, reviewer, commit, "CHANGES_REQUESTED")
+	h.refresh()
+}
+
+// ApproveUnread is Approve with no refresh: the fake GitHub holds the approval and its event is
+// delivered, and the approval counts only once a refresh reads the writers' reviews (Refresh), as
+// before the reconcile reads the reviews the event wakes it for.
+func (h *Harness) ApproveUnread(n int, commit string) {
+	h.t.Helper()
+	h.review(n, "alice", commit, "APPROVED")
+}
+
+// review makes reviewer's review of pull request n at commit, in state, reviewer's latest opinion
+// as the fake GitHub holds it, with write access, and delivers its event.
+func (h *Harness) review(n int, reviewer, commit, state string) {
+	h.t.Helper()
 	h.mu.Lock()
 	h.reviews++
 	id := h.reviews
@@ -765,30 +878,57 @@ func (h *Harness) Approve(n int, commit string) {
 	h.mu.Unlock()
 	at := time.Now().UTC().Add(time.Duration(id) * time.Millisecond)
 	h.GitHub.update(n, func(p *Pull) {
-		others := slices.DeleteFunc(slices.Clone(p.Approvals), func(r Review) bool { return r.Reviewer == "alice" })
-		p.Approvals = append(others, Review{Reviewer: "alice", Commit: commit, WriteAccess: true, ID: int64(id), SubmittedAt: at})
+		others := slices.DeleteFunc(slices.Clone(p.Approvals), func(r Review) bool { return r.Reviewer == reviewer })
+		p.Approvals = append(others, Review{Reviewer: reviewer, Commit: commit, WriteAccess: true, State: state, ID: int64(id), SubmittedAt: at})
 	})
-	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(id),
-		"state": "approved", "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
+	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": reviewer, "review_id": strconv.Itoa(id),
+		"state": strings.ToLower(state), "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
+}
+
+// Refresh is the reconcile's refresh (refresh) for a test that delivered events with no refresh
+// (ApproveUnread, PushUnread, MoveUnread): one refresh reads what they all left due, as the
+// reconcile's runner, which refreshes at most once each wake gap and keeps a wake that arrives
+// during a refresh, reads together every approval the wakes before it left due.
+func (h *Harness) Refresh() {
+	h.t.Helper()
 	h.refresh()
 }
 
-// Dismiss delivers the dismissal of pull request n's last approval, which the fake GitHub holds
-// as dismissed first. Its event revokes standing readiness.
+// Dismiss delivers the dismissal of pull request n's last review, which the fake GitHub holds as
+// dismissed first. Its event revokes standing readiness.
 func (h *Harness) Dismiss(n int) {
 	h.t.Helper()
 	h.mu.Lock()
-	row := *h.heads[n]
+	id := int64(h.heads[n].reviewID)
 	h.mu.Unlock()
+	h.dismiss(n, id, func(r Review) bool { return r.ID == id })
+}
+
+// DismissOf is Dismiss of reviewer's latest review of pull request n, whatever review came after it.
+func (h *Harness) DismissOf(n int, reviewer string) {
+	h.t.Helper()
+	h.dismiss(n, 0, func(r Review) bool { return r.Reviewer == reviewer })
+}
+
+// dismiss marks dismissed each review of pull request n that which takes, as the fake GitHub holds
+// them, and delivers the dismissal's event: of the last review it took, by its id and reviewer, or
+// of review id, alice's, where it took none.
+func (h *Harness) dismiss(n int, id int64, which func(Review) bool) {
+	h.t.Helper()
+	h.mu.Lock()
+	head := h.heads[n].head
+	h.mu.Unlock()
+	reviewer := "alice"
 	h.GitHub.update(n, func(p *Pull) {
 		p.Approvals = slices.Clone(p.Approvals)
 		for i := range p.Approvals {
-			if p.Approvals[i].ID == int64(row.reviewID) {
+			if which(p.Approvals[i]) {
 				p.Approvals[i].Dismissed = true
+				id, reviewer = p.Approvals[i].ID, p.Approvals[i].Reviewer
 			}
 		}
 	})
-	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(row.reviewID), "head_sha": row.head})
+	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": reviewer, "review_id": strconv.FormatInt(id, 10), "head_sha": head})
 }
 
 // Settle delivers the checks settlement of pull request n at head, failed naming its failed
@@ -796,10 +936,17 @@ func (h *Harness) Dismiss(n int) {
 func (h *Harness) Settle(n int, head string, failed ...string) {
 	h.t.Helper()
 	h.CI.Failed(head, failed...)
+	h.SettleAsRecorded(n, head)
+}
+
+// SettleAsRecorded delivers the checks settlement of pull request n at head from head's record as
+// it stands, which CIRecords.Running or CIRecords.Lacks gives it.
+func (h *Harness) SettleAsRecorded(n int, head string) {
+	h.t.Helper()
 	state, _, _ := h.CI.Head(h.t.Context(), "o", "r", strconv.Itoa(n), head)
 	summary := cistore.SummaryOf(state)
 	// The fake CI record is per head and carries no pull request number; its owner, repository
-	// and SHA (CIRecords.Failed) give the settlement Repo and head.
+	// and SHA (CIRecords.give) give the settlement Repo and head.
 	summary.Number = strconv.Itoa(n)
 	raw, err := json.Marshal(summary)
 	if err != nil {
@@ -828,8 +975,9 @@ func (h *Harness) MergeGroup(head string) {
 	h.Deliver(map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": head, "head_ref": "gh-readonly-queue/main/pr-1", "base_sha": h.Origin.SHA("main")})
 }
 
-// Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
-// which Commit commits. It clones the worktree once on first use under h.mu.
+// Work answers the harness's worktree of the origin, a clone with every named fixture commit and
+// every commit Commit made before it, which Commit wrote into the origin alone; Commit makes each
+// later commit in it too. It clones the worktree once on first use under h.mu.
 func (h *Harness) Work() string {
 	h.t.Helper()
 	h.mu.Lock()
@@ -841,9 +989,18 @@ func (h *Harness) Work() string {
 }
 
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
-// It uses Work's worktree, so a harness that calls neither Work nor Commit clones nothing.
+// While the harness has no worktree, Commit writes the commit into the origin alone
+// (commitOnOrigin), with no clone, under h.mu; a worktree Work makes, under h.mu too, clones the
+// origin, so it holds every commit Commit made before it. Once a worktree exists, Commit also
+// makes each commit in it (Origin.Commit).
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
+	h.mu.Lock()
+	if h.work == "" {
+		defer h.mu.Unlock()
+		return h.Origin.commitOnOrigin(h.t, parent, message, files)
+	}
+	h.mu.Unlock()
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
@@ -889,30 +1046,15 @@ func (h *Harness) Posted() []PostedCheckRun {
 	return append([]PostedCheckRun(nil), h.GitHub.posted...)
 }
 
-// appKey is the PEM of the one RSA key every App client of this test binary signs with, made at
-// the first ask, as githubapptest.Key writes it. The fake GitHub reads only the bearer token of a
-// request, never the signature of the App's JWT, so one key serves every test, which then skips
-// a 2048-bit key generation each.
-var appKey = sync.OnceValues(func() (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
-})
-
-// appClient is a GitHub App client, signed with the test binary's App key (appKey), of the fake
-// gh.
+// appClient is a GitHub App client, signed with the test binary's App key (githubtest.Key), of the
+// fake gh.
 func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp.Client {
 	return appClientWithID(t, gh, 1, options...)
 }
 
 func appClientWithID(t *testing.T, gh *GitHub, id int64, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
-	pemText, err := appKey()
-	if err != nil {
-		t.Fatalf("generate App key: %v", err)
-	}
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
@@ -1028,6 +1170,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		start := min(max(page-1, 0)*100, total)
 		end := min(start+100, total)
+		if filter == "all" && end < total {
+			githubtest.LinkNextPage(w, r, max(page, 1)+1)
+		}
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]
@@ -1050,11 +1195,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": mergewindow.CheckRunName, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
-		if g.installationLookupFailures > 0 && path == "/repos/"+g.installationLookupRepo+"/installation" {
-			g.installationLookupFailures--
-			g.encode(w, g.installationLookupStatus, map[string]any{"message": "injected installation lookup refusal"})
-			return
-		}
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
 		if id == 0 {
@@ -1136,7 +1276,13 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		for _, name := range g.requiredChecks {
 			checks = append(checks, map[string]string{"context": name})
 		}
-		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}})
+		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
+		if g.codeOwners != "" {
+			rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
+				"required_approving_review_count": 1, "require_code_owner_review": true, "require_last_push_approval": false,
+				"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
+		}
+		g.encode(w, http.StatusOK, rules)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
 		var run struct {
 			Name, Status, Conclusion string
@@ -1244,7 +1390,7 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		node["mergeable"] = p.Mergeable
 	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
-		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
 	}
 	return node
@@ -1272,9 +1418,9 @@ func labelNodes(names []string) []any {
 }
 
 // graphQL answers the reconcile's queue, open pull request list and numbered pull-request
-// queries. It also answers a search of approved open pull requests, for a negative control whose
-// reconcile searches. A reviews read that asks for writers alone (writersOnly:true) is answered
-// those alone.
+// queries, and its read of the CODEOWNERS file (RequireCodeOwnerReview). It also answers a search
+// of approved open pull requests, for a negative control whose reconcile searches. A reviews read
+// that asks for writers alone (writersOnly:true) is answered those alone.
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -1324,6 +1470,17 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
+	case strings.Contains(body.Query, "root:object("):
+		// The commit itself, and the object at each of the paths the variables a, b and c name, a
+		// file at .github/CODEOWNERS alone.
+		repository := map[string]any{"root": map[string]any{"oid": body.Variables["root"]}}
+		for _, alias := range []string{"a", "b", "c"} {
+			repository[alias] = nil
+			if expression, _ := body.Variables[alias].(string); g.codeOwners != "" && strings.HasSuffix(expression, ":.github/CODEOWNERS") {
+				repository[alias] = map[string]any{"__typename": "Blob", "text": g.codeOwners, "isTruncated": false, "isBinary": false}
+			}
+		}
+		data["repository"] = repository
 	default:
 		// GitHub answers the repository's own spelling beside the aliased pull requests.
 		repository := map[string]any{"nameWithOwner": Repo}

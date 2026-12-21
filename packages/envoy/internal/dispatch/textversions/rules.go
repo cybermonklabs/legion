@@ -145,10 +145,12 @@ var unchangingTypes = map[string]string{
 	"block.invalid":                             "the document's own version carries the change",
 	"result.recorded":                           "a result is not an issue, comment, message or ask",
 	"result.retracted":                          "a result is not an issue, comment, message or ask",
+	"check.state_changed":                       "a check's state is not an issue, comment, message or ask",
 	"deploy.recorded":                           "a deploy is not an issue, comment, message or ask",
 	"project.created":                           "a project is not an issue, comment, message or ask",
 	"project.updated":                           "a project is not an issue, comment, message or ask",
 	"project.access_changed":                    "a project's access is not an issue, comment, message or ask",
+	"access_group.changed":                      "an access group is not an issue, comment, message or ask",
 	"project.controller_changed":                "a project's controller binding changes no searchable text",
 	"settings.architecture_source.updated":      "a setting is not an issue, comment, message or ask",
 	"settings.project_default_assignee.updated": "a setting is not an issue, comment, message or ask",
@@ -164,6 +166,7 @@ var unchangingTypes = map[string]string{
 	"handoff.recorded":                          "a handoff is not an issue, comment, message or ask",
 	"decision.kept":                             "a kept decision is not an issue, comment, message or ask",
 	"priority.updated":                          "a priority is not an issue, comment, message or ask",
+	"github_repository.invalidated":             "repository authority changes no searchable text",
 }
 
 // errUnreadablePayload is a rule's answer for a payload that lacks a field the rule reads, which

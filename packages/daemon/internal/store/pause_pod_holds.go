@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -44,7 +45,7 @@ func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !claim.IsIssueKey(issue) {
 		return refusedRow(supervise.RulePauseStop, "lock %q for its pod hold: not an issue key", issue)
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, issue); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyPauseIssue, issue); err != nil {
 		return fmt.Errorf("lock %s for its pod hold: %w", issue, err)
 	}
 	return nil
@@ -400,7 +401,7 @@ func pauseOwesLaunchWhere(project, issue string) string {
 //
 // A claim is one of a hold's claims (PausePodHold.ClaimsOnly) where it may run (claimMayRun) or
 // where a launch a pause still owes names it (pod_resumes.claim). Two claims of one issue can hold
-// one role (record.WorkerClaim), and a launch owed to one of them is not the other's: another claim
+// one role (record.Run.Claim), and a launch owed to one of them is not the other's: another claim
 // of the role is left out only where it may not run and no launch is owed to it. A launch owed to a
 // claim the store holds no row of leaves the hold with no claims (pausePodNeededOnlyByClaims).
 //

@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A message sent to a session after its process ended, and before the session's stop reached the
+  listener, now wakes the session. The listener read that session live until the stop came, so it
+  left the message to the session's consumer and acknowledged it at once, and a released Legion role
+  did not come back to read it. Now the listener holds such a message in the stream for 9 seconds
+  and then reads how far the session's consumer has acknowledged, or the floor the consumer's delete
+  recorded: a message the consumer took ends with no wake, and one it did not take gets the
+  session's agent wake under the message's own key. This covers direct sends, Dispatch's copies and
+  a role forward's copy on its holder's subject, which before was acknowledged unread whatever its
+  holder's state. The gone path reads the consumer first as well, so a message the session read
+  before its stop gets no wake from that listener. Only listeners whose NATS user may read session
+  consumers hold and read: the listener beside envoy-dispatch, which may not, acknowledges such a
+  message and decides a gone session's message as before, so its wake for a message the session
+  read before its stop still resumes the role. The hold shares the 64-message deferral cap; a
+  message that finds the cap reached reports its wake at once and logs `listener could not hold a
+  copy for its session's consumer`.
+time: 2026-12-15T23:42:34Z
+custom:
+    Issue: INFRA-9190

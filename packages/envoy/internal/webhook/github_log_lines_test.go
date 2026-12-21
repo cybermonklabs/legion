@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -61,7 +63,7 @@ func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 		return info.State.Subjects[topic]
 	}
 
-	handler := GitHubHandler("s", "@legion", "", reconnecting, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", reconnecting, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	body := withInstallation(t, githubFixture(t, "push"), 1001)
 	before := reconnecting.Connection().Stats().OutMsgs
 	proxy.FreezeServerReplies()
@@ -111,7 +113,7 @@ func TestGitHubPublishedLineNamesEachTopicTheRenamePublisherPublishes(t *testing
 		former  = "notifications.github.example-org.former-repo.push.branch.main"
 	)
 
-	plain := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, ghrename.Renames{}, logging.New("test")), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	plain := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, ghrename.Renames{}, logging.New("test")), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	postDelivery(t, plain, "push", sharedDelivery, body, appDelivery("5341240"))
 	if got, want := linesStarting(logged.String(), "github published "), []string{publishedLine(current, "5341240", "stored")}; !slices.Equal(got, want) {
 		t.Fatalf("the delivery before the rename logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -121,7 +123,7 @@ func TestGitHubPublishedLineNamesEachTopicTheRenamePublisherPublishes(t *testing
 	if err != nil {
 		t.Fatalf("parse the rename: %v", err)
 	}
-	renamed := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, renames, logging.New("test")), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	renamed := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, renames, logging.New("test")), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	logged.Reset()
 	postDelivery(t, renamed, "push", sharedDelivery, body, appDelivery("5341240"))
 	want := []string{publishedLine(current, "5341240", "duplicate"), publishedLine(former, "5341240", "stored")}
@@ -139,7 +141,7 @@ func TestGitHubPublishedLineNamesEachTopicTheRenamePublisherPublishes(t *testing
 func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.T) {
 	logged := captureLog(t)
 	client := githubStream(t)
-	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	postDelivery(t, handler, "push", sharedDelivery, withInstallation(t, githubFixture(t, "push"), 1001), nil)
 	const topic = "notifications.github.example-org.example-repo.push.branch.main"
 	if got, want := linesStarting(logged.String(), "github published "), []string{publishedLine(topic, "", "stored")}; !slices.Equal(got, want) {
@@ -234,7 +236,7 @@ func fieldCount(fields []string, key string) int {
 // published line alone. The github mention detected line quotes the delivery as well.
 func TestAForgedHookTargetHeaderAddsNoFieldToTheGitHubLines(t *testing.T) {
 	logged := captureLog(t)
-	handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	const (
 		forgedDelivery = "d-1 result=stored target_id=5341305"
 		forgedType     = "integration result=stored"
@@ -291,7 +293,7 @@ func TestGitHubSenderLineNamesTheWebhookApp(t *testing.T) {
 	post := func(event, delivery string, body []byte, headers map[string]string) []string {
 		t.Helper()
 		logged.Reset()
-		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 		req.Header.Set("X-GitHub-Delivery", delivery)
 		req.Header.Set("X-GitHub-Event", event)
@@ -352,7 +354,7 @@ func TestGitHubPublishedLineNamesKeyTargetAndResult(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
-			handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			first := withInstallation(t, row.body, 1001)
 			topics := githubTopics(t, row.event, first)
 			if len(topics) == 0 {
@@ -390,7 +392,7 @@ func TestGitHubPublishedLineNamesKeyTargetAndResult(t *testing.T) {
 // (a real NATS server).
 func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
 	logged := captureLog(t)
-	handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	destroyed := mergeGroupBody()
 	destroyed["action"] = "destroyed"
 	destroyed["reason"] = "dequeued"
@@ -479,7 +481,7 @@ func TestGitHubDeliveryIdentityIncludesHeadAndParent(t *testing.T) {
 	} {
 		t.Run(tc.event, func(t *testing.T) {
 			logged := captureLog(t)
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			body := githubFixture(t, tc.fixture)
 			if tc.event == "pull_request_review" || tc.event == "pull_request_review_comment" {
 				setIdentityTestField(body, []string{"pull_request", "head", "sha"}, "a-different-pull-request-head")
@@ -562,7 +564,7 @@ func TestGitHubDeliveryIdentity(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
 			publisher, recorder := &mockPublisher{}, &mockRecorder{}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			deliver := func(guid, target string, object, key any, wantObject, wantKey string) {
 				t.Helper()
 				body := row.body()
@@ -656,6 +658,15 @@ func TestGitHubDeliveryIdentityCompositeAndMissingFields(t *testing.T) {
 		{name: "check run missing conclusion", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", key: "completed:", body: func() map[string]any {
 			return githubFixture(t, "check-run-first")
 		}, path: []string{"check_run", "conclusion"}},
+		{name: "workflow job missing id", event: "workflow_job", action: "completed", repository: "scrubbed-login-2/Hello-World", key: "completed:success", body: func() map[string]any {
+			return githubFixture(t, "recorded/workflow_job-completed")
+		}, path: []string{"workflow_job", "id"}},
+		{name: "workflow job missing status", event: "workflow_job", action: "completed", repository: "scrubbed-login-2/Hello-World", object: "1000001", body: func() map[string]any {
+			return githubFixture(t, "recorded/workflow_job-completed")
+		}, path: []string{"workflow_job", "status"}},
+		{name: "workflow job conclusion changes", event: "workflow_job", action: "completed", repository: "scrubbed-login-2/Hello-World", object: "1000001", key: "completed:failure", body: func() map[string]any {
+			return githubFixture(t, "recorded/workflow_job-completed")
+		}, path: []string{"workflow_job", "conclusion"}, value: "failure"},
 		{name: "push missing after", event: "push", repository: "example-org/example-repo", object: "refs/heads/main", body: func() map[string]any {
 			return githubFixture(t, "push")
 		}, path: []string{"after"}},
@@ -669,7 +680,7 @@ func TestGitHubDeliveryIdentityCompositeAndMissingFields(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := captureLog(t)
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			body := tc.body()
 			if len(tc.path) != 0 {
 				setIdentityTestField(body, tc.path, tc.value)
@@ -689,9 +700,67 @@ func TestGitHubDeliveryIdentityCompositeAndMissingFields(t *testing.T) {
 	}
 }
 
+// Each of GitHub's four documented workflow_job examples, one for each action, logs the job's id
+// as its object_id and the job's status and conclusion as its change_key, as a check run's
+// delivery does, so each one's identity is complete.
+func TestEachWorkflowJobDeliveryLogsTheJobsIDAndStatus(t *testing.T) {
+	for _, tc := range []struct{ action, repository, key string }{
+		{"queued", "scrubbed-login-2/Hello-World", "queued:"},
+		{"waiting", "scrubbed-login-1/elastic-machines-testing", "waiting:"},
+		{"in_progress", "scrubbed-login-2/Hello-World", "in_progress:"},
+		{"completed", "scrubbed-login-2/Hello-World", "completed:success"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+			postDelivery(t, handler, "workflow_job", "job-delivery", recordedJob(t, tc.action), appDelivery("101"))
+			want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
+				"job-delivery", "workflow_job", tc.action, tc.repository, "1000001", tc.key, "101")
+			lines := linesStarting(logged.String(), "github delivery identity ")
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], want+" payload_digest=") {
+				t.Errorf("identity lines = %q; want exactly %q", lines, want)
+			}
+		})
+	}
+}
+
+// GitHub can deliver a job that targets an environment queued twice, before and after its waiting
+// delivery, with bodies that differ only in the deployment's updated_at
+// (https://github.com/CloudSnorkel/cdk-github-runners/issues/380#issuecomment-1618902850), so
+// the two log two change keys: a reader that pairs two Apps' copies of each delivery by these
+// fields can pair each queued delivery with its own copy. The deployment, and the job's status
+// of waiting under the action queued, are GitHub's documented queued example's, with its id,
+// environment and times (octokit/webhooks'
+// payload-examples/api.github.com/workflow_job/queued.with-deployment.payload.json), so the key
+// is read from the job's status, not from the action.
+func TestTheTwoQueuedDeliveriesOfAJobWithADeploymentHaveTwoChangeKeys(t *testing.T) {
+	logged := captureLog(t)
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	for _, tc := range []struct{ delivery, updated string }{
+		{"first-queued", "2023-04-19T21:12:12Z"},
+		{"second-queued", "2023-04-19T21:12:14Z"},
+	} {
+		logged.Reset()
+		body := githubFixture(t, "recorded/workflow_job-queued")
+		setIdentityTestField(body, []string{"workflow_job", "status"}, "waiting")
+		body["deployment"] = map[string]any{"id": 875096709, "environment": "Test", "created_at": "2023-04-19T21:12:12Z", "updated_at": tc.updated}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		postDelivery(t, handler, "workflow_job", tc.delivery, raw, appDelivery("101"))
+		want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
+			tc.delivery, "workflow_job", "queued", "scrubbed-login-2/Hello-World", "1000001", "waiting::"+tc.updated, "101")
+		lines := linesStarting(logged.String(), "github delivery identity ")
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], want+" payload_digest=") {
+			t.Errorf("identity lines = %q; want exactly %q", lines, want)
+		}
+	}
+}
+
 func TestGitHubDeliveryIdentityRequiresVerifiedJSON(t *testing.T) {
 	logged := captureLog(t)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	tests := []struct {
 		name, body, signature string
 		status                int
@@ -739,9 +808,9 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 	} {
 		t.Run(tc.event, func(t *testing.T) {
 			logged := captureLog(t)
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			body := githubFixture(t, tc.fixture)
-			deliver := func(delivery, target string, installation int) (string, []string) {
+			deliver := func(delivery, target string, installation int) (string, []string, map[string]string) {
 				t.Helper()
 				logged.Reset()
 				postDelivery(t, handler, tc.event, delivery, withInstallation(t, body, installation), appDelivery(target))
@@ -751,6 +820,7 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 				}
 				var digest string
 				var tuple []string
+				var members map[string]string
 				for _, field := range logFields(lines[0]) {
 					if value, ok := strings.CutPrefix(field, "payload_digest="); ok {
 						var err error
@@ -758,6 +828,9 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
+					}
+					if value, ok := strings.CutPrefix(field, "member_digests="); ok {
+						members = memberDigests(t, value)
 					}
 					for _, key := range []string{"event=", "action=", "repository=", "object_id=", "change_key="} {
 						if strings.HasPrefix(field, key) {
@@ -769,23 +842,36 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 				if err != nil || len(decoded) != sha256.Size || strings.ToLower(digest) != digest || len(tuple) != 5 {
 					t.Fatalf("invalid digest or tuple: %q %q", digest, tuple)
 				}
-				return digest, tuple
+				want := slices.DeleteFunc(slices.Sorted(maps.Keys(body)), func(name string) bool { return name == "installation" })
+				if got := slices.Sorted(maps.Keys(members)); len(got) == 0 || !slices.Equal(got, want) {
+					t.Fatalf("member digests name %q, want every top-level member but installation %q", got, want)
+				}
+				return digest, tuple, members
 			}
-			first, tuple := deliver("one", "101", 1001)
-			copyDigest, copyTuple := deliver("copy", "202", 2002)
-			if copyDigest != first || !slices.Equal(tuple, copyTuple) {
-				t.Fatalf("App copies differ: %s %q vs %s %q", first, tuple, copyDigest, copyTuple)
+			first, tuple, firstMembers := deliver("one", "101", 1001)
+			copyDigest, copyTuple, copyMembers := deliver("copy", "202", 2002)
+			if copyDigest != first || !slices.Equal(tuple, copyTuple) || !maps.Equal(firstMembers, copyMembers) {
+				t.Fatalf("App copies differ: %s %q %q vs %s %q %q", first, tuple, firstMembers, copyDigest, copyTuple, copyMembers)
 			}
 			setIdentityTestField(body, tc.path, tc.first)
-			changed, _ := deliver("two", "202", 2002)
+			changed, _, changedMembers := deliver("two", "202", 2002)
 			setIdentityTestField(body, tc.path, tc.second)
-			changedAgain, _ := deliver("three", "202", 2002)
+			changedAgain, _, _ := deliver("three", "202", 2002)
 			if first == changed || first == changedAgain || changed == changedAgain {
 				t.Fatalf("distinct changes share a digest: %s %s %s", first, changed, changedAgain)
 			}
+			var differ []string
+			for name := range firstMembers {
+				if firstMembers[name] != changedMembers[name] {
+					differ = append(differ, name)
+				}
+			}
+			if len(firstMembers) != len(changedMembers) || !slices.Equal(differ, tc.path[:1]) {
+				t.Fatalf("a change of %q changed the members %q (%q to %q), want only %q", tc.path, differ, firstMembers, changedMembers, tc.path[0])
+			}
 			if tc.event == "pull_request" {
 				setIdentityTestField(body, []string{"pull_request", "title"}, "a different edit")
-				edited, _ := deliver("four", "202", 2002)
+				edited, _, _ := deliver("four", "202", 2002)
 				if edited == changedAgain {
 					t.Fatal("a different edit with the same timestamp had the same digest")
 				}
@@ -814,7 +900,7 @@ func TestGitHubRecordedLinesFollowSuccessfulCIStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 				req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
 				req.Header.Set("X-GitHub-Delivery", "ci-delivery")
 				req.Header.Set("X-GitHub-Event", event)
@@ -878,7 +964,7 @@ func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
 			req.Header.Set("X-GitHub-Delivery", "counted")
 			req.Header.Set("X-GitHub-Event", "check_run")
@@ -932,7 +1018,7 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 				verdictAppID = "5341240"
 				setIdentityTestField(fixture, []string{"check_run", "name"}, "tester")
 			}
-			handler := GitHubHandler("s", "@legion", verdictAppID, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", verdictAppID, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			body, err := json.Marshal(fixture)
 			if err != nil {
 				t.Fatal(err)

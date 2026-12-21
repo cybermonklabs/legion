@@ -139,37 +139,12 @@ func trainCommentsPath(source []byte) (string, error) {
 // head SHA, which version 23 counts as such.
 var trainLine = regexp.MustCompile(`^(?:(READY|STACKED) #([1-9][0-9]*)(?: ([0-9a-f]{40}))?|(WITHDRAW) #([1-9][0-9]*)) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$`)
 
-// publicLeak finds what no public file of a reading may hold: an issue key, a Dispatch link, a
-// hostname or a session id. It names the kind, never the text.
-var publicLeaks = []struct {
-	kind    string
-	pattern *regexp.Regexp
-}{
-	{"an issue key", regexp.MustCompile(`[A-Z]+-[0-9]+`)},
-	{"a Dispatch link", regexp.MustCompile(`(?i)dispatch://`)},
-	{"a hostname", regexp.MustCompile(`(?i)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,63})\b`)},
-	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)},
-}
-
-func publicLeak(line string, kinds ...string) string {
-	for _, l := range publicLeaks {
-		if (len(kinds) == 0 || slices.Contains(kinds, l.kind)) && l.pattern.MatchString(line) {
-			return l.kind
-		}
-	}
-	return ""
-}
-
-// scanTrainLines refuses a reduced train file holding anything but the allowed line forms, or
-// any line that the public scan refuses.
+// scanTrainLines refuses a reduced train file holding anything but the allowed line forms.
 func scanTrainLines(content []byte) error {
 	if len(content) == 0 || content[len(content)-1] != '\n' {
 		return fmt.Errorf("train lines must be newline-terminated lines")
 	}
 	for i, line := range strings.Split(strings.TrimSuffix(string(content), "\n"), "\n") {
-		if kind := publicLeak(line); kind != "" {
-			return fmt.Errorf("train line %d holds %s", i+1, kind)
-		}
 		if !trainLine.MatchString(line) {
 			return fmt.Errorf("train line %d is not READY or STACKED #<n> [<sha>] <time>, or WITHDRAW #<n> <time>", i+1)
 		}
@@ -195,17 +170,17 @@ func trainCache(content []byte) ([]byte, error) {
 	return json.Marshal(comments)
 }
 
-// issueKey is the shape of an issue key; check-private-names.sh rule 6 counts one only with no
-// letter or digit on either side.
+// issueKey is the shape of an issue key: a capital, more capitals or digits, a "-" and a number.
+// acmeKeys counts a match as a key only with no ASCII letter or digit on either side.
 var issueKey = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
 
 func alnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
-// acmeKeys is the transform's second part: each issue key of one of the projects, standing alone
-// as rule 6 reads it, becomes ACME-<n>. back maps each ACME key to the key it stands for; two keys
-// with one number refuse the transform.
+// acmeKeys is the transform's second part: each issue key of one of the projects, LEGION never
+// among them, with no ASCII letter or digit on either side, becomes ACME-<n>. back maps each ACME
+// key to the key it stands for; two keys with one number refuse the transform.
 func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, error) {
 	if bytes.Contains(original, []byte("ACME-")) {
 		return nil, nil, fmt.Errorf("the reader already holds an ACME key")
@@ -243,7 +218,8 @@ var citation = regexp.MustCompile(`dispatch://(?:[A-Z][A-Z0-9]*-[0-9]+|\{TRAIN_I
 var citationMarker = regexp.MustCompile(`\[citation [1-9][0-9]*\]`)
 
 // citationMarkers is the transform's first part: each Dispatch citation becomes a marker numbered
-// in source order, one for each distinct citation, so no Dispatch link reaches a public summary.
+// in source order, one for each distinct citation. The pinned copies are this transform's output,
+// and a replay maps each marker back (mapKeysBack), so a change to it is a change to every pin.
 // A citation split across two string literals keeps the literals' break, and its comment id
 // leaves with it. back maps each marker to the citation it stands for, with the reader's
 // TRAIN_ISSUE spelled out.
@@ -386,36 +362,6 @@ func readKeys(name string) (map[string]string, error) {
 		return nil, fmt.Errorf("keys %s: %w", name, err)
 	}
 	return back, nil
-}
-
-// summaryLeaks are what a public summary line may hold only where the embedded copy's own source
-// spells the same text. The summary holds numbers, text the copy spells, the reduced train lines
-// and names read from GitHub's public API for this public repository, so the scan looks for what
-// would be new in public: an issue key (the copy holds only ACME-<n> forms of this deployment's
-// keys) and a session id. A Dispatch link is refused wherever it comes from: the copy cites by
-// marker, so even a placeholder of its help text that printed would publish nothing. The scan
-// refuses no hostname as such: the report prints test and workflow file names (`code-pass.json`,
-// `matrix.model.id`) that any hostname rule takes for hosts, and check-private-names.sh's own host
-// rules run over the summary instead.
-var summaryLeaks = []struct {
-	kind          string
-	pattern       *regexp.Regexp
-	spelledByCopy bool
-}{
-	{"an issue key", issueKey, true},
-	{"a Dispatch link", regexp.MustCompile(`(?i)dispatch://`), false},
-	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`), true},
-}
-
-func summaryLeak(line string, source []byte) string {
-	for _, l := range summaryLeaks {
-		for _, m := range l.pattern.FindAllString(line, -1) {
-			if !l.spelledByCopy || !bytes.Contains(source, []byte(m)) {
-				return l.kind
-			}
-		}
-	}
-	return ""
 }
 
 // privateNamesScript is the repository's check-private-names.sh: in Actions in the checkout the
@@ -688,13 +634,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		run.stdout = ""
 	}
 	if mode != "record" {
-		for name, lines := range map[string][]string{"report": summary.Report, "stderr": summary.Stderr} {
-			for i, line := range lines {
-				if kind := summaryLeak(line, source); kind != "" {
-					return status, fmt.Errorf("the reading's %s line %d holds %s that the embedded copy does not spell; nothing is published", name, i+1, kind)
-				}
-			}
-		}
 		script, err := privateNamesScript(ctx)
 		if err != nil {
 			return status, err

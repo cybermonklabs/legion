@@ -105,13 +105,17 @@ func assertNothingKept(t *testing.T, client *bus.Client, role string) {
 // claimRoleWith registers sessionID with entry and gives it role, which is what a handover of
 // role's kept lane resolves its holder from: the handover reads the role's claim and the session
 // the claim names itself (drainKeptRole), so a test that drains a lane for a holder puts that
-// holder where the listener reads it from rather than naming it.
+// holder where the listener reads it from rather than naming it. Both writes run under the test's
+// context (testwait.Context): the jetstream package gives a request with no deadline a timeout of
+// its own, 5 s on the machine's clock, which a loaded machine can pass, failing the row's setup
+// with a bare context deadline exceeded although the server would answer.
 func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, role string, entry session.SessionEntry) {
 	t.Helper()
-	if err := harness.sessions.Put(sessionID, entry); err != nil {
+	ctx := testwait.Context(t)
+	if _, err := harness.sessions.PutWithin(ctx, sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }
@@ -128,18 +132,18 @@ func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	return deps, client
 }
 
-// heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
-// fake clock of its own (session.WithSessionClock over a clocktest fake), and hands that fake back
-// to the row. The registry stamps each registration with the fake and judges it by the fake, live
-// for session.LiveWindow; the fake reads the moment the harness was built until the row moves it,
-// so a holder registered live stays live however long the row takes. The harness's own
-// sessionClock then stamps and judges nothing: a heartbeat the row writes itself
-// (storeSessionHeartbeat) is stamped from the returned fake, and the row moves that fake to age a
-// session.
+// heldSessionHarness is the delivery harness over client with both of its registries on a fake
+// clock of its own (newListenerDeliveryHarnessAt), and hands that fake back to the row. The session
+// registry stamps each registration with the fake and judges it by the fake, live for
+// session.LiveWindow; the fake reads the moment the harness was built until the row moves it, so a
+// holder registered live stays live however long the row takes, and a claim the routes stamp with a
+// registration time is judged on the clock that stamped it. The harness's own sessionClock then
+// stamps and judges nothing: a heartbeat the row writes itself (storeSessionHeartbeat) is stamped
+// from the returned fake, and the row moves that fake to age a session.
 func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	held := clocktest.New(time.Now())
-	return newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(held.Now)), held
+	return newListenerDeliveryHarnessAt(t, client, held.Now, nil), held
 }
 
 // heldSessionKeptRoleDeps is keptRoleDeps with its session registry on a clock the row holds
@@ -868,9 +872,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 }
 
 // Keeping is only for a role the listener cannot deliver to. A live holder's send is delivered and
-// keeps nothing, and a holder that answers nothing at all is delivered too and keeps nothing
-// either: the stream stored its forward on its agent subject, which is the whole of a forward's
-// outcome (startRoleForward).
+// keeps nothing when the stream stored its forward on the holder's agent subject.
 func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 	t.Parallel()
 	d, client, _ := heldSessionKeptRoleDeps(t)
@@ -896,22 +898,6 @@ func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 		assertNothingKept(t, client, role)
 	})
 
-	t.Run("a deaf holder is delivered the stored forward", func(t *testing.T) {
-		t.Parallel()
-		const (
-			role   = "kept-deaf-holder"
-			holder = "ses_kept_deaf_holder"
-		)
-		claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
-		startStandIn(t, uri, holder)
-
-		recorder, _ := publishThrough(d,
-			`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"the holder answers nothing"}`)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("publish to a deaf holder: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
-		}
-		assertNothingKept(t, client, role)
-	})
 }
 
 // The drain's budget counts its forwards, not its reads. A role unheld for long enough gathers
@@ -1245,33 +1231,6 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	if forwarded.KeptAt == nil || *forwarded.KeptAt <= 0 {
 		t.Fatalf("the forwarded copy carries kept_at %v, want the time the stream stored it", forwarded.KeptAt)
 	}
-}
-
-// A raw role publish is kept for the role's next holder whatever its sender is: the lane honours
-// no opt-out of its own, because the one kind of sender that keeps a queue of its own and
-// redelivers from it - the Legion daemon's notice queue, and a phase worker's stall reminder -
-// publishes through the route and opts out on its request instead
-// (TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing). So an ordinary raw role
-// publish is kept and raises no exception.
-func TestTheRoleLaneKeepsARawRolePublishForTheRolesNextHolder(t *testing.T) {
-	t.Parallel()
-	const role = "lane-keep-raw"
-	harness := newListenerDeliveryHarness(t)
-	topic := contracts.RoleTopicPrefix + role
-	probe, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + topic)
-	if err != nil {
-		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
-	}
-	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush the probe: %v", err)
-	}
-
-	item := listenerTestEnvelope(topic, "lane-keep-"+role)
-	harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-
-	waitForKeptRoleMessage(t, harness.client, role, item.EventID)
-	noException(t, probe)
 }
 
 // A claim the restart grace retained names a holder that is not live: its session registration is

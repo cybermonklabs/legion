@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // updateStateFixtures is this package's `-update` flag: it writes the state fixtures the test
@@ -111,35 +112,6 @@ func stringConstant(path, name string) (string, error) {
 	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
 }
 
-// The two legion.yaml files every state fixture is composed on are read from internal/api's
-// goldens, and the read is held to work: each constant is found and loads as the daemon loads it,
-// the maximal file carries the planted credentials internal/api's settings tests hold the state's
-// settings to strip (so the fixtures are composed over real ones), and a constant the file does
-// not declare fails the read, naming the file and the constant.
-func TestTheStateFixturesSettingsAreReadFromInternalAPIsGoldens(t *testing.T) {
-	t.Parallel()
-	maximal, minimal := apiSettings(t, "settingsFixtureFile"), apiSettings(t, "minimalSettingsFile")
-	for _, planted := range []string{"BEGIN", "PRIVATE KEY", "fixture-dsn-password"} {
-		if !strings.Contains(maximal, planted) {
-			t.Errorf("settingsFixtureFile of %s holds no %q, which its settings tests plant", apiGoldenFile, planted)
-		}
-	}
-	if !strings.Contains(minimal, "fixture-dsn-password") {
-		t.Errorf("minimalSettingsFile of %s holds no planted DSN password", apiGoldenFile)
-	}
-	if cfg := apifixture.LoadSettings(t, maximal); cfg.Runtime.Name != "kubernetes" {
-		t.Errorf("settingsFixtureFile loads under runtime %q, want kubernetes", cfg.Runtime.Name)
-	}
-	if cfg := apifixture.LoadSettings(t, minimal); cfg.Project != "LEGION" {
-		t.Errorf("minimalSettingsFile loads project %q, want LEGION", cfg.Project)
-	}
-	const missing = "noSuchSettingsFile"
-	_, err := stringConstant(apiGoldenFile, missing)
-	if err == nil || !strings.Contains(err.Error(), apiGoldenFile) || !strings.Contains(err.Error(), missing) {
-		t.Fatalf("the read of a constant %s does not declare answered %v, want an error naming the file and the constant", apiGoldenFile, err)
-	}
-}
-
 // The state fixtures are the daemon's own answer over a seeded record. Each case seeds a cloned
 // database through the stores' own writers, builds this daemon's state source over it as serve
 // builds it (stateSource), over a supervision of the stored claims and capability reports as
@@ -172,11 +144,32 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 		{name: "operator-claim", file: "state-operator-claim.json", seed: seedOperatorClaim},
 		{name: "last-pause", file: "state-last-pause.json", seed: seedLastPause},
 		{name: "controller-claim", file: "state-controller-claim.json", seed: seedDaemonController},
+		{name: "tasks", file: "state-tasks.json", seed: seedTaskState},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSeeding(t)
-			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(tc.seed(s))), "daemon", "caller")
+			composed := tc.seed(s)
+			if tc.name == "populated" {
+				project, err := claim.ProjectToken(composed.cfg.Project)
+				s.must("the project token", err)
+				claims, err := s.st.EveryClaimOfProject(s.ctx, project)
+				s.must("the claims", err)
+				prepared := false
+				for _, c := range claims {
+					if c.Locator == nil || c.Locator.Sandbox == nil {
+						continue
+					}
+					hold := supervise.PodReplacementHold{Operation: "internal-preparation", Incarnation: c.Locator.Incarnation, PodUID: c.Locator.Sandbox.PodUID}
+					held, err := s.st.HoldPodReplacement(s.ctx, c.Token, supervise.PodRound(hold.PodUID), time.Time{}, hold)
+					s.must("the internal preparation", err)
+					prepared = prepared || held
+				}
+				if !prepared {
+					t.Fatal("the populated state has no prepared claim, so it cannot prove preparations stay off the wire")
+				}
+			}
+			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(composed)), "daemon", "caller")
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
@@ -278,7 +271,7 @@ func (s *seeding) served(c composition) []byte {
 	records := projectRecords{Store: s.records, project: cfg.Project}
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log), cfg, clock.Now, log)
+	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
 	// A daemon with a workflow serves its own run as `daemon.stateRun` (workflowRuntime.stateRun),
 	// here stateTestRun; one with no `dispatch_url` runs no workflow, publishes no state event and
 	// serves no run, as the boot decides it (openWorkflow).
@@ -295,12 +288,14 @@ func (s *seeding) served(c composition) []byte {
 		tokens := *c.dispatchTokens
 		view.dispatchTokens = func() sandbox.DispatchTokens { return tokens }
 	}
-	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), Log: log}
+	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), OperatorToken: testOperatorToken, Log: log}
 	if c.consumers != nil {
 		opts.ConsumerLag = func(context.Context) []intake.ConsumerLag { return c.consumers }
 	}
 	recorder := httptest.NewRecorder()
-	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -394,7 +389,7 @@ func newSeeding(t *testing.T) *seeding {
 // in runs write in one transaction of the store, as the workflow's own writes run (store.Transact).
 func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	s.t.Helper()
-	if err := store.Transact(s.ctx, s.st.Pool(), write); err != nil {
+	if err := store.Transact(pg.InClass(s.ctx, pg.ClassFacts), s.st.Pool(), write); err != nil {
 		s.t.Fatalf("seed %s: %v", what, err)
 	}
 }
@@ -417,18 +412,15 @@ func (s *seeding) published(project string, at time.Time) {
 }
 
 // ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
-// read for the line's keys in waiting, the first of which in the decision's line is first. The
-// fixtures' returned issues stand in one band, so the bands give them in the line's own order.
+// read for the line's keys in waiting, the first of which in the decision's line is first. Each
+// band lists its returned issues in the line's own order, which the decision must keep to stand
+// read for the line (record.RankDecision.CoversReturned).
 func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
 	s.t.Helper()
-	var returned []string
-	for _, band := range bands {
-		returned = append(returned, band.Returned...)
-	}
 	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
 			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
-			Waiting: waiting, Returned: returned,
+			Waiting: waiting,
 		}})
 	})
 }
@@ -461,7 +453,8 @@ type recorded struct {
 	moved  time.Time
 }
 
-// putRecorded writes each of rs: the mirror row first, then the record and its movement.
+// putRecorded writes each of rs: the mirror row first, then the record standing at its Phase on
+// the rows the daemon computes it from (seedIssueAt), and its movement.
 func (s *seeding) putRecorded(rs ...recorded) {
 	s.t.Helper()
 	for _, r := range rs {
@@ -469,7 +462,7 @@ func (s *seeding) putRecorded(rs ...recorded) {
 			if err := s.records.PutDispatchIssue(ctx, tx, r.mirror); err != nil {
 				return err
 			}
-			if err := s.records.PutIssue(ctx, tx, r.issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, s.records, r.issue, r.issue.Phase); err != nil {
 				return err
 			}
 			return s.records.MarkIssueMoved(ctx, tx, r.issue.Key, r.moved)

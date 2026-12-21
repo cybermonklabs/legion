@@ -133,11 +133,11 @@ func newProductionCounterRig(t *testing.T) *productionCounterRig {
 	r := &productionCounterRig{start: start, met: metrics.New(), stamp: clocktest.New(start), interestTimers: clocktest.New(start), knownTimers: clocktest.New(start), interestWrites: &bucketWriteProbe{}, knownWrites: &bucketWriteProbe{}, sessionWrites: &bucketWriteProbe{}}
 	r.counters = newProductionCheckCounters(r.met)
 	r.client = setupPublishTestClient(t)
-	r.harness = newListenerDeliveryHarnessWith(t, r.client, []store.OpenOption{
-		store.WithClock(r.stamp.Now), store.WithTimerClock(r.interestTimers),
+	r.harness = newListenerDeliveryHarnessAt(t, r.client, r.stamp.Now, []store.OpenOption{
+		store.WithTimerClock(r.interestTimers),
 		store.WithReaperCounters(r.counters.reaper()),
 		store.WithBucketWrap(r.interestWrites.wrap),
-	}, session.WithSessionClock(r.stamp.Now), session.WithSessionBucketWrap(r.sessionWrites.wrap))
+	}, session.WithSessionBucketWrap(r.sessionWrites.wrap))
 	r.knownClock = &stopReportingClock{Clock: r.knownTimers, stopped: make(chan time.Duration, 32)}
 	r.known = openKnownSessionsOn(t, r.client.Conn, r.stamp.Now,
 		session.WithKnownSessionTimers(r.knownClock),
@@ -357,6 +357,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			covered[row.path] = true
 		}
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newProductionCounterRig(t)
 			productionCounterSamples(t, r.met, true)
 			var orphan string
@@ -517,6 +518,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		})
 	}
 	t.Run("reap two locally refused interest deletes", func(t *testing.T) {
+		t.Parallel()
 		r := newProductionCounterRig(t)
 		productionCounterSamples(t, r.met, true)
 		if r.interestWrites.KeyValue == nil {
@@ -652,7 +654,7 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				}
 				// The registry's connection is closed, so a connection of its own reads the committed write.
 				reader := testnats.Connect(t, testnats.URL(t))
-				js, err := reader.JetStream()
+				js, err := reader.JetStream(testnats.MaxWait(t))
 				if err != nil {
 					t.Fatal(err)
 				}

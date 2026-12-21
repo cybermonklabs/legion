@@ -8,13 +8,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // deliverAt records an attempt GitHub made of event at at, which the receiver answered with code.
-func (h *harness) deliverAt(guid, event string, code int, at time.Time) githubapptest.Delivery {
-	return h.webhook.Record(githubapptest.Attempt{GUID: guid, Event: event, Payload: []byte(`{}`)}, "completed", 7, code, at)
+func (h *harness) deliverAt(guid, event string, code int, at time.Time) githubtest.Delivery {
+	return h.webhook.Record(githubtest.Attempt{GUID: guid, Event: event, Payload: []byte(`{}`)}, "completed", 7, code, at)
 }
 
 // deliverEvenly records n OK attempts of event spread evenly from from up to, not including, to,
@@ -164,7 +165,7 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 		t.Fatalf("a sweep before the budget's reset sent %d listing requests: %+v", h.webhook.Listings()-listings, report)
 	}
 
-	githubapptest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
 	h.webhook.SetRateBudget(5000)
 	h.clock.Advance(redeliver.Interval)
 	report := h.sweep(redeliver.Options{})
@@ -249,7 +250,7 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	// 1,000 attempts over the last three minutes, oldest first, four of them failed: GitHub lists
 	// the newest 100 on page 1, so the failures fall on pages 1, 4, 7 and 10.
 	failedAt := map[int]bool{50: true, 350: true, 650: true, 950: true}
-	var failed []githubapptest.Delivery
+	var failed []githubtest.Delivery
 	gap := 3 * time.Minute / 1000
 	for slot := range 1000 {
 		at := now.Add(-3*time.Minute + time.Duration(slot)*gap)
@@ -379,7 +380,7 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	if report := h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 0 {
 		t.Fatalf("the sweep inside its limit listed %d pages: %+v", h.webhook.Listings(), report)
 	}
-	githubapptest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
 	h.clock.Advance(30 * time.Minute)
 	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
 	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
@@ -470,7 +471,7 @@ func TestADeliveredDeliveryIsNeverAskedForAgain(t *testing.T) {
 func TestAFailingDeliveryIsAskedForAgainOnItsBackoff(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.webhook.SetRedeliver(func(githubapptest.Attempt) int { return http.StatusServiceUnavailable })
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
 	h.fail("guid-failing", http.StatusServiceUnavailable, time.Minute)
 
 	start := h.clock.Now()

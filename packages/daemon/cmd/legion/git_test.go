@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -29,12 +28,12 @@ import (
 )
 
 // trailerLegion is a `legion` for a test's commands: a two-line script that runs this test binary
-// as legion (testMainEnv). So the environment of a command that runs it can hold no LEGION_*
-// variable.
+// as legion (testMainEnv) under copyGORACE. So the environment of a command that runs it can hold
+// no LEGION_* variable, nor GORACE.
 func trailerLegion(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "legion")
-	writeTrailerScript(t, path, testMainEnv+"=1 exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n")
+	writeTrailerScript(t, path, testMainEnv+"=1 GORACE="+shellprefix.Literal(copyGORACE)+" exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n")
 	return path
 }
 
@@ -119,14 +118,50 @@ func trailerRunLimit(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 1<<60, testBoundMargin)
 }
 
-// fifoWriter is the shell that writes text into the FIFO at path, in the background: the writer
-// holds none of the command's output, and gives up after trailerRunLimit as t has it now, so a
-// run where nothing opens the FIFO leaves no writer behind past the test binary's deadline. A
-// shorter limit fails a slow run that does open it: the writer gives up first, and git then waits
-// on the open until the run's own limit. A run's limit is reckoned when it starts, after this, so
-// the writer outlasts it.
+// fifoWriterScript is the script of the shell each FIFO writer is, run as
+// `sh -c fifoWriterScript <marker> <fifo> <text> <hold>`, so that its marker is $0, one whole
+// argument of its command line. It waits on hold until its shell kills it: a writer that ended
+// once git had read the FIFO would be reaped by its shell at once, and its pid could pass to
+// another process before that shell's kill, while a live, unreaped writer keeps its pid.
+const fifoWriterScript = `cat "/proc/$$/cmdline" > "$0.$$"; : > "$3"; printf "$2" > "$1"; : < "$3"`
+
+// fifoWriterMarker is the argument that names a FIFO writer as one whose pid the record at record
+// holds (fifoWriter): the writer's $0.
+func fifoWriterMarker(record string) string { return record + ":fifo-writer" }
+
+// holdsArgument is whether cmdline, a command line as /proc shows it, holds arg as one whole
+// argument. A longer argument that holds arg is another process's, such as the mv of the stand-in
+// shim's pid file, whose arguments begin with the shim's path (standInRuns).
+func holdsArgument(cmdline []byte, arg string) bool {
+	return slices.Contains(strings.Split(string(cmdline), "\x00"), arg)
+}
+
+// fifoWriter is shell text that starts a writer of text, printf's format, into the FIFO at path
+// in the background, for a command that then runs git. path is shell text too, such as
+// $TMPDIR/message, which the command's shell expands. That shell goes on only once the writer has
+// copied its command line (fifoWriterScript), so the copy is made before git runs, and it kills
+// and waits for the writer in its EXIT trap, so a git that never opens the FIFO leaves no writer
+// behind.
+//
+// A command takes one fifoWriter and sets no EXIT trap of its own. Its shell keeps one EXIT trap
+// and one $fifo_writer, so a second fifoWriter, or a trap the command sets after it, leaves a
+// writer that no trap kills: on Linux checkFIFOWriters fails the test naming it, and elsewhere the
+// writer waits for ever.
 func fifoWriter(t *testing.T, path, text string) string {
-	return fmt.Sprintf(`(timeout %d sh -c 'printf "%s" > "%s"' >/dev/null 2>&1 &)`, int(trailerRunLimit(t).Seconds()), text, path)
+	t.Helper()
+	record := filepath.Join(t.TempDir(), "fifo-writer-pids")
+	marker := fifoWriterMarker(record)
+	t.Cleanup(func() { checkFIFOWriters(t, record, marker) })
+	fifo, hold := `"`+path+`"`, `"`+path+`.hold"`
+	writer := "sh -c " + shellprefix.Literal(fifoWriterScript) + " " + shellprefix.Literal(marker) + " " + fifo + " " + shellprefix.Literal(text) + " " + hold
+	return strings.Join([]string{
+		"mkfifo " + hold,
+		"{ " + writer + " >/dev/null 2>&1 & }",
+		"fifo_writer=$!",
+		`trap 'status=$?; kill "$fifo_writer" 2>/dev/null; wait "$fifo_writer" 2>/dev/null; exit "$status"' EXIT`,
+		`printf '%s\n' "$fifo_writer" >> ` + shellprefix.Literal(record),
+		": < " + hold,
+	}, " && ")
 }
 
 // trailerRepo is a new repository under the test's temporary directory, made by git alone.

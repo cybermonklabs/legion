@@ -27,6 +27,7 @@ package testnats
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,13 +44,18 @@ type Point string
 
 // The hold points: what the server is about to do when it reaches each one.
 const (
-	// WritePreIO is a consumer file store's state write (consumerFileStore.writeState) with the
-	// state encoded and the store's lock released, before the file is opened.
+	// WritePreIO is a consumer file store's state write (consumerFileStore.writeState, and on
+	// nats-server v2.15.4 writeStateLocked, the path of every state write but the last one Stop
+	// makes directly, server/filestore.go:14954-14955) with the state encoded and the store's lock
+	// released, before the file is opened.
 	WritePreIO Point = "write.preIO"
 	// WritePreRename is that write with the new state complete in o.dat.tmp, before the rename
 	// puts it at o.dat. nats-server v2.10.29 writes o.dat in place and has no such point.
 	WritePreRename Point = "write.preRename"
 	// FlushEncoded is a consumer's flusher with the state it will write encoded, before the write.
+	// nats-server v2.15.4's flusher encodes and starts the write under the store's lock
+	// (writeStateLocked), so a hold here also holds every other update of that consumer's store;
+	// v2.10.29's flusher has let go of the lock here.
 	FlushEncoded Point = "flush.encoded"
 	// StoreCreate is a consumer's file store being made (fileStore.ConsumerStore), before it
 	// loads any state from disk.
@@ -63,8 +69,16 @@ const (
 	ClientPublish Point = "client.publish"
 	// MetaApply is one consumer assignment the JetStream meta layer is about to apply on one
 	// server (applyMetaEntries), before that server creates or updates the consumer. A lone
-	// server has no meta layer and no such point.
+	// server has no meta layer and no such point. Event.Group is the Raft group the assignment
+	// gives the consumer, which VoteRequest names.
 	MetaApply Point = "meta.apply"
+	// VoteRequest is a vote request one server's copy of a Raft group is about to judge
+	// (processVoteRequest), in that group's own goroutine and before it takes the group's lock.
+	// Event.Group names the group. A hold here keeps that copy from granting a vote, or judging
+	// any later request of the group, while the rest of the server goes on: a hold on each copy
+	// but the candidate's keeps a new group from electing its first leader. A test takes a
+	// consumer's group from the consumer's MetaApply, held before any copy of the group exists.
+	VoteRequest Point = "vote.request"
 	// StreamApply is one committed entry of a clustered stream on one server, before that server
 	// stores it (applyStreamMsgOp). A stream with no Raft group, a lone server's, has no such
 	// point.
@@ -114,14 +128,13 @@ var missing = map[string]map[Point]string{
 		Point("msgget.timeSelected"): "its message get takes no start_time, so no sequence is selected by time",
 		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
 		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
+		VoteRequest:                  "its Raft vote is not hooked: the one row that holds it runs only where the info of a consumer no member has applied answers not found (forcedorder.InfoFindsAnUnappliedConsumer is false), and this version's answers it with the assignment's config",
 	},
-	"2.15.1": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
-	"2.15.3": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
+	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
 
-// sendQMadeWithAccount is why nats-server v2.15.1 and v2.15.3 have neither send queue point: each
-// makes its Raft send queue with the system account (newSendQ(acc)) and registers the queue's
-// client with that.
+// sendQMadeWithAccount is why nats-server v2.15.4 has neither send queue point: it makes its Raft
+// send queue with the system account (newSendQ(acc)) and registers the queue's client with that.
 const sendQMadeWithAccount = "its Raft send queue is made with the system account, so no start leaves the queue's client without one and the point is not hooked"
 
 // Exists reports whether the linked nats-server has the point, and why not when it has not.
@@ -155,13 +168,15 @@ type Event struct {
 	// Server, Account, Subject, Stream, Client and Kind describe a server point's request or
 	// message: Account is the account that sent the request at APIWorker, the publishing
 	// connection's at ClientPublish, the stream's at StreamApply, at stream.signal, at
-	// ack.process and ack.processed and at MetaApply, and the Raft send queue client's at
-	// SendQRegistered, "" for none; Stream is the stream's name at StreamApply, at
-	// stream.signal, at ack.process and ack.processed, at MetaApply, at msgget.timeSelected and at
-	// the duplicate-window points, DedupeReset and DedupePurged; Subject is an acknowledgement's
-	// subject at ack.process and ack.processed; Client is the publishing connection's name, Kind
-	// its kind. ServerID is the ID of the server's run at ServerShutdown and ServerDown.
-	Server, ServerID, Account, Subject, Stream, Client, Kind string
+	// ack.process and ack.processed and at MetaApply, the Raft group's at VoteRequest, and the
+	// Raft send queue client's at SendQRegistered, "" for none; Stream is the stream's name at
+	// StreamApply, at stream.signal, at ack.process and ack.processed, at MetaApply, at
+	// msgget.timeSelected and at the duplicate-window points, DedupeReset and DedupePurged;
+	// Subject is an acknowledgement's subject at ack.process and ack.processed; Client is the
+	// publishing connection's name, Kind its kind. ServerID is the ID of the server's run at
+	// ServerShutdown and ServerDown. Group is the Raft group the assignment gives the consumer at
+	// MetaApply, and the group whose copy judges the request at VoteRequest.
+	Server, ServerID, Account, Subject, Stream, Client, Kind, Group string
 	// Recovering is set at StreamApply and at MetaApply while the server replays its log at start.
 	Recovering bool
 	// Window is the duplicate window the point read: at DedupeReset the one being replaced, which
@@ -176,7 +191,7 @@ func (e Event) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "#%d %s", e.N, e.Point)
 	for _, field := range []struct{ name, value string }{
-		{"consumer", e.Consumer}, {"server", e.Server}, {"account", e.Account}, {"stream", e.Stream},
+		{"consumer", e.Consumer}, {"server", e.Server}, {"account", e.Account}, {"stream", e.Stream}, {"group", e.Group},
 		{"subject", e.Subject}, {"client", e.Client}, {"kind", e.Kind}, {"path", e.Path}, {"err", e.Err},
 	} {
 		if field.value != "" {
@@ -212,7 +227,7 @@ func eventOf(me *natsserver.MeasureEvent) Event {
 	e := Event{
 		Point: Point(me.Point), Gen: me.Gen, Consumer: me.Name, Store: me.Store, Path: me.Path, Seq: me.Seq,
 		Server: me.Server, ServerID: me.ServerID, Account: me.Account, Subject: me.Subject, Stream: me.Stream, Client: me.Client,
-		Kind: me.Kind, Recovering: me.Recovering, Window: me.Window, NewWindow: me.NewWindow, Remembered: me.Remembered,
+		Kind: me.Kind, Group: me.Group, Recovering: me.Recovering, Window: me.Window, NewWindow: me.NewWindow, Remembered: me.Remembered,
 	}
 	if me.Err != nil {
 		e.Err = me.Err.Error()
@@ -233,6 +248,10 @@ type Match struct {
 
 func (m Match) String() string { return m.what }
 
+// Accepts reports whether m takes e. A row uses it to tell what a read of the recorded events
+// selects (SetOnRead), whatever the match is called.
+func (m Match) Accepts(e Event) bool { return m.ok(e) }
+
 // Where is a Match of the test's own, described by what.
 func Where(what string, ok func(Event) bool) Match { return Match{what, ok} }
 
@@ -251,6 +270,12 @@ func underStore(root, path string) bool {
 // Consumer takes the events of the consumer named name.
 func Consumer(name string) Match {
 	return Match{"consumer " + name, func(e Event) bool { return e.Consumer == name }}
+}
+
+// RaftGroup takes the events of the Raft group named name: its consumer's MetaApply, and a
+// VoteRequest one of its copies is about to judge.
+func RaftGroup(name string) Match {
+	return Match{"Raft group " + name, func(e Event) bool { return e.Group == name }}
 }
 
 // Stream takes the events of the stream named name: a StreamApply of it, a signal of one of its
@@ -325,6 +350,8 @@ type Hooks struct {
 	// own mark.
 	stopping map[string]string
 	down     map[string]bool
+	// onRead is the test seam SetOnRead sets.
+	onRead atomic.Pointer[func(point Point, match []Match, found int)]
 }
 
 // Hook installs the process's hook for t and returns it. Call it after starting the servers the
@@ -432,6 +459,14 @@ func (h *Hooks) Mark() int {
 
 // Events are the events reported so far at point that every match accepts, oldest first.
 func (h *Hooks) Events(point Point, match ...Match) []Event {
+	read := h.onRead.Load()
+	found := h.recorded(point, match)
+	tell(read, point, match, len(found))
+	return found
+}
+
+// recorded are the events reported so far at point that every match accepts, oldest first.
+func (h *Hooks) recorded(point Point, match []Match) []Event {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var found []Event
@@ -451,25 +486,59 @@ func (h *Hooks) Await(t testing.TB, point Point, match ...Match) Event {
 	t.Helper()
 	var found Event
 	until(t, boundOf(t), "the hooked server to report an event at "+describe(point, match), func() (string, bool) {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		var last *Event
-		for i := range h.events {
-			if accepts(h.events[i], point, match) {
-				found = h.events[i]
-				return found.String(), true
+		read := h.onRead.Load()
+		reading, accepted := func() (string, int) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			accepted := 0
+			var last *Event
+			for i := range h.events {
+				if !accepts(h.events[i], point, match) {
+					if accepted == 0 && h.events[i].Point == point {
+						last = &h.events[i]
+					}
+					continue
+				}
+				if accepted == 0 {
+					found = h.events[i]
+				}
+				accepted++
+				// The first match is all the wait needs; only a function SetOnRead set is told
+				// how many there are.
+				if read == nil {
+					break
+				}
 			}
-			if h.events[i].Point == point {
-				last = &h.events[i]
+			switch {
+			case accepted > 0:
+				return found.String(), accepted
+			case last == nil:
+				return fmt.Sprintf("%d events reported, none at %s", len(h.events), point), 0
 			}
-		}
-		if last == nil {
-			return fmt.Sprintf("%d events reported, none at %s", len(h.events), point), false
-		}
-		return fmt.Sprintf("%d events reported, the last at %s refused by a match: %s", len(h.events), point, last), false
+			return fmt.Sprintf("%d events reported, the last at %s refused by a match: %s", len(h.events), point, last), 0
+		}()
+		tell(read, point, match, accepted)
+		return reading, accepted > 0
 	})
 	return found
 }
+
+// tell runs read, the function SetOnRead set when the read began, if any, once the read is done.
+// It gives read a copy of match, so nothing read does changes what the read's caller reads next.
+func tell(read *func(point Point, match []Match, found int), point Point, match []Match, found int) {
+	if read != nil {
+		(*read)(point, slices.Clone(match), found)
+	}
+}
+
+// SetOnRead makes f run after each read of the events h has recorded, each call of Events and
+// each poll of Await, with the point the read was given, a copy of its matches, and the number of
+// events it found that every match accepts. f runs on the reading goroutine once h's lock is let
+// go, and the read returns only after f does, so f must not block. No other use of h runs it: not
+// Mark, a Hold, nor the hook as a server reports. A row uses it to act once a helper's read has
+// missed a fact: forcedorder's Stores row starts its release at Stores's first read that finds no
+// store of the member it holds.
+func SetOnRead(h *Hooks, f func(point Point, match []Match, found int)) { h.onRead.Store(&f) }
 
 // Hold arms a hold at point: the first goroutine to reach it with an event every match accepts
 // is parked there until Release. It fails the test when the linked nats-server has no such

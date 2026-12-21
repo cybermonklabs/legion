@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The coverage counts are kept by triggers as delta rows (migration
@@ -29,7 +29,7 @@ import (
 // nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
 // The fold, the recount and the fill each take one advisory lock inside their own transaction
-// (countsLock), as api/issue_rank.go's lockProjectRankAllocation takes its lock, never a session
+// (countsLock), as boardrank.Lock takes a project's board rank lock, never a session
 // lock on a pooled connection, so the lock ends with the transaction. So no fold and no recount
 // run at once, in this process or in another one during a roll, and a fold never adds to a base
 // row that a recount is replacing.
@@ -423,14 +423,18 @@ func (d CountsDeps) fill(ctx context.Context) error {
 		return errFillMadeToFail
 	}
 	if err := recountGroups(fillCtx, c, deadline, d.Store, true); err != nil {
-		var pgErr *pgconn.PgError
-		if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || errors.As(err, &pgErr) && pgErr.Code == "57014") {
-			return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
-		}
-		return err
+		return fillFailed(ctx, fillCtx, bound, err)
 	}
 	d.log().Info("dispatch embedqueue: coverage counts filled", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return nil
+}
+
+// fillFailed marks a fill timeout only while the counts loop is still running.
+func fillFailed(ctx, fillCtx context.Context, bound time.Duration, err error) error {
+	if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || store.ReadCancellation(ctx, err) == store.TimedOut) {
+		return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
+	}
+	return err
 }
 
 // CountsDeps are what the counts loop runs with.
@@ -495,13 +499,13 @@ func orFloat64(random func() float64) func() float64 {
 	return random
 }
 
-// RunCounts keeps the coverage counts until ctx ends. It waits for deps.Serving, so nothing of it
-// runs before the server listens and no start waits for a count. Its first run is the fill when no
-// fill has ended (fillUnlessFilled), and a recount otherwise; then it folds every
-// coverageFoldInterval plus up to coverageFoldJitter (foldGap, CountsDeps.fold), and starts each
-// recount the gap its bound's schedule names after the one before started (recountGap,
-// CountsDeps.recount), one fold or one recount at a time. Its schedule and its waits run on
-// deps' clock (CountsDeps.Clock).
+// RunCounts waits for deps.Serving, after the server listens and its process registry admits
+// it. Startup does not wait for the counts. It fills if no fill has finished (fillUnlessFilled)
+// or recounts at once otherwise, folds deltas after coverageFoldInterval plus up to
+// coverageFoldJitter, and schedules each recount from the preceding start (recountGap and
+// coverageRecountTimeout). A successful recount includes writes the triggers missed. Fill,
+// fold and recount take turns across processes on countsLock, not a duty lease. Waits use
+// deps' clock (CountsDeps.Clock); ctx ending stops the loop.
 //
 // A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped
 // exponential backoff with full jitter (CountsDeps.backoff), until one ends; a stop that cuts a
@@ -516,7 +520,7 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 		return
 	case <-deps.Serving:
 	}
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	foldRandom, recountRandom, backoff := orFloat64(deps.foldRandom), orFloat64(deps.recountRandom), deps.backoff()
 	filledAt, ok := deps.fillUnlessFilled(ctx)

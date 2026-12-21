@@ -2,7 +2,7 @@
 
 - `broker-boot-recovery.sh`
 
-  K9: a Legion daemon's boot against the secrets broker, reproduced with real processes, so that the daemon's paced pod-session registration writes meet the same fixture as the base's writes.
+  K9: a Legion daemon's boot against the secrets broker, reproduced with real processes, comparing the candidate with the actual merge base and a matched current-source paced/unpaced-registration pair on one fixture.
   Its driver, `TestBrokerBootRecoveryLive` (`packages/daemon/internal/daemon/broker_boot_recovery_live_test.go`, built with `-tags e2e`), runs two real `cipherd` processes on one PostgreSQL database behind two real nginx sidecars in Docker, the real Dispatch, a real RS256 issuer (`dev-oidc-issuer`) and the daemon's own registrar (`brokerRegistrar` over `cipher.Client`), through the timeline of the case it is given.
   Every role that trades runs the real Go broker client's `cipherclient.Client.Run`.
   No part of the credential path is stood in for.
@@ -15,18 +15,32 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 ```
 
 With no `--case` the script makes the whole of K9.
-It reads the merge base of `HEAD` with `main` from GitHub's anonymous compare through [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh), fetches that one commit where the checkout lacks it, and runs five cases in this order:
+It reads the merge base of `HEAD` with `main` with git through [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh), fetches that one commit where the checkout lacks it, and runs these cases in order:
 
 - `candidate-all`: `--case all` against the checkout's daemon code, the sidecars at `--cpus 0.2` with one nginx worker.
 
-- `base-all`: `--case all` against the merge base's daemon code, the sidecars at `--cpus 0.1` with `worker_processes auto`.
+- `base-all`: `--case all` against the actual merge base's daemon code.
+  A base without `supervise.BindingWrite` runs the original pre-fix comparison at `--cpus 0.1` with `worker_processes auto` and must reproduce the original availability failure and throttling.
+  An already-fixed base is a positive regression arm at `--cpus 0.2` with one worker and must pass every timeline condition, just like the candidate.
+  It is not the causal bad control.
 
-- `candidate-upgrade`, `candidate-stall` and `candidate-cancel`: `--case upgrade`, `--case stall` and `--case cancel` against the checkout's daemon code, at the candidate's settings.
+- `candidate-paced-all`: `--case all` against the checkout's daemon code, the sidecars at `--cpus 0.1` with one nginx worker.
+  It reuses `candidate-all`'s binary and must pass every timeline condition.
 
-Where the merge base is the checkout itself, as in a run on `main`, the script runs the candidate's four cases alone and says that no base differs.
+- `unpaced-all`: `--case all` against the checkout's daemon code with only registration pacing removed, at the matched `candidate-paced-all` arm's `--cpus 0.1` with one nginx worker.
+  It must reproduce the original availability failure and throttling.
+
+- `candidate-upgrade`, `candidate-stall` and `candidate-cancel`: `--case upgrade`, `--case stall` and `--case cancel` against the checkout's daemon code, at `--cpus 0.2` with one nginx worker.
+
+Where the merge base is the checkout itself, as in a run on `main`, only `base-all` is omitted; the candidate's four `0.2/1` cases and the matched `0.1/1` pair still run.
+The script stops qualification if either matched arm misses its target, after waiting for that arm's Docker cleanup report; it starts no later arm.
 It prints each condition line under its run's name, one line for each run saying whether that run ended as K9 expects, and one verdict line.
 
 The hosted proof runs only by dispatch, since a nightly run at `main` has no distinct merge base:
+
+The hosted job's 300-minute limit encloses five timeline arms at their unchanged 45-minute driver bounds, plus stall and cancel at 15 minutes each.
+Those bounds total 255 minutes when the actual base is distinct; the remaining 45 minutes covers setup, compilation and evidence handling, not longer observations.
+Each timeline still observes 1,920 seconds, and a job timeout or incomplete cleanup is not a pass.
 
 ```sh
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=broker-boot-recovery
@@ -36,23 +50,84 @@ One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `-
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
 Another checkout, such as a worktree of the base commit, is copied from its `HEAD` commit into scratch, with the script's driver beside its daemon packages.
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
+`--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
+To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.
 `--nginx-image` names the sidecars' image by digest, by default the copy of `nginx:1.27-alpine` in this repository's CI package (`.github/ci-images.yaml`), at the digest production's sidecars run.
 The script takes no production value: every identity, key and address is a fixture of the run's own.
 
 ## The two sides
 
-Both sides run the same driver source, the same three external binaries, the same fixture and the same resources but for the sidecars' CPU quota and worker count.
-The script builds `cipherd`, Dispatch and `dev-oidc-issuer` once from the checkout and names the same files to both sides, and the driver prints each file's SHA-256 under its side's name.
+Every arm uses the same driver source, fixture, failure targets and three external binaries.
+The original `candidate-all` positive and any already-fixed base use sidecars at `--cpus 0.2` with one worker.
+The matched `candidate-paced-all` and `unpaced-all` arms both use `--cpus 0.1` with one worker, so only registration pacing differs in production.
+They use the same broker-client manifest, candidate adapter, workload and timeline, and keep separate evidence directories.
+The actual pre-fix base retains its original `--cpus 0.1` and `worker_processes auto`.
+All other resources, thresholds, transport-evidence requirements and cleanup rules are unchanged.
+The script builds `cipherd`, Dispatch and `dev-oidc-issuer` once from the checkout and names the same files to every arm, and the driver prints each file's SHA-256 under its arm's name.
 A run whose binaries are not the ones built is a harness failure.
 
-The base's tree is a `git archive` of the merge base.
-The script copies the checkout's driver files into it and writes the base's adapter, `scripts/e2e/lib/broker-boot-recovery-base.go.txt`, in place of the candidate's adapter, `broker_boot_recovery_adapter_live_test.go`.
-The copied files include the Docker owner/reaper implementation (`broker_boot_recovery_docker_test.go`), but not its fake-Docker test suite (`broker_boot_recovery_docker_owner_test.go`).
-The candidate's adapter marks each registration a binding write or not with `supervise.BindingWrite` and sets `Binding`, `Now` and `Taken`, as `Machine.ensureRegistered` does.
-The base's adapter writes every registration in the call, as the base does.
-The adapters hold only that difference, and no candidate production code goes into the base's tree.
-`LEGION_E2E_REPO_ROOT` names the checkout to both sides.
-The script refuses a head whose daemon code is the base's, since the two runs would then compare nothing, and a head that changes `packages/envoy`, whose broker client both sides' drivers link.
+The base's tree is a `git archive` of the actual merge base.
+The script copies the checkout's driver files into it, including the Docker owner/reaper (`broker_boot_recovery_docker_test.go`).
+A base with `supervise.BindingWrite` takes the same adapter as the candidate, `broker_boot_recovery_adapter_live_test.go`.
+That adapter calls the arm's own production `supervise.BindingWrite`, sets `Binding`, `Now` and `Taken` as `Machine.ensureRegistered` does, and forwards to the arm's own `brokerRegistrar` and `cipher.Client`.
+A real pre-fix base instead takes `scripts/e2e/lib/broker-boot-recovery-base.go.txt`, which calls its older registrar without those fields and classifies every first write as in-call.
+No candidate production code is copied or overlaid onto the base.
+The evidence records both daemon source inventories, both adapter hashes, the exact adapter diff and the actual base-to-checkout daemon diff.
+An empty adapter diff is valid for two fixed arms; identical daemon production code is also a valid positive regression comparison.
+`LEGION_E2E_REPO_ROOT` names the checkout to every arm.
+
+The broker-client binding starts at the driver's direct imports, `github.com/sjawhar/envoy/cipheraddr` and `github.com/sjawhar/envoy/cipherclient`.
+For each arm, `go list -deps -json -tags e2e` resolves those roots from that arm's daemon module in its own workspace, including `go.work` and the daemon module's `replace github.com/sjawhar/envoy => ../envoy`.
+The census names and SHA-256-hashes every selected Go, native and embedded source in their transitive Envoy dependency closure, including the public facade, `internal/cipherclient` and its dependencies.
+It also records each package's import edges and the selected external dependency module paths, versions and sums.
+The arm's Envoy packages must resolve inside that arm's `packages/envoy`; an outside source, unversioned external replacement or unrecorded `GOFLAGS` source overlay fails binding.
+The normalized censuses must match exactly before any driver is built.
+An unrelated Envoy server, test or documentation edit does not block the proof, but any different selected broker-client source, dependency edge or dependency module does.
+The environment, toolchain versions, module/workspace metadata hashes and census files retain the resolution provenance.
+
+The current-source causal control uses the candidate's unchanged adapter and modern accounting.
+Its Go build overlay replaces only `at := k.client.registrationLimiter().Reserve(now)` with `at := now` in `packages/daemon/internal/cipher/registration.go`.
+It changes no binding classification, token source, clock hook, `Taken` callback, renewal, retry, cancellation, logging, HTTP transport or failure target.
+Setting `Binding=true` alone is insufficient: `podSessionKeeper.requestLocked` bypasses the shared limiter only until the broker first takes that registration, so its renewals would still be paced.
+Removing the one reservation removes pacing from reconnect writes, retries and renewals while retaining those behaviors.
+The script refuses a source where that reservation is not unique and retains the complete overlaid source, its original and mutated hashes, and the exact one-line patch.
+
+## Compile and control preflight
+
+Before building the external servers or starting Docker, the script binds the broker-client sources, compiles the real drivers, and runs `TestBrokerBootRecoveryPacingPreflight` through each selected adapter and its production registrar.
+The preflight template is `scripts/e2e/lib/broker-boot-recovery-preflight.go.txt`; a Go overlay adds it to each test build without writing a Go source file into the checkout.
+Its local HTTP fixture takes two registrations on one shared registrar client, first for reconnecting claims and then for binding claims.
+Manual registration timers and a fixed `Now` make the second reconnect write wait exactly 20 ms in the positive arm; both binding first writes remain synchronous.
+After the first successful writes, two renewals at one instant must also be separated by 20 ms, even for binding claims.
+The unpaced and historical arms instead send both reconnect writes and both renewals without a queued turn.
+Modern arms must call `Taken` exactly once per registration.
+An empty thumbprint must be a permanent refusal without another HTTP request or retry.
+This small fixture checks the registrar and adapter, not broker authentication or the causal availability/throttling targets, which still require the complete live proof.
+
+The control must pass with its unpaced expectations and fail the positive expectations on both the reconnect write count and the binding-renewal write count.
+Build, fixture, adapter or other preflight failures never count as a causal-control success.
+To stop after preflight, without Docker, PostgreSQL, the external binaries or the long timelines:
+
+```sh
+evidence=$(mktemp -d "$TMPDIR/k9-preflight.XXXXXXXX")
+bash scripts/e2e/broker-boot-recovery.sh --preflight --evidence-dir "$evidence"
+```
+
+To compile and exercise just the checkout's positive registrar, without comparing a base:
+
+```sh
+evidence=$(mktemp -d "$TMPDIR/k9-positive-preflight.XXXXXXXX")
+bash scripts/e2e/broker-boot-recovery.sh --preflight --case all --evidence-dir "$evidence"
+```
+
+To exercise the single-fault registrar and its rejection by the positive expectations:
+
+```sh
+evidence=$(mktemp -d "$TMPDIR/k9-unpaced-preflight.XXXXXXXX")
+bash scripts/e2e/broker-boot-recovery.sh --preflight --case all --unpaced --evidence-dir "$evidence"
+```
+
+These are preflight results, not live K9 verdicts.
 
 ## The fixture
 
@@ -142,7 +217,7 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
 - `live-row-freshness`: for every live session, the broker's row is bound to its live process's key and generation, was written after minute 14 and expires at least 24 hours after minute 14; each stopped role is excluded by name.
 
 - `write-accounting`: every write a registrar asked for has exactly one outcome line (`registered`, `retry`, `refused` or `cancelled`), nothing is still queued, and every `registered` line is joined to the hop's record of its call and the broker's applied-write line inside that call, each used once.
-  Against the candidate's daemon code it also checks that every stopped registration has one registration `cancelled` line; the base's registrar logs none.
+  Against modern daemon code, including the already-fixed base and unpaced control, it also checks that every stopped registration has one registration `cancelled` line; the historical registrar logs none.
 
 - `authorization`: a token the broker never issued is refused 401 `BROKER_TOKEN_NOT_ACTIVE` at Dispatch, and a registrar the broker does not list is refused 403 `POD_REGISTRAR_NOT_LISTED`.
 
@@ -157,10 +232,10 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
   It trusts the driver's PASS for the added `open_conns` and `bypassed` zero checks; it does not independently check those fields or the informational `late_dials`.
   A missing, duplicate, malformed, failed or incomplete account is `HARNESS:`, even when a control's Go test otherwise fails as expected.
 
-The candidate's `all` and `upgrade` must pass every condition.
-The base's `all` must fail `introspection-availability`, having counted introspection deadlines and 503 `BROKER_UNAVAILABLE` answers, with `setup`, `fixture-load`, `timeline-complete` and `sidecar-cpu` passed.
-Its sidecars' `nr_throttled` must also grow on every sidecar from minute 2 to the end, as nginx doing a full TLS handshake for each call under its CPU quota is the cause the base reproduces: a base that fails without that throttling does not match, since it did not reproduce the cause.
-A base whose `sidecar-cpu` failed, or printed no line, is a harness failure: a read that failed or lacked a figure, a counter that fell, a sidecar with no read in the window, or a missing line leaves a figure not measured, and a figure not measured is no measured zero.
+The candidate's `all` at both `0.2/1` and `0.1/1`, its `upgrade`, and an already-fixed base's `all` must pass every condition.
+The actual pre-fix base's `all` and the current-source unpaced control's `all` must fail `introspection-availability`, having counted introspection deadlines and 503 `BROKER_UNAVAILABLE` answers, with `setup`, `fixture-load`, `timeline-complete` and `sidecar-cpu` passed.
+Their sidecars' `nr_throttled` must also grow on every sidecar from minute 2 to the end, as nginx doing a full TLS handshake for each call under its CPU quota is the cause being reproduced: a control that fails without that throttling does not match.
+A control whose `sidecar-cpu` failed, or printed no line, is a harness failure: a read that failed or lacked a figure, a counter that fell, a sidecar with no read in the window, or a missing line leaves a figure not measured, and a figure not measured is no measured zero.
 A failed build, a test that skipped or matched nothing, a dead component, and a failed setup, load or timeline are harness failures, never a control that bit.
 After the unchanged behavioral judge prints its verdict, a separate cleanup report waits for the case's Docker owner to release `docker-objects.lock`.
 It refuses the script's overall PASS as `cleanup HARNESS` unless `docker-objects` has a `done` line and no `leak `, `unknown ` or `unverified ` summary entry.
@@ -180,7 +255,10 @@ The 40 held writes are retries: each first write meets the hop's 503, and the ho
 ## Evidence
 
 `BROKER_BOOT_RECOVERY_EVIDENCE_DIR` or `--evidence-dir` names the evidence directory, by default a fresh one under `TMPDIR`, which the script prints and keeps.
-Each run has a directory of its own, holding:
+At the evidence root, `sources.log`, `<arm>-sources.json`, `<arm>-client-sources.json`, `<arm>-go-env.json`, `<driver>.test-buildinfo.txt`, `base-adapter.patch`, `base-daemon.patch`, `unpaced-registration.patch` and `unpaced-registration.go.txt` retain the source, module, adapter and single-fault provenance where applicable.
+The unpaced source manifest differs from the candidate's only in the registration source hash and shares its broker-client census and adapter.
+The driver binary hashes and preflight logs are kept there as well.
+Each run has a directory of its own, including `candidate-all/`, `candidate-paced-all/` and `unpaced-all/`, holding:
 
 - `go-test.log`, the driver's output with its condition lines.
 
@@ -224,7 +302,7 @@ The fixture's tokens, keys and the sidecars' certificate stay in scratch that th
 
 ### Transport diagnostics
 
-Each `transport-errors.jsonl` line names its UTC `time`, its `arm` (`base` or `candidate`), its `case`, its `phase`, its `seconds` since timeline zero once the timeline has started, its `component`, its `operation`, the `side` that failed where the observer can tell it (else `unknown`), and its `direction`.
+Each `transport-errors.jsonl` line names its UTC `time`, its `arm` (`base`, `candidate` or `unpaced`), its `case`, its `phase`, its `seconds` since timeline zero once the timeline has started, its `component`, its `operation`, the `side` that failed where the observer can tell it (else `unknown`), and its `direction`.
 
 #### Joining calls to sidecars
 
@@ -296,8 +374,9 @@ A connect-stage failure versus a TLS-stage failure is not per-call proof of a li
 
 Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
 Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
-The recorder, direct dialer/origin guard, kernel reader and their regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go`, `broker_boot_recovery_origin_test.go` and `broker_boot_recovery_kernel_test.go`), so they also compile in ordinary daemon tests.
-The Docker owner/reaper and its fake-Docker suite are also tagless, in `broker_boot_recovery_docker_test.go` and `broker_boot_recovery_docker_owner_test.go` respectively.
+The recorder and the direct dialer's origin check, with their regressions, have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_origin_test.go`), so they also compile in ordinary daemon tests.
+`TestBootDiagnosticsPreservesArmLabels` checks that an unrecognized arm label is sanitized as `unknown`.
+The kernel reader (`broker_boot_recovery_kernel_test.go`), the Docker owner/reaper (`broker_boot_recovery_docker_test.go`) and the parts of the recorder and the origin guard that only the driver calls carry `//go:build e2e`, as the driver does.
 
 ### Attributing Dispatch's 503s
 
@@ -346,7 +425,7 @@ A reaper killed itself and a Docker daemon that never answers remain limits: the
 
 The Dispatch pass-through remains one accepting hop before nginx, and the post-nginx recording hop also accepts connections.
 The nginx-to-hop leg crosses the bridge to its gateway rather than production's in-pod loopback.
-Its effect on throttling is unmeasured; base and candidate share it, and the CPU gate stays unchanged.
+Its effect on throttling is unmeasured; every arm shares it, and the CPU gate stays unchanged.
 The fixture sets `worker_connections 4096`, whereas production's nginx events settings come from the base image.
 The fixture disables caller and nginx keep-alives; the verifier's transport defaults differ from the fixture upstream as described above.
 The fixture bypasses Service DNAT but adds no accept-first forwarder.
@@ -356,8 +435,9 @@ Focused checks in a gVisor pod do not prove Linux listen-queue or SYN behavior; 
 
 ## Exit status
 
-Exit 0 means the requested cases matched their expected outcomes, transport evidence was complete and Docker cleanup was clean; a complete K9 proof includes the base and stall controls' expected failures.
-Exit 2 is an input the run refuses: a missing tool (`go`, `psql`, `python3`, `docker`, `git`, `tar`, `curl`, `jq`, `flock` or `cmp`), a Docker that does not answer, a Docker that does not run its containers under cgroup v2, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
+Exit 0 means the requested cases matched their expected outcomes, transport evidence was complete and Docker cleanup was clean; a complete K9 proof includes the original `0.2/1` positive, the matched `0.1/1` paced positive and unpaced expected failure, the upgrade, stall and cancel cases, and the original bad-base comparison when the actual base predates the fix.
+With `--preflight`, exit 0 means only that source binding, compilation and the registrar preflight passed; it supplies no live K9 verdict.
+Exit 2 is an input the run refuses: a missing tool (`go`, `python3`, `git`, `tar`, `curl`, `jq`, `cmp`, `sha256sum` or `diff`, plus `psql`, `docker` and `flock` for runtime cases), a Docker that does not answer, a Docker that does not run its containers under cgroup v2, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
 Once the nginx image is pulled, `docker info` must give cgroup version `2`, and a probe container of the image at `--cpus 0.1 --memory 256m` must read `nr_periods`, `nr_throttled` and `throttled_usec` in its `/sys/fs/cgroup/cpu.stat`; the script prints one line saying what it found.
 Exit 1 is every other failure, each named by its step.
-A run by hand of the base's timeline or of `--case stall` exits 1 too, as K9 expects of it: its line under the run's name says whether it failed as expected (`matches`) or not (`DOES NOT MATCH`).
+A run by hand of a pre-fix base's timeline, the unpaced timeline or `--case stall` exits 1 too, as K9 expects of it: its line under the run's name says whether it failed as expected (`matches`) or not (`DOES NOT MATCH`).

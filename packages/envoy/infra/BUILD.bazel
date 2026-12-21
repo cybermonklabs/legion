@@ -1,6 +1,5 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "go_vet_darwin")  # keep
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "go_binary", "go_vet_darwin")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
@@ -56,6 +55,7 @@ filegroup(
         "//packages/envoy/infra/nats:all_files",
         "//packages/envoy/infra/provider:all_files",
         "//packages/envoy/infra/render:all_files",
+        "//packages/envoy/infra/roles:all_files",
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
@@ -76,35 +76,47 @@ exports_files(
     ],
 )
 
-# Job test-arm64: the vet of envoy-infra, its live-test tags included, a go vet with its analyzers
-# in the checkout: no compile-only build stands in for it, and no nogo, which would run in every Go
-# compile of every job. The host go reads this module and, through the root go.work (//:go_work),
-# the envoy module, with the module cache. Exclusive, as is go_vet_darwin below: each vet compiles
-# the module's whole dependency graph with the host go, one compile per CPU (pulumi-gcp's compute
-# package alone is 20.8 MiB of Go), which Bazel counts as one CPU of its own; beside a race build of
-# the same SDKs, the runner (4 CPUs, 16 GB) stops finishing actions. The tag runs each alone.
+# Job test-arm64: the vet of envoy-infra, its live-test tags included, a go vet with its analyzers:
+# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
+# job. The declared Go SDK and module proxy read this module and, through the root go.work
+# (//:go_work), the envoy module, run by checkout.sh in the tree of the files declared here
+# (source_tree), so a file it does not declare is not in the tree, and it runs in the sandbox.
+# Exclusive, as is go_vet_darwin below: each vet compiles the module's whole dependency graph, one
+# compile per CPU (pulumi-gcp's compute package alone is 20.8 MiB of Go), which Bazel counts as one
+# CPU of its own; beside a race build of the same SDKs, the runner (4 CPUs, 16 GB) stops finishing
+# actions. The tag runs each alone.
 # keep
-step_test(
+sh_binary(
+    name = "go_vet_live_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+)
+
+# keep
+with_tools_test(
     name = "go_vet_live",
     timeout = "long",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy/infra",
+        "--",
         "go",
         "vet",
         "-tags",
         "pulumilive,natslive",
         "./...",
     ],
-    data = [
-        ":tree",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
     deadline = 1800,
-    directory = "packages/envoy/infra",
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
+    tags = ["exclusive"],
+    test = ":go_vet_live_command",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
@@ -118,32 +130,46 @@ go_vet_darwin(
     tags = ["exclusive"],
 )
 
-# The smoke job's stamped provider schema, read through the real Pulumi CLI after the host Go
-# build. Each run writes the provider binary under its own TEST_TMPDIR.
+# The stamped provider schema, as release-envoy-infra.yaml's smoke test reads it, through the
+# declared Pulumi CLI: check-plugin-schema.sh holds repo-paths.sh's download URL to the one the
+# release stamps, and reads the version and the download URL of a provider Bazel built with both
+# stamped (-X, x_defs) from its schema. The stamped URL is a stand-in with no braces: rules_go's
+# linker reads each {...} of an x_defs value as a stamp key and drops the whole -X when the key is
+# unknown, so the release URL, which ends in Pulumi's literal ${VERSION}, would leave the default
+# URL in the binary and the check would pass without the stamp.
+_STAMPED_URL = "https://example.invalid/envoy-infra/stamped-plugin"
+
 # keep
-step_test(
-    name = "plugin_schema",
-    timeout = "long",
-    command = [
-        "bash",
-        "check-plugin-schema.sh",
-    ],
-    data = [
-        "check-plugin-schema.sh",
-        ":plugin_go_srcs",
-        "//.github/scripts:repo-paths.sh",
-        "//:go_work",
-    ],
-    directory = "packages/envoy/infra",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+sh_binary(
+    name = "plugin_schema_command",
+    srcs = ["check-plugin-schema.sh"],
+    data = ["//.github/scripts:repo-paths.sh"],
 )
 
 # keep
-go_srcs(
-    name = "plugin_go_srcs",
-    deps = ["//packages/envoy/infra/cmd/pulumi-resource-envoy-infra"],
+with_tools_test(
+    name = "plugin_schema",
+    data = [
+        ":pulumi-resource-envoy-infra_stamped",
+        "//:bazel_pins",
+    ],
+    env = {
+        "ENVOY_INFRA_PROVIDER": "$(rlocationpath :pulumi-resource-envoy-infra_stamped)",
+        "ENVOY_INFRA_STAMPED_URL": _STAMPED_URL,
+    },
+    tags = ["x86_64"],
+    test = ":plugin_schema_command",
+    tools = ["pulumi"],
+)
+
+# The provider as the release stamps it, with the stand-in URL (plugin_schema).
+# keep
+go_binary(
+    name = "pulumi-resource-envoy-infra_stamped",
+    testonly = True,
+    embed = ["//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra_lib"],
+    x_defs = {
+        "github.com/sjawhar/envoy/infra/provider.downloadURL": _STAMPED_URL,
+        "main.version": "1.2.3",
+    },
 )

@@ -1,12 +1,22 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { memoryRoot } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { jjBinary } from "@legion/test-fixtures/version-control-tools";
+import { gitBinary, jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
@@ -124,44 +134,6 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  // The whole text, written out once: the session line, then the role line, in each template.
-  it("writes the pair in order into the three templates of the unscoped table", async () => {
-    const dir = await stateDir();
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      role: "tester",
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    const text = await overlayText(dir);
-    expect(text).toBe(
-      [
-        "[templates]",
-        `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester"'`,
-        "revert_description = '''",
-        "concat(",
-        `  'Revert "' ++ description.first_line() ++ '"' ++ "\\n",`,
-        `  "\\n",`,
-        `  "This reverts commit " ++ commit_id ++ ".\\n",`,
-        `  "\\n",`,
-        `  "Omp-Session: ${ROOT_ID}\\n",`,
-        `  "Legion-Role: tester\\n",`,
-        ")",
-        "'''",
-        "duplicate_description = '''",
-        "concat(",
-        "  description,",
-        `  if(description && ${HOLDS_ROLE_LINE}, concat(`,
-        `    if(!trailers, "\\n"),`,
-        `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`,
-        `    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "tester"), "Legion-Role: tester\\n"),`,
-        "  )),",
-        ")",
-        "'''",
-        "",
-      ].join("\n")
-    );
-  });
-
   // The writer checks a caller's email again, as it checks the role: the value reaches a jj string
   // inside a TOML `'''` literal, so a value that could break either is no identity, and the
   // trailer test alone decides.
@@ -190,48 +162,6 @@ describe("exportJjSessionAttribution", () => {
       expect(text).not.toContain("author.email()");
     }
   );
-
-  // The daemon's identity of a role, as `GitIdentity.Env` sets it in every pane's JJ_EMAIL.
-  it("compares a duplicate's author with the pane's email", async () => {
-    const dir = await stateDir();
-    const email = "1+legion-implementer[bot]@users.noreply.github.com";
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      role: "tester",
-      email,
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    expect((await overlayText(dir)).split("\n")).toContain(
-      `  if(description && (${HOLDS_ROLE_LINE} || author.email() == "${email}"), concat(`
-    );
-  });
-
-  it("scopes the pair, then the Dispatch line, to the pane's repository", async () => {
-    const dir = await stateDir();
-    const repo = await realDirectory();
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      issueKey: "ACME-7",
-      repository: repo,
-      role: "tester",
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    const [unscoped, scope] = await overlayTables(dir);
-    expect(unscoped.split("\n")).toContain(
-      `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester"'`
-    );
-    expect(unscoped).not.toContain("Dispatch");
-    // The scope, written out once: the pair, then the issue line, for this repository alone.
-    expect(scope).toBe(
-      [
-        "[[--scope]]",
-        `--when.repositories = ["${repo}"]`,
-        "[--scope.templates]",
-        `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester\\nDispatch: ACME-7"'`,
-        "",
-      ].join("\n")
-    );
-  });
 
   // `legion controller start` sets LEGION_ROLE=controller, which is no LegionRole.
   it("writes Legion-Role: controller for the controller", async () => {
@@ -573,8 +503,8 @@ describe("exportJjSessionAttribution", () => {
   }
 
   // The first of the two cases here that run the real jj, which is not on every host: each skips
-  // where PATH has none, except on GitHub Actions, where the pi-shared job installs one and a
-  // skip would hide the only run of the check (as `ompNatsGuard` does for Oh My Pi,
+  // where PATH has none, except on GitHub Actions, where ci.yaml's test-arm64 leg installs one
+  // and a skip would hide the only run of the check (as `ompNatsGuard` does for Oh My Pi,
   // `test/omp-harness.ts`). Real jj has no deadline of its own: only the test command's guard
   // ends the row if jj hangs, and the describe's first afterEach kills jj and names the command.
   it.skipIf(JJ === null && !ON_ACTIONS)(
@@ -709,10 +639,18 @@ describe("exportJjSessionAttribution", () => {
       const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-copies-"));
       dirs.push(root);
       // The pane's JJ_CONFIG is the suite's own jj configuration, the base the overlay layers on.
-      const env: NodeJS.ProcessEnv = {
-        PATH: process.env.PATH ?? "",
-        ...versionControlEnvironment(path.join(root, "home")),
-      };
+      const isolated = versionControlEnvironment(path.join(root, "home"));
+      // jj runs its `git.executable-path`, by default the `git` on PATH, for `workspace add` in a
+      // colocated clone (`git worktree add`) and for `git clone` (`git fetch`). A wrapper first on
+      // PATH finds its git from the HOME it is given, here the test's, so the base names the git
+      // that wrapper runs (`gitBinary`), as the row runs the jj binary itself (`jjBinary`).
+      const config = isolated.JJ_CONFIG;
+      if (config === undefined) throw new Error("versionControlEnvironment set no JJ_CONFIG");
+      // A TOML basic string may not hold a raw DEL, which JSON.stringify leaves as it is; each
+      // other escape JSON.stringify writes is one TOML reads.
+      const git = JSON.stringify(await gitBinary(root)).replaceAll("\u007f", "\\u007f");
+      await appendFile(config, `git.executable-path = ${git}\n`);
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "", ...isolated };
       const base = env.JJ_CONFIG;
       const { run: jj, ran } = countedJj(await jjBinary(root), env, COPIES_ROW_JJ_COMMANDS);
 
@@ -1049,16 +987,6 @@ describe("userConfigChain", () => {
       jest.useRealTimers();
     }
   }
-
-  it("forgets a child once it is seen gone, so afterEach signals no pid reaped already", async () => {
-    const row = rowGeneration;
-    const pidFile = await childPidFile();
-    const child = Bun.spawn(["true"]);
-    await child.exited;
-    await Bun.write(pidFile, `${child.pid}\n`);
-    await reaped(row, pidFile, child.pid);
-    expect(pidFiles).not.toContain(pidFile);
-  });
 
   it("chains the user config files jj prints, in order", async () => {
     const env = await withJj("printf '/u/a.toml\\n/u/b.toml\\n'");

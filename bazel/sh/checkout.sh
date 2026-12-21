@@ -4,8 +4,10 @@
 # the node_modules that bun install wrote, the tracked files of the whole tree, the binaries and
 # the Docker daemon a job's earlier steps left on the runner) runs from the checkout, as the job
 # runs it there. The checkout is where the .bazelversion runfile links to (//:bazel_pins), as in
-# bazel/bun/runner.sh's --checkout. Such a target is tagged no-sandbox, and its data names every
-# file it reads, which is what the tool hashes; no sandbox holds the run to that list.
+# bazel/bun/runner.sh's --checkout, or, for a target that names the source_tree tool
+# (bazel/tools/defs.bzl), the tree of its declared files that with-tools.sh made
+# (LEGION_TEST_CHECKOUT). Its data names every file it reads, which is what the tool hashes; a
+# no-sandbox target runs outside the sandbox, so only that list holds it to its inputs.
 #
 # Usage (the target's args):
 #   checkout.sh [--in <directory>] <script from the root> [<argument>...]
@@ -26,9 +28,15 @@ if [ "${1:-}" = --in ]; then
   directory=${2:?$usage}
   shift 2
 fi
-# readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
-pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "checkout.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
-root=$(dirname "$pins")
+# A target that names the source_tree tool (bazel/tools/defs.bzl) runs from its declared files,
+# which with-tools.sh copied into LEGION_TEST_CHECKOUT, not from the live checkout.
+if [ -n "${LEGION_TEST_CHECKOUT:-}" ]; then
+  root=$LEGION_TEST_CHECKOUT
+else
+  # readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
+  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "checkout.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+  root=$(dirname "$pins")
+fi
 if [ "${1:-}" = -- ]; then
   shift
   program=${1:?$usage}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +55,7 @@ func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, c
 func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -110,6 +112,52 @@ func TestArtifactZipCarriesTheTokenToGitHubAndNoneToStorage(t *testing.T) {
 	}
 }
 
+// A client's connections are its own. httptest.Server.Close, which a parallel test's server runs
+// as that test ends, closes the idle connections of http.DefaultTransport, and GitHub's redirect
+// has no body, so its connection is idle again before ArtifactZip has the answer: a close in that
+// gap broke a download with "http: CloseIdleConnections called" (mergebotgithub's
+// TestOrdinaryQueueCauseForCIOKSetupAndJobTimeoutIsUnchanged in test-arm64 run 50159967807). The
+// gap is too short to meet at will, so the row holds what the failure needs: after another
+// server's Close, the client's next download goes out on the connection its first one left open.
+func TestAClientsConnectionOutlivesAnotherServersClose(t *testing.T) {
+	t.Parallel()
+	zip := []byte("PK\x05\x06 a zip's bytes")
+	var mu sync.Mutex
+	var from []string
+	_, client := artifactAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		from = append(from, r.RemoteAddr)
+		mu.Unlock()
+		switch r.URL.Path {
+		case artifactPath:
+			w.Header().Set("Location", "http://"+r.Host+"/blobs/7")
+			w.WriteHeader(http.StatusFound)
+		case "/blobs/7":
+			_, _ = w.Write(zip)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	})
+	download := func() {
+		t.Helper()
+		body, status, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
+		if err != nil || status != http.StatusOK || !bytes.Equal(body, zip) {
+			t.Fatalf("ArtifactZip = %q, %d, %v; want the zip storage answered at 200", body, status, err)
+		}
+	}
+
+	download()
+	// Another test's server, as that test ends.
+	httptest.NewServer(http.NotFoundHandler()).Close()
+	download()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(from) != 4 || slices.ContainsFunc(from, func(addr string) bool { return addr != from[0] }) {
+		t.Fatalf("the redirects and storage reads of two downloads came from %v, want all four from one connection: another server's Close closed the client's", from)
+	}
+}
+
 func TestArtifactZipCountsGitHubButNotStorage(t *testing.T) {
 	var downloads atomic.Int64
 	location, _ := tokenlessStorage(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -121,7 +169,7 @@ func TestArtifactZipCountsGitHubButNotStorage(t *testing.T) {
 	counter.Register("ghs_installation", "7")
 	var calls []githubrate.Call
 	counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithRateCounter(counter))
 	if err != nil {
 		t.Fatal(err)

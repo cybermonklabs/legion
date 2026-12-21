@@ -81,10 +81,10 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 			}
 
 			records := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
-				Pool: rig.pool, Project: "legion", DispatchProject: "LEGION", Log: quietLogger(),
+				Pool: rig.pool, Project: "legion", DispatchProject: "LEGION", OperatorToken: testOperatorToken, Log: quietLogger(),
 			}).Handler)
 			defer records.Close()
-			response, err := http.Get(records.URL + "/legion/v1/issues/pod-release-records?issue=LEGION-1")
+			response, err := operatorGet(ctx, records.Client(), records.URL+"/legion/v1/issues/pod-release-records?issue=LEGION-1")
 			if err != nil {
 				t.Fatal(err)
 			}

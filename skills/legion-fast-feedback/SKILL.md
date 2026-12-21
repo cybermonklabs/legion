@@ -5,11 +5,16 @@ description: "Use when you start to plan, build or test a change, before the fir
 
 # Fast feedback
 
-Get a pass or a fail for each change in minutes, not hours. Iterate on the smallest case that shows the change working. Run the full check once, at the end, to confirm.
+If the change is comment-or-prose-only, run no local build, test, type check or lint for it, and skip the steps below: the pull request's CI tests it.
+A change is comment-or-prose-only when the diff of the commits that your push adds, or the remerge diff (`git show --remerge-diff <merge>`) of a base merge, is not empty and changes only comments or prose.
+It is not when it edits a directive comment, which a compiler, linter, type checker or code generator reads, such as `//go:build`, `//go:embed`, `//go:generate`, `//nolint`, `// biome-ignore`, `// @ts-expect-error`, `# noqa` or `# type: ignore`, or a shebang, or when it changes code, config, test data, or prose that a build or test reads, such as an embedded prompt or a golden file.
+For every other change, get a pass or a fail in minutes, not hours.
+Iterate on the smallest case that shows the change working.
+Run the tests that the change reaches once, at the end, in your pod or box, to confirm.
 
-**Done when:**
+**For every other change, done when:**
 - each change has a named small case that runs in minutes
-- the full check ran once on the final head
+- the tests that the change reaches ran once on the final head, in your pod or box
 - every required check is still required
 
 ## Steps
@@ -28,7 +33,7 @@ Get a pass or a fail for each change in minutes, not hours. Iterate on the small
 
 3. **Time it.** Run the small case once and read how long it took. Where it takes longer than a few minutes, find what costs the time. Examples are a cold build of the base, a whole suite or a large fixture. Cut that cost with a narrower target, a cached build or a smaller fixture.
 4. **Iterate on it.** Change, run the small case, read the result, and change again. Run nothing larger while the small case fails.
-5. **Confirm once.** When the small case passes, run the full check once on the final head: the repository's required checks. Run them through CI, or the route that the deployment's instructions give for heavy work.
+5. **Confirm once.** When the small case passes, run on the final head, in your pod or box, the tests that the change reaches, with the commands of the CI jobs that run them, within its limits; heavy work goes on the route that the deployment's instructions give. The pull request's CI run then confirms the required checks, and is the result for each test your machine cannot run that it runs. A test that the repository leaves to the merge group or train, such as a slow one, goes at the final head on the deployment's route where your machine cannot run it; the merge group or train runs it again before the change lands.
 6. **Keep every required check.** A small case adds speed. It removes no check, and it never stands in for a required check.
 
 ## When the only proof is slow
@@ -39,4 +44,9 @@ Elapsed time alone is no proof that a run is stuck. Read the run's own progress 
 
 ## As a plan-review lens
 
-A reviewer of a plan with this skill asks four questions. Does each task name its small case and its one full run? Does a task test each change with the full run? Does a slow proof omit why no smaller case exists, or what would make one? Does the plan drop a required check to save time? A "no" to the first question is a finding, and so is each "yes" to the other three.
+A reviewer of a plan with this skill asks four questions for each change other than the comment-or-prose-only change above.
+Does each task name its small case and its one run of the tests that its change reaches?
+Does a task test each change with that run?
+Does a slow proof omit why no smaller case exists, or what would make one?
+Does the plan drop a required check to save time?
+A "no" to the first question is a finding, and so is each "yes" to the other three.

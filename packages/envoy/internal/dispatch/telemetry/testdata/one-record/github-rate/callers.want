@@ -1,0 +1,49 @@
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.app.5341305.391	airlock:default	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.app.5341305.391	broker_app_ops	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.app.5341305.391	broker_installations	1	core/2xx 1
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.app.5341305.391	broker_mint	1	core/2xx 1
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.installation.171974194.391	airlock:default	2	core/2xx 2, core/304 1
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.installation.171974194.391	broker_app_ops	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.installation.171974194.391	broker_installations	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.installation.171974194.391	broker_mint	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.none.broker.271	airlock:default	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.none.broker.271	broker_app_ops	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.none.broker.271	broker_installations	0	
+github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.none.broker.271	broker_mint	0	
+github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157	ci_reconcile	3	core/2xx 41, core/304 7, core/refused 3
+github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157	ci_workflow_file	1	graphql/2xx 9
+github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157	lane_repair_body_omitted	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-q8m3z/1.1797587950500000000.installation.171974194.1	api	1	core/2xx 7
+github-rate.dispatch.dispatch.dispatch-6b9f7c-q8m3z/1.1797587950500000000.installation.171974194.1	ci_reconcile	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-q8m3z/1.1797587950500000000.installation.171974194.1	token_mint	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-q8m3z/1.1797587950500000000.installation.171974194.1	webhook_redelivery	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.app.5341305.1	api	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.app.5341305.1	ci_reconcile	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.app.5341305.1	token_mint	1	core/2xx 2
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.app.5341305.1	webhook_redelivery	1	core/2xx 4
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.1	api	2	core/2xx 5, core/304 2
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.1	ci_reconcile	2	graphql/2xx 3, graphql/5xx 1
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.1	token_mint	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.1	webhook_redelivery	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.2	api	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.2	ci_reconcile	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.2	token_mint	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.2	webhook_redelivery	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.4	api	2	core/3xx 1, core/4xx 2
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.4	ci_reconcile	1	none/error 1
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.4	token_mint	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.installation.171974194.4	webhook_redelivery	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.none.dispatch.1	api	1	core/2xx 1
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.none.dispatch.1	ci_reconcile	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.none.dispatch.1	token_mint	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797587880123456789.none.dispatch.1	webhook_redelivery	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797595500000000000.installation.171974194.1	api	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797595500000000000.installation.171974194.1	ci_reconcile	1	graphql/2xx 2
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797595500000000000.installation.171974194.1	token_mint	0	
+github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1.1797595500000000000.installation.171974194.1	webhook_redelivery	0	
+github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797494400000000000.installation.171974194.1	token_mint	0	
+github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797494400000000000.installation.171974194.1	tree_wait_rules	1	core/304 4
+github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797494400000000000.installation.171974194.1	workflow_reads	1	core/2xx 9
+github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797494400000000000.installation.171974194.2	token_mint	0	
+github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797494400000000000.installation.171974194.2	tree_wait_rules	0	
+github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797494400000000000.installation.171974194.2	workflow_reads	0	

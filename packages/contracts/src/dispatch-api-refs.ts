@@ -1,5 +1,13 @@
 import { z } from "zod";
+import type { GitHubSnippetAnswer } from "./dispatch-api.generated";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
+import type { GitHubSnippetMetadata } from "./dispatch-api-limits";
+
+/** The typed client's snippet read. Only `snippet` is wire JSON. Metadata is read from the
+ * response headers and request start. Null metadata supplies no reusable authority. */
+export interface GitHubSnippetRead extends GitHubSnippetAnswer {
+  readonly metadata: GitHubSnippetMetadata | null;
+}
 
 export const changedReferenceFields = {
   kind: z.enum(["issue", "ask", "artifact", "block"]),
@@ -115,6 +123,7 @@ const DocumentActorSchema = z.object({
   act: z
     .object({
       session: z.string().optional(),
+      session_proven: z.boolean().optional(),
       token_id: z.string().optional(),
       token_name: z.string().optional(),
       scopes: z.array(z.string()).optional(),
@@ -124,6 +133,7 @@ const DocumentActorSchema = z.object({
   owner: z.string().optional(),
   service: z.string().optional(),
   project: z.string().optional(),
+  proven: z.boolean().optional(),
 });
 
 /** The block a reply answers: its node id (`comment/<uuid>#b2`, or `ask/<uuid>#b2` for a part of

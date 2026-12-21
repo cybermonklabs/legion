@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A lower log top proves a reset even for a cursor whose timestamp is not yet recorded.
@@ -271,7 +272,7 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 	answered := make(chan error, 1)
 	go func() {
 		var tick BlockIndexTick
-		_, _, err := service.readEventsAfterCursor(store.WithTransactionTracking(ctx), &tick)
+		_, _, err := service.readEventsAfterCursor(poolguard.WithTransactionTracking(ctx), &tick)
 		answered <- err
 	}()
 	if answer, early, xids := storetest.AwaitOwnerLockWaiter(t, database, "the tick", answered); early {
