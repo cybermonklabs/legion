@@ -29,13 +29,14 @@ func (h backfillHead) owner() string {
 }
 
 // backfillAllHeads are the heads someone can still ask about: each open pull request's head and its
-// former heads, and the head of each pull request merged since $1.
+// former heads, and the head of each pull request merged since $1 by coalesce(merged_at, event_at),
+// as ci_repair_needs takes it.
 const backfillAllHeads = `select repo, head_sha from pull_request_heads where state = 'open'
 	union
 	select f.repo, f.head_sha from pull_request_former_heads f
 		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
 	union
-	select repo, head_sha from pull_request_heads where state = 'merged' and merged_at >= $1
+	select repo, head_sha from pull_request_heads where state = 'merged' and coalesce(merged_at, event_at) >= $1
 	order by 1, 2`
 
 // backfillOpenHeads are the current heads of the open pull requests, which --statuses-only reads.

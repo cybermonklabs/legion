@@ -48,7 +48,10 @@
 -- Need 10 is of any head. An object that is gone is no need's.
 --
 -- Its shared parts are not materialized, so a reader of one head's needs (cievents.Read's gave-up
--- gap) reads only that head's rows through the record's head indexes.
+-- gap) can push its head filter into most of them; Postgres does not push it into a DISTINCT ON
+-- subquery on another column (need 7's newest attempt, need 9's suites), which it builds over
+-- every askable or quiet head. Measure that read's plan at production size before a hot path
+-- calls it.
 --
 -- Three functions give the suite facts the needs share, and the record's reader serves the same
 -- two (cievents.Suite.Current and Short), so one rule decides both: ci_suite_newest_attempt, the
