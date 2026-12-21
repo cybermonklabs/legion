@@ -300,6 +300,16 @@ func (n *Names) observeErr(op Operation, err error) {
 	}
 }
 
+// observeCleanupDelete counts the answer of Cleanup's delete of a retired name: OutcomeOK, or
+// OutcomeError for any error.
+func (n *Names) observeCleanupDelete(op Operation, err error) {
+	if err != nil {
+		n.observe(op, OutcomeError)
+		return
+	}
+	n.observe(op, OutcomeOK)
+}
+
 // Select settles logical's record and returns it: it admits the call (Admit, lost selection
 // state), runs Step 0 on an open operation, and reads the current consumer. A current the server
 // does not hold is created again at the start the record proves safe when create is given
@@ -862,27 +872,28 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 		if name == record.Current {
 			continue
 		}
-		record, _, _, _ = n.settleName(ctx, logical, name, record, now, deleteHeld)
+		record, _, _, _ = n.settleName(ctx, logical, name, record, now, deleteHeld, n.observeErr)
 	}
 	return record
 }
 
 // settleName reads name, one of record's retired names, logical's, and settles it by that read: a
 // name the server holds is, with deleteHeld, kept, counted OutcomeKept, where the read reports a
-// pull request waiting on it (Config.RequestWaiting), and otherwise deleted to free its slot and
-// dropped once the server confirms the delete; a name the server does not hold is dropped by
-// DropRetired's rule (an abandoned candidate read absent stays until its create can no longer land,
-// and this process's settle age after, the clock skew it allows). A name whose read or delete fails
-// stays. It answers record with name dropped or not, whether it deleted name, whether it dropped
-// it, and the read's error, ErrMalformedRecord for a name another key owns.
-func (n *Names) settleName(ctx context.Context, logical, name string, record Record, now time.Time, deleteHeld bool) (settled Record, deleted, dropped bool, err error) {
+// pull request waiting on it (Config.RequestWaiting), and otherwise deleted to free its slot, the
+// delete's answer counted by count, and dropped once the server confirms the delete; a name the
+// server does not hold is dropped by DropRetired's rule (an abandoned candidate read absent stays
+// until its create can no longer land, and this process's settle age after, the clock skew it
+// allows). A name whose read or delete fails stays. It answers record with name dropped or not,
+// whether it deleted name, whether it dropped it, and the read's error, ErrMalformedRecord for a
+// name another key owns.
+func (n *Names) settleName(ctx context.Context, logical, name string, record Record, now time.Time, deleteHeld bool, count func(Operation, error)) (settled Record, deleted, dropped bool, err error) {
 	info, err := n.info(ctx, logical, name)
 	switch {
 	case err == nil && deleteHeld && n.requestWaiting(info):
 		n.observe(OperationCleanup, OutcomeKept)
 	case err == nil && deleteHeld:
 		deleteErr := n.cfg.Server.Delete(ctx, name)
-		n.observeErr(OperationCleanup, deleteErr)
+		count(OperationCleanup, deleteErr)
 		if deleteErr == nil {
 			settled, dropped = record.DropRetired(name, true, now)
 			return settled, true, dropped, nil
@@ -999,7 +1010,8 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 // deleted, never the current, never by name pattern, and never a consumer of another key (Owns),
 // which refuses the call as a malformed record. A name is deleted only after a read of it that
 // succeeded and does not report a pull request waiting on it (Config.RequestWaiting): one that
-// does is kept, counted OutcomeKept, and one whose read failed is left, each for a later cleanup.
+// does is kept, counted OutcomeKept, one whose read failed is left, and one whose delete failed is
+// left, counted OutcomeError whatever its error, each for a later cleanup.
 // A retired candidate whose create may still land (Record.Abandoned) is dropped only once it is
 // read absent at or after the time its client's wait for the create ends and this process's
 // settle age after it (Config.SettleAge, the skew it allows between the retirer's clock, which
@@ -1019,7 +1031,7 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 			continue
 		}
 		var deletedName, gone bool
-		record, deletedName, gone, err = n.settleName(ctx, logical, name, record, now, true)
+		record, deletedName, gone, err = n.settleName(ctx, logical, name, record, now, true, n.observeCleanupDelete)
 		if errors.Is(err, ErrMalformedRecord) {
 			n.observe(OperationCleanup, OutcomeRefused)
 			return deleted, err

@@ -510,10 +510,13 @@ func TestAPullReportsAConnectionEventAfterItsRequestWasSent(t *testing.T) {
 // hand-over's RESET is not sent, and the consumer's delivered and ack-floor sequences stay as they
 // were. The other session's consumer holds a message awaiting an ack and a waiting pull request,
 // which a fence call pauses and a hand-over resets; a record naming it passes the record fence,
-// which judges only the session prefix every session shares.
+// which judges only the session prefix every session shares. The refusal is the session's key
+// refusal in SelectionHealth, as every other fresh-mode refusal of a record is (freshAnswer), until
+// a fence call of the session finds its record naming its own consumer again.
 //
 // The control is the code of c18c3488, whose fence call read the consumer the record names with no
-// owner check: it pauses that consumer, and the hand-over resets it.
+// owner check: it pauses that consumer, and the hand-over resets it. The control of the health read
+// is fenceOwns returning OwnsFamily's refusal as it is: SelectionHealth answers nil.
 func TestAHandOverWhoseRecordNamesAnotherSessionsConsumerSendsItNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -525,7 +528,8 @@ func TestAHandOverWhoseRecordNamesAnotherSessionsConsumerSendsItNothing(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := consumers.Ensure(ctx, tampered, []string{contracts.LegacyAgentSubject(tampered)}, 0); err != nil {
+	own, err := consumers.Ensure(ctx, tampered, []string{contracts.LegacyAgentSubject(tampered)}, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	old := sendOldRequest(t, testnats.URL(t), other.Name, consumers.pullExpires)
@@ -573,5 +577,23 @@ func TestAHandOverWhoseRecordNamesAnotherSessionsConsumerSendsItNothing(t *testi
 	after, err := consumers.info(ctx, other.Name)
 	if err != nil || after.Paused || after.Delivered.Stream != before.Delivered.Stream || after.AckFloor.Stream != before.AckFloor.Stream {
 		t.Fatalf("%s's consumer after the hand-over of %s: %+v, %v; want it unpaused at delivered %d and ack floor %d", victim, tampered, after, err, before.Delivered.Stream, before.AckFloor.Stream)
+	}
+	if health := consumers.SelectionHealth(ctx); !errors.Is(health, consumernames.ErrMalformedRecord) || !strings.Contains(health.Error(), tampered) {
+		t.Fatalf("SelectionHealth after the fence of %s refused %s's consumer = %v; want the refusal of %s's key", tampered, victim, health, tampered)
+	}
+
+	record, revision, err = store.Read(ctx, tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Current = own.Name
+	if _, err := store.Write(ctx, tampered, record, revision); err != nil {
+		t.Fatalf("write %s's record naming its own consumer %s again: %v", tampered, own.Name, err)
+	}
+	if _, err := consumers.Fence(ctx, tampered, nil, false, unbounded); err != nil {
+		t.Fatalf("the fence call of %s once its record names its own consumer %s: %v", tampered, own.Name, err)
+	}
+	if health := consumers.SelectionHealth(ctx); health != nil {
+		t.Fatalf("SelectionHealth after a fence call of %s on its own consumer = %v; want nil", tampered, health)
 	}
 }

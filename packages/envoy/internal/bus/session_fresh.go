@@ -514,9 +514,9 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		return SessionConsumerStart{}, err
 	}
 	var result SessionConsumerStart
-	// judged is the round's keep check's verdict that the consumer's next sequence is past the
-	// stream's end, which the replacement's create then takes (freshCreate); each round clears it,
-	// so a verdict stands only for the round that reached it.
+	// judged is the verdict of the round's past-end judgement (atFloor, judgeEnd) that the
+	// consumer's next sequence is past the stream's end, which the replacement's create then takes
+	// (freshCreate); each round clears it, so a verdict stands only for the round that reached it.
 	var judged judgedEnd
 	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
 	for conflicts := 0; ; {

@@ -907,18 +907,11 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 // that has acked nothing, a consumer with that floor of 0 whose start is past the end reaches the
 // check too, through ackFloor's OptStartSeq - 1 term, as one an earlier build created there does.
 func (s *SessionConsumers) atFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, bool, *judgedEnd, error) {
-	state, err := stream.wait(ctx)
-	if err != nil {
-		return SessionConsumerStart{}, false, nil, err
+	state, past, err := s.judgeEnd(ctx, sessionID, info, stream)
+	if err != nil || past != nil {
+		return SessionConsumerStart{}, false, past, err
 	}
 	startSeq := ackFloor(info) + 1
-	state, past, err := s.pastStreamEnd(ctx, sessionID, state, startSeq)
-	if err != nil {
-		return SessionConsumerStart{}, false, nil, err
-	}
-	if past {
-		return SessionConsumerStart{}, false, &judgedEnd{seq: startSeq, read: state}, nil
-	}
 	if info.NumAckPending != 0 {
 		start, reset, err := s.resetAtFloor(ctx, sessionID, name, info, filters, state, startSeq)
 		return start, reset, nil, err
@@ -1012,6 +1005,23 @@ func (s *SessionConsumers) repairPastEnd(ctx context.Context, sessionID, name st
 type judgedEnd struct {
 	seq  uint64
 	read sessionStreamState
+}
+
+// judgeEnd is the past-end judgement of consumer info's next sequence, its ack floor plus one
+// (ackFloor), against stream, a stream read joined before info was read, and the reads
+// pastStreamEnd makes where that sequence is past stream's end: the stream read that settled it,
+// and the verdict where the sequence is past the end of that read too, nil where it is not.
+func (s *SessionConsumers) judgeEnd(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo, stream *streamRead) (sessionStreamState, *judgedEnd, error) {
+	state, err := stream.wait(ctx)
+	if err != nil {
+		return sessionStreamState{}, nil, err
+	}
+	next := ackFloor(info) + 1
+	state, past, err := s.pastStreamEnd(ctx, sessionID, state, next)
+	if err != nil || !past {
+		return state, nil, err
+	}
+	return state, &judgedEnd{seq: next, read: state}, nil
 }
 
 // pastStreamEnd reports whether stream sequence seq, a position of session sessionID, is past the
@@ -1879,8 +1889,8 @@ type consumerStart struct {
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
 // the end of the read it was fixed from is held to later reads, made until one catches it up or
 // the wait's bound has passed (pastStreamEnd), and is set to the last read's first sequence
-// (firstStart) only when it is past that read's end too. A restart's start that its keep check
-// already judged that way (start.judged) is set to the first sequence of the read that judged it,
+// (firstStart) only when it is past that read's end too. A start a repair's read already judged
+// that way (start.judged, judgeEnd) is set to the first sequence of the read that judged it,
 // with no wait of its own. The read that settled the start is the one the answer's Gap and
 // StreamID come from. A start that is not past the stream's real end is never moved. A clamped
 // create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
@@ -1988,7 +1998,8 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		}
 	}
 	// bound is the stream read the start is held to: state, a later read pastStreamEnd made when
-	// the start is past state's end, or the read a restart's keep check judged it past the end of.
+	// the start is past state's end, or the read a repair's past-end judgement (judgeEnd) found it
+	// past the end of.
 	unclamped := startSeq
 	bound, clamped := state, true
 	if start.judged == nil || start.judged.seq != startSeq {

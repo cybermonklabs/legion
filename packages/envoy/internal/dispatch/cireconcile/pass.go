@@ -445,39 +445,32 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // takes the lease, reads the head again and writes it: a write the record already holds applies as
 // no change, so what the first try landed is not written twice.
 func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context) error) (bool, error) {
-	wrote, down, err := r.writeOnceUnderHeadLock(ctx, repo, number, sha, check, write)
-	if down != nil {
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
+		return false, err
+	}
+	current, err := check(tx)
+	if err != nil || !current {
+		return false, err
+	}
+	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
+		hooks.headLocked(repo, number, sha)
+	}
+	if down := write(underHeadLock(ctx)); down != nil {
 		r.Logger.Warn("ci reconcile ends its pass: a write of a head met its connection down; the next pass writes the head again",
 			"repository", repo, "pr", number, "sha", sha, "error", down)
-		return wrote, fmt.Errorf("%w: %w", errWriteMetConnectionDown, down)
+		return true, fmt.Errorf("%w: %w", errWriteMetConnectionDown, down)
 	}
-	return wrote, err
+	return true, nil
 }
 
 // errWriteMetConnectionDown is what writeUnderHeadLock answers, wrapping the write's own answer,
 // for a write that met its connection down: its caller ends the pass on it.
 var errWriteMetConnectionDown = errors.New("ci reconcile: a write met its connection down")
-
-// writeOnceUnderHeadLock is one try of writeUnderHeadLock, in a transaction of its own whose end
-// lets the lock go before it returns: whether write ran, and what write answered.
-func (r *Reconciler) writeOnceUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context) error) (wrote bool, down, err error) {
-	tx, err := r.Pool.Begin(ctx)
-	if err != nil {
-		return false, nil, err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
-		return false, nil, err
-	}
-	current, err := check(tx)
-	if err != nil || !current {
-		return false, nil, err
-	}
-	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
-		hooks.headLocked(repo, number, sha)
-	}
-	return true, write(underHeadLock(ctx)), nil
-}
 
 // headLockRelease bounds the rollback that lets a head's lock go (rollbackOnItsOwnContext): the
 // transaction holds the lock and a read, so ending it is one round trip.

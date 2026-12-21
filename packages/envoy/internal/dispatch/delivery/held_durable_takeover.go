@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // consumerInfo is the request for the durable's state, on the context call.
@@ -44,6 +45,45 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 	shown, cancel := d.withinHoldShown(ctx, takeOverCallTimeout)
 	defer cancel()
 	return bus.RequestOnConnectionWithoutWait(shown, d.nats, read)
+}
+
+// attempt tries to make this intake the one delivering from the durable: it takes the hold when
+// no other process holds it live, then takes the durable over under it (takeOver). A durable
+// bound to a subject no hold recorded is read first outside the consumer lease, so a holder that
+// waits for a process of the build before holds to let go takes no lease on every poll. A
+// take-over that keeps the durable and loses its update with the connection ends with the lease
+// given up (keepDurable); attempt then waits for that connection holding no lease (reconnected),
+// and the moment it is back tries again from its lookup. It answers what takeHold answers while
+// this intake does not hold the hold, and zero once it does. Which of a take-over's steps run
+// outside the consumer lease, and why, endTakeOver says.
+func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
+	if d.hold == nil {
+		if left = d.takeHold(ctx); d.hold == nil {
+			return left
+		}
+	}
+	for {
+		info, err := d.lookupDurable(ctx)
+		if err == nil && d.boundElsewhere(info) {
+			return 0
+		}
+		wanted := d.config(d.tuning)
+		fresh, err := d.subscribe(wanted.DeliverSubject)
+		if err != nil {
+			d.tuning.log.Error("dispatch delivery: bind NATS consumer", "name", d.name, "subject", wanted.FilterSubject, "error", err)
+			return 0
+		}
+		// The take-over asked for mutual exclusion and nothing else, and no tick is due (the zero
+		// time). The lease's lines are the intake's, so they go to its logger.
+		var end takeOverEnd
+		duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, func(leased context.Context) {
+			end = d.takeOver(leased, wanted, fresh)
+		})
+		d.endTakeOver(fresh, end)
+		if end.lost == nil || !d.reconnected(ctx, end.lost) {
+			return 0
+		}
+	}
 }
 
 // takeOver makes the durable deliver to this intake on wanted's deliver subject, which fresh
