@@ -196,13 +196,28 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 // marker stands there (readStoredLog), the markers when one does (readGuardedCuts), then those
 // rows, into memory or, past foldBufferBytes, into a spool; once that transaction has committed it
 // hands use the rows, with their guarded parts cut out, the head and the cuts to fold. A room with
-// no stored update commits and hands use nothing, waiting for no fold slot. It returns the stamp of
-// the snapshot whose rows it folded, and once its transaction has ended it notes the room (noted)
-// when it read more than one row: one row has nothing to fold, and any later append notes the room
-// itself.
+// no stored update commits and hands use nothing, waiting for no fold slot. Where ctx carries a
+// read of the room made beside other rooms' (withStoredReads), it folds that read instead, under
+// the fold slot that read holds. It returns the stamp of the snapshot whose rows it folded, and
+// once its transaction has ended it notes the room (noted) when it read more than one row: one row
+// has nothing to fold, and any later append notes the room itself.
 func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
+	}
+	if read := takeStoredRead(ctx, p, room); read != nil {
+		if through := read.stored.stamp.Version; through != 0 {
+			if p.beforeFold != nil {
+				p.beforeFold(room)
+			}
+			if err := use(persistence.Version(through), memoryUpdates(ctx, read.rows), nil); err != nil {
+				return DocumentStamp{}, err
+			}
+		}
+		if read.stored.rows > 1 {
+			p.noted(room, read.stored.stamp.Version)
+		}
+		return read.stored.stamp, nil
 	}
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {

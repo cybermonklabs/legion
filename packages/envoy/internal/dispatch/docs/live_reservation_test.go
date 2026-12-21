@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -691,6 +692,113 @@ func TestSeveralDocumentsReservationsRefuseTheHoldOnARoomThatGivesNoSlot(t *test
 	defer tx.Rollback(ctx)
 	if !held(first) || !held(second) {
 		t.Fatalf("the hold holds the first slot %t and the second %t, want both", held(first), held(second))
+	}
+}
+
+// Two holds of several documents each (LiveWriteReservations), as the closes of two issues on two
+// processes take them, whose documents overlap in two that they name in opposite orders, both
+// begin, with no try's transaction open past a try and a margin. The test holds the two shared
+// rooms, lets the second hold's try queue, the first's queue behind the holder of the first shared
+// room, lets the other shared room go, waits for the second's try to queue behind that holder too,
+// and then lets it go. Tried in each caller's order, the second hold would take the second shared
+// room and wait for the first, which the first hold takes next and then waits for the second: a
+// deadlock, which Postgres ends by failing one of them. Tried in the rooms' sorted order
+// (store.HoldRooms), both wait for the first shared room and take it one after the other.
+func TestTwoHoldsOfOverlappingDocumentsInOppositeOrdersBothBegin(t *testing.T) {
+	// Not parallel: it holds the holds' tries to a wall-clock bound (2.25 s each).
+	database := storetest.Open(t)
+	documents := []string{
+		createIssueDocument(t, database, 1, "Alpha paragraph.\n"),
+		createIssueDocument(t, database, 1, "Bravo paragraph.\n"),
+		createIssueDocument(t, database, 1, "Charlie paragraph.\n"),
+		createIssueDocument(t, database, 2, "Delta paragraph.\n"),
+	}
+	slices.Sort(documents)
+	ctx := context.Background()
+	var deadlockTimeout string
+	if err := database.Pool.QueryRow(ctx, `show deadlock_timeout`).Scan(&deadlockTimeout); err != nil {
+		t.Fatalf("read deadlock_timeout: %v", err)
+	}
+	t.Logf("documents in room order %v; deadlock_timeout %s", documents, deadlockTimeout)
+	holders := map[string]pgx.Tx{}
+	for _, room := range documents[1:3] {
+		tx, err := connectApartFrom(t, database).Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder of room %s: %v", room, err)
+		}
+		defer tx.Rollback(ctx)
+		key := store.RoomKey(room)
+		if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
+			t.Fatalf("hold room %s: %v", room, err)
+		}
+		holders[room] = tx
+	}
+	holderPID := func(room string) uint32 { return holders[room].Conn().PgConn().PID() }
+	stop := sampleRoomTries(t, database)
+	hold := func(issue, name string, rooms []string) <-chan error {
+		service := newTestServiceOn(t, database)
+		service.settle = time.Hour
+		answered := make(chan error, 1)
+		go func() {
+			ctx := store.WithHoldApplicationName(poolguard.WithTransactionTracking(context.Background()), name)
+			reserved := service.ReserveLiveWrites(rooms)
+			defer reserved.Release()
+			steps, err := reserved.Steps(ctx)
+			if err != nil {
+				answered <- err
+				return
+			}
+			tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner(issue))}, steps...)...)
+			if err == nil {
+				err = tx.Rollback(ctx)
+			}
+			answered <- err
+		}()
+		return answered
+	}
+	watch := connectApartFrom(t, database)
+	queued := func(name string, behind uint32, answered <-chan error) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("%s's try to queue behind backend %d", name, behind), func() (bool, bool) {
+			select {
+			case err := <-answered:
+				t.Fatalf("%s answered %v while a room it holds was held", name, err)
+			default:
+			}
+			var waits bool
+			if err := watch.QueryRow(ctx, `
+				select exists (select from pg_stat_activity
+					where datname = current_database() and application_name = $1
+					  and ($2::int = 0 or $2::int = any(pg_blocking_pids(pid))) and `+lockwaittest.Waiting+`)`,
+				name, behind).Scan(&waits); err != nil {
+				t.Fatalf("read whether %s waits: %v", name, err)
+			}
+			return waits, waits
+		})
+	}
+	const firstName, secondName = "dispatch-overlap-first", "dispatch-overlap-second"
+	second := hold("DOC-2", secondName, []string{documents[2], documents[1], documents[3]})
+	queued(secondName, 0, second)
+	first := hold("DOC-1", firstName, documents[:3])
+	queued(firstName, holderPID(documents[1]), first)
+	if err := holders[documents[2]].Rollback(ctx); err != nil {
+		t.Fatalf("let room %s go: %v", documents[2], err)
+	}
+	queued(secondName, holderPID(documents[1]), second)
+	if err := holders[documents[1]].Rollback(ctx); err != nil {
+		t.Fatalf("let room %s go: %v", documents[1], err)
+	}
+	firstErr, secondErr := testwait.Receive(t, "the first hold", first), testwait.Receive(t, "the second hold", second)
+	if firstErr != nil || secondErr != nil {
+		t.Fatalf("the holds of overlapping documents answered %v (first) and %v (second), want both to begin", firstErr, secondErr)
+	}
+	longest, saw := stop()
+	t.Logf("longest room try open %v", longest)
+	if !saw {
+		t.Fatal("the sampler saw no room try")
+	}
+	if longest >= storetest.HeldWaitTransactionBound {
+		t.Errorf("a room try's transaction was open %v, want under %v", longest, storetest.HeldWaitTransactionBound)
 	}
 }
 

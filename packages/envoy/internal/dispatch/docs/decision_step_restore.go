@@ -305,17 +305,18 @@ const restoreHoldAttempts = 3
 // beginRestore begins the transaction of issue's restore holding, before it begins, the locks the
 // restore takes first: the issue's owner, which the spec's owner lock is (restoreIssueDecisions,
 // lockArtifactOwner), and then the live write of each document the restore can write or read -
-// the flush of the other processes' rooms of it, its writer slot and its room's lock
-// (LiveWriteReservations) - in the order it writes them (restoreDocuments). The documents are read
-// on the pool and again on the held connection once the owner is held: every write that creates,
-// retires or removes a document of the issue holds its owner, so the second read is the one the
-// restore's own reads under the lock make, and a list that moved since the first answers
-// store.ErrHoldStale, upon which the hold is read and taken again, at most restoreHoldAttempts
-// times in all. A transaction that reads a document of the issue before it writes it finds the
-// document's room held too: every room of the issue is held once the owner is, and no writer that
-// takes two rooms of one issue takes them without its owner, so no order among them closes a
-// cycle. A document whose room is reloading or failed, or which the service is shutting down,
-// refuses the hold (LiveWriteReservations.Steps), and the pass leaves the issue for its next one.
+// the flush of the other processes' rooms of it and its writer slot, in the order it writes them
+// (restoreDocuments), then every one's room's lock in one step (LiveWriteReservations). The
+// documents are read on the pool and again on the held connection once the owner is held: every
+// write that creates, retires or removes a document of the issue holds its owner, so the second
+// read is the one the restore's own reads under the lock make, and a list that moved since the
+// first answers store.ErrHoldStale, upon which the hold is read and taken again, at most
+// restoreHoldAttempts times in all. A transaction that reads a document of the issue before it
+// writes it finds the document's room held too: every room of the issue is held once the owner is,
+// and no writer that takes two rooms of one issue takes them without its owner, so no order among
+// them closes a cycle. A document whose room is reloading or failed, or which the service is
+// shutting down, refuses the hold (LiveWriteReservations.Steps), and the pass leaves the issue for
+// its next one.
 //
 // kept for one release: decisions-step
 func (s *DecisionStep) beginRestore(ctx context.Context, issue string) (pgx.Tx, *LiveWriteReservations, error) {

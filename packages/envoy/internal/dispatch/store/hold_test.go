@@ -1074,6 +1074,140 @@ func TestAHoldStepWithinABudgetEndsAsALockTimeoutDoes(t *testing.T) {
 	settledHolds(t, s, waiting, acquired, holder.PgConn().PID())
 }
 
+// roomsHeldBy is which of rooms backend pid of s's database holds the room lock of (RoomKey),
+// granted, in the rooms' order: a lock of one bigint key, which pg_locks shows as the key's high 32
+// bits (classid), its low 32 bits (objid) and objsubid 1.
+func roomsHeldBy(t *testing.T, s *Store, pid uint32, rooms ...string) []string {
+	t.Helper()
+	var held []string
+	if err := s.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(r.room order by r.place), '{}')
+		from unnest($2::text[]) with ordinality as r(room, place)
+		where exists (select 1 from pg_locks l
+			where l.locktype = 'advisory' and l.pid = $1 and l.granted and l.objsubid = 1
+			  and l.database = (select oid from pg_database where datname = current_database())
+			  and l.classid::bigint = (hashtext(r.room)::bigint >> 32) & 4294967295
+			  and l.objid::bigint = hashtext(r.room)::bigint & 4294967295)`, pid, rooms).Scan(&held); err != nil {
+		t.Fatalf("read the rooms backend %d holds: %v", pid, err)
+	}
+	return held
+}
+
+// A hold of several rooms (HoldRooms) tries them all in one round trip, sorted, whatever order it
+// is given them in: behind a holder of the middle room, its try waits holding the first. Once that
+// try ends at its lock_timeout the hold gives the first room back and waits for the middle one
+// alone, holding no room of the step, through a whole try more. Once the holder lets go the
+// transaction begins holding all three rooms; no try's transaction was open past a try and a
+// margin, and the pool gets its connection back holding no advisory lock.
+func TestAHoldOfRoomsGivesEveryRoomBackWhenOneRefusesAndWaitsForItAlone(t *testing.T) {
+	// Not parallel: it holds the waiter's tries to a wall-clock bound (2.25 s each).
+	s, _ := heldStore(t)
+	acquired := s.Pool.Stat().AcquiredConns()
+	ctx := context.Background()
+	holder := connectApart(t, s)
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer held.Rollback(ctx)
+	middle := RoomKey("room-b")
+	if _, err := held.Exec(ctx, middle.Xact, middle.Args...); err != nil {
+		t.Fatalf("hold room-b: %v", err)
+	}
+	stop := sampleWaiter(t, s)
+	waiting := poolguard.WithTransactionTracking(ctx)
+	type begun struct {
+		tx  pgx.Tx
+		err error
+	}
+	answered := make(chan begun, 1)
+	// A failure before the hold's answer is read leaves its transaction open on a connection of the
+	// pool, whose close would wait for it for ever: the hold answers once the deferred rollback lets
+	// room-b go, and this rolls its transaction back.
+	var taken bool
+	t.Cleanup(func() {
+		if taken {
+			return
+		}
+		if got := testwait.Receive(t, "the hold to answer once room-b was let go", answered); got.tx != nil {
+			_ = got.tx.Rollback(context.Background())
+		}
+	})
+	go func() {
+		tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldRooms("room-c", "room-a", "room-b"))
+		answered <- begun{tx, err}
+	}()
+	blocked := func() (uint32, bool) {
+		select {
+		case got := <-answered:
+			taken = true
+			if got.tx != nil {
+				_ = got.tx.Rollback(ctx)
+			}
+			t.Fatalf("the hold answered %v while room-b was held", got.err)
+		default:
+		}
+		var pids []uint32
+		if err := s.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(pid), '{}') from pg_stat_activity
+			where datname = current_database() and application_name = $1 and $2::int = any(pg_blocking_pids(pid))`,
+			heldWaiterName, holder.PgConn().PID()).Scan(&pids); err != nil {
+			t.Fatalf("read the backends blocked behind the holder: %v", err)
+		}
+		if len(pids) != 1 {
+			return 0, false
+		}
+		return pids[0], true
+	}
+	pid := testwait.Until(t, "the hold's try to wait behind the holder of room-b", blocked)
+	rooms := []string{"room-a", "room-b", "room-c"}
+	if got := roomsHeldBy(t, s, pid, rooms...); !slices.Equal(got, []string{"room-a"}) {
+		t.Fatalf("the hold's try waits for room-b holding %v, want [room-a]: one try takes the rooms in their sorted order", got)
+	}
+	testwait.Until(t, "the hold's try to end at its lock_timeout and give room-a back", func() (bool, bool) {
+		_, waits := blocked()
+		done := waits && len(roomsHeldBy(t, s, pid, rooms...)) == 0
+		return done, done
+	})
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	alone := time.After(SessionLockTry + 500*time.Millisecond)
+sampled:
+	for {
+		if got := roomsHeldBy(t, s, pid, rooms...); len(got) != 0 {
+			t.Fatalf("the hold holds %v while it waits for room-b once its try was refused, want no room of the step", got)
+		}
+		select {
+		case <-alone:
+			break sampled
+		case <-tick.C:
+		}
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("let room-b go: %v", err)
+	}
+	got := testwait.Receive(t, "the hold once room-b was let go", answered)
+	taken = true
+	if got.err != nil {
+		t.Fatalf("the hold answered %v once room-b was let go", got.err)
+	}
+	if all := roomsHeldBy(t, s, pid, rooms...); !slices.Equal(all, rooms) {
+		t.Errorf("the held transaction holds %v, want every room %v", all, rooms)
+	}
+	if err := got.tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll the held transaction back: %v", err)
+	}
+	samples := stop()
+	t.Logf("longest try open %v; longest other transaction %v", samples.longestTry, samples.longestOther)
+	if !samples.sawTry {
+		t.Errorf("the sampler saw no try of the hold")
+	}
+	if bound := SessionLockTry + 250*time.Millisecond; samples.longestTry >= bound {
+		t.Errorf("a try's transaction was open %v, want under %v", samples.longestTry, bound)
+	}
+	settledHolds(t, s, waiting, acquired, holder.PgConn().PID())
+}
+
 // racingTryFunction is two try statements' functions. racing_try's first call ends as Postgres ends
 // a try whose lock_timeout's error beat its read of a holder's grant: the session holds the lock,
 // which the error's cleanup kept (LockErrorCleanup's GrantAwaitedLock,

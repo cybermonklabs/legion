@@ -163,6 +163,38 @@ func readRoomQueryMembers(ctx context.Context, q store.Queryer, room string, che
 	return scanRoomQueryMembers(q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock))
 }
 
+// roomQueryMembersOfStatement is roomQueryMembersStatement of each room of $1 for a flush, in one
+// statement: the members, which are the processes' listeners and so the same for every room, and,
+// by each room's place in $1, whether the connection that reads them holds that room's advisory
+// lock.
+const roomQueryMembersOfStatement = `
+	select coalesce(array_agg(distinct application_name order by application_name), '{}'),
+	       array(
+	           select exists (
+	               select 1 from pg_locks
+	               where locktype = 'advisory' and pid = pg_backend_pid() and granted and objsubid = 1
+	                 and classid = ((hashtext(rooms.room)::bigint >> 32) & 4294967295)::oid
+	                 and objid = (hashtext(rooms.room)::bigint & 4294967295)::oid)
+	           from unnest($1::text[]) with ordinality as rooms(room, place)
+	           order by rooms.place)
+	` + roomSyncMembership
+
+// readRoomQueryMembersOf is readRoomQueryMembers of each of rooms for a flush, read through q in
+// one statement (roomQueryMembersOfStatement), in the rooms' order.
+func readRoomQueryMembersOf(ctx context.Context, q store.Queryer, rooms []string) ([]roomMembersRead, error) {
+	var names []string
+	var locked []bool
+	if err := q.QueryRow(ctx, roomQueryMembersOfStatement, rooms).Scan(&names, &locked); err != nil {
+		return nil, fmt.Errorf("read the room-sync members: %w", err)
+	}
+	members := roomSyncMemberIDs(names)
+	reads := make([]roomMembersRead, len(rooms))
+	for index := range reads {
+		reads[index] = roomMembersRead{members: members, locked: locked[index]}
+	}
+	return reads, nil
+}
+
 // roomMembersRead is one read of a room's members (roomQueryMembersStatement): the members, and
 // whether the connection that read them held the room's advisory lock.
 type roomMembersRead struct {

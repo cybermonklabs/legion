@@ -1,6 +1,9 @@
 package store
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // The advisory keys a hold can take besides the owner locks (HoldKeys), one constructor per lock,
 // each spelling the lock as its helper inside a transaction spells it: that helper runs the key's
@@ -89,6 +92,23 @@ const MeaningVectorOwnerBusy = "dispatch: meaning vectors: a try was refused; th
 // durable writers' session-level lockRoom).
 func RoomKey(room string) AdvisoryKey {
 	return roomLock.key("document room "+room, room)
+}
+
+// HoldRooms holds the room locks of rooms (RoomKey) as one step whose every try takes them all in
+// one round trip, sorted by name, each named once (waitForSessionLocksUntil). Within a try a room
+// is waited for holding the rooms before it in the sort, for at most the try's lock_timeout; a try
+// that a room refuses gives back every room of the step, and the hold then waits for that room
+// alone. The sort is the order every hold of several rooms takes them in, so two holds whose rooms
+// overlap take the rooms they share in one order, and neither's try waits for a room the other's
+// holds while it holds one the other's waits for. A document's id is its room's name, so an issue's
+// documents in IssueDocuments' order (docs) are in this order.
+func HoldRooms(rooms ...string) HoldStep {
+	names := slices.Compact(slices.Sorted(slices.Values(rooms)))
+	keys := make([]AdvisoryKey, len(names))
+	for index, room := range names {
+		keys[index] = RoomKey(room)
+	}
+	return HoldStep{keys: keys, together: true}
 }
 
 // ProjectArtifactsKey is the lock that serialises the creation of one project's own documents

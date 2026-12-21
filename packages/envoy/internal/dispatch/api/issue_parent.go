@@ -613,8 +613,8 @@ func readPatchHoldIssue(ctx context.Context, q store.Queryer, key string, status
 //     named neighbour's other side), the issue a fenced step names, the issues under it that take
 //     their priority from it where the write moves what it passes down (inheritingBelow), and for a
 //     status change or a reparent its current parent;
-//   - for a close or a reopen, each of the issue's documents' flush, writer slot and room lock, in
-//     the order the write writes them (askStatesHold);
+//   - for a close or a reopen, each of the issue's documents' flush and writer slot, in the order
+//     the write writes them, then all their room locks in one step (askStatesHold);
 //   - for a reparent, the lock of the list of terms the move joins (SpecForm.specTermsHoldOfMove),
 //     whose inputs the deployment dependency lock and the issue's owner pin;
 //   - for a write of the title, last, the issue's meaning vector owner key and its embeddings row
