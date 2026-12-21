@@ -486,7 +486,9 @@ func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, messa
 
 // publishTo is publish answering the session the listener stored the message for, "" where its
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
-// a held message bound to its role's launch reads (deliverHeld).
+// a held message bound to its role's launch reads (deliverHeld). A message the listener took on a
+// role topic of an issue is recorded on the worker lane (recordRoleNotice), its role the first of
+// roles or else the one its topic's claim names.
 func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string, roles ...claim.Role) (string, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return "", err
@@ -496,10 +498,10 @@ func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, mes
 		return "", err
 	}
 	holder, err := r.notices.Publish(ctx, topic, message, payload, dedupeKey)
-	if err != nil {
-		return holder, err
+	if err == nil {
+		r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
 	}
-	return holder, r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
+	return holder, err
 }
 
 // publishKept is publish with keep (notify.Publisher.PublishKept), the publish every kept role
@@ -514,10 +516,10 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 		return false, err
 	}
 	kept, holder, err := r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
-	if err != nil {
-		return kept, err
+	if err == nil {
+		r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
 	}
-	return kept, r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
+	return kept, err
 }
 
 // firstPublish is the summary, payload and dedupe key this attempt of row sends. A row that kept its
@@ -3458,12 +3460,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, publishKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	role := claim.RoleArchitect
-	if payload.Kind == "review-stuck" && payload.Topic != "" {
-		role = claim.RoleReviewer
-	}
 	recipient, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect),
-		noticeSummary(payload.Kind, row.Issue), notice, publishKey, role)
+		noticeSummary(payload.Kind, row.Issue), notice, publishKey)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err

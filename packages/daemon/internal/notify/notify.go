@@ -164,7 +164,8 @@ func WorkerTopic(token string) string {
 // for a role no live session holds, and answers the session the listener stored the message for:
 // the holder its 200 names (listenerwire.PublishResponse.Holder), "" where the answer names none -
 // a topic that is no role's, or a listener that names no holder. PublishKept asks it to keep the
-// message for the role's next holder and says whether it did.
+// message for the role's next holder, says whether it did, and answers the holder a delivered one
+// was stored for as Publish does, "" for a kept one.
 type Publisher interface {
 	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (holder string, err error)
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, holder string, err error)

@@ -7,8 +7,8 @@ package workerevent
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
 )
 
 // The kinds of a worker event.
@@ -64,8 +64,12 @@ type Event struct {
 	TextSHA256 string `json:"text_sha256"`
 }
 
+// TextDigest is a notice's or a send-back's text_sha256: the lowercase hex SHA-256 of the exact
+// text sent, which lets a reader tell texts apart and match a text it holds without the lane
+// carrying the text.
 func TextDigest(text string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 // MarshalJSON writes each kind's fields and no other, a launch's model and a release's pod

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // The same question handed off twice, and again after a restart, is one question, answered once,
@@ -777,22 +778,50 @@ func TestAFailedAppendedMarkDoesNotAnswerTheQuestionTwice(t *testing.T) {
 }
 
 // A question to a running agent goes to it alone. While no session holds its role the forward is
-// held and offered again; once the role is held it is delivered. A forward whose claim stops first
-// goes back to the loop, which answers it.
+// held and offered again; once the role is held it is delivered, and the write that marks it
+// delivered records one notice on the worker lane, naming the holder the listener answered. A
+// forward whose claim stops first goes back to the loop, which answers it, and records no notice.
 func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.T) {
 	r := newRig(t)
+	var lane struct {
+		sync.Mutex
+		events []workerevent.Event
+	}
+	r.st.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
+		lane.Lock()
+		defer lane.Unlock()
+		lane.events = append(lane.events, event)
+		return nil
+	})
+	notices := func() []workerevent.Event {
+		lane.Lock()
+		defer lane.Unlock()
+		return append([]workerevent.Event(nil), lane.events...)
+	}
 	r.conversation("ses_tester", testerToken, 0)
 	r.gate.set(r.gate.running, "ses_tester", true)
 	r.held = true
+	r.holder = "ses_tester"
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
 	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
 		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
 	}
+	if got := notices(); len(got) != 0 {
+		t.Fatalf("worker lane = %+v while the forward is held; want no notice for a message the listener did not take", got)
+	}
 	r.held = false
 	r.drain()
-	if q := r.only(); !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
+	q := r.only()
+	if !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
 		t.Fatalf("question = %s, delivered %t; want delivered to the agent alone", q.State, q.ForwardDelivered)
+	}
+	publishes := r.listener.posts()
+	delivered := publishes[len(publishes)-1]
+	want := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(claim.RoleTester), Session: "ses_tester",
+		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(fmt.Sprint(delivered.Body["message"]))}
+	if got := notices(); len(got) != 1 || got[0] != want {
+		t.Fatalf("worker lane = %+v; want the one notice %+v of the delivered forward", got, want)
 	}
 
 	r.held = true
@@ -804,6 +833,9 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 		if q.Identity == "dispatch:m-2" && q.State != store.QuestionPosted {
 			t.Fatalf("the held forward of a claim that stopped is %s; want answered by the loop and posted", q.State)
 		}
+	}
+	if got := notices(); len(got) != 1 {
+		t.Fatalf("worker lane = %+v; want only the first forward's notice, none for the one the loop answered", got)
 	}
 }
 

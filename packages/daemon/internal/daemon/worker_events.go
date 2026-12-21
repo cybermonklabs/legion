@@ -19,10 +19,21 @@ import (
 
 type workerEventQueue func(context.Context, pgx.Tx, workerevent.Event) error
 
-func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic, message, holder string, payload any, roles []claim.Role) error {
+// recordRoleNotice queues, once per outbox row, a notice event for a message the listener took
+// on a role topic of an issue: called only after the listener answered the publish stored or
+// kept, so a message it refused records nothing. The row's first publish keeps the mark
+// (record.AcceptRoleNotice), so a retried publish of the row, which sends the same bytes, records
+// no second notice. The role is the first of roles, else the agent the topic's claim token names;
+// the text hashed is the message as sent, and the reason names the notice's kind, never its text
+// (a notice's own reason can quote a private task or handoff).
+//
+// The lane's record never changes the publish's outcome: a write that fails, or a topic whose
+// role cannot be read, is logged and the row goes on as the publish left it, so the record of a
+// message never costs its delivery a retry, which for a kept publish could reach the holder twice.
+func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic, message, holder string, payload any, roles []claim.Role) {
 	token, roleTopic := strings.CutPrefix(topic, notify.RoleTopicPrefix)
 	if r.queueWorkerEvent == nil || !roleTopic || !claim.IsIssueKey(row.Issue) {
-		return nil
+		return
 	}
 	var role claim.Role
 	if len(roles) > 0 {
@@ -31,6 +42,10 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 	if role == "" {
 		_, name, _ := claim.Token(token).Cut()
 		role = claim.Role(name)
+	}
+	if role == "" {
+		r.log.Error("outbox role notice not recorded on the worker lane: its topic names no role", "row", row.ID, "issue", row.Issue, "topic", topic)
+		return
 	}
 	kind := string(row.Kind)
 	switch p := payload.(type) {
@@ -46,14 +61,13 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 			kind = header.Kind
 		}
 	}
-	// Notice.Reason can contain the complete private task or handoff.
 	reason := strings.NewReplacer("-", " ", "_", " ").Replace(kind)
 	if kind == "owner-step" {
 		reason = "owner decision required"
 	}
 	bounded, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
-	return store.Transact(bounded, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(bounded, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := record.AcceptRoleNotice(ctx, tx, row)
 		if err != nil || !fresh {
 			return err
@@ -63,6 +77,9 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 			Notice: kind, Reason: reason, TextSHA256: workerevent.TextDigest(message),
 		})
 	})
+	if err != nil {
+		r.log.Error("outbox role notice not recorded on the worker lane", "row", row.ID, "issue", row.Issue, "role", role, "error", err)
+	}
 }
 
 // queueWorkerEvent queues event on the daemon project's worker lane, whose rows publish in their
@@ -90,6 +107,10 @@ func (w *workflowRuntime) enqueueWorkerEvent(ctx context.Context, event workerev
 	})
 }
 
+// enqueueWorkerPrompt queues a phase assignment's prompt event and, in the same transaction, the
+// send_back its move back left for that delivery (record.TakeSendBack), hashed over the prompt
+// text the worker receives. The move is taken once, so a later send of the delivery records only
+// its own prompt.
 func (w *workflowRuntime) enqueueWorkerPrompt(ctx context.Context, prompt workerevent.Event, delivery supervise.Delivery, text string) error {
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := w.queueWorkerEvent(ctx, tx, prompt); err != nil {
@@ -100,9 +121,6 @@ func (w *workflowRuntime) enqueueWorkerPrompt(ctx context.Context, prompt worker
 			return err
 		}
 		back.TextSHA256 = workerevent.TextDigest(text)
-		if back.Issue != "" {
-			return nil
-		}
 		return w.queueWorkerEvent(ctx, tx, back)
 	})
 }

@@ -295,8 +295,10 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			if kept != tc.kept {
 				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
 			}
+			// Only a message stored for a session names it: a kept one waits for the role's next
+			// holder, whoever its answer says held the role before.
 			wantHolder := ""
-			if tc.status == http.StatusOK || tc.name == "kept for a holder that lapsed" {
+			if tc.status == http.StatusOK {
 				wantHolder = "ses_a"
 			}
 			if holder != wantHolder {

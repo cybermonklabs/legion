@@ -1555,15 +1555,18 @@ const PendingTaskHold = "the claim's pending task"
 
 // Deps is what a machine is built from.
 type Deps struct {
-	Runtime       runtime.Runtime
-	Conns         runtime.Conns
-	Store         Store
-	Specs         Specs
-	Clock         Clock
-	Log           *slog.Logger
-	Limits        Limits
-	Timeouts      Timeouts
-	WorkerEvent   func(context.Context, workerevent.Event) error
+	Runtime     runtime.Runtime
+	Conns       runtime.Conns
+	Store       Store
+	Specs       Specs
+	Clock       Clock
+	Log         *slog.Logger
+	Limits      Limits
+	Timeouts    Timeouts
+	WorkerEvent func(context.Context, workerevent.Event) error
+	// WorkerPrompt records a phase assignment's prompt event, and in the same write the send_back
+	// its delivery's move back left, hashed over the prompt text the worker receives
+	// (writePromptEvent). nil records every prompt through WorkerEvent.
 	WorkerPrompt  func(context.Context, workerevent.Event, Delivery, string) error
 	WorkerRelease string
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a

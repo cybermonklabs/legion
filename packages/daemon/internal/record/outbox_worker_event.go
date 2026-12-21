@@ -78,7 +78,13 @@ var workerTextDigest = regexp.MustCompile(listenerwire.WorkerTextSHA256Pattern)
 
 func (WorkerEvent) OutboxKind() OutboxKind { return OutboxKindWorkerEvent }
 
-// RememberSendBack keeps the move before a held or deferred start knows its entry.
+// RememberSendBack keeps, in the move's own transaction, a move back of task: the role that sent
+// it (sender), its phases and its reason, for the prompt that starts the work again. The start the
+// move asks for can come later than the move (a step that waits for its agent or for children),
+// and that start's prompt can be composed again before it is sent, so the move waits in
+// worker_send_backs until the start binds it (BindSendBack) and its prompt takes it
+// (TakeSendBack). A move drops any move kept before it for the task, and every move of an earlier
+// generation of the issue; a move no role sent (an empty sender) keeps nothing.
 func RememberSendBack(ctx context.Context, tx pgx.Tx, issue Issue, task string, sender claim.Role, from, to phase.Phase, reason string) error {
 	if _, err := tx.Exec(ctx, `delete from worker_send_backs where issue = $1 and
 		(generation < $2 or generation = $2 and task = $3)`, issue.Key, issue.Generation, task); err != nil {
@@ -93,6 +99,9 @@ func RememberSendBack(ctx context.Context, tx pgx.Tx, issue Issue, task string, 
 	return err
 }
 
+// BindSendBack gives the move kept for task (RememberSendBack) to the start that runs it: the
+// worker role and the entry the start raised, which the start's delivery carries
+// (Delivery.PhaseAssignmentEntry), so only that start's prompt takes it.
 func BindSendBack(ctx context.Context, tx pgx.Tx, issue Issue, task string, role claim.Role, to phase.Phase, entry int64) error {
 	_, err := tx.Exec(ctx, `update worker_send_backs set worker = $4, entry = $5
 		where issue = $1 and generation = $2 and task = $3 and worker = '' and to_phase = $6`,
