@@ -48,7 +48,7 @@ Every other run's group is `private-names-<number>`: the one event family carrie
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
-The job's check run is named `private-names`, and rule 9 of .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that runs only when another calls it posts its check under the caller job's name, so it carries none), and that check fails a pull request's ci-ok.
+The job's check run is named `private-names`, and rule 9 of .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that runs only when another calls it posts its check under the caller job's name, so it carries none), and that check fails a pull request's ci-ok and its `workflow-files` check (.github/workflows/workflow-files.yaml), and a merge group's ci-ok.
 The rule holds in a pull request that leaves rule 9 as main has it:
 a pull request runs its own copy of the rule, and a name built another way (a `format()` call, a matrix value) is not read, so the review of a pull request's workflow files holds back a hostile one.
 ci.yaml's job of that name runs on every attempt of a merge group (so a re-run clears a scan an infrastructure failure cut), on the daily run as `private-names (schedule)`, and on the first attempt of the merge bot's push of its own branch as `private-names`, where a failure ends the run failed and so turns the staging red, as the queue's merge group run would.
