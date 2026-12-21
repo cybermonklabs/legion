@@ -1,7 +1,7 @@
 import { constants, createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { isBlobHash, tooLargeNotice } from "./blobs";
+import { FRONT_DOOR_BLOB_LIMIT_BYTES, isBlobHash, tooLargeNotice } from "./blobs";
 import { FrontDoorClient, FrontDoorError, FrontDoorTransportError } from "./client";
 
 type ImportFile = {
@@ -101,13 +101,22 @@ async function send(
   return client.post<unknown>("import", body, "application/x-ndjson");
 }
 
-/** The bytes of `hash` in omp's blob store at `blobsDir`: a regular file there that hashes to it, else none. */
+/**
+ * The bytes of `hash` in omp's blob store at `blobsDir`: a regular file there that hashes to it,
+ * else none. One larger than the front door takes is not read, and is named on stderr as the
+ * store's refusal of it would be.
+ */
 async function heldBlob(blobsDir: string | undefined, hash: string): Promise<Buffer | undefined> {
   if (blobsDir === undefined) return undefined;
   const path = join(blobsDir, hash);
   try {
+    const found = await stat(path);
     // A FIFO or a device there would hold the read open or run it out of memory; omp writes files.
-    if (!(await stat(path)).isFile()) return undefined;
+    if (!found.isFile()) return undefined;
+    if (found.size > FRONT_DOOR_BLOB_LIMIT_BYTES) {
+      process.stderr.write(`omp-session-import: ${tooLargeNotice(hash, found.size)}\n`);
+      return undefined;
+    }
     const data = await readFile(path);
     return new Bun.SHA256().update(data).digest("hex") === hash ? data : undefined;
   } catch {

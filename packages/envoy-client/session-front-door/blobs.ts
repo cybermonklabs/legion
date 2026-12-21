@@ -38,6 +38,9 @@ function batches<T>(items: readonly T[], size: number): T[][] {
   return runs;
 }
 
+/** The largest blob the session front door takes (its contract, section 3c); the database takes more. */
+export const FRONT_DOOR_BLOB_LIMIT_BYTES = 32 * 1024 * 1024;
+
 /** The line a session's user is shown for a blob the front door refused for its size. */
 export function tooLargeNotice(hash: string, bytes: number): string {
   return `Session image ${hash} (${bytes} bytes) is larger than the session store takes, so it is not stored there and will not be restored when this session is resumed on another machine.`;

@@ -395,6 +395,22 @@ describe("omp-session-import", () => {
     expect(broker.state.trades).toBe(0);
   });
 
+  test("prints NOT_SENT and trades nothing for a front door URL that is not https", async () => {
+    const broker = stubBroker(600);
+    const file = join(tempDir(), "kept.jsonl");
+    writeFileSync(file, "kept", "utf8");
+    const result = await runImport(
+      {
+        url: "http://sessions.internal.example",
+        files: [{ path: "/sessions/kept.jsonl", file, mtimeMs: 42 }],
+      },
+      broker.url
+    );
+    expectNotSent(result, 0);
+    expect(JSON.parse(result.stdout).message).toContain("https");
+    expect(broker.state.trades).toBe(0);
+  });
+
   test("prints NOT_SENT and sends nothing when the broker refuses the trade for good", async () => {
     const broker = stubBroker(600);
     let requests = 0;
@@ -597,6 +613,28 @@ describe("omp-session-import", () => {
     expect(result.code).toBe(0);
     expect(taken.map(({ op }) => op)).toEqual(["import", "import"]);
     expect(manifestLines()[1]).toMatchObject({ allowUnproven: [heldHash, missingHash] });
+  });
+
+  test("an image in blobsDir over the store's 32 MiB limit is named on stderr and never sent", async () => {
+    const directory = tempDir();
+    const big = Buffer.alloc(32 * 1024 * 1024 + 1, 7);
+    const bigHash = createHash("sha256").update(big).digest("hex");
+    const blobsDir = join(directory, "blobs");
+    mkdirSync(blobsDir);
+    writeFileSync(join(blobsDir, bigHash), big);
+    const file = join(directory, "images.jsonl");
+    writeFileSync(file, `{"images":["blob:sha256:${bigHash}"]}\n`);
+    const { broker, door, taken, manifestLines } = provingDoor([[bigHash]], 32 * 1024 * 1024);
+    const result = await runImport(
+      { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+      broker.url
+    );
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe(
+      `omp-session-import: Session image ${bigHash} (${big.length} bytes) is larger than the session store takes, so it is not stored there and will not be restored when this session is resumed on another machine.\n`
+    );
+    expect(taken.map(({ op }) => op)).toEqual(["import", "import"]);
+    expect(manifestLines()[1]).toMatchObject({ allowUnproven: [bigHash] });
   });
 
   test("reports an unknown outcome when the connection drops after the upload", async () => {

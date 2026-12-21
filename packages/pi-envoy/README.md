@@ -21,6 +21,8 @@ export OMP_SESSION_STORAGE_MODULE="$(npm root -g)/@sjawhar/pi-envoy/dist/session
 export OMP_SESSION_FRONT_DOOR_URL="https://sessions.internal.example"
 ```
 
+The URL must be `https`: each request carries a broker token, so a plain `http` URL is refused,
+except one to this machine's loopback address.
 The provider uses the broker credentials configured by the existing `AGENT_SECRETS_*` settings.
 It acts as the signed-in person on a box, or as the enrolled identity in a pod.
 It claims the sessions it writes as Oh My Pi's SQL store does: a second process that opens a held

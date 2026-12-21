@@ -43,6 +43,18 @@ function only(calls: Call[], op: string) {
 const title: Title = { title: "A session", source: "user", updatedAt: "2026-01-02T03:04:05Z" };
 
 describe("front-door backend", () => {
+  test("refuses a front door URL that is not https before it trades for a token", async () => {
+    const broker = stubBroker(3600);
+    const createStorage = await loadProvider();
+    for (const url of ["http://sessions.internal.example", "ftp://sessions.internal.example"]) {
+      await expect(
+        createStorage(testHost({ ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: url }))
+      ).rejects.toThrow(/https/);
+    }
+    expect(broker.state.trades).toBe(0);
+    // Every other row reaches its stand-in over http to 127.0.0.1: plain http stays on this machine.
+  });
+
   test("initializes, writes, reads, and indexes a UTF-8 session with title metadata", async () => {
     let stored: Body | undefined;
     const { calls, storage } = await client((op, body) => {

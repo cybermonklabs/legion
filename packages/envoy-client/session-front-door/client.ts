@@ -28,7 +28,16 @@ export class FrontDoorClient {
 
   constructor(baseUrl: string, env: BrokerEnvironment, session?: string) {
     if (!baseUrl.trim()) throw new Error("OMP_SESSION_FRONT_DOOR_URL is required");
-    this.#baseUrl = new URL(baseUrl.trim()).toString().replace(/\/+$/, "");
+    const url = new URL(baseUrl.trim());
+    // Each request carries a token; over plain http it would cross the network readable. Plain http
+    // to this machine's loopback crosses none, which a stand-in on this machine uses.
+    const loopback = ["localhost", "[::1]"].includes(url.hostname) || /^127\./.test(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+      throw new Error(
+        `the session front door's URL must be https (plain http only to this machine), not ${url.protocol}//${url.host}`
+      );
+    }
+    this.#baseUrl = url.toString().replace(/\/+$/, "");
     this.#credential = brokerCredential(env, session);
   }
 
