@@ -530,33 +530,54 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 // githubDecides is the workflow core's githubDecides (core/workflow/attest.go) over the record: a
 // review on GitHub, an approval or a request for changes, counts in the review step of the task s
 // walks, own being its round's own pull request, unless that task's own work is already on main
-// (ownWorkOnMain). Where it does not, the report of the step's agent alone decides the step
+// (ownWorkOnMain) or every input the step attests is (failureOnMain of the inputs attested at
+// reviewPosition). Where it does not, the report of the step's agent alone decides the step
 // (INFRA-3570 spec v135, "A review round": "No review on GitHub decides a round or passes the
-// step"; LEGION's ruling of 2026-12-20 12:06Z).
+// step"; LEGION's rulings of 2026-12-20 12:06Z, and 18:41Z for an attester, whose work is its
+// inputs).
 func (e *Engine) githubDecides(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (bool, error) {
-	return !ownWorkOnMain(s, own), nil
+	if ownWorkOnMain(s, own) {
+		return false, nil
+	}
+	onMain, err := e.failureOnMain(ctx, tx, s.issue, s.plan, s.plan.AttestedInputs(s.walk.Task, reviewPosition(s)))
+	return err == nil && !onMain, err
+}
+
+// reviewPosition is the place of the review step the round of the task s walks is of: the
+// reviewer's step of the join the task stands at, else the task's own place.
+func reviewPosition(s TaskScope) int {
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+		return joined
+	}
+	return s.walk.Place.Position
 }
 
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
 // applied, on a plan that attests or for a task whose own work is on main. own is the round's own
 // pull request; rejected the pull request the issue links that the review rejected, nil for the
-// task's own. A task whose own work is on main returns nothing, whatever the review rejected: the
-// request decides nothing, the verdict of the reviewer's completion does, and its reviewer is told
-// once (tellOwnWorkOnMain). A task that implements is failed by its own review, and a rejection of a
-// linked pull request is of other work: both are applied. A task that implements nothing fails its
-// inputs; where each is on main, main's.
+// task's own. Where GitHub does not decide the step (githubDecides false: the task's own work, or
+// every input its step attests, is on main) the request returns nothing and records nothing,
+// whatever the review rejected: the verdict of the reviewer's completion decides, and its reviewer
+// is told once (tellRequestOnMain). A task that implements is failed by its own review, and a
+// rejection of a linked pull request is of other work: both are applied. A task that implements
+// nothing fails its inputs; where each it fails is on main, main's.
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
-	// whose own work is on main except to close it, so a rejection returns neither that work nor its
-	// inputs, and no wait follows it. On main is ownWorkOnMain, R7's two ways: own, the round's own
-	// pull request, merged (the one settleReview's guard reads, not a second read of the task's,
-	// scopePullRequestRow, which answers none for a run that names no pull request, where the round
-	// takes the reviewed one in its place, roundPullsAt), or the base of the task's branch holds its
-	// passed head. The plan read below is set: settleReview asks this only in an open round, which a
-	// run with no plan rows never has (it stands where derivedStanding puts it).
-	if ownWorkOnMain(s, own) {
-		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
+	// The core's branch (core/workflow's report, its review case: where githubDecides is false the
+	// request is told, not applied, tellRequestOnMain): no step changes a task whose own work is on
+	// main except to close it, and no return can take back an input on main, so a rejection returns
+	// neither that work nor its inputs, and no wait follows it. Own work on main is ownWorkOnMain,
+	// R7's two ways: own, the round's own pull request, merged (the one settleReview's guard reads,
+	// not a second read of the task's, scopePullRequestRow, which answers none for a run that names
+	// no pull request, where the round takes the reviewed one in its place, roundPullsAt), or the
+	// base of the task's branch holds its passed head. The plan read below is set: settleReview asks
+	// this only in an open round, which a run with no plan rows never has (it stands where
+	// derivedStanding puts it).
+	if decides, err := e.githubDecides(ctx, tx, s, own); err != nil || !decides {
+		if err != nil {
+			return false, err
+		}
+		return false, e.tellRequestOnMain(ctx, tx, s, row, own, rejected)
 	}
 	if s.plan.Implements(task.Task) {
 		return true, nil
@@ -651,10 +672,7 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	if len(failed) == 1 && failed[0] == s.walk.Task {
 		body = ownRequestOnMainWords(pull, head, s.walk.Task)
 	} else {
-		body = fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
-			"Complete this step with your verdict: a pass records nothing, and a fail records a defect of the issue for each task it fails, which the issue's next change carries; "+
-			"name the tasks it fails where the step attests more than one.",
-			pull, head, s.walk.Task, slices.Sorted(slices.Values(failed)))
+		body = inputsRequestOnMainWords(pull, head, s.walk.Task, slices.Sorted(slices.Values(failed)))
 	}
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
@@ -671,14 +689,28 @@ func ownRequestOnMainWords(pull, head, task string) string {
 		"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back.", pull, head, task, task)
 }
 
-// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own work is on main, once of the
-// request for changes of its round, as the core tells it (core/workflow's tellRequestOnMain and
-// tellReviewerOnce): its told record of kind attestation-failure-on-main is keyed on the issue, its
-// generation, the task, its reviewer run's entry, its join attempt, the rejected pull request and
-// the head of the decision that rejected it (core/workflow's rejectedPull), and its words are the
-// core's ownRequestOnMainWords: the request decides nothing, and the verdict of the reviewer's
-// completion does, a pass recording nothing and a fail a defect of the task (R7).
-func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) error {
+// inputsRequestOnMainWords is what the reviewer of task is told once of a request for changes on
+// GitHub of pull at head where every task the request fails, failed, is already on main: no return
+// can take that work back, and the verdict of the step's completion decides what it records. They
+// are the workflow core's inputsRequestOnMainWords (core/workflow/words_attest.go), so the reviewer
+// reads the same words whichever of the core and the engine tells first under their one told key.
+func inputsRequestOnMainWords(pull, head, task string, failed []string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
+		"Complete this step with your verdict: a pass records nothing, and a fail records a defect of the issue for each task it fails, which the issue's next change carries; "+
+		"name the tasks it fails where the step attests more than one.", pull, head, task, failed)
+}
+
+// tellRequestOnMain tells the reviewer of the task s walks, whose step GitHub does not decide
+// (githubDecides false), once of the request for changes of its round, as the core tells it
+// (core/workflow's tellRequestOnMain and tellReviewerOnce): its told record of kind
+// attestation-failure-on-main is keyed on the issue, its generation, the task, its reviewer run's
+// entry, its join attempt, the rejected pull request and the head of the decision that rejected it
+// (core/workflow's rejectedPull). Where the task's own work is on main (ownWorkOnMain, own the
+// round's own pull request) its words are the core's ownRequestOnMainWords; else every input the
+// step attests is on main, and they are the core's inputsRequestOnMainWords naming those inputs in
+// the plan's order, as the core names them (attestedInputs). Either way the request decides nothing,
+// and the verdict of the reviewer's completion does (R7).
+func (e *Engine) tellRequestOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) error {
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return err
@@ -702,7 +734,11 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil || !fresh {
 		return err
 	}
-	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: ownRequestOnMainWords(pull, head, s.walk.Task)})
+	body := ownRequestOnMainWords(pull, head, s.walk.Task)
+	if !ownWorkOnMain(s, own) {
+		body = inputsRequestOnMainWords(pull, head, s.walk.Task, s.plan.AttestedInputs(s.walk.Task, reviewPosition(s)))
+	}
+	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {

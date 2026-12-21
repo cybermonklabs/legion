@@ -585,6 +585,7 @@ go_test(
         "who_approved_test.go",
         "work_on_main_approval_test.go",
         "work_on_main_defect_key_test.go",
+        "work_on_main_inputs_test.go",
         "worker_claim_test.go",
         "working_copy_at_send_test.go",
         "working_copy_directory_full_stop_test.go",
