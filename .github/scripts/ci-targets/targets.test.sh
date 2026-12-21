@@ -44,15 +44,6 @@
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
-# The named route's labels: a dispatch that names labels selects exactly them, partitioned as
-# usual; one refusal names each label it cannot run and why, whichever stage finds it: a word that
-# holds query syntax (a quote, a parenthesis, a comma, an operator), before any query, a target
-# pattern, a label of no target or no package (read from Bazel's own report), a label of another
-# class, one that is no test, a held inner, a graph audit or a rig executable (a binary of a rig
-# collector, whatever its kind); a query that fails, the label query or any after it, keeps the
-# reasons found before it; a newline in labels starts no line of its own in the refusal; it refuses
-# labels on any other route; an empty or blank labels writes, on every route, the same files as no
-# labels at all. The stand-in Bazel answers a set(...) only as quoted_set writes it.
 # A test's timeout, size, tags and env_inherit alone keep it off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
@@ -75,21 +66,17 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from unittest import mock
 
 HERE = Path(sys.argv[1])
 TARGETS = HERE / "targets.py"
-QUERY = HERE / "bazel_query.py"
 IMPACTED = HERE / "impacted.sh"
 
 FAKE_BAZEL = textwrap.dedent(r'''
     #!/usr/bin/env python3
     """A `bazel query --output=xml --query_file=<file>` over the fixture graph in FAKE_GRAPH,
-    answering the shapes targets.py sends (and --output=label for the CI tools' dependencies, the
-    labels --labels names and the rig executables among them, and the rules a pull request builds),
-    each set(...) only as targets.py's quoted_set writes it, and logging each query to FAKE_LOG.
-    Where FAKE_STDERR names a file, it prints that file and exits FAKE_EXIT, as a real job's query
-    did, on each query whose text holds FAKE_STDERR_MATCH (every query where that is unset)."""
+    answering the shapes targets.py sends (and --output=label for the CI tools' dependencies and
+    for the rules a pull request builds), and logging each query to FAKE_LOG. Where FAKE_STDERR
+    names a file, it prints that file and exits FAKE_EXIT, as a real job's query did."""
     import json, os, re, sys
     from xml.sax.saxutils import quoteattr
     args = sys.argv[1:]
@@ -99,7 +86,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
     text = open(next(a.split("=", 1)[1] for a in args if a.startswith("--query_file="))).read().strip()
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(text + "\n")
-    if os.environ.get("FAKE_STDERR") and os.environ.get("FAKE_STDERR_MATCH", "") in text:
+    if os.environ.get("FAKE_STDERR"):
         sys.stderr.write(open(os.environ["FAKE_STDERR"]).read())
         sys.exit(int(os.environ["FAKE_EXIT"]))
     # Bazel 8.9.0's query with errors (QueryEnvironmentBasedCommand, AbstractBlazeQueryEnvironment):
@@ -109,14 +96,8 @@ FAKE_BAZEL = textwrap.dedent(r'''
     failed = 3 if keep_going else 7
     def is_test(label):
         return graph[label]["kind"].endswith("_test")
-    rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
     def listed(expression):
-        # Each label in double quotes, sorted, one space apart: any other set(...) is a query
-        # targets.py must not send, so it fails here rather than being answered.
-        labels = re.findall(r'"([^"]+)"', expression)
-        if expression != "set(" + " ".join(f'"{label}"' for label in sorted(labels)) + ")":
-            sys.exit(f"fake bazel: {expression!r} is no set(...) as quoted_set writes it")
-        return labels
+        return re.findall(r'"([^"]+)"', expression)
     def report_missing(missing):
         if keep_going:
             sys.stderr.write("WARNING: --keep_going specified, ignoring errors. Results may be inaccurate\n")
@@ -127,10 +108,6 @@ FAKE_BAZEL = textwrap.dedent(r'''
                              f"'{package}' defined by /work/{package}/BUILD.bazel\n")
         sys.exit(failed)
     if "--output=label" in args:
-        rig_of = re.fullmatch(r'(set\(.*\)) intersect labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text)
-        if rig_of:
-            print("\n".join(sorted(set(listed(rig_of.group(1))) & rig)))
-            sys.exit(0)
         build = re.fullmatch(r'let r = kind\(rule, (//\.\.\.|set\(.*\))\) in \$r'
                              r'( except attr\(tags, "\\bmanual\\b", \$r\))?', text, re.S)
         if build:
@@ -146,9 +123,9 @@ FAKE_BAZEL = textwrap.dedent(r'''
             print("\n".join(sorted(rules)))
             sys.exit(0)
         match = re.fullmatch(r'kind\("source file", deps\((set\(.*\))\)\) \+ buildfiles\(deps\(\1\)\)', text)
-        if not match and not text.startswith("set("):
+        if not match:
             sys.exit(f"fake bazel: unexpected label query {text!r}")
-        tools = listed(match.group(1) if match else text)
+        tools = listed(match.group(1))
         if [label for label in tools if label not in graph]:
             report_missing(sorted({label for label in tools if label not in graph}))
         print("\n".join(sorted(set(tools))))
@@ -159,13 +136,14 @@ FAKE_BAZEL = textwrap.dedent(r'''
         labels = listed(universe)
         unknown = [label for label in labels if label not in graph]
         if unknown:
-            report_missing(unknown)
+            sys.exit(f"ERROR: no such target {unknown[0]}")
         return [label for label in labels if is_test(label)]
     match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
     steps = re.fullmatch(r'attr\(tags, "\\bci-step\\b", tests\((.*)\)\)', text, re.S)
     if match:
         labels = universe_tests(match.group(1))
         labels = [label for label in labels if not ({"ci-inner", "ci-service-inner", "ci-step"} & set(graph[label].get("tags", [])))]
+        rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
         labels = [label for label in labels if label not in rig]
     elif steps:
         labels = [label for label in universe_tests(steps.group(1)) if "ci-step" in graph[label].get("tags", [])]
@@ -200,7 +178,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
     print('<query version="2">')
     for label in sorted(set(labels)):
         rule = graph.get(label)
-        if rule is None or rule["kind"] == "source file":
+        if rule is None:
             print(f'    <source-file name={quoteattr(label)}/>')
             continue
         print(f'    <rule class={quoteattr(rule["kind"])} name={quoteattr(label)}>')
@@ -392,13 +370,10 @@ class Graph:
                 "CI_LEG_FRESH": fresh}
 
     def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair="",
-               fresh="", labels=None, times=None):
+               fresh="", times=None):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
-        if labels is not None:
-            # One argument, as ci.yaml's targets job passes it, so a value that starts with - is a value.
-            args += [f"--labels={labels}"]
         if impacted is not None:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
@@ -408,17 +383,6 @@ class Graph:
             path.write_text(times if isinstance(times, str) else json.dumps(times))
             args += ["--times", str(path)]
         return self.run(args, event=event, ref=ref, daily_pair=daily_pair, fresh=fresh)
-
-    def written(self):
-        """Every file select wrote under --out, by path, and what it appended to GITHUB_OUTPUT."""
-        files = {str(path.relative_to(self.out)): path.read_bytes()
-                 for path in sorted(self.out.rglob("*")) if path.is_file()}
-        files["$GITHUB_OUTPUT"] = self.output.read_bytes()
-        return files
-
-    def clear(self):
-        shutil.rmtree(self.out, ignore_errors=True)
-        self.output.unlink(missing_ok=True)
 
     def run(self, args, **env):
         if args[0] == "select":
@@ -794,228 +758,6 @@ class Routes(unittest.TestCase):
         self.assertIn("route 'train' is none of", graph.stderr)
 
 
-# Bazel 8.9.0's stderr for `bazel query --keep_going --output=label` over a set holding a label its
-# package does not declare and a label of no package, as the real Bazel printed it in a Legion pod,
-# its checkout path written /work.
-REAL_MISSING_LABELS_STDERR = (
-    "ERROR: Skipping '//.github/scripts:no_such_target_8855': no such target '//.github/scripts:no_such_target_8855': "
-    "target 'no_such_target_8855' not declared in package '.github/scripts' defined by /work/.github/scripts/BUILD.bazel\n"
-    "ERROR: Skipping '//no/such/pkg8855:x': no such package 'no/such/pkg8855': BUILD file not found in any of the "
-    "following directories. Add a BUILD file to a directory to mark it as a package.\n"
-    " - no/such/pkg8855\n"
-    "WARNING: --keep_going specified, ignoring errors. Results may be inaccurate\n")
-
-
-class Labels(unittest.TestCase):
-    """The named route's labels: a dispatch that names them runs exactly them, as it would run
-    them among its class, and an empty or blank one changes no route's selection."""
-
-    def named(self, graph, job, labels):
-        return graph.select("named", job=job, event="workflow_dispatch", ref="refs/heads/feature", labels=labels)
-
-    def test_labels_select_exactly_them_partitioned_as_usual(self):
-        # The labels decide which tests run and in which job; the packing places them as it places
-        # a whole class. The table's times spread them over legs, so each running in exactly one leg
-        # is a claim across several. external_test, which a named dispatch keeps, runs.
-        table = Partition().table(**{"//a:api_test": {"uncached_seconds": 500}, "//a:arm2_test": {"uncached_seconds": 300},
-                                     "//a:arm_test": {"uncached_seconds": 250}, "//a:external_test": {"uncached_seconds": 100}})
-        graph = Graph(table=table)
-        result = self.named(graph, "test-arm64", "//a:arm_test //a:api_test\n//a:arm2_test  //a:external_test")
-        self.assertEqual(result.returncode, 0, graph.stderr)
-        legs = graph.selection()["legs"]
-        # Every label named once, and no test of the class the labels do not name (//b:wrapped_test).
-        self.assertCountEqual([label for entry in legs["test-arm64"].values() for label in entry["labels"]],
-                              ["//a:api_test", "//a:arm2_test", "//a:arm_test", "//a:external_test"])
-        for job in ("test-x86_64", "test-browser"):
-            self.assertEqual([label for entry in legs[job].values() for label in entry["labels"]], [], job)
-        self.assertEqual(graph.selection()["started"], ["test-arm64"])
-        # A reader of the listener image goes to test-x86_64's image leg, its last, as on every route.
-        image = Graph()
-        result = self.named(image, "test-x86_64", "//packages/envoy/internal/smoke:smoke_test //x:x86_test")
-        self.assertEqual(result.returncode, 0, image.stderr)
-        x86 = image.selection()["legs"]["test-x86_64"]
-        self.assertEqual(x86[image.image_leg()]["labels"], ["//packages/envoy/internal/smoke:smoke_test"])
-        self.assertCountEqual([label for entry in x86.values() for label in entry["labels"]],
-                              ["//packages/envoy/internal/smoke:smoke_test", "//x:x86_test"])
-        # The main repository's label in its other spellings, and twice, is the one label.
-        spelled = Graph()
-        self.assertEqual(self.named(spelled, "test-arm64", "@//a:arm_test @@//a:arm_test").returncode, 0, spelled.stderr)
-        self.assertEqual(spelled.labels("test-arm64"), ["//a:arm_test"])
-
-    def test_a_label_the_named_route_cannot_run_is_refused_by_name(self):
-        fixture = dict(GRAPH)
-        fixture["//a:service_test_run"] = {"kind": "sh_test", "tags": ["manual", "ci-service-inner"]}
-        fixture["//a:rig_binary"] = {"kind": "go_test", "tags": ["manual"]}
-        fixture["//a:rig_tool"] = {"kind": "go_binary"}
-        fixture["//a:rig_test_binaries"] = {"kind": "rig_binaries", "binaries": ["//a:rig_binary", "//a:rig_tool"]}
-        fixture["//a:suite"] = {"kind": "test_suite"}
-        fixture["//a:fixture.json"] = {"kind": "source file"}
-        fixture["//packages/envoy:smoke_image"] = {"kind": "sh_test",
-                                                   "tags": ["x86_64", "release-comparison", "ci-shared-image"]}
-        for job, label, why in (
-            ("test-arm64", "//x:x86_test", "//x:x86_test is left out of the route (the x86_64 class, not test-arm64's)"),
-            ("test-x86_64", "//a:arm_test", "//a:arm_test is left out of the route (the arm64 class, not test-x86_64's)"),
-            ("test-arm64", "//a:lib", "//a:lib is no test but a go_library rule"),
-            ("test-arm64", "//a:suite", "//a:suite is no test but a test_suite rule"),
-            ("test-arm64", "//a:fixture.json", "//a:fixture.json is no test, nor any rule"),
-            ("test-arm64", "//a:gone_test", "//a:gone_test is no target: Bazel's query found no such target"),
-            ("test-arm64", "//bazel/...", "//bazel/... is a target pattern, not one test's label"),
-            ("test-arm64", "//...", "//... is a target pattern, not one test's label"),
-            ("test-arm64", "//a:all", "//a:all is a target pattern, not one test's label"),
-            ("test-arm64", "//a:*", "//a:* is a target pattern, not one test's label"),
-            ("test-arm64", "//a", "//a is not written //<package>:<name>"),
-            ("test-arm64", "@rules_go//go:def", "@rules_go//go:def is no label of this repository"),
-            ("test-arm64", "//a:arm2_test_inner", "//a:arm2_test_inner is tagged ci-inner, so only the test that holds it runs it"),
-            ("test-arm64", "//a:service_test_run", "//a:service_test_run is tagged ci-service-inner, so only the test that holds it runs it"),
-            ("test-arm64", "//a:graph_audit_test", "//a:graph_audit_test is left out of the route (graph-audit)"),
-            ("test-x86_64", "//packages/envoy:smoke_image", "//packages/envoy:smoke_image is left out of the route (ci-shared-image)"),
-            ("test-arm64", "//a:rig_binary", "//a:rig_binary is an executable a rig_binaries collector holds"),
-            ("test-arm64", "//a:rig_tool", "//a:rig_tool is an executable a rig_binaries collector holds"),
-            ("test-arm64", "set(//a:arm_test)", "set(//a:arm_test) is no label: it holds '(', ')'"),
-            ("test-arm64", "//a:x,y", "//a:x,y is no label: it holds ','"),
-        ):
-            with self.subTest(label=label):
-                graph = Graph(fixture)
-                # Beside a label the dispatch can run, one it cannot refuses the whole selection.
-                runnable = "//a:arm_test" if job == "test-arm64" else "//x:x86_test"
-                result = self.named(graph, job, f"{runnable} {label}")
-                self.assertEqual(result.returncode, 1, graph.stderr)
-                self.assertIn("::error::", graph.stderr)
-                self.assertIn(why, graph.stderr)
-                self.assertFalse((graph.out / "selection.json").exists())
-        # The one refusal names every label the dispatch cannot run, whichever stage finds it: a
-        # pattern before any query, a missing target from the label query, another class's test and
-        # a library after the population; and no label it can run.
-        mixed = Graph()
-        self.assertEqual(self.named(mixed, "test-arm64", "//x:x86_test //a:all //a:gone_test //a:lib //a:arm_test").returncode, 1)
-        for why in ("//a:all is a target pattern", "//a:gone_test is no target: Bazel's query found no such target",
-                    "//x:x86_test is left out of the route", "//a:lib is no test"):
-            self.assertIn(why, mixed.stderr)
-        self.assertNotIn("//a:arm_test is", mixed.stderr)
-        self.assertEqual(mixed.stderr.count("::error::"), 1, mixed.stderr)
-
-    def test_a_word_outside_the_label_alphabet_is_no_label_and_runs_no_query(self):
-        # A label of --labels holds letters, digits and the punctuation of a word Bazel's query reads
-        # unquoted, a narrower alphabet than the double quotes quoted_set writes need, so a word
-        # holding anything else is refused by name before any query runs.
-        graph = Graph()
-        result = self.named(graph, "test-arm64", '//a:arm_test"+"//x:x86_test //a:x)')
-        self.assertEqual(result.returncode, 1, graph.stderr)
-        self.assertIn("//a:arm_test\"+\"//x:x86_test is no label: it holds '\"', '+'", graph.stderr)
-        self.assertIn("//a:x) is no label: it holds ')'", graph.stderr)
-        self.assertEqual(graph.stderr.count("::error::"), 1, graph.stderr)
-        self.assertEqual(graph.queries(), [])
-
-    def test_a_query_that_fails_keeps_the_reasons_found_before_it(self):
-        # A query fails on a BUILD file error that names no label: the one refusal holds Bazel's
-        # error beside every reason found before it. The label query's failure keeps read_labels'
-        # reasons; the population's keeps known_labels' too; the steps' and that of the labels that
-        # are no test keep the population's class reasons too; the rig's keeps a held inner's and a
-        # no-test's reasons too.
-        fixture = {**GRAPH, "//a:fixture.json": {"kind": "source file"}}
-        settled = ("//a:all is a target pattern", "//a:gone_test is no target: Bazel's query found no such target")
-        tested = (*settled, "//x:x86_test is left out of the route (the x86_64 class, not test-arm64's)")
-        every = "//a:all //a:gone_test //x:x86_test //a:arm2_test_inner //a:fixture.json //a:lib //a:arm_test"
-        for stage, match, words, before, query in (
-                ("labels", "", "//a:all //a:arm_test", settled[:1], 'set("//a:arm_test")'),
-                ("population", "tests(", "//a:all //a:gone_test //a:arm_test", settled, 'let t = tests(set("//a:arm_test"))'),
-                ("steps", 'ci-step\\b", tests(', every, tested, 'attr(tags, "\\bci-step\\b", tests(set('),
-                ("no test", '"//a:arm2_test_inner" "//a:fixture.json"', every, tested,
-                 'set("//a:arm2_test_inner" "//a:fixture.json" "//a:lib")'),
-                ("rig", " intersect ", every,
-                 (*tested, "//a:arm2_test_inner is tagged ci-inner, so only the test that holds it runs it",
-                  "//a:fixture.json is no test, nor any rule"),
-                 'set("//a:lib") intersect labels(binaries'),
-        ):
-            with self.subTest(failing=stage):
-                graph = Graph(fixture)
-                stderr = graph.tmp / "query.stderr"
-                stderr.write_text("ERROR: /work/a/BUILD.bazel:3:1: name 'oops' is not defined\n"
-                                  "ERROR: Evaluation of query \"set(\\\"//a:arm_test\\\")\" failed due to BUILD file errors\n")
-                with mock.patch.dict(os.environ, FAKE_STDERR=str(stderr), FAKE_EXIT="7", FAKE_STDERR_MATCH=match):
-                    result = self.named(graph, "test-arm64", words)
-                self.assertEqual(result.returncode, 1, graph.stderr)
-                line = next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
-                self.assertIn("--labels names what a dispatch of test-arm64 cannot run: //a:all is a target pattern", line)
-                for why in before:
-                    self.assertIn(why, line)
-                self.assertIn(f"bazel query exited 7 on {query}", line)
-                self.assertIn("ERROR: /work/a/BUILD.bazel:3:1: name 'oops' is not defined", line)
-                self.assertEqual(graph.stderr.count("::error::"), 1, graph.stderr)
-
-    def test_bazels_own_report_of_a_missing_target_and_package_names_each(self):
-        graph = Graph()
-        stderr = graph.tmp / "label-query.stderr"
-        stderr.write_text(REAL_MISSING_LABELS_STDERR)
-        with mock.patch.dict(os.environ, FAKE_STDERR=str(stderr), FAKE_EXIT="3"):
-            result = self.named(graph, "test-arm64", "//.github/scripts:no_such_target_8855 //no/such/pkg8855:x //a:all")
-        self.assertEqual(result.returncode, 1, graph.stderr)
-        for why in ("//.github/scripts:no_such_target_8855 is no target: Bazel's query found no such target",
-                    "//no/such/pkg8855:x is no target: Bazel's query found no such package 'no/such/pkg8855'",
-                    "//a:all is a target pattern"):
-            self.assertIn(why, graph.stderr)
-        # The label query is the only query: neither label reaches the population.
-        self.assertEqual(len(graph.log.read_text().splitlines()), 1, graph.log.read_text())
-
-    def test_labels_on_another_route_are_refused_by_name(self):
-        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
-                              ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
-                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
-                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"})):
-            with self.subTest(route=route, event=kwargs.get("event")):
-                graph = Graph()
-                result = graph.select(route, labels="//a:arm_test //x:x86_test", **kwargs)
-                self.assertEqual(result.returncode, 1, graph.stderr)
-                self.assertIn("::error::--labels names //a:arm_test //x:x86_test", graph.stderr)
-                self.assertIn(f"this run's route is {route}", graph.stderr)
-                self.assertFalse((graph.out / "selection.json").exists())
-
-    def test_a_newline_in_labels_starts_no_workflow_command_line(self):
-        # labels is a dispatch input, and the runner reads each stderr line that starts with :: as a
-        # workflow command: a refusal that names a word of it is still its one ::error:: line.
-        for route, kwargs in (("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"}),
-                              ("full", {"event": "schedule", "ref": "refs/heads/main"})):
-            with self.subTest(route=route):
-                graph = Graph()
-                result = graph.select(route, labels="//a:arm_test\n::warning::x\r::warning::y", **kwargs)
-                self.assertEqual(result.returncode, 1, graph.stderr)
-                commands = [line for line in graph.stderr.splitlines() if line.startswith("::")]
-                self.assertEqual(len(commands), 1, graph.stderr)
-                self.assertTrue(commands[0].startswith("::error::--labels names"), graph.stderr)
-                self.assertIn("::warning::x", commands[0])
-
-    def test_an_empty_or_blank_labels_writes_the_same_files_as_none_on_every_route(self):
-        # ci.yaml passes the input on every route, empty where no dispatch names labels.
-        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
-                              ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
-                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
-                              ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}),
-                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"}),
-                              *[("named", {"job": job, "event": "workflow_dispatch", "ref": "refs/heads/feature"})
-                                for job in JOBS]):
-            with self.subTest(route=route, event=kwargs.get("event"), job=kwargs.get("job")):
-                graph = Graph(table=Partition().table())
-                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
-                today = graph.written()
-                self.assertIn("selection.json", today)
-                for labels in ("", " \t\n "):
-                    graph.clear()
-                    self.assertEqual(graph.select(route, labels=labels, **kwargs).returncode, 0, graph.stderr)
-                    self.assertEqual(graph.written(), today, repr(labels))
-
-    def test_a_labelled_dispatch_runs_the_docker_canary_only_where_labels_name_it(self):
-        # Without labels a named test-arm64 dispatch requests its whole class, the canary among it,
-        # so a leg starts the test Docker for the canary; with labels it requests exactly those.
-        fixture = {"//p:plain_test": {"kind": "sh_test"}, "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
-                   CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
-        for labels, want in ((None, ["1"]), ("//p:plain_test", []), (f"//p:plain_test {CANARY}", ["1"])):
-            with self.subTest(labels=labels):
-                graph = Graph(graph=fixture)
-                self.assertEqual(self.named(graph, "test-arm64", labels).returncode, 0, graph.stderr)
-                self.assertEqual(Legs().docker_legs(graph, "test-arm64"), want)
-                self.assertEqual(graph.labels("test-arm64"), ["//p:plain_test"])
-
-
 # Targets job 153098762465's query stderr, word for word (its log lines 745-747): the data walk's
 # set(...) query, run without --keep_going, named the first of delivery_test's five deleted data
 # labels and no rule, and exited 7.
@@ -1039,39 +781,24 @@ class QueryFailures(unittest.TestCase):
     def error_line(self, graph):
         return next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
 
-    def module(self, path=TARGETS):
-        spec = importlib.util.spec_from_file_location(path.stem, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    def stand_in(self, graph, **env):
-        """os.environ while the context lasts, with graph's stand-in bazel and env added."""
-        return mock.patch.dict(os.environ, {key: graph.env()[key] for key in ("BAZEL", "FAKE_GRAPH", "FAKE_LOG")}, **env)
+    def module(self):
+        spec = importlib.util.spec_from_file_location("targets", TARGETS)
+        targets = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(targets)
+        return targets
 
     def refusal(self, graph, call, **env):
         """The refusal text of call(targets), run against graph's stand-in bazel with env added."""
         targets = self.module()
-        with self.stand_in(graph, **env), self.assertRaises(targets.Refusal) as refused:
-            call(targets)
+        saved = dict(os.environ)
+        os.environ.update({key: graph.env()[key] for key in ("BAZEL", "FAKE_GRAPH", "FAKE_LOG")}, **env)
+        try:
+            with self.assertRaises(targets.Refusal) as refused:
+                call(targets)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
         return str(refused.exception)
-
-    def test_the_stand_in_answers_a_set_only_as_quoted_set_writes_it(self):
-        # The control on the stand-in: a set(...) targets.py's quoted_set does not write fails it,
-        # so a test it answers saw targets.py send the query a real Bazel reads.
-        graph = Graph()
-        query = graph.tmp / "set.query"
-        written = self.module(QUERY).quoted_set(["//x:x86_test", "//a:arm_test"])
-        for text, answered in ((written, True), ("set(//a:arm_test //x:x86_test)", False),
-                               ('set("//x:x86_test" "//a:arm_test")', False), ('set("//a:arm_test","//x:x86_test")', False)):
-            for output in ("--output=label", "--output=xml"):
-                with self.subTest(query=text, output=output):
-                    query.write_text(text + "\n")
-                    result = subprocess.run([str(graph.bazel), "query", "--keep_going", output, f"--query_file={query}"],
-                                            env=graph.env(), capture_output=True, text=True)
-                    self.assertEqual(result.returncode == 0, answered, result.stderr)
-                    if answered:
-                        self.assertIn("//a:arm_test", result.stdout)
 
     def test_every_deleted_data_label_is_named_with_the_rule_that_lists_it(self):
         # A planted case of job 153098762465: delivery_test's data lists two labels a change
@@ -1189,8 +916,13 @@ class QueryFailures(unittest.TestCase):
         self.assertIn("Bazel's result is partial, so it is refused", message)
         # The control: the tool the graph holds is read, and its path joins the inputs.
         execution.write_text(json.dumps({"Files": EXECUTED, "Data": [], "Tools": ["//a:lib"]}))
-        with self.stand_in(graph):
+        saved = dict(os.environ)
+        os.environ.update({key: graph.env()[key] for key in ("BAZEL", "FAKE_GRAPH", "FAKE_LOG")})
+        try:
             self.assertIn("a/lib", self.module().execution_inputs(execution))
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
 
     def test_bazels_continuation_lines_join_the_line_before(self):
         # Targets job 152127360538: a deleted package's message breaks before the rule that names it.
@@ -1202,7 +934,7 @@ class QueryFailures(unittest.TestCase):
                   "not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n"
                   " - .github/actions/bazel-test and referenced by '//:dispatch_browser_runtime_inputs'\n"
                   "ERROR: Evaluation of query \"deps(//...)\" failed: errors were encountered while computing transitive closure\n")
-        lines = self.module(QUERY).error_lines(stderr)
+        lines = self.module().error_lines(stderr)
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("ERROR: /__w/legion/legion/BUILD.bazel:466:10: no such package"), lines)
         self.assertTrue(lines[0].endswith(
@@ -1217,7 +949,7 @@ class QueryFailures(unittest.TestCase):
                   "Error in fail: //tools:m.bzl: 'deps' must name a go_library, not //foo:data\n"
                   "ERROR: error loading package 'foo': Package 'foo' contains errors\n"
                   "Error: a line closing no traceback stays out\n")
-        lines = self.module(QUERY).error_lines(stderr)
+        lines = self.module().error_lines(stderr)
         self.assertEqual(len(lines), 2, lines)
         self.assertTrue(lines[0].startswith("ERROR: /work/foo/BUILD.bazel:3:9: Traceback (most recent call last):"), lines)
         self.assertTrue(lines[0].endswith("fail(msg) Error in fail: //tools:m.bzl: 'deps' must name a go_library, "

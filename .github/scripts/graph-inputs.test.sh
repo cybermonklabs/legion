@@ -39,26 +39,6 @@
 #                         case fails;
 #   held image            an image that a built image holds in its data passes, and fails once that
 #                         image holds it no more;
-#   per-run values        a test without external that takes a per-run value fails, naming it and
-#                         the variable with its reason, and passes once tagged external: each
-#                         per-run name (LEGION_BASE_SHA, REGISTRY_HEAD_SHA, REGISTRY_BASE_SHA,
-#                         REGISTRY_MODE, CI_COMPARISON_KIND, TWO_BUILDS_PREVIOUS, and
-#                         DISPATCH_BUILD_CACHE, whose reason is its own) through env_inherit and an
-#                         env key, GITHUB_RUN_ID and RUNNER_NAME through env_inherit, an env key
-#                         (LEGION_BASE_SHA) or a $(...) or ${...} in an env value; a test that
-#                         inherits CI_COMPARISON_KIND, TWO_BUILDS_PREVIOUS and DISPATCH_BUILD_CACHE
-#                         fails, naming it with each, and its twin tagged external beside it is
-#                         not named; a ci-service-inner test that inherits one
-#                         (REGISTRY_HEAD_SHA, REGISTRY_MODE), and a ci-inner test whose env reads
-#                         one (REGISTRY_HEAD_SHA) in its wrapper's data or in its service runner's,
-#                         fails, naming the public test that runs it, and passes once that test
-#                         carries external; an rc line that passes one (GITHUB_SHA, RUNNER_TEMP),
-#                         in .bazelrc or in a file it imports, on the last line of a file after a
-#                         backslash too, fails, naming the file, the line and the variable; an rc
-#                         line with an open quote fails, naming the file and the line, and the
-#                         lines and tests after it are still read; GITHUB_ACTIONS and
-#                         LEGION_RUNNER_TOOLS pass, as rc lines and in a test's env, and so does the
-#                         captured with_tools_test as Bazel printed it;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
 #                         the query and Bazel's error; the case that reads no graph still passes,
 #                         and bazel-diff's go.work answer that lost its test still fails;
@@ -88,7 +68,7 @@ make_tree() {
   mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
-  cp "$script_dir/ci-targets/targets.py" "$script_dir/ci-targets/bazel_query.py" "$tree/.github/scripts/ci-targets/"
+  cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
   cp "$repo_root/bazel/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
   echo 'on: push' > "$tree/.github/workflows/ci.yaml"
@@ -223,8 +203,7 @@ case_dir() {
   printf '%s\n' "$NOTES //.dispatch/architecture:a.md" "$GUARD //.github/workflows:ci.yaml" \
     "$GUARD //.github/actions:a/action.yml" "$GUARD //.github/scripts:s.sh" "$GUARD //.github/scripts:s.test.sh" \
     "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" \
-    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-targets/bazel_query.py" \
-    "$GUARD //.github/scripts:ci-leg.sh" \
+    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-leg.sh" \
     "$GUARD //.github/scripts:graph-checks.sh" > "$dir/sources"
   echo '//pkg:a_bun_test' > "$dir/bun"
   printf '%s' "$dir"
@@ -267,7 +246,7 @@ echo "good"
 case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 6)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 5)"
 check "it asks Bazel one query, of every rule" "$(is "$(cat "$work/good/queries")" "//...")"
 
 for read in //:.github/workflows/ci.yaml //.github/scripts:s.sh //:.github/ci-images.yaml; do
@@ -391,7 +370,7 @@ echo "placed"
 placement_rules > "$(case_dir placed)/rules"
 run placed
 check "it passes" "$(is "$(cat "$work/placed.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 6)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 5)"
 
 echo "unplaced"
 dir=$(case_dir unplaced)
@@ -475,189 +454,15 @@ check "a ci-leg.sh image label the graph lacks fails, naming the image no build_
   "$(contains "$(cat "$work/image_renamed.out")" "^::error:://packages/envoy:smoke_image_renamed: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
 check "it names nothing else" "$(is "$(errors image_renamed)" 1)"
 
-echo "per-run values"
-# A test's env is a string dictionary: the plants take its shape from this record of a real
-# with_tools_test (each sets LEGION_WRAPPED_TEST), as Bazel printed it for
-#   bazel query --output=streamed_jsonproto --noproto:locations --proto:output_rule_attrs=env,tags,env_inherit //.github/scripts:check_bun_version_test
-# shellcheck disable=SC2016 # the $(...) in it are Bazel's, as Bazel printed them
-CAPTURED='{"type":"RULE","rule":{"name":"//.github/scripts:check_bun_version_test","ruleClass":"sh_test","attribute":[{"name":"env","type":"STRING_DICT","stringDictValue":[{"key":"PYTHONPATH","value":"$(rlocationpath //bazel/tools:pyyaml_row)"},{"key":"LEGION_TOOL_DIRS","value":"PYTHONPATH"},{"key":"LEGION_WRAPPED_TEST","value":"$(rlocationpath //bazel/sh:harness.sh)"}],"explicitlySpecified":true},{"name":"env_inherit","type":"STRING_LIST","explicitlySpecified":true,"nodep":false},{"name":"tags","type":"STRING_LIST","explicitlySpecified":true,"nodep":false},{"name":"$rule_implementation_hash","type":"STRING","stringValue":"e1117b4908237e14bd45d0954c05a086a38df3f20bc8775a5c9dab8da974b324"}],"ruleInput":["//:bazel_pins","//.github/scripts:check-bun-version.sh","//.github/scripts:check-bun-version.test.sh","//.github/scripts:ci_images.py","//.github/scripts:test-lib.sh","//bazel/sh:harness.sh","//bazel/tools:pyyaml_row","//bazel/tools:with-tools.sh","@pyyaml//:yaml","@bazel_tools//tools/test:collect_cc_coverage","@bazel_tools//tools/test:collect_coverage","@bazel_tools//tools/test:coverage_report_generator","@bazel_tools//tools/test:coverage_support","@bazel_tools//tools/test:runtime","@bazel_tools//tools/test:test_setup","@bazel_tools//tools/test:test_wrapper","@bazel_tools//tools/test:test_xml_generator","@bazel_tools//tools/test:xml_writer","@platforms//os:windows","@rules_shell//shell/runfiles:runfiles"]}}'
-# plant <label> <JSON list of its tags> [<jq filter>]: the captured rule as <label>, holding
-# .bazelversion alone, with those tags, and then the filter, in which attr(n; f) applies f to the
-# rule's attribute n.
-plant() {
-  jq -c --arg name "$1" --argjson tags "$2" \
-    "def attr(n; f): .rule.attribute |= map(if .name == n then f else . end);
-    .rule.name = \$name | .rule.ruleInput = [\"//:.bazelversion\"] | attr(\"tags\"; .stringListValue = \$tags) | ${3:-.}" \
-    <<<"$CAPTURED"
-}
-PER_RUN="a per-run value, which gives a cached test a new key on every run"
-RUNNER_FILES="a per-run value, which points a cached test at runner files its key does not hold"
-# refuses <case> <error>...: the case fails with each error line and no other, and only
-# no-per-run-values fails.
-refuses() {
-  local name=$1 error
-  shift
-  check "it fails" "$(is "$(cat "$work/$name.status")" 1)"
-  for error in "$@"; do
-    check "it says: $error" "$(is "$(grep -cxF "::error::$error" "$work/$name.out")" 1)"
-  done
-  check "it names nothing else, and only no-per-run-values fails" \
-    "$(is "$(errors "$name")/$(grep '^FAIL: ' "$work/$name.out")" "$#/FAIL: no-per-run-values")"
-}
-# per_run <case> <label> <jq filter> <error>...: the plant without external fails with each error,
-# which names it; tagged external, it passes.
-per_run() {
-  local name=$1 label=$2 filter=$3
-  shift 3
-  echo "per-run values: $name"
-  plant "$label" '[]' "$filter" > "$(case_dir "$name")/rules"
-  run "$name"
-  refuses "$name" "${@/#/$label: }"
-  plant "$label" '["external"]' "$filter" > "$(case_dir "${name}_external")/rules"
-  run "${name}_external"
-  check "tagged external, it passes" "$(is "$(cat "$work/${name}_external.status")" 0)"
-}
-plant //pkg:captured_test '[]' > "$(case_dir captured)/rules"
-run captured
-check "the captured with_tools_test, untagged external, passes" \
-  "$(is "$(cat "$work/captured.status")/$(grep -c '^PASS: no-per-run-values$' "$work/captured.out")" 0/1)"
-per_run run_id //pkg:run_id_test 'attr("env_inherit"; .stringListValue += ["GITHUB_RUN_ID"])' \
-  "its env_inherit takes GITHUB_RUN_ID, $PER_RUN, and it is not tagged external"
-per_run base_key //pkg:base_key_test 'attr("env"; .stringDictValue += [{key: "LEGION_BASE_SHA", value: "0000000"}])' \
-  "its env sets LEGION_BASE_SHA, $PER_RUN, and it is not tagged external"
-# shellcheck disable=SC2016 # the references are Bazel's, which the checker reads, not the shell's
-per_run base_reference //pkg:base_reference_test \
-  'attr("env"; .stringDictValue += [{key: "BASE", value: "${LEGION_BASE_SHA}"}, {key: "REF", value: "--ref=$(GITHUB_REF)"}])' \
-  "its env's BASE reads LEGION_BASE_SHA, $PER_RUN, and it is not tagged external" \
-  "its env's REF reads GITHUB_REF, $PER_RUN, and it is not tagged external"
-per_run runner_name //pkg:runner_name_test 'attr("env_inherit"; .stringListValue += ["RUNNER_NAME"])' \
-  "its env_inherit takes RUNNER_NAME, $PER_RUN, and it is not tagged external"
-for variable in LEGION_BASE_SHA REGISTRY_HEAD_SHA REGISTRY_BASE_SHA REGISTRY_MODE CI_COMPARISON_KIND TWO_BUILDS_PREVIOUS \
-  DISPATCH_BUILD_CACHE; do
-  reason=$PER_RUN
-  [ "$variable" != DISPATCH_BUILD_CACHE ] || reason=$RUNNER_FILES
-  per_run "name_${variable,,}" "//pkg:${variable,,}_test" \
-    "attr(\"env_inherit\"; .stringListValue += [\"$variable\"]) | attr(\"env\"; .stringDictValue += [{key: \"$variable\", value: \"0\"}])" \
-    "its env_inherit takes $variable, $reason, and it is not tagged external" \
-    "its env sets $variable, $reason, and it is not tagged external"
-done
-
-echo "per-run values: a run's base, a dispatch's previous build and the runner's build directories"
-BUILDS='attr("env_inherit"; .stringListValue += ["CI_COMPARISON_KIND", "TWO_BUILDS_PREVIOUS", "DISPATCH_BUILD_CACHE"])'
-{
-  plant //pkg:builds_test '[]' "$BUILDS"
-  plant //pkg:builds_external_test '["external"]' "$BUILDS"
-} > "$(case_dir builds)/rules"
-run builds
-refuses builds \
-  "//pkg:builds_test: its env_inherit takes CI_COMPARISON_KIND, $PER_RUN, and it is not tagged external" \
-  "//pkg:builds_test: its env_inherit takes TWO_BUILDS_PREVIOUS, $PER_RUN, and it is not tagged external" \
-  "//pkg:builds_test: its env_inherit takes DISPATCH_BUILD_CACHE, $RUNNER_FILES, and it is not tagged external"
-check "its twin tagged external is not named" "$(is "$(grep -c 'builds_external_test' "$work/builds.out" || true)" 0)"
-
-echo "per-run values: ci-service-inner tests"
-# service_inners <JSON strings of the public tests' tags>: a service_test whose test inherits
-# REGISTRY_HEAD_SHA, and a timed_service_test whose service inherits it and whose service's test
-# inherits REGISTRY_MODE.
-service_inners() {
-  pinned_test //pkg:svc_test service_test '"//pkg:svc_test_run"' "$(one_attr test //pkg:svc_test_run),$(list_attr tags "$1")"
-  pinned_test //pkg:svc_test_run sh_test '' \
-    "$(list_attr tags '"manual","ci-service-inner"'),$(list_attr env_inherit '"REGISTRY_HEAD_SHA"')"
-  pinned_test //pkg:timed_test timed_service_test '"//pkg:timed_test_service"' \
-    "$(one_attr service //pkg:timed_test_service),$(list_attr tags "$1")"
-  pinned_test //pkg:timed_test_service service_test '"//pkg:timed_test_run"' \
-    "$(one_attr test //pkg:timed_test_run),$(list_attr tags '"manual","ci-service-inner"'),$(list_attr env_inherit '"REGISTRY_HEAD_SHA"')"
-  pinned_test //pkg:timed_test_run sh_test '' \
-    "$(list_attr tags '"manual","ci-service-inner"'),$(list_attr env_inherit '"REGISTRY_MODE"')"
-}
-service_inners '' > "$(case_dir service_inner)/rules"
-run service_inner
-refuses service_inner \
-  "//pkg:svc_test_run: its env_inherit takes REGISTRY_HEAD_SHA, $PER_RUN, and its public test //pkg:svc_test is not tagged external" \
-  "//pkg:timed_test_service: its env_inherit takes REGISTRY_HEAD_SHA, $PER_RUN, and its public test //pkg:timed_test is not tagged external" \
-  "//pkg:timed_test_run: its env_inherit takes REGISTRY_MODE, $PER_RUN, and its public test //pkg:timed_test is not tagged external"
-service_inners '"external"' > "$(case_dir service_inner_external)/rules"
-run service_inner_external
-check "once each public test carries external, it passes" "$(is "$(cat "$work/service_inner_external.status")" 0)"
-
-echo "per-run values: ci-inner tests"
-# shellcheck disable=SC2016 # the reference is Bazel's, which the checker reads, not the shell's
-INNER_ENV='{"name":"env","stringDictValue":[{"key":"HEAD","value":"${REGISTRY_HEAD_SHA}"}]}'
-# wrapped_inners <JSON strings of the public tests' tags>: a with_tools_test that holds its
-# ci-inner test in its data, and a service_test whose ci-service-inner runner holds its ci-inner
-# test, each inner's env reading REGISTRY_HEAD_SHA.
-wrapped_inners() {
-  pinned_test //pkg:tools_test sh_test '"//pkg:tools_test_inner"' \
-    "$(list_attr data '"//pkg:tools_test_inner"'),$(list_attr tags "$1")"
-  pinned_test //pkg:tools_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"'),$INNER_ENV"
-  pinned_test //pkg:store_test service_test '"//pkg:store_test_run"' "$(one_attr test //pkg:store_test_run),$(list_attr tags "$1")"
-  pinned_test //pkg:store_test_run sh_test '"//pkg:store_test_inner"' \
-    "$(list_attr tags '"manual","ci-service-inner"'),$(list_attr data '"//pkg:store_test_inner"')"
-  pinned_test //pkg:store_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"'),$INNER_ENV"
-}
-wrapped_inners '' > "$(case_dir wrapped_inner)/rules"
-run wrapped_inner
-refuses wrapped_inner \
-  "//pkg:tools_test_inner: its env's HEAD reads REGISTRY_HEAD_SHA, $PER_RUN, and its public test //pkg:tools_test is not tagged external" \
-  "//pkg:store_test_inner: its env's HEAD reads REGISTRY_HEAD_SHA, $PER_RUN, and its public test //pkg:store_test is not tagged external"
-wrapped_inners '"external"' > "$(case_dir wrapped_inner_external)/rules"
-run wrapped_inner_external
-check "once each public test carries external, it passes" "$(is "$(cat "$work/wrapped_inner_external.status")" 0)"
-
-echo "per-run values: rc lines"
-make_tree "$work/tree-rc"
-printf 'common --enable_bzlmod\ntest:ci --test_env=GITHUB_ACTIONS\ntest --test_env=GITHUB_SHA\n' > "$work/tree-rc/.bazelrc"
-case_dir rc > /dev/null
-run rc "$work/tree-rc"
-refuses rc ".bazelrc:3: --test_env=GITHUB_SHA passes GITHUB_SHA, $PER_RUN"
-make_tree "$work/tree-rc-import"
-printf 'common --enable_bzlmod\ntry-import %%workspace%%/user.bazelrc\nimport %%workspace%%/bazel/ci.bazelrc\n' \
-  > "$work/tree-rc-import/.bazelrc"
-printf '# What CI adds.\ntest --test_env=GITHUB_SHA\nbuild --jobs=2 \\\n  --test_env RUNNER_TEMP\n' > "$work/tree-rc-import/bazel/ci.bazelrc"
-case_dir rc_import > /dev/null
-run rc_import "$work/tree-rc-import"
-refuses rc_import "bazel/ci.bazelrc:2: --test_env=GITHUB_SHA passes GITHUB_SHA, $PER_RUN" \
-  "bazel/ci.bazelrc:3: --test_env=RUNNER_TEMP passes RUNNER_TEMP, $PER_RUN"
-
-echo "per-run values: an rc file's last line continued"
-make_tree "$work/tree-rc-tail"
-printf 'common --enable_bzlmod\nimport %%workspace%%/bazel/tail.bazelrc\ntest --jobs=2 \\\n  --test_env=RUNNER_TEMP \\\n' \
-  > "$work/tree-rc-tail/.bazelrc"
-printf 'test --test_env=GITHUB_SHA %s' "\\" > "$work/tree-rc-tail/bazel/tail.bazelrc"
-case_dir rc_tail > /dev/null
-run rc_tail "$work/tree-rc-tail"
-refuses rc_tail "bazel/tail.bazelrc:1: --test_env=GITHUB_SHA passes GITHUB_SHA, $PER_RUN" \
-  ".bazelrc:3: --test_env=RUNNER_TEMP passes RUNNER_TEMP, $PER_RUN"
-
-echo "per-run values: an rc line with an open quote"
-make_tree "$work/tree-rc-quote"
-printf 'common --enable_bzlmod\ntest --test_env="RUNNER_TEMP\ntest --test_env=GITHUB_SHA\n' > "$work/tree-rc-quote/.bazelrc"
-plant //pkg:quote_test '[]' 'attr("env_inherit"; .stringListValue += ["GITHUB_RUN_ID"])' > "$(case_dir rc_quote)/rules"
-run rc_quote "$work/tree-rc-quote"
-refuses rc_quote ".bazelrc:2: cannot split the line into words (No closing quotation), so a per-run value it passes goes unseen" \
-  ".bazelrc:3: --test_env=GITHUB_SHA passes GITHUB_SHA, $PER_RUN" \
-  "//pkg:quote_test: its env_inherit takes GITHUB_RUN_ID, $PER_RUN, and it is not tagged external"
-
-echo "per-run values: constant values"
-make_tree "$work/tree-constant"
-printf 'common --enable_bzlmod\ntest:ci --test_env=GITHUB_ACTIONS\ntest:ci --test_env=LEGION_RUNNER_TOOLS\n' \
-  > "$work/tree-constant/.bazelrc"
-plant //pkg:constant_test '[]' \
-  'attr("env_inherit"; .stringListValue += ["GITHUB_ACTIONS", "LEGION_RUNNER_TOOLS"]) | attr("env"; .stringDictValue += [{key: "GITHUB_ACTIONS", value: "true"}])' \
-  > "$(case_dir constant)/rules"
-run constant "$work/tree-constant"
-check "GITHUB_ACTIONS and LEGION_RUNNER_TOOLS pass, as rc lines and in the env of a test without external" \
-  "$(is "$(cat "$work/constant.status")/$(grep -c '^PASS: no-per-run-values$' "$work/constant.out")" 0/1)"
-
 echo "query fails"
 touch "$(case_dir query)/query-fails"
 run query
 check "it fails" "$(is "$(cat "$work/query.status")" 1)"
 check "it names the query and Bazel's error" \
   "$(contains "$(cat "$work/query.out")" "::error::bazel query //... fails: ERROR: no such package 'graph'")"
-check "it asks Bazel once, though five cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
+check "it asks Bazel once, though four cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
 check "each case that reads the graph fails" \
-  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed no-per-run-values)")"
+  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
 check "the case that reads no graph still runs and passes" \
   "$(is "$(grep '^PASS: ' "$work/query.out")" "PASS: ignored-directories-untracked")"
 touch "$(case_dir query_f1)/query-fails"
@@ -671,9 +476,9 @@ touch "$(case_dir query_late)/query-fails-after-answer"
 run query_late
 check "it fails" "$(is "$(cat "$work/query_late.status")" 1)"
 check "each case that reads the graph names Bazel's error" \
-  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 5)"
+  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 4)"
 check "each case that reads the graph fails, and only those" \
-  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed no-per-run-values)")"
+  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
 
 echo "shared answer"
 case_dir shared > /dev/null
@@ -683,7 +488,7 @@ mv "$work/shared/answer.jsonl" "$work/shared/graph.jsonl"
 status=0
 (cd "$tree" && BAZEL=$work/bazel STUB_DIR=$work/shared \
   python3 .github/scripts/graph_inputs.py --execution "$work/shared/execution.json" --rules "$work/shared/graph.jsonl") > "$work/shared.out" 2>&1 || status=$?
-check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/6)"
+check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/5)"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/shared/queries" ] && echo asked || echo none)" none)"
 
 echo "unreadable execution"
@@ -697,4 +502,4 @@ check "it fails" "$(is "$status" 1)"
 check "it names the file it could not read" "$(contains "$(cat "$work/missing_execution.out")" 'cannot read the ExecutedByCI JSON')"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/missing_execution/queries" ] && echo asked || echo none)" none)"
 
-summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories and each test target's CI unit to the graph, and keeps per-run values from the environment of every test without external"
+summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories and each test target's CI unit to the graph"

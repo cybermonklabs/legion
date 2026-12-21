@@ -361,21 +361,18 @@ def images_targets():
     # and every checksum a download in the worker image's workspace needs (go.work less the modules
     # the `go work edit -dropuse` flags of the go-modules stage of
     # packages/daemon/docker/worker.Dockerfile drop, which the check reads there with
-    # workflow_paths.py and shell_commands.py, so all three are data, and workflow_paths.py imports
-    # the pinned PyYAML), that go work sync changes no go.mod of the modules go.work uses, and that
-    # go mod tidy with no workspace changes nothing in each of those modules that commits a go.sum.
-    # The check itself, run by checkout.sh in the tree of its declared files (source_tree): the root
-    # workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work uses
-    # (//:go_work), and the other files of those modules, since go work sync and go mod tidy read
-    # their packages: each module's tree (//packages/envoy:tree holds packages/envoy/infra), so a
-    # new import reaches the check too. The declared go downloads every module, and the go.mod of
-    # each version a module's own graph names, from the declared module tree alone
-    # (bazel/go/module_proxy.bzl), so a file that tree lacks fails the check by name.
-    # timeout: each run fills a module cache and a build cache of its own (with-tools.sh), so every
-    # run is cold; in a Legion pod's sandbox it took 443 s and 349 s, over the 300 s of a medium test.
+    # workflow_paths.py and shell_commands.py, so all three are data), that go work sync changes no
+    # go.mod of the modules go.work uses, and that go mod tidy with no workspace changes nothing in
+    # each of those modules that commits a go.sum. Not a harness: the check itself, over a copy of
+    # the root workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work
+    # uses (//:go_work), with the other files of those modules linked in, since go work sync and go
+    # mod tidy read their packages: each module's tree (//packages/envoy:tree holds
+    # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
+    # runner copies those trees. The host go downloads every module, and the go.mod of each version
+    # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
+    # requires-network.
     tool_harness_test(
         name = "check_go_work_sum",
-        timeout = "long",
         src = "check-go-work-sum.sh",
         checkout = True,
         data = [
@@ -387,12 +384,11 @@ def images_targets():
             "//packages/envoy:tree",
             "//tools:tree",
         ],
-        tools = [
-            "go",
-            "jq",
-            "pyyaml",
-            "source_tree",
+        tags = [
+            "no-sandbox",
+            "requires-network",
         ],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: every row of .github/ci-images.yaml, and every digest of the package a file of

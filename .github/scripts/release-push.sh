@@ -439,9 +439,8 @@
 #            renders them, so the command looks for it before anything else
 #            and refuses naming it where it is not on PATH.
 #            //.github/scripts:release_push_fold_check runs it over
-#            .github/changelog-packages with the pinned changie
-#            (//bazel/tools:changie), in a one-commit repository of the
-#            fragments it declares.
+#            .github/changelog-packages in a test leg of ci.yaml, with the
+#            changie the leg installs (.github/actions/install-changie).
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to

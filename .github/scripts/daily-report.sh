@@ -22,7 +22,6 @@ record() { printf '%s\n' "$1" >> "$records"; }
 leg_record() {
   local job=$1 leg=$2 entry=$3
   local dir=$legs/bazel-bep-$job-$leg base
-  [ "bazel-bep-$job-$leg" != "$lone" ] || dir=$legs
   base=$(jq -c --arg job "$job" --arg leg "$leg" '{job: $job, leg: $leg, labels: .labels, daily: .daily,
     withheld: (.daily_withheld // {})}' <<< "$entry")
   if [ "$(jq '.labels | length' <<< "$entry")" -eq 0 ]; then
@@ -31,14 +30,7 @@ leg_record() {
   fi
   local reasons=()
   if [ ! -d "$dir" ]; then
-    # short and stray are set only where one leg has labels, and only a leg with labels gets here.
-    if [ -n "$short" ]; then
-      reasons+=("the one artifact downloaded is this leg's, but its ordinary results name $short label(s) and no other (a build that stopped before its tests), so its pair is not read")
-    elif [ -n "$stray" ]; then
-      reasons+=("the one artifact downloaded is not read as this leg's: its ordinary results name $stray (another leg's artifact), so its pair cannot be read")
-    else
-      reasons+=("no evidence artifact bazel-bep-$job-$leg, so its pair cannot be read")
-    fi
+    reasons+=("no evidence artifact bazel-bep-$job-$leg, so its pair cannot be read")
   elif [ "$(jq '.daily | length' <<< "$entry")" -eq 0 ]; then
     if [ -f "$dir/daily/empty" ]; then
       record "$(jq -c '. + {state: "none owed: its daily set is empty", reasons: [], targets: []}' <<< "$base")"
@@ -104,32 +96,6 @@ elif [ -n "${GITHUB_RUN_ID:-}" ] && [ "$(jq -r '.run_id' "$selection")" != "$GIT
   run_unknown "the selection manifest is run $(jq -r '.run_id' "$selection")'s, and this is run $GITHUB_RUN_ID"
 else
   meta=$(jq -c '{run_id, run_attempt, head_sha, route}' "$selection")
-  # actions/download-artifact extracts a pattern's lone match into its path, with no directory of
-  # the artifact's name. With one leg owed, an artifact there and no named one is read as that
-  # leg's only where the labels its ordinary run's test results name are that leg's labels. An
-  # empty leg's artifact, which ran no test, holds no such results. Results that name some of the
-  # leg's labels and no other are its own, short (a build that stopped before its tests); results
-  # that name another label are another leg's. Each is named as such, not as no artifact.
-  # The BEP can spell a label of the main repository @@//pkg:t where the manifest writes //pkg:t, so
-  # both are read without the @@, as .github/scripts/leg_selection.py's canonical_label reads them.
-  canonical='def canonical: if startswith("@@//") then .[2:] else . end;'
-  lone='' short='' stray=''
-  owed=$(jq -c "$canonical"'[.legs | to_entries[] | .key as $job | .value | to_entries[] | select(.value.labels | length > 0)
-    | {artifact: "bazel-bep-\($job)-\(.key)", labels: (.value.labels | map(canonical) | unique)}]' "$selection")
-  if [ "$(jq length <<< "$owed")" -eq 1 ] && [ -f "$legs/ordinary/test-results.jsonl" ] \
-    && ! compgen -G "$legs/bazel-bep-*" > /dev/null; then
-    counts=$(jq -r -R -s --argjson owed "$owed" "$canonical"'
-      [split("\n")[] | fromjson? | .id.label | strings | canonical] | unique as $found | $owed[0].labels as $l
-      | "\([$found[] | select(IN($l[]))] | length) \($l | length) \($found - $l | length)"' "$legs/ordinary/test-results.jsonl")
-    read -r mine all other <<< "$counts"
-    if [ "$other" -gt 0 ]; then
-      stray="$mine of its $all label(s) and $other other label(s)"
-    elif [ "$mine" -lt "$all" ]; then
-      short="$mine of its $all"
-    else
-      lone=$(jq -r '.[0].artifact' <<< "$owed")
-    fi
-  fi
   while IFS= read -r line; do
     leg_record "$(jq -r .job <<< "$line")" "$(jq -r .leg <<< "$line")" "$(jq -c .entry <<< "$line")"
   done < <(jq -c '.legs | to_entries[] | .key as $job | .value | to_entries[]

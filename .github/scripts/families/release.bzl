@@ -194,11 +194,10 @@ def release_targets():
     )
 
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages
-    # .github/changelog-packages lists). The check lists each package's fragments in HEAD's tree with
-    # git, so it runs in source_tree_git's one-commit repository of the declared files: HEAD holds
-    # exactly the .changie.yaml and fragments the changelog filegroups declare, and the pinned
-    # changie renders them.
-    tool_harness_test(
+    # .github/changelog-packages lists). Not a harness: the check, over the fragments each listed
+    # package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
+    # with the changie on PATH (.github/actions/install-changie).
+    harness_test(
         name = "release_push_fold_check",
         src = "release-push.sh",
         args = [
@@ -207,7 +206,10 @@ def release_targets():
         ],
         checkout = True,
         data = [
+            "ci-tools.sh",
             "//:.github/changelog-packages",
+            "//:.github/ci-tools.yaml",
+            "//.github/actions/install-changie:all_files",
             "//packages/claude-envoy:changelog",
             "//packages/contracts:changelog",
             "//packages/daemon:changelog",
@@ -216,10 +218,7 @@ def release_targets():
             "//packages/pi-envoy:changelog",
             "//packages/pi-legion:changelog",
         ],
-        tools = [
-            "changie",
-            "source_tree_git",
-        ],
+        tags = ["no-sandbox"],
     )
 
     # The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go

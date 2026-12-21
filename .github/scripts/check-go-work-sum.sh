@@ -416,24 +416,11 @@ for ((i = 1; i < ${#image_dropped[@]}; i++)); do
   fi
 done
 edit_flags=$(cut -f2- -- "$scratch/image-drops" | sed 's/^/-dropuse=/' | paste -sd ' ' -)
-root_remedy='Run `go mod download all` at the repository root with the checksum database on, and commit what it writes.'
-image_remedy="That workspace is go.work without $dropped_text, as the go-modules stage of $dockerfile edits it. A line a download in the root workspace needs too is not in this list: the error for the root workspace names it. At the repository root, with the checksum database on, run \`go work edit $edit_flags\`, then \`go mod download all\`, then \`git checkout go.work\`, and commit what the download wrote to go.work.sum."
-
-# Under Bazel the module proxy is the tree of bazel/go/module_proxy.bzl, which holds the zip of a
-# version only the image's workspace selects where go.work.sum pins it. So there a checksum
-# go.work.sum lacks fails the download, naming each module whose file the file:// proxy lacks,
-# rather than adding a line to go.work.sum; image-missing lists those modules, and image-other
-# keeps the download's other lines, such as a checksum mismatch, which that error prints too.
-missing_file='^(go: |\t)([^ @]+@[^ :]+): reading file://.*: no such file or directory$'
-if ! (cd "$image" && GOWORK="$image/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all) > "$scratch/image.err" 2>&1; then
-  sed -nE "s#$missing_file#\2#p" -- "$scratch/image.err" | LC_ALL=C sort -u > "$scratch/image-missing"
-  sed -nE "\#$missing_file#!p" -- "$scratch/image.err" > "$scratch/image-other"
-  if [[ ! -s "$scratch/image-missing" ]]; then
-    echo '::error::Could not download the worker image'"'"'s workspace in a copy, so this check says nothing about the checksums its download needs:' >&2
-    cat -- "$scratch/image.err" >&2
-    exit 1
-  fi
-fi
+(cd "$image" && GOWORK="$image/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all) > "$scratch/image.err" 2>&1 || {
+  echo '::error::Could not download the worker image'"'"'s workspace in a copy, so this check says nothing about the checksums its download needs:' >&2
+  cat -- "$scratch/image.err" >&2
+  exit 1
+}
 
 # compare_sum <before> <after> <workspace> <remedy>: name each line the download in <workspace>
 # added to go.work.sum, <after> being what it left and <before> what it started from.
@@ -468,6 +455,9 @@ compare_sum() {
   fi
   return 1
 }
+
+root_remedy='Run `go mod download all` at the repository root with the checksum database on, and commit what it writes.'
+image_remedy="That workspace is go.work without $dropped_text, as the go-modules stage of $dockerfile edits it. A line a download in the root workspace needs too is not in this list: the error for the root workspace names it. At the repository root, with the checksum database on, run \`go work edit $edit_flags\`, then \`go mod download all\`, then \`git checkout go.work\`, and commit what the download wrote to go.work.sum."
 
 # compare_module_files: name each used module's go.mod that go work sync changed in the copy,
 # with the diff.
@@ -517,18 +507,7 @@ compare_module_sums() {
 
 status=0
 compare_sum go.work.sum "$copy/go.work.sum" 'the root workspace' "$root_remedy" || status=1
-if [[ -s "$scratch/image-missing" ]]; then
-  printf '::error file=go.work.sum::no committed file holds the checksums of %d of the modules a download in the worker image'"'"'s workspace needs, so that download asks sum.golang.org for each of them and fails when that request fails, and the module proxy this check downloads from (%s), which holds only what the committed sums pin, lacks them. %s The modules:\n' \
-    "$(wc -l < "$scratch/image-missing")" "$(GOTOOLCHAIN=local "$goroot/bin/go" env GOPROXY)" "$image_remedy" >&2
-  sed 's/^/  /' -- "$scratch/image-missing" >&2
-  if [[ -s "$scratch/image-other" ]]; then
-    printf 'The download'"'"'s other output:\n' >&2
-    sed 's/^/  /' -- "$scratch/image-other" >&2
-  fi
-  status=1
-else
-  compare_sum "$copy/go.work.sum" "$image/go.work.sum" "the worker image's workspace" "$image_remedy" || status=1
-fi
+compare_sum "$copy/go.work.sum" "$image/go.work.sum" "the worker image's workspace" "$image_remedy" || status=1
 compare_module_sums || status=1
 
 if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then

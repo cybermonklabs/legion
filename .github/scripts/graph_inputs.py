@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The retained graph-input checker: what the Bazel graph must hold so that a change to a file the
-surviving CI reads reaches a test, that some CI unit runs each test target, and that no cached test
-takes a value of one CI run, read from the graph, ExecutedByCI and .bazelrc, never from a catalog.
+surviving CI reads reaches a test, and that some CI unit runs each test target, read from the graph
+and from ExecutedByCI, never from a catalog.
 
 Usage: graph_inputs.py --execution FILE
 FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed -- --workspace <root>` prints:
@@ -31,15 +31,6 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  expect lines list.
   every-test-target-placed       some CI unit runs each test target: the full route as targets.py
                                  selects it, or what that route leaves the test to instead.
-  no-per-run-values              no test target without external takes a per-run value (a GITHUB_
-                                 or RUNNER_ variable but GITHUB_ACTIONS, or LEGION_BASE_SHA,
-                                 REGISTRY_HEAD_SHA, REGISTRY_BASE_SHA, REGISTRY_MODE,
-                                 CI_COMPARISON_KIND, TWO_BUILDS_PREVIOUS or DISPATCH_BUILD_CACHE)
-                                 through its env_inherit, an env key or a $(NAME) or ${NAME} in an
-                                 env value; a test tagged ci-inner or ci-service-inner is judged by
-                                 the tags of the public tests that run it. Nor does a --test_env
-                                 line of .bazelrc, or of a file it imports, pass one, and each of
-                                 their lines splits into words.
 Every graph question is read from one query of every rule of the main repository
 (bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
 external repositories it would fetch and load first.
@@ -50,7 +41,6 @@ import functools
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from collections import defaultdict
@@ -87,21 +77,6 @@ CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
 HARNESS_RUNNERS = ("bazel/sh/harness.sh", "bazel/sh/checkout.sh")
 INTERPRETERS = ("bash", "sh", "python3")
 HOLDING = ("data", "test", "service")
-# The variables one CI run gives: each GITHUB_ and RUNNER_ variable but GITHUB_ACTIONS, which is
-# always true; those ci-leg.sh sets from the head, the base and the event, CI_COMPARISON_KIND among
-# them, which it sets to none for a run with no base; TWO_BUILDS_PREVIOUS, which ci.yaml takes from
-# a dispatch's two-builds-previous input; and DISPATCH_BUILD_CACHE, whose reason is RUNNER_FILES.
-PER_RUN_PREFIXES = ("GITHUB_", "RUNNER_")
-PER_RUN_NAMES = ("LEGION_BASE_SHA", "REGISTRY_HEAD_SHA", "REGISTRY_BASE_SHA", "REGISTRY_MODE", "CI_COMPARISON_KIND",
-                 "TWO_BUILDS_PREVIOUS", "DISPATCH_BUILD_CACHE")
-PER_RUN = "a per-run value, which gives a cached test a new key on every run"
-# ci.yaml points DISPATCH_BUILD_CACHE at directories under RUNNER_TEMP that its cache restores fill
-# with earlier Dispatch builds, which no target declares.
-RUNNER_FILES = "a per-run value, which points a cached test at runner files its key does not hold"
-# An env value reads a variable as a make variable Bazel expands, $(NAME), or as the shell that
-# runs it reads one, ${NAME}.
-REFERENCE = re.compile(r"\$\((\w+)\)|\$\{(\w+)\}")
-RC = Path(".bazelrc")
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -346,27 +321,11 @@ class Instead:
 
 
 LEFT_TO = {targets.SHARED_IMAGE_TAG: "the image leg's prepare", targets.AUDIT_TAG: str(GRAPH_CHECKS)}
-
-
-def held_tags(rules, name):
-    """The tags of targets.HELD_TAGS the test carries, read as the full route's query reads them."""
-    return [tag for tag in targets.HELD_TAGS if rules.listed(name, "tags", rf"\b{re.escape(tag)}\b")]
-
-
-@functools.cache
-def holders(rules):
-    """Each label's holders: the tests that hold it in their data, test or service."""
-    found = defaultdict(set)
-    for name in rules.tests():
-        for attribute in HOLDING:
-            for label in rules.values(name, attribute):
-                found[label].add(name)
-    return dict(found)
-
-
 # A test tagged ci-excluded needs a server no CI configuration starts, so by design no CI unit runs
 # it: a person runs it by hand (.github/ci-notes/ci-job-targets.md). It and the inners only it
 # holds are accounted for, not unplaced.
+
+
 def every_test_target_placed():
     rules = graph()
     if rules is None:
@@ -375,7 +334,8 @@ def every_test_target_placed():
     if not tests:
         problems.append("the graph holds no test target, so this checks nothing")
         return
-    tags_held = {name: held_tags(rules, name) for name in tests}
+    tags_held = {name: [tag for tag in targets.HELD_TAGS if rules.listed(name, "tags", rf"\b{re.escape(tag)}\b")]
+                 for name in tests}
     held = {name for name, tags in tags_held.items() if tags}
     collectors = defaultdict(set)
     for name, rule in rules.rules.items():
@@ -406,18 +366,22 @@ def every_test_target_placed():
         if why is not None:
             unrun[name] = (f"tagged {targets.SHARED_IMAGE_TAG}, which every route leaves to "
                            f"{LEFT_TO[targets.SHARED_IMAGE_TAG]}, and {why}")
-    holding = holders(rules)
+    holders = defaultdict(set)
+    for name in tests:
+        for attribute in HOLDING:
+            for label in rules.values(name, attribute):
+                holders[label].add(name)
     waiting = (held | set(collectors)) - run
     while waiting:
         reached = rules.deps(run) if waiting & set(collectors) else set()
-        found = {name for name in waiting if holding.get(name, set()) & run or collectors.get(name, set()) & reached}
+        found = {name for name in waiting if holders.get(name, set()) & run or collectors.get(name, set()) & reached}
         if not found:
             break
         run |= found
         waiting -= found
     # The inners that only ci-excluded tests hold, through any chain of holders, run with them.
     while waiting:
-        found = {name for name in waiting if holding.get(name, set()) & excluded}
+        found = {name for name in waiting if holders.get(name, set()) & excluded}
         if not found:
             break
         excluded |= found
@@ -427,89 +391,12 @@ def every_test_target_placed():
             unrun[name] = (f"an executable of {', '.join(sorted(collectors[name]))}, which no route selects since the "
                            "skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector")
             continue
-        by = sorted(holding.get(name, ()))
+        by = sorted(holders.get(name, ()))
         unrun[name] = (f"tagged {' and '.join(tags_held[name])}, so no route selects it and only a test that holds it "
                        "runs it, and no test Bazel runs in a CI leg holds it in its data, test or service"
                        + (f" (only {', '.join(by)} hold{'s' if len(by) == 1 else ''} it)" if by else ""))
     for name in sorted(unrun):
         problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
-
-
-def per_run(name):
-    """Why no test without external may take the variable, or None where one may."""
-    if name not in PER_RUN_NAMES and (not name.startswith(PER_RUN_PREFIXES) or name == "GITHUB_ACTIONS"):
-        return None
-    return RUNNER_FILES if name == "DISPATCH_BUILD_CACHE" else PER_RUN
-
-
-def rc_lines(path, seen):
-    """(path, number, words) for each line of the rc file at path, with the lines of each file it
-    imports in the import's place, as Bazel reads them: a backslash at the end of a line goes on into
-    the next, or ends the file's last line, # starts a comment, and %workspace% is the repository's
-    root. A line shlex cannot split into words is a problem of the case, and is left out. A file
-    that is not there has no lines: try-import skips it, and Bazel refuses every command, the
-    graph's query too, where an import names it."""
-    if path.resolve() in seen or not path.is_file():
-        return
-    seen.add(path.resolve())
-    joined, start = "", None
-    # The empty line after the last ends a backslash there, as the end of the file does for Bazel.
-    for number, line in enumerate([*path.read_text().splitlines(), ""], 1):
-        start = start or number
-        if line.endswith("\\"):
-            joined += line[:-1]
-            continue
-        text, first, joined, start = joined + line, start, "", None
-        try:
-            words = shlex.split(text, comments=True)
-        except ValueError as error:
-            problems.append(f"{path}:{first}: cannot split the line into words ({error}), "
-                            "so a per-run value it passes goes unseen")
-            continue
-        if len(words) == 2 and words[0] in ("import", "try-import"):
-            yield from rc_lines(Path(words[1].replace("%workspace%", ".", 1)), seen)
-        elif words:
-            yield path, first, words
-
-
-def no_per_run_values():
-    for path, number, words in rc_lines(RC, set()):
-        for index, word in enumerate(words):
-            if word.startswith("--test_env="):
-                value = word.split("=", 1)[1]
-            elif word == "--test_env" and index + 1 < len(words):
-                value = words[index + 1]
-            else:
-                continue
-            variable = value.split("=", 1)[0]
-            reason = per_run(variable)
-            if reason:
-                problems.append(f"{path}:{number}: --test_env={value} passes {variable}, {reason}")
-    rules = graph()
-    if rules is None:
-        return
-    held = {name for name in rules.tests() if held_tags(rules, name)}
-    # A held test runs only inside the tests that hold it, so its public tests are those a walk up
-    # through the held ones reaches.
-    holding = holders(rules)
-    runs = {name: holding.get(name, ()) for name in held}
-    for name in sorted(rules.tests()):
-        taken = [(f"its env_inherit takes {variable}", variable) for variable in rules.values(name, "env_inherit")]
-        for key, value in rules.entries(name, "env"):
-            taken.append((f"its env sets {key}", key))
-            taken += [(f"its env's {key} reads {variable}", variable)
-                      for reference in REFERENCE.finditer(value) for variable in reference.groups() if variable]
-        taken = [(how, per_run(variable)) for how, variable in taken]
-        taken = [(how, reason) for how, reason in taken if reason]
-        if not taken:
-            continue
-        judges = rules.closure([name], runs) - held if name in held else set()
-        for judge in sorted(judges) or [name]:
-            if targets.EXTERNAL_TAG in rules.values(judge, "tags"):
-                continue
-            whose = "it is" if judge == name else f"its public test {judge} is"
-            for how, reason in taken:
-                problems.append(f"{name}: {how}, {reason}, and {whose} not tagged external")
 
 
 def main(argv):
@@ -531,7 +418,6 @@ def main(argv):
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("every-test-target-placed", every_test_target_placed),
-        ("no-per-run-values", no_per_run_values),
     ]
     failed = False
     for name, case in cases:

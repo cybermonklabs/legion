@@ -16,12 +16,9 @@
 # named, with the diff, when it lacks a go.mod hash that go.work.sum holds.
 # Where only infra raises a module's version, the worker image's workspace selects the lower one:
 # the check names that version's content hash, which a download in the root workspace never
-# writes, and passes once go.work.sum holds it. Over a proxy that lacks that version's zip, as
-# Bazel's module tree does while go.work.sum does not pin it, it names the module and the remedy,
-# and any other error that download prints, such as a checksum mismatch.
-# It fails, naming the Dockerfile's line, when the Dockerfile drops a module go.work does not use.
-# A second `-dropuse` of b drops b too, and the check names b and the content hash the smaller
-# workspace needs: on a continued RUN, past a blank
+# writes, and passes once go.work.sum holds it. It fails, naming the Dockerfile's line, when the
+# Dockerfile drops a module go.work does not use. A second `-dropuse` of b drops b too, and the
+# check names b and the content hash the smaller workspace needs: on a continued RUN, past a blank
 # line inside the continuation, with -print or -json given false, with the stage's go.work named
 # as the file (resolved against the WORKDIR), and in an exec-form RUN, also inside its `sh -c`.
 # The same text drops nothing in a RUN that prints it (echo), in a LABEL, after the download, in an
@@ -641,51 +638,5 @@ for array in '["go", "work", "edit", "-dropuse=./b"]' '["sh", "-c", "go work edi
   echo "  RUN $array"
   fails_dropping_b "$root"
 done
-
-echo "case 36: the module proxy lacks the zip the worker image's workspace needs"
-# As bazel/go/module_proxy.bzl's tree lacks the zip of a version go.work.sum does not pin: the
-# proxy keeps dep v1.0.0's go.mod, which the root workspace's graph reads, but not its zip or .info.
-lacking="$work/proxy-lacking"
-cp -R -- "$work/proxy" "$lacking"
-rm -- "$lacking/example.com/dep/@v/v1.0.0.zip" "$lacking/example.com/dep/@v/v1.0.0.info"
-root=$(image_tree image-proxy-lacking)
-GOPROXY="file://$lacking" run_check "$root"
-check "exits 1 (got $status)" "$(is "$status" 1)"
-check "counts one module the worker image's workspace needs" \
-  "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds the checksums of 1 of the modules a download in the worker image'"'"'s workspace needs')"
-check "names the proxy" "$(contains "$out" "the module proxy this check downloads from (file://$lacking)")"
-check "names dep v1.0.0" "$(grep -Fxq -- '  example.com/dep@v1.0.0' <<< "$out" && echo true || echo false)"
-check "says how to write its checksum" \
-  "$(contains "$out" 'run `go work edit -dropuse=\./packages/envoy/infra`, then `go mod download all`, then `git checkout go\.work`')"
-check "does not say it says nothing about those checksums" "$(is "$(contains "$out" 'says nothing')" false)"
-assert_unchanged "$root"
-
-echo "case 37: the worker image's download lacks a file and fails on a checksum mismatch too"
-# A stand-in go runs every command with the real one, and after the image's download, which fails
-# on the file the proxy lacks, prints a checksum mismatch of example.com/other.
-real_goroot=$(go env GOROOT)
-mkdir -p "$work/mismatch/bin" "$work/mismatch-root/bin"
-cat > "$work/mismatch/bin/go" <<SH
-#!/usr/bin/env bash
-[ "\$*" = "env GOROOT" ] && { echo "$work/mismatch-root"; exit 0; }
-exec "$real_goroot/bin/go" "\$@"
-SH
-cat > "$work/mismatch-root/bin/go" <<SH
-#!/usr/bin/env bash
-if [ "\$*" = "mod download all" ] && [[ "\${GOWORK:-}" == */image/go.work ]]; then
-  "$real_goroot/bin/go" "\$@" || true
-  printf 'go: example.com/other@v1.0.0: verifying module: checksum mismatch\n\tdownloaded: h1:downloaded=\n' >&2
-  exit 1
-fi
-exec "$real_goroot/bin/go" "\$@"
-SH
-chmod +x "$work/mismatch/bin/go" "$work/mismatch-root/bin/go"
-root=$(image_tree image-proxy-lacking-mismatch)
-PATH="$work/mismatch/bin:$PATH" GOPROXY="file://$lacking" run_check "$root"
-check "exits 1 (got $status)" "$(is "$status" 1)"
-check "names dep v1.0.0, which the proxy lacks" "$(grep -Fxq -- '  example.com/dep@v1.0.0' <<< "$out" && echo true || echo false)"
-check "names the checksum mismatch" \
-  "$(grep -Fxq -- '  go: example.com/other@v1.0.0: verifying module: checksum mismatch' <<< "$out" && echo true || echo false)"
-assert_unchanged "$root"
 
 summary "check-go-work-sum.sh and the checkout's unchanged sum files"

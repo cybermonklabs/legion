@@ -15,19 +15,18 @@
 #
 # For each label the BEP must hold exactly one test result, with no Bazel shard but the first.
 # From that result it copies:
-#   blob-report/report-<identity>.zip and rows/<identity>.txt, <identity>.seconds,
-#     <identity>.selection.jsonl and <identity>.ran.jsonl, which the group's runner writes at the
-#     top of its outputs, to the same paths under $RUNNER_TEMP/leg-report/, which the leg uploads
-#     for the merge job;
+#   leg-report/blob-report/report-<identity>.zip and leg-report/rows/<identity>.txt,
+#     <identity>.seconds, <identity>.selection.jsonl and <identity>.ran.jsonl to
+#     $RUNNER_TEMP/leg-report/, which the leg uploads for the merge job;
 #   dispatch-e2e-record/* to $RUNNER_TEMP/dispatch-e2e-record/<identity>/, and test-results/* to
 #     $RUNNER_TEMP/test-results/<identity>/.
-# Those five report files are required and not empty: a full-lane group selects rows, or its
+# Those four leg-report files are required and not empty: a full-lane group selects rows, or its
 # runner fails it. A group that starts no file store
 # leaves no weed.log or file-store check, and none is required. A required file missing, an output
-# the BEP names that Bazel did not materialize, a blob-report/ or rows/ output of another identity,
-# a second copy of one output, no result or more than one, and a result other than PASSED each
-# fail the leg by label and identity, while every other group's outputs and every available
-# diagnostic are still copied for upload.
+# the BEP names that Bazel did not materialize, a leg-report output of another identity, a second
+# copy of one output, no result or more than one, and a result other than PASSED each fail the leg
+# by label and identity, while every other group's outputs and every available diagnostic are
+# still copied for upload.
 #
 # The BEP names every file Bazel materialized, after execution or test-result reuse alike.
 # Never borrow RUNNER_TEMP files an earlier step left.
@@ -94,11 +93,12 @@ collect() {
         ;;
     esac
     case "$relative" in
-      blob-report/report-"$identity".zip | rows/"$identity".txt | rows/"$identity".seconds | \
-        rows/"$identity".selection.jsonl | rows/"$identity".ran.jsonl)
-        destination="$RUNNER_TEMP/leg-report/$relative"
+      leg-report/blob-report/report-"$identity".zip | leg-report/rows/"$identity".txt | \
+        leg-report/rows/"$identity".seconds | \
+        leg-report/rows/"$identity".selection.jsonl | leg-report/rows/"$identity".ran.jsonl)
+        destination="$RUNNER_TEMP/$relative"
         ;;
-      blob-report/* | rows/*)
+      leg-report/*)
         echo "::error::$label ($identity): unexpected report output $relative" >&2
         failed=1
         continue
@@ -128,12 +128,13 @@ collect() {
     cp -L -- "$source" "$destination" || failed=1
   done <<< "$files"
 
-  for required in "blob-report/report-$identity.zip" "rows/$identity.txt" "rows/$identity.seconds" \
-    "rows/$identity.selection.jsonl" "rows/$identity.ran.jsonl"; do
-    if [ ! -f "$RUNNER_TEMP/leg-report/$required" ]; then
+  for required in "leg-report/blob-report/report-$identity.zip" "leg-report/rows/$identity.txt" \
+    "leg-report/rows/$identity.seconds" \
+    "leg-report/rows/$identity.selection.jsonl" "leg-report/rows/$identity.ran.jsonl"; do
+    if [ ! -f "$RUNNER_TEMP/$required" ]; then
       echo "::error::$label ($identity): missing required cached output $required" >&2
       failed=1
-    elif [ ! -s "$RUNNER_TEMP/leg-report/$required" ]; then
+    elif [ ! -s "$RUNNER_TEMP/$required" ]; then
       echo "::error::$label ($identity): empty required cached output $required" >&2
       failed=1
     fi
