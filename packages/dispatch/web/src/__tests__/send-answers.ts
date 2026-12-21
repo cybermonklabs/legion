@@ -142,13 +142,16 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
   return answer;
 }
 
-/** `PATCH /api/v1/issues/{key}` (`issuePatchRequest`): called with the key, the change and the
- *  bounds. */
-export const answerIssuePatches = () =>
-  answerRoute<(key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>>(
-    "PATCH",
-    "/api/v1/issues/*"
-  );
+/** What `PATCH /api/v1/issues/{key}` (`issuePatchRequest`) is called with: the key, the change and
+ *  the bounds. */
+export type IssuePatchRoute = (
+  key: string,
+  input: UpdateIssueInput,
+  bounds: WriteBounds
+) => Promise<Issue>;
+
+/** `PATCH /api/v1/issues/{key}` (`issuePatchRequest`). */
+export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/api/v1/issues/*");
 
 /** `PATCH /api/v1/priorities/{id}` (`priorityPatchRequest`): a change of a priority, called with
  *  its id, the change and the bounds. */

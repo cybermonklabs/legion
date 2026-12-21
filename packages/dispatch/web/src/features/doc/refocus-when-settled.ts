@@ -8,10 +8,10 @@ import {
   whereTheReaderIs,
 } from "./readers-place";
 import {
+  aPressIsHeldNow,
   followThePress,
   movesTheReader,
   THE_READERS_EVENTS,
-  theHeldPressMark,
   thePageMovedIt,
 } from "./readers-scroll";
 
@@ -141,8 +141,8 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  *
  * What is not the reader is the page holding the reader still while it draws, in either of the
  * two ways it does that. The page's own place-keeping - `keepTheReadersPlace`, which scrolls
- * through `moveTheScroll` and is known by what it records there (`thePageLeftItThere`,
- * `readers-place.ts`) - and the browser's own scroll anchoring, which answers a growth above the
+ * through `moveTheScroll` and is known by what it records there (`thePageMovedIt`,
+ * `readers-scroll.ts`) - and the browser's own scroll anchoring, which answers a growth above the
  * document by scrolling the box by exactly what grew and so leaves the document standing on the
  * line of the box it was already on, moving nothing on the reader's screen. A growth either of
  * them answers moves this watch's target too, so it goes on watching from where they left the
@@ -274,11 +274,10 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     const box = carryingBox();
     const at = whereTheReaderIs(box);
     const across = acrossTheBox(box);
-    const pressedAt = theHeldPressMark();
+    const pressHeld = aPressIsHeldNow();
     // The box stands where this watch last read it, down it and across it: this is the event of
     // a scroll it has already read, or some other box's, which moved the document by nothing.
-    // A held press is read by the page's record alone (`thePageMovedIt`).
-    if (pressedAt === undefined && at === left && across === leftAcross) return;
+    if (!pressHeld && at === left && across === leftAcross) return;
     // The page's own place-keeping put it there - the document's keeper (`keepTheReadersPlace`,
     // through `moveTheScroll`), this watch's own correction, or another scroll the page made
     // through `readers-place.ts`, each of which records where it left the box, down it and

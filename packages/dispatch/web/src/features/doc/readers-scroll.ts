@@ -123,12 +123,11 @@ export function thePageMovedIt(box: HTMLElement | null): boolean {
   return thePagesOwnScroll(box, aPressIsHeld ? pressBeganAt : 0);
 }
 
-/** The count of the page's own scrolls the press held now went down at (`pressBeganAt`), or
- *  `undefined` while no press is held: a watch that reads a box's scroll for itself excuses the
+/** Whether a pointer press is held now: a watch that reads a box's scroll for itself excuses the
  *  box standing where it last read it only while none is (`scrolled()`,
  *  `refocus-when-settled.ts`). */
-export function theHeldPressMark(): number | undefined {
-  return aPressIsHeld ? pressBeganAt : undefined;
+export function aPressIsHeldNow(): boolean {
+  return aPressIsHeld;
 }
 
 /** Follows the reader's presses for as long as the watch that calls it stands, and returns the

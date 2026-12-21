@@ -58,6 +58,7 @@ import {
   answerInboxReads,
   answerIssueComments,
   answerIssuePatches,
+  type IssuePatchRoute,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -71,7 +72,6 @@ import {
   issuePatchRequest,
   NetworkError,
   RequestTimeoutError,
-  type WriteBounds,
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
@@ -99,7 +99,6 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
   Project,
-  UpdateIssueInput,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
@@ -4766,9 +4765,7 @@ async function pickedBeforeReload(user: UserEvent, sent: () => void): Promise<Qu
  *  which every pick of CORE-1 makes and which answers only as the case ends it. */
 interface PriorityPickParts {
   readonly first: InboxRow;
-  readonly patch: Mock<
-    (key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>
-  >;
+  readonly patch: Mock<IssuePatchRoute>;
   readonly save: {
     readonly promise: Promise<Issue>;
     readonly reject: (reason: unknown) => void;

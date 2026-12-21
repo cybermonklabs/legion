@@ -271,7 +271,7 @@ export function thePageLeftIt(scroller: HTMLElement | null): void {
  *  `scrollAcross`). A move across moves no place a keeper holds - a reader's place is how far
  *  down the box they are (`whereTheReaderIs`) - but the record keeps where it left the box across
  *  too, so every watch that reads the record tells the page's sideways move from the reader's
- *  (`thePageLeftItThere`, `thePageLeftItThereSince`), and the scroll it makes is told as the
+ *  (`thePageMovedIt`, `readers-scroll.ts`), and the scroll it makes is told as the
  *  page's own like any other here. */
 export function moveTheBox(scroller: HTMLElement | null, moved: number, across = 0): void {
   if (moved === 0 && across === 0) {
