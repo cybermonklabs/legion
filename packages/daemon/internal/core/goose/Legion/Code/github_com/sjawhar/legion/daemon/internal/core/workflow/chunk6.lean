@@ -5193,7 +5193,7 @@ noncomputable def invalidReturnToWords.impl [GooseExts] [GoGlobalContext] : val 
   (App (Val (GoInstruction (GoStore go.string))) (Pair (Var "$res0") (Var "$r0"))))))))
   (App (Val (GoInstruction (GoLoad go.string))) (Var "$res0")))))
 
-/-- go: words_attest.go:15:6 -/
+/-- go: words_attest.go:23:6 -/
 noncomputable def failedTaskInvalidWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "id"
   (Lam "task"
@@ -5213,7 +5213,7 @@ noncomputable def failedTaskInvalidWords.impl [GooseExts] [GoGlobalContext] : va
   (App (Val (GoInstruction (GoStore go.string))) (Pair (Var "$res0") (Var "$r0")))))))))
   (App (Val (GoInstruction (GoLoad go.string))) (Var "$res0"))))))
 
-/-- go: words_attest.go:19:6 -/
+/-- go: words_attest.go:27:6 -/
 noncomputable def failedTasksRequiredWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "task"
   (Lam "inputs"
@@ -5233,7 +5233,7 @@ noncomputable def failedTasksRequiredWords.impl [GooseExts] [GoGlobalContext] : 
   (App (Val (GoInstruction (GoStore go.string))) (Pair (Var "$res0") (Var "$r0")))))))))
   (App (Val (GoInstruction (GoLoad go.string))) (Var "$res0"))))))
 
-/-- go: words_attest.go:23:6 -/
+/-- go: words_attest.go:31:6 -/
 noncomputable def oldHeadWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "head"
   (Lam "task"
@@ -5256,7 +5256,7 @@ noncomputable def oldHeadWords.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val (GoInstruction (GoStore go.string))) (Pair (Var "$res0") (Var "$r0"))))))))))
   (App (Val (GoInstruction (GoLoad go.string))) (Var "$res0")))))))
 
-/-- go: words_attest.go:27:6 -/
+/-- go: words_attest.go:35:6 -/
 noncomputable def onMainWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "task"
   (Lam "failed"
@@ -5279,7 +5279,7 @@ noncomputable def onMainWords.impl [GooseExts] [GoGlobalContext] : val :=
 /-- ownOnMainWords is the words of a refused failure that would send back task, whose own pull request
     merged to main (ownOnMainFailure).
 
-    go: words_attest.go:34:6 -/
+    go: words_attest.go:42:6 -/
 noncomputable def ownOnMainWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "task"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc go.string))) (App (Val (GoInstruction (GoZeroVal go.string))) (Val #())))
@@ -5300,7 +5300,7 @@ noncomputable def ownOnMainWords.impl [GooseExts] [GoGlobalContext] : val :=
     at head requested changes and every task the review fails, failed, is on main by its own pull
     request.
 
-    go: words_attest.go:42:6 -/
+    go: words_attest.go:50:6 -/
 noncomputable def failureOnMainWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "pull"
   (Lam "head"
@@ -5330,7 +5330,7 @@ noncomputable def failureOnMainWords.impl [GooseExts] [GoGlobalContext] : val :=
     request pull at head requested changes and task's own pull request holds no decision of the round,
     so the request names no task.
 
-    go: words_attest.go:50:6 -/
+    go: words_attest.go:58:6 -/
 noncomputable def linkedUndecidedWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "pull"
   (Lam "head"
@@ -5359,7 +5359,7 @@ noncomputable def linkedUndecidedWords.impl [GooseExts] [GoGlobalContext] : val 
     without merging, pr the closed pull request as the state holds it: the route's words, with the
     reason.
 
-    go: words_attest.go:58:6 -/
+    go: words_attest.go:66:6 -/
 noncomputable def closedPullRequestWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "task"
   (Lam "pr"
@@ -5388,7 +5388,7 @@ noncomputable def closedPullRequestWords.impl [GooseExts] [GoGlobalContext] : va
     place; after a merge to main the implementer tells its architect what the merged head lacks, which
     stops the task with stop_task and gives a plan version with a new task in its place.
 
-    go: words_attest.go:70:6 -/
+    go: words_attest.go:78:6 -/
 noncomputable def mergedAtAnotherHeadWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "task"
   (Lam "commit"
@@ -5436,7 +5436,7 @@ noncomputable def mergedAtAnotherHeadWords.impl [GooseExts] [GoGlobalContext] : 
 /-- settledPullRequestWords is the words of implementsOnSettledPullRequest's refusal of task's
     completion at commit.
 
-    go: words_attest.go:82:6 -/
+    go: words_attest.go:90:6 -/
 noncomputable def settledPullRequestWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "task"
   (Lam "commit"
@@ -5469,7 +5469,7 @@ noncomputable def settledPullRequestWords.impl [GooseExts] [GoGlobalContext] : v
   (Val #()))))))))
   (App (Val (GoInstruction (GoLoad go.string))) (Var "$res0")))))))
 
-/-- go: words_attest.go:89:6 -/
+/-- go: words_attest.go:97:6 -/
 noncomputable def inputHeadWords.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "input"
   (Lam "issue"
@@ -5501,7 +5501,7 @@ noncomputable def inputHeadWords.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val (GoInstruction (GoStore go.string))) (Pair (Var "$res0") (Var "$r0")))))))))))))
   (App (Val (GoInstruction (GoLoad go.string))) (Var "$res0"))))))))))
 
-/-- go: words_attest.go:115:24 -/
+/-- go: words_attest.go:123:24 -/
 noncomputable def mergedForward.words.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "f"
   (Lam BAnon
