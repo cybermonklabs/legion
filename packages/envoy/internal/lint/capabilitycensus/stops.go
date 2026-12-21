@@ -825,7 +825,7 @@ var oneRowStops = map[string]map[string]OneRowStop{
 	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
 		"a person no join finds reads as null, which fails the Scan with its own error"}},
 	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
-	"api.server.recordHandoff": {"0000000000000000": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
+	"api.server.recordHandoff": {"3338a9160d273af9": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
 		"coalesce(max(version), 0) + 1 over the issue's handoffs of the phase, an aggregate with no GROUP BY, HAVING, LIMIT or ON CONFLICT, " +
 		"which answers one row over no rows too; no trigger or rule of handoffs drops a row"}},
 	"api.replyThreadTarget": {"26caf98a43569420": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
@@ -895,10 +895,18 @@ var sameReadStops = map[string]map[string]SameReadStop{
 	"api.server.commentEventPayload": {"cca53657b73aa617": {Earlier: map[string]string{"api.ownerStatus": ""},
 		Reason: "the judge's ownerStatus reads the comment's artifact row first, by the same id, and refuses a missing one; the comment's artifact_id " +
 			"references artifacts(id) with no delete action (0009_project_artifacts.up.sql:44), so the row this read selects by that id exists"}},
-	"docs.documentOwner": {"9e7c166a6e8f4236": {Earlier: map[string]string{"api.server.readAskForTransition": ""},
+	"docs.documentOwner": {"9e7c166a6e8f4236": {
+		Earlier: map[string]string{"api.server.readAskForTransition": "", "api.commentAnchorDocument": "", "api.loadArtifactRowByIDWith": "",
+			"api.lookupArtifactByNameOrSlug": ""},
 		ForeignKeys: []ForeignKey{{Constraint: "asks_block_artifact_id_fkey", Column: "asks.block_artifact_id", Key: "artifacts.id", Nullable: true}},
-		Reason: "the judge's readAskForTransition joins the ask's block document (ba) first, by the same id, and refuses a missing one; the block's " +
-			"artifact references artifacts(id) with no delete action (0018_ask_blocks.up.sql:2), so the row this read selects by that id exists"}},
+		Reason: "it reads, by its id, the owner of a document the judge read first and refused where missing: the document an answer's ask " +
+			"blocks are in, through the ask's block_artifact_id (blockAskDocument, which reads it only where it is set), which the judge's " +
+			"readAskForTransition joins (ba), whose foreign key keeps the document while the ask stands; the anchor document a comment's " +
+			"suggestion is applied to, which the comment judges read (commentAnchorDocument); the path's or the anchor's document a mark or " +
+			"an edit writes, which the judges read by its id (documentOwnerOf, loadLiveArtifactRowByID, through loadArtifactRowByIDWith); " +
+			"and an upload's document, which the upload judge finds by its name (uploadDestinationOf, lookupArtifactByNameOrSlug), a new one " +
+			"being pending (Ledger.RegisterPendingArtifact), which documentOwner answers with no read; the statement filters on nothing beyond " +
+			"the id, and a removal that deletes the row between the two reads is the race the stops cover"}},
 	"api.server.createIssueFrom": {"78ffd62071f8492a": {Earlier: map[string]string{"api.server.judgeIssueCreateWrite": "dc933c1caf5eae2c"},
 		Reason: "it updates, by its key, the body's project, whose row the judge's read of next_number (judgeIssueCreateWrite, the same key) found, as " +
 			"readStepTargets did before it, and which the write read under the project's owner lock in its own transaction; the statement filters on " +
@@ -1265,6 +1273,9 @@ const (
 // input of a step and no row a write of this server stores can make refuse, or whose refusal is no
 // answer of the call.
 var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]RouteStop{
+	"docs.documentOwner": {Kind: Holds, Reason: "it reads the owner of each of the issue's own documents, which the write lists in its transaction " +
+		"under the issue's owner lock, the lock a document's removal takes before it deletes the row (removeArtifact), so a listed row stands " +
+		"until the write ends"},
 	"api.server.settleIssueBeforeClose": {Kind: Drops, Reason: "the settlement a close runs before its transaction, which answers nothing: a settlement still short is " +
 		"logged and the close goes on, and a read of the issue's status that fails settles nothing first, so no refusal beneath it is the call's answer"},
 	"docs.WriteAskResolution": {Kind: Holds, Reason: askTransitionReason},
@@ -1311,7 +1322,12 @@ var issueCreateStops = map[string]RouteStop{
 	"docs.Ledger.Commit":                   {Kind: Holds, Reason: "it commits the spec's version, an empty document for a create with no spec, which it cannot refuse; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
 	"docs.Service.IndexDocumentReferences": {Kind: Holds, Reason: "it indexes the spec's references, none for a create with no spec; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
 	"api.requireIssueForAdvances":          {Kind: Holds, Reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
-	"api.server.outageJoin":                {Kind: Holds, Reason: "the outage route's join, which a create reaches only through the hooks of an outage create (outageCreate.Retry): POST /api/v2/issues passes none, so no step reaches it"},
+	"docs.documentOwner": {Kind: Holds, Reason: "the one document a create seeds is its spec, which the create registers pending " +
+		"(Ledger.RegisterPendingArtifact) before SeedText, so documentOwner answers its owner from the ledger and reads no row"},
+	"api.server.loadIssue": {Kind: Holds, Reason: "the create reads back, in its own transaction, the issue it inserted just before (createIssueFrom); " +
+		"for an external link another issue already holds, it reads the issue resolveIssueRef found by that link, which no write of this server deletes; " +
+		"neither read can find no row"},
+	"api.server.outageJoin": {Kind: Holds, Reason: "the outage route's join, which a create reaches only through the hooks of an outage create (outageCreate.Retry): POST /api/v2/issues passes none, so no step reaches it"},
 }
 
 const issueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"
