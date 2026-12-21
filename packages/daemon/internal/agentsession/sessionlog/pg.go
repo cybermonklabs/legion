@@ -320,6 +320,10 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
 				*s.Parent, key)).Scan(&created)
 		}
+		if err != nil || len(s.MCPServers) == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, pg.Write(`insert into session_mcp_servers (session, servers) values ($1, $2)`, id, s.MCPServers))
 		return err
 	})
 	if err != nil {

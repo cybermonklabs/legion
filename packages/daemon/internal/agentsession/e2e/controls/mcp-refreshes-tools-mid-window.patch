@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -68,6 +68,11 @@
+ 	// Every route's request is built from the window as it stands now, so the one request_seq
+ 	// recorded on each attempt names what each was sent.
+ 	window, requestSeq := s.window, s.fed
++	if window.Checkpoint != nil && len(s.extensionServers) != 0 {
++		cp, head := *window.Checkpoint, s.newWindowHead()
++		cp.WindowHead = &head
++		window.Checkpoint = &cp
++	}
+ 	current := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+ 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
+ 	live := s.d.live

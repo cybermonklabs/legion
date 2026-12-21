@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "append.go",
         "log.go",
+        "mcp.go",
         "pg.go",
         "read.go",
         "registry.go",
@@ -19,6 +20,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/mcpspec",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/platform/pg",
         "//packages/envoy/pgdsn",
@@ -43,6 +45,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/testlog",

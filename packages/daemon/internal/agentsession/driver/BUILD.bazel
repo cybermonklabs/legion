@@ -11,6 +11,7 @@ go_library(
         "facts.go",
         "incarnation.go",
         "lease.go",
+        "mcp.go",
         "model.go",
         "session.go",
         "size.go",
@@ -33,6 +34,9 @@ go_library(
         "//packages/daemon/internal/core/agentsession",
         "//packages/envoy/agentloop",
         "@com_github_google_uuid//:uuid",
+        "@io_opentelemetry_go_otel//:otel",
+        "@io_opentelemetry_go_otel//propagation",
+        "@io_opentelemetry_go_otel_sdk//trace",
         "@io_opentelemetry_go_otel_trace//:trace",
     ],
 )

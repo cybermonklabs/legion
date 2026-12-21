@@ -251,7 +251,7 @@ func Login(ctx context.Context, s ServerSpec, tokens TokenStore, o LoginOptions)
 	if s.Type != TypeHTTP || s.Auth != AuthOAuth {
 		return TokenKey{}, fmt.Errorf("%s is not an http server of auth oauth", s.Name)
 	}
-	if p := s.problems(); len(p) > 0 {
+	if p := serverProblems(s); len(p) > 0 {
 		return TokenKey{}, errors.New(strings.Join(p, "; "))
 	}
 	base := http.DefaultTransport

@@ -83,6 +83,7 @@ go_library(
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
         "//packages/daemon/internal/agentsession/hooks:__pkg__",
     ],  # keep
     deps = [

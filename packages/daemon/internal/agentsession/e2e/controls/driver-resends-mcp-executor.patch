@@ -1,0 +1,16 @@
+--- a/packages/daemon/internal/agentsession/driver/incarnation.go
++++ b/packages/daemon/internal/agentsession/driver/incarnation.go
+@@ -47,6 +47,13 @@
+ 			s.d.cfg.Logger.Warn("driver: reconcile on renewal failed; trying again", "session", s.id, "executor", id, "error", err)
+ 			continue
+ 		}
++		for _, missing := range rec.Missing {
++			plan := s.planned[core.CallID(missing)]
++			if s.mcpTool(plan.Name) != nil {
++				_, err := runMCP(s, plan)
++				if err != nil { return err }
++			}
++		}
+ 		if err := s.settle(rec); err != nil {
+ 			return err
+ 		}

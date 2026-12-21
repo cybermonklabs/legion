@@ -70,8 +70,9 @@ type Child struct {
 
 // Env is the session a driver-side call runs for: the tools it holds and its recursion limit.
 type Env struct {
-	Tools []string
-	Depth int
+	Tools      []string
+	Depth      int
+	MCPAliases map[string]string
 }
 
 // History's bounds: the most events one call reads, the most text it answers, the most of one
@@ -102,7 +103,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if env.Depth <= 0 {
 			return refuse(fmt.Errorf("this session's recursion limit allows no subagent"))
 		}
-		granted, err := Narrow(env.Tools, a.Tools)
+		granted, err := narrow(env.Tools, a.Tools, env.MCPAliases)
 		if err != nil {
 			return refuse(err)
 		}

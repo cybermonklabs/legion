@@ -42,6 +42,8 @@ func NewPGTokenStore(pool *pgxpool.Pool) TokenStore {
 	return &pgTokens{pool: pg.Wrap(pool)}
 }
 
+func NewTokenStore(pool *pg.Pool) TokenStore { return &pgTokens{pool: pool} }
+
 type pgTokens struct {
 	pool *pg.Pool
 }

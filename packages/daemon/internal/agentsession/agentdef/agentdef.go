@@ -37,7 +37,8 @@ type Definition struct {
 	Skills []string
 	// Tools are the tool names the agent may call, lower-cased. Nil means the definition sets no
 	// tools key and bounds nothing.
-	Tools []string
+	Tools    []string
+	EndsTurn []string
 	// Prompt is the body after the front matter: the role prompt.
 	Prompt string
 	// Compaction is the order in which compaction methods are tried, DefaultCompaction where the
@@ -99,6 +100,7 @@ type frontMatter struct {
 	Model          names          `yaml:"model"`
 	FallbackModels names          `yaml:"fallback_models"`
 	Tools          *names         `yaml:"tools"`
+	EndsTurn       names          `yaml:"ends_turn"`
 	Skills         names          `yaml:"skills"`
 	AutoloadSkills names          `yaml:"autoloadSkills"`
 	Compaction     names          `yaml:"compaction"`
@@ -183,13 +185,17 @@ func parse(data []byte, inheritModels bool) (Definition, error) {
 		Prompt:      string(body),
 		Hooks:       fm.Hooks,
 		MCPServers:  fm.MCPServers,
+		EndsTurn:    dedupe(fm.EndsTurn),
 		Bundles:     fm.Bundles,
 		Raw:         data,
 	}
 	if fm.Tools != nil {
 		tools := make([]string, len(*fm.Tools))
 		for i, name := range *fm.Tools {
-			tools[i] = strings.ToLower(name)
+			if !strings.HasPrefix(name, "mcp__") {
+				name = strings.ToLower(name)
+			}
+			tools[i] = name
 		}
 		def.Tools = dedupe(tools)
 	}

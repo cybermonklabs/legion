@@ -4,6 +4,7 @@ go_library(
     name = "tools",
     srcs = [
         "driver.go",
+        "mcp.go",
         "tools.go",
         "workspace.go",
     ],
@@ -13,6 +14,7 @@ go_library(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/envoy/agentloop",
         "@com_github_google_uuid//:uuid",
     ],

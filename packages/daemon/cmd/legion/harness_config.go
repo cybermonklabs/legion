@@ -47,6 +47,9 @@ type harnessConfig struct {
 		URL       string `yaml:"url"`
 		TokenFile string `yaml:"token_file"`
 	} `yaml:"executor"`
+	Driver struct {
+		ToolUser string `yaml:"tool_user"`
+	} `yaml:"driver"`
 	Gateway struct {
 		Agent      string          `yaml:"agent"`
 		Listen     string          `yaml:"listen"`
@@ -77,6 +80,9 @@ func registerHarnessConfig(cmd *cobra.Command, driver *driverFlags, gateway *har
 		if driver != nil {
 			driver.models = cfg.Models
 			driver.extensions = cfg.Extensions
+			if cmd.Name() == "driver" && !cmd.Flags().Changed("tool-user") {
+				driver.toolUserSetting = "harness.driver.tool_user"
+			}
 		}
 		return applyHarnessConfig(cmd, cfg, gateway)
 	}
@@ -110,6 +116,10 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		// A YAML actor and token path need no split on "=".
 		gateway.callers = cfg.Gateway.Callers
 	}
+	toolUser := cfg.Executor.ToolUser
+	if cmd.Name() == "driver" {
+		toolUser = cfg.Driver.ToolUser
+	}
 	values := []struct {
 		flag   string
 		values []string
@@ -127,7 +137,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"record-dir", cfgString(cfg.RecordDir)},
 		{"output-dir", cfgString(cfg.OutputDir)},
 		{"workdir", cfgString(cfg.Executor.Workdir)},
-		{"tool-user", cfgString(cfg.Executor.ToolUser)},
+		{"tool-user", cfgString(toolUser)},
 		{"toolwrap", cfgString(cfg.Toolwrap)},
 		{"executor-listen", cfgString(cfg.Executor.Listen)},
 		{"executor-url", cfgString(cfg.Executor.URL)},

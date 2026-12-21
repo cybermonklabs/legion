@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -527,7 +528,9 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 		seq, err := h.insert(ctx, tx, ev)
 		return seq, false, err
 	default:
-		if !resultStatus(through, b.Status) {
+		mcpUncertain := through == executorDoor && b.Status == event.StatusMayHaveRun &&
+			call.started && call.placement == event.PlacementExecutor && strings.HasPrefix(call.name, "mcp__")
+		if !resultStatus(through, b.Status) && !mcpUncertain {
 			return 0, false, fmt.Errorf("%w: status %q from %s", ErrWriter, b.Status, ev.Author)
 		}
 		if !call.planned {
@@ -535,6 +538,18 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 		}
 		if call.result > 0 {
 			return call.result, true, nil
+		}
+		if p := ev.OutputPreview; p != nil {
+			result, err := event.Decode[event.ToolResult](ev.Body)
+			if err != nil || result.OutputRef == nil {
+				return 0, false, fmt.Errorf("%w: invalid tool result preview", ErrWriter)
+			}
+			result.Result = event.TextResult(fmt.Sprintf("%s\n[%d characters omitted; read them with the history tool, event %d, call %s, chunks %d to %d]\n%s",
+				p.Head, p.Omitted, h.seq+1, result.CallID, result.OutputRef.From, result.OutputRef.To, p.Tail), result.Result.IsError)
+			ev.Body, err = event.Encode(result)
+			if err != nil {
+				return 0, false, err
+			}
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
@@ -612,6 +627,7 @@ type callFacts struct {
 	planned, started bool
 	turn             int
 	placement        event.Placement
+	name             string
 	result           int64
 }
 
@@ -621,6 +637,7 @@ func callState(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string) (callF
 	var facts callFacts
 	rows, err := tx.Query(ctx, pg.Read(`select kind, seq,
 			case when kind = 'tool_planned' then (body ->> 'turn')::integer else 0 end,
+			case when kind = 'tool_planned' then coalesce(body ->> 'name', '') else '' end,
 			case when kind = 'tool_planned' then coalesce(body ->> 'placement', '') else '' end
 		from events where session_id = $1 and call_id = $2`, sid, call))
 	if err != nil {
@@ -632,12 +649,14 @@ func callState(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string) (callF
 		var seq int64
 		var turn int
 		var placement string
-		if err := rows.Scan(&kind, &seq, &turn, &placement); err != nil {
+		var factsName string
+		if err := rows.Scan(&kind, &seq, &turn, &factsName, &placement); err != nil {
 			return facts, err
 		}
 		switch event.Kind(kind) {
 		case event.KindToolPlanned:
 			facts.planned, facts.turn, facts.placement = true, turn, event.Placement(placement)
+			facts.name = factsName
 		case event.KindToolStarted:
 			facts.started = true
 		case event.KindToolResult:

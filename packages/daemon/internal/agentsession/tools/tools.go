@@ -165,16 +165,27 @@ func sessionOwn(name string) bool { return name == History || name == Notes }
 // own when it asks for none, and always the history and notes tools its parent holds. A child
 // never holds a tool its parent lacks.
 func Narrow(parent, requested []string) ([]string, error) {
+	return narrow(parent, requested, nil)
+}
+
+func narrow(parent, requested []string, aliases map[string]string) ([]string, error) {
 	if requested == nil {
 		return slices.Clone(parent), nil
 	}
 	out := []string{}
 	for _, name := range requested {
-		if !slices.Contains(parent, name) {
-			return nil, fmt.Errorf("this session cannot give a child the tool %q, which it does not hold itself", name)
+		found := false
+		for _, held := range parent {
+			if name != held && aliases[held] != name {
+				continue
+			}
+			found = true
+			if !slices.Contains(out, held) {
+				out = append(out, held)
+			}
 		}
-		if !slices.Contains(out, name) {
-			out = append(out, name)
+		if !found {
+			return nil, fmt.Errorf("this session cannot give a child the tool %q, which it does not hold itself", name)
 		}
 	}
 	for _, name := range parent {

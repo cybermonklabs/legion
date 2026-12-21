@@ -2,6 +2,105 @@
 # answers each prompt that contains its match; the first rule that matches wins, so a rule whose
 # match contains another rule's match comes first.
 rules:
+  - name: mcp-echo
+    match: e2e-mcp-echo
+    steps:
+      - calls:
+          - name: mcp__stdio__echo
+            input: {text: stdio-answer}
+          - name: mcp__http__echo
+            input: {text: http-answer}
+      - text: echo done
+  - name: mcp-stdio
+    match: e2e-mcp-stdio
+    steps:
+      - calls:
+          - name: mcp__stdio__echo
+            input: {text: stdio-answer}
+      - text: stdio done
+  - name: mcp-add
+    match: e2e-mcp-add
+    steps:
+      - calls:
+          - name: mcp__stdio__add_tool
+            input: {}
+      - text: add done
+  - name: mcp-big
+    match: e2e-mcp-big
+    steps:
+      - calls:
+          - name: mcp__stdio__big
+            input: {n: 200000}
+          - name: mcp__http__big
+            input: {n: 200000}
+      - text: big done
+  - name: mcp-block-stdio
+    match: e2e-mcp-block-stdio
+    steps:
+      - calls:
+          - name: mcp__stdio__block
+            input: {}
+      - text: block done
+  - name: mcp-block-http
+    match: e2e-mcp-block-http
+    steps:
+      - calls:
+          - name: mcp__http__block
+            input: {}
+      - text: block done
+  - name: mcp-dispatch
+    match: e2e-mcp-dispatch
+    steps:
+      - calls:
+          - name: mcp__dispatch__a
+            input: {}
+      - text: dispatch done
+  - name: mcp-task
+    match: e2e-mcp-task
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: e2e-mcp-stdio, tools: ["mcp__stdio__*"]}
+      - text: task done
+  - name: mcp-denied
+    match: e2e-mcp-denied
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: no child, tools: ["mcp__other__*"]}
+      - text: denied done
+  - name: mcp-driver-files
+    match: e2e-mcp-driver-files
+    steps:
+      - calls:
+          - name: mcp__stdio__cat
+            input: {path: ../proxy-dsn}
+          - name: mcp__stdio__cat
+            input: {path: ../model-token}
+      - text: credentials checked
+  - name: mcp-all-files
+    match: e2e-mcp-all-files
+    steps:
+      - calls:
+          - name: mcp__stdio__cat
+            input: {path: ../dsn}
+          - name: mcp__stdio__cat
+            input: {path: ../executor-token}
+          - name: mcp__stdio__cat
+            input: {path: ../proxy-dsn}
+          - name: mcp__stdio__cat
+            input: {path: ../gateway-token-owner}
+          - name: mcp__stdio__cat
+            input: {path: ../model-token}
+      - text: credentials checked
+  - name: mcp-history
+    match: e2e-mcp-history
+    steps:
+      - calls:
+          - name: history
+            input: {call_id: t1s1_toolu_s0_c0, from_chunk: 1, to_chunk: 2}
+      - text: history checked
+
   - name: tool-identity
     match: e2e-tool-identity
     steps:

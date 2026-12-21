@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpspec"
 )
 
 // Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
@@ -114,6 +115,7 @@ type SessionSpec struct {
 	Depth       int
 	Tools       []string
 	Env         map[string]string
+	MCPServers  []mcpspec.ServerSpec
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the

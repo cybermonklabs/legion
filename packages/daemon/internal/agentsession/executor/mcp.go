@@ -1,0 +1,252 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+)
+
+type ListTools struct {
+	Session   uuid.UUID              `json:"session"`
+	Epoch     int64                  `json:"epoch"`
+	Workspace string                 `json:"workspace"`
+	Servers   []mcpclient.ServerSpec `json:"servers"`
+}
+
+type ToolLister interface {
+	ListTools(context.Context, ListTools) ([]mcpclient.ServerTools, error)
+}
+
+func addListToolsRoute(mux *http.ServeMux, c Commander) {
+	if lister, ok := c.(ToolLister); ok {
+		mux.HandleFunc("POST /list-tools", serve(func(ctx context.Context, l ListTools) (any, error) { return lister.ListTools(ctx, l) }))
+	}
+}
+
+func (c *Client) ListTools(ctx context.Context, l ListTools) ([]mcpclient.ServerTools, error) {
+	var out []mcpclient.ServerTools
+	err := c.call(ctx, "/list-tools", l, &out)
+	return out, err
+}
+
+func (c *keptClient) ListTools(ctx context.Context, l ListTools) ([]mcpclient.ServerTools, error) {
+	out, err := c.client.ListTools(ctx, l)
+	return out, c.invalidate(err)
+}
+
+func (e *Executor) ListTools(ctx context.Context, l ListTools) ([]mcpclient.ServerTools, error) {
+	if err := e.checkMCPWorkdir(l.Workspace); err != nil {
+		return nil, err
+	}
+	s := e.session(l.Session)
+	err := e.checkIdentity()
+	if err == nil {
+		err = e.observe(s, l.Session, l.Epoch)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(l.Servers))
+	for _, spec := range l.Servers {
+		if !executorServer(spec) {
+			return nil, fmt.Errorf("MCP server %q cannot run on the executor", spec.Name)
+		}
+		names = append(names, spec.Name)
+	}
+	e.cfg.Logger.Debug("executor MCP ListTools", "session", l.Session, "servers", names)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(e.ctx, cancel)
+	defer stop()
+	out := make([]mcpclient.ServerTools, 0, len(l.Servers))
+	for _, spec := range l.Servers {
+		out = append(out, e.mcp.List(ctx, mcpclient.ConnKey{Server: spec.Name, Workspace: e.cfg.Workdir}, spec))
+	}
+	return out, nil
+}
+
+func executorServer(spec mcpclient.ServerSpec) bool {
+	return spec.Type == mcpclient.TypeStdio && spec.Placement != hooks.PlacementDriver
+}
+
+func (e *Executor) checkMCPWorkdir(dir string) error {
+	if dir == "" || filepath.Clean(dir) != filepath.Clean(e.cfg.Workdir) {
+		return fmt.Errorf("MCP workspace %q is not the executor's workspace %q", dir, e.cfg.Workdir)
+	}
+	return nil
+}
+
+// The caller holds the session command slot until the call is live in this executor.
+func (e *Executor) runMCP(ctx context.Context, s *session, r Run, path string) error {
+	if err := e.checkMCPWorkdir(r.Workdir); err != nil {
+		return err
+	}
+	if !executorServer(*r.MCP) || r.MCPTool == "" || mcpclient.ModelName(r.MCP.Name, r.MCPTool) != r.Name ||
+		r.Meta == nil || r.Meta.Session != r.Session || r.Meta.CallID != r.Call {
+		return fmt.Errorf("MCP command %q does not name an executor tool", r.Name)
+	}
+	e.mu.Lock()
+	if err := e.ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	queued := false
+	defer func() {
+		if !queued {
+			e.wg.Done()
+		}
+	}()
+	rec := &toolwrap.Record{State: toolwrap.StateStarting, Session: r.Session, Call: r.Call, Epoch: r.Epoch}
+	if err := toolwrap.WriteRecord(path, rec); err != nil {
+		return err
+	}
+	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: r.Call, ExecutorID: e.cfg.ID})
+	if err == nil {
+		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	callCtx, cancel := context.WithCancel(e.ctx)
+	if s.mcp == nil {
+		s.mcp = make(map[string]context.CancelFunc)
+	}
+	s.mcp[r.Call] = cancel
+	queued = true
+	go func() {
+		defer e.wg.Done()
+		defer cancel()
+		e.cfg.Logger.Debug("executor MCP Run", "session", r.Session, "server", r.MCP.Name, "tool", r.Name)
+		out, err := e.mcp.Call(callCtx, mcpclient.ConnKey{Server: r.MCP.Name, Workspace: e.cfg.Workdir}, *r.MCP, r.MCPTool, r.Args, *r.Meta)
+		if callCtx.Err() != nil && out.Status == mcpclient.StatusMayHaveRun && e.ctx.Err() == nil {
+			out.Status = string(event.StatusCancelled)
+		}
+		result, chunks, buildErr := MCPResult(event.AuthorExecutor, r.Call, out, err)
+		if buildErr == nil {
+			for start := 0; start < len(chunks) && buildErr == nil; start += chunkBatch {
+				batch := make([]event.Event, 0, min(chunkBatch, len(chunks)-start))
+				for n := start; n < min(start+chunkBatch, len(chunks)); n++ {
+					ev, err := event.New(event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: r.Call, N: n})
+					if err != nil {
+						buildErr = err
+						break
+					}
+					ev.Raw = chunks[n]
+					batch = append(batch, ev)
+				}
+				if buildErr == nil {
+					buildErr = e.append(r.Session, batch...)
+				}
+			}
+		}
+		if buildErr == nil {
+			result.Epoch = r.Epoch
+			buildErr = e.append(r.Session, result)
+		}
+		if buildErr != nil && !errors.Is(buildErr, context.Canceled) {
+			e.cfg.Logf("executor: MCP result %s: %v", r.Call, buildErr)
+		}
+		s.mu.Lock()
+		delete(s.mcp, r.Call)
+		_ = os.Remove(path)
+		s.mu.Unlock()
+	}()
+	return nil
+}
+
+// MCPResult keeps the wire result in Raw and returns shared slices of it for oversized output.
+// The log assigns the preview its actual sequence, since inputs can append during the call.
+func MCPResult(author event.Author, call string, out mcpclient.Outcome, callErr error) (event.Event, [][]byte, error) {
+	body := event.ToolResult{CallID: call, Status: event.ResultStatus(out.Status)}
+	var ev event.Event
+	var err error
+	var chunks [][]byte
+	switch {
+	case out.Result == nil:
+		body.Result = event.TextResult(callErr.Error(), true)
+		ev, err = event.New(event.KindToolResult, author, body)
+	case len(out.Raw) <= 2*HeadTail:
+		// Preserve MCP block members that the harness does not interpret, not just those in Content.
+		ev, err = event.New(event.KindToolResult, author, struct {
+			event.ToolResult
+			Result json.RawMessage `json:"result"`
+		}{body, out.Raw})
+	default:
+		chunks = make([][]byte, 0, (len(out.Raw)+ChunkSize-1)/ChunkSize)
+		for part := range slices.Chunk(out.Raw, ChunkSize) {
+			chunks = append(chunks, part)
+		}
+		body.OutputRef = &event.OutputRef{From: 0, To: len(chunks)}
+		body.Result = event.TextResult("", out.Result.IsError)
+		ev, err = event.New(event.KindToolResult, author, body)
+		ev.OutputPreview = mcpTextPreview(out.Result.Content)
+	}
+	ev.Raw = out.Raw
+	return ev, chunks, err
+}
+
+func mcpTextPreview(content []mcp.Content) *event.OutputPreview {
+	var head, tail []string
+	var headBytes, totalBytes, omitted int
+	for _, block := range content {
+		if text, ok := block.(*mcp.TextContent); ok {
+			s := text.Text
+			totalBytes += len(s)
+			omitted += utf8.RuneCountInString(s)
+			n := min(len(s), HeadTail-headBytes)
+			for n > 0 && n < len(s) && !utf8.RuneStart(s[n]) {
+				n--
+			}
+			if n > 0 {
+				head = append(head, s[:n])
+				omitted -= utf8.RuneCountInString(s[:n])
+			}
+			headBytes += n
+			if n < len(s) && headBytes < HeadTail {
+				// The first omitted rune did not fit. Later blocks do not belong to the prefix.
+				headBytes = HeadTail
+			}
+		}
+	}
+	prefix := strings.Join(head, "")
+	left := min(HeadTail, totalBytes-len(prefix))
+	for i := len(content) - 1; i >= 0 && left > 0; i-- {
+		text, ok := content[i].(*mcp.TextContent)
+		if !ok {
+			continue
+		}
+		s := text.Text
+		start := max(0, len(s)-left)
+		for start < len(s) && !utf8.RuneStart(s[start]) {
+			start++
+		}
+		if start < len(s) {
+			tail = append(tail, s[start:])
+			omitted -= utf8.RuneCountInString(s[start:])
+			left -= len(s) - start
+		}
+		if start > 0 {
+			break
+		}
+	}
+	slices.Reverse(tail)
+	return &event.OutputPreview{Head: prefix, Tail: strings.Join(tail, ""), Omitted: omitted}
+}

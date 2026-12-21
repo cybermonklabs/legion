@@ -97,9 +97,10 @@ type Manager struct {
 	base   http.RoundTripper
 	idle   time.Duration
 
-	mu    sync.Mutex
-	conns map[ConnKey]*conn
-	oauth map[string]*oauthServer
+	mu      sync.Mutex
+	conns   map[ConnKey]*conn
+	oauth   map[string]*oauthServer
+	stopped bool
 }
 
 // NewManager is a Manager with no connection yet.
@@ -166,7 +167,7 @@ func specDigest(s ServerSpec) string {
 
 // acquire is the open connection of k for s, one more use of it. Every user releases it.
 func (m *Manager) acquire(ctx context.Context, k ConnKey, s ServerSpec) (*conn, error) {
-	if p := s.problems(); len(p) > 0 {
+	if p := serverProblems(s); len(p) > 0 {
 		return nil, &unavailableError{err: errors.New(strings.Join(p, "; "))}
 	}
 	if err := m.preflight(ctx, k, s); err != nil {
@@ -174,6 +175,10 @@ func (m *Manager) acquire(ctx context.Context, k ConnKey, s ServerSpec) (*conn, 
 	}
 	digest := specDigest(s)
 	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return nil, errors.New("MCP manager is stopped")
+	}
 	c := m.conns[k]
 	if c != nil && (c.digest != digest || c.gone.Load() || c.failed()) {
 		m.dropLocked(c)
@@ -268,6 +273,17 @@ func (m *Manager) Close(k ConnKey) error {
 	return c.shut()
 }
 
+// Shutdown closes every connection when its host stops.
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	m.stopped = true
+	keys := slices.Collect(maps.Keys(m.conns))
+	m.mu.Unlock()
+	for _, key := range keys {
+		_ = m.Close(key)
+	}
+}
+
 // failed reports whether c finished opening with an error: a connect whose first caller gave up
 // waiting stays in the map until the next use replaces it.
 func (c *conn) failed() bool {
@@ -341,7 +357,7 @@ func (m *Manager) oauthServer(ctx context.Context, s ServerSpec) (*oauthServer, 
 // connect opens c for s within s's startup timeout, and closes ready.
 func (m *Manager) connect(c *conn, s ServerSpec) {
 	defer close(c.ready)
-	ctx, cancel := context.WithTimeout(context.Background(), s.startupTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), startupTimeout(s))
 	defer cancel()
 	var transport mcp.Transport
 	switch s.Type {
@@ -392,7 +408,7 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
 
 // List is s's tools, sorted by name, from the connection of k, or why s is unavailable.
 func (m *Manager) List(ctx context.Context, k ConnKey, s ServerSpec) ServerTools {
-	st := ServerTools{ServerStatus: ServerStatus{Server: s.Name, Placement: s.placement()}}
+	st := ServerTools{ServerStatus: ServerStatus{Server: s.Name, Placement: placement(s)}}
 	unavailable := func(err error) ServerTools {
 		st.Status, st.Error, st.Tools = StatusUnavailable, err.Error(), nil
 		var u *unavailableError
@@ -407,7 +423,7 @@ func (m *Manager) List(ctx context.Context, k ConnKey, s ServerSpec) ServerTools
 	}
 	defer m.release(c)
 	st.Protocol = c.protocol
-	listCtx, cancel := context.WithTimeout(ctx, s.startupTimeout())
+	listCtx, cancel := context.WithTimeout(ctx, startupTimeout(s))
 	defer cancel()
 	for t, err := range c.cs.Tools(listCtx, nil) {
 		if err != nil {
@@ -453,7 +469,7 @@ func (m *Manager) Call(ctx context.Context, k ConnKey, s ServerSpec, tool string
 		return Outcome{Status: StatusError}, fmt.Errorf("server unavailable: %w", err)
 	}
 	defer m.release(c)
-	callCtx, cancel := context.WithTimeout(ctx, s.callTimeout())
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout(s))
 	defer cancel()
 	cp := &capture{}
 	params := &mcp.CallToolParams{Name: tool, Meta: meta.Map()}
@@ -707,7 +723,7 @@ func FromACP(servers []acp.McpServer) ([]ServerSpec, error) {
 				}
 				s.Headers[h.Name] = h.Value
 			}
-			for _, p := range s.problems() {
+			for _, p := range serverProblems(s) {
 				refused = append(refused, s.Name+": "+p)
 			}
 			specs = append(specs, s)
