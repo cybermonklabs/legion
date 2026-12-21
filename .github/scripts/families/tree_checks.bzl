@@ -4,6 +4,7 @@ its base, each with its harnesses.
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
 load("//bazel:kinds.bzl", "KINDS")
+load("//bazel:shellcheck.bzl", "shellcheck_results")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -349,6 +350,17 @@ def tree_checks_targets():
         ],
     )
 
+    # Job test-arm64: the whole-tree ShellCheck's reading of its results (fixture results; no
+    # ShellCheck runs).
+    harness_test(
+        name = "shellcheck_tree_test",
+        src = "shellcheck-tree.test.sh",
+        data = [
+            "shellcheck-tree.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the private-names sweep.
     harness_test(
         name = "private_names_sweep_test",
@@ -597,6 +609,12 @@ def tree_checks_targets():
         tags = ["requires-network"],
     )
 
+    # Job test-arm64: "Check the daemon API contract: no numbered entry is added or renumbered, an
+    # entry and its fixture stay, and no file commits a number". It compares the change with its
+    # base, LEGION_BASE_SHA, which with-legion-base.sh hands it once it has checked that the
+    # checkout holds the commit; git fetches a file of the base that the blobless checkout lacks as
+    # it reads it (requires-network). With no LEGION_BASE_SHA it fails, naming it, but where the run
+    # carries the no-base fact CI_COMPARISON_KIND=none it runs its head-only rules.
     # The contract check reads Git's HEAD and its comparison base. Keep the numbered source and
     # entry files, frozen records, entry fixtures, manifests and changelog fragments. The fixture
     # directory also contributes optional state goldens and version.json, which is forbidden if
@@ -644,36 +662,45 @@ def tree_checks_targets():
         ],
     )
 
-    # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. The script runs one ShellCheck for
-    # each of the machine's CPUs, so the target reserves all four of a leg's runner (cpu:4): Bazel
-    # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
-    # most one running one-CPU action and starts no other until it ends. Four at once over the
-    # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
-    # resources:memory: that whole-tree peak, the worst case (a change to .gitattributes, to
-    # shellcheck-changed.sh or to its image pin checks the whole tree), with a tenth more
-    # (INFRA-6469). Run 50601219288's test-arm64 (9) held less, 1,737 MB: its two ShellCheck
-    # containers' 976 and 761 MB at once (its leg's `ci-leg: machine` line at 08:41:40Z; they run
-    # in Docker, so they carry no TEST_TARGET).
+    # Job test-arm64: "ShellCheck at error severity over every shell file". Each file that
+    # shellcheck_tree_files keeps is one action of :shellcheck_tree_results (bazel/shellcheck.bzl),
+    # in the sandbox, with the ShellCheck .github/ci-tools.yaml pins, and cached on that file alone:
+    # an edit runs ShellCheck on the files it changes. The test then reads the result of each file
+    # git classes as shell under .gitattributes (shellcheck-tree.sh), and fails on a shell-class
+    # file the selectors below missed, so they are a net wider than the class: the shell lines of
+    # .gitattributes, each spelled as a selector.
+    tree_files(
+        name = "shellcheck_tree_files",
+        srcs = ["//:tree"],
+        directories = ["packages/daemon/docker"],
+        name_suffixes = [
+            ".bash",
+            ".sh",
+        ],
+        parent_names = ["bin"],
+        paths = [
+            "docs/site/media/broker/agent/bashrc",
+            "packages/envoy/scripts/airlock/credential-helper",
+            "packages/envoy/scripts/scrub-github-fixture",
+            "packages/envoy/scripts/with-envoy-secrets",
+        ],
+    )
+    shellcheck_results(
+        name = "shellcheck_tree_results",
+        srcs = [":shellcheck_tree_files"],
+        tree = "//:tree",
+    )
     harness_test(
-        name = "shellcheck_changed",
-        timeout = "long",
-        src = "with-legion-base.sh",
+        name = "shellcheck_tree",
+        src = "shellcheck-tree.sh",
         args = [
-            "BASE",
-            ".github/scripts/shellcheck-changed.sh",
+            ".github/scripts/shellcheck_tree_results",
+            ".github/scripts/shellcheck_tree_results.paths",
+            ".gitattributes",
         ],
-        checkout = True,
         data = [
-            "shellcheck-changed.sh",
-            "//:tree",
-        ],
-        env_inherit = ["LEGION_BASE_SHA"],
-        tags = [
-            "cpu:4",
-            "no-sandbox",
-            "requires-network",
-            "resources:memory:3100",
+            ":shellcheck_tree_results",
+            "//:.gitattributes",
         ],
     )
 
