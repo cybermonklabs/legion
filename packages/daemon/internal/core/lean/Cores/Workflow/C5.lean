@@ -3792,8 +3792,8 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-/-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
-made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
+/-- A `Settle` settles attestations, ends over runs, releases held tasks, carries joins,
+returns unread inputs, and rejoins the finished off-main attesters whose stale evidence blocks a gate. -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
@@ -3802,7 +3802,23 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
+  have h4 := Ok.returnLacking (Ok.joinCarried h3) he
+  let before := returnLacking (joinCarried (releaseHeldRetro (endOverRuns
+    (settleAttestations { s, effects := [], «at» := t }) none)))
+  change Ok s e s.applied before at h4
+  change Good s e (rejoinStaleFinishedAttesters before).effects
+  cases ha : before.s.attests
+  · rw [rejoinStaleFinishedAttesters_not_attests ha]
+    exact h4.good
+  · cases hl : before.s.lingers
+    · have h5 : Ok s e s.applied (rejoinStaleFinishedAttesters before) :=
+        rejoinStaleFinishedAttesters_keeps before h4 fun _ _ h _ _ _ =>
+          h.rejoinAttester (Or.inr he) (h4.settings.1.symm.trans ha) (h4.settings.2.symm.trans hl)
+      exact h5.good
+    · have h5 : rejoinStaleFinishedAttesters before = before := by
+        simp [rejoinStaleFinishedAttesters, staleAttesterMoves, hl]
+      rw [h5]
+      exact h4.good
 
 /-! ### A run's end, on the pass -/
 

@@ -59,16 +59,21 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ let out := rejoinStaleFinishedAttesters (returnLacking D)
+        plant s (NewSettle t) = (out.s, out.effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
 
 /-- `SettlePassesAt` refuses the plant at `junk`: on `startState`, which does not attest and holds no task at its retro,
-the passes leave the tester's owed task owed, and the plant owes nothing. -/
+the return pass and the final rejoin pass change nothing, the passes leave the tester's owed task owed, and the plant
+owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  have hS : plant startState junk =
+      ((rejoinStaleFinishedAttesters (returnLacking D)).s, (rejoinStaleFinishedAttesters (returnLacking D)).effects) :=
+    hS
   have hK := hA.kept
   have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0
@@ -76,7 +81,7 @@ theorem refutes : ¬ SettlePassesAt plant := by
     decide +kernel
   obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
-  rw [returnLacking_not_attests hDa, plant_at] at hS
+  rw [returnLacking_not_attests hDa, rejoinStaleFinishedAttesters_not_attests hDa, plant_at] at hS
   have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
   rw [hDo] at ho
   exact absurd ho (by decide +kernel)

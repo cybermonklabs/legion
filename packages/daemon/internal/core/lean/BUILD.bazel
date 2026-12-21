@@ -69,3 +69,15 @@ harness_test(
         ":Cores.Workflow.ProgressCloseRead",
     ],
 )
+
+harness_test(
+    name = "several_merges_rejoin_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.C5",
+        ":Cores.Workflow.Witnesses.MergedGate",
+        ":Cores.Workflow.ProgressCloseRead",
+        ":Cores.Workflow.ProgressCloseCx",
+    ],
+)

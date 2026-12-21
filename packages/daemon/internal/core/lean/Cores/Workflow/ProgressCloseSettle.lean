@@ -51,7 +51,7 @@ namespace Close
 passed, the task of the same view moved to a state that is neither passed nor waiting for its attestation (returned,
 rejoined, released from its wait for its agent), or verifying where it merges (its merge taken). -/
 def CloseMoved (x y : Task) : Prop :=
-  y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed) ∧
+  y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed ∨ isDone x = true) ∧
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨ y.state = TaskAwaitingChildren ∨
       (y.state = TaskVerifying ∧ merges y = true)))
 
@@ -584,6 +584,14 @@ theorem gate_uncovered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel
   rw [hZj] at hv
   exact ⟨_, Rows.getD_mem hjS, i, id, gateMissingAt_back hI hF (Rows.getD_mem hjS) hv
     ⟨List.mem_range.mpr hi, hp, hid, hr, hmiss⟩⟩
+
+/-- Once the gate's direct readiness check passed, following a finished attester cannot
+find another open input: the exact input is among the reads already checked. -/
+theorem gate_ready_input_finished {s : State} {t a u : Task} {i : Nat}
+    (ready : ∀ v ∈ s.tasks, v.id ≠ t.id → reads s.tasks t.id v.id = true → Finished v = true)
+    (hu : u ∈ s.tasks) (hne : u.id ≠ t.id) (missing : GateMissingAt s t a i u.id) :
+    Finished u = true :=
+  ready u hu hne missing.2.2.2.1
 
 /-- An attester `Z` holds uncovered is uncovered on `S`, at its index. -/
 theorem covered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {j : Nat} (hj : j < S.tasks.length)
@@ -1233,8 +1241,24 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inr hc)]
             rw [hRL] at hrl; exact absurd hrl (by decide)
         · rfl
-      exact hshut ⟨hAllZ, Or.inr ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt,
-        hPCZ.trans (hPHC hOn (Or.inr ⟨hrun, hwt, hm⟩) hrs)⟩⟩
+      have hGateCover : gateAttestationsCovered Z.s t = true := by
+        cases covered : gateAttestationsCovered Z.s t
+        · exfalso
+          obtain ⟨u, hu, i, id, miss⟩ := gate_uncovered_back hI hF t covered
+          by_cases same : u.id = t.id
+          · have heq : u = t := C5Frames.eq_of_ids_nodup hN hu ht same
+            subst u
+            exact noCoverS (attesterCovered_false_of
+              ⟨i, List.mem_range.mp miss.1, miss.2.1, id, miss.2.2.1,
+                (gateInputCovered_false_iff miss.2.2.2.1).mp miss.2.2.2.2⟩)
+          · cases ended : Finished u
+            · exact noEdge u (WaitsFor.gateAttester atGate hOn hu same ended miss)
+                (Or.inr (Or.inl (Or.inr (Or.inr ⟨atGate, same⟩))))
+            · exact ?finishedGateAttester
+        · rfl
+      exact hshut ⟨hAllZ, Or.inr
+        ⟨hPCZ.trans (hPHC hOn (Or.inr ⟨hrun, hwt, hm⟩) hrs), hDoneZ,
+          hJCZ.trans hJCt, hGateCover, hCAHZ.trans hCAHt⟩⟩
     · exact hshut ⟨hAllZ, Or.inl hOn⟩
 
 /-- info: 'Workflow.Progress.Close.attestSettled_of_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/

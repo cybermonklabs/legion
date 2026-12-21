@@ -1121,59 +1121,71 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- The report ordinal and current input head that make a finished attester's report stale. -/
-def gateStaleRead (s : State) (merger attester : Task) : Option (Int64 × Input) := Id.run do
-  if !gatedPassed merger || !(decide (merger.«at» < Int64.ofNat merger.line.length)) || onMain merger then
-    return none
-  for i in List.range attester.line.length do
-    let p := Int64.ofNat (i + 1)
-    if !isStepPlace attester p then
-      continue
-    for id in attestedInputs s attester p do
-      let (input, found) := taskOf s.tasks id
-      if found && input.state == TaskDone && !merges input && input.passedHead != "" &&
-          reads s.tasks merger.id id && !gateInputCovered s merger attester p id then
-        return some (p, { key := id, head := input.passedHead })
-  return none
+/-- Current heads of the inputs whose evidence at this ordinal blocks at least one gate. -/
+def staleGateInputs (s : State) (attester : Task) (p : Int64) : List Input := Id.run do
+  if !isStepPlace attester p then
+    return []
+  let mut result := []
+  for id in attestedInputs s attester p do
+    let (input, found) := taskOf s.tasks id
+    if found && input.state == TaskDone && !merges input && input.passedHead != "" &&
+        s.tasks.any (fun merger =>
+          gatedPassed merger && decide (merger.«at» < Int64.ofNat merger.line.length) && !onMain merger &&
+            reads s.tasks merger.id id && !gateInputCovered s merger attester p id) then
+      result := putInput result { key := id, head := input.passedHead }
+  return result
 
 /-- A task's restart at a join and its auxiliary start without moving the task are different requests. -/
 inductive StaleAttesterMove where
   | rejoin (index : Nat)
-  | oweOnMain (index : Nat) (place : Int64) (input : Input)
+  | oweOnMain (index : Nat) (place : Int64) (head : String) (inputs : List Input)
   deriving DecidableEq, Repr
 
-def staleAttesterMove (s : State) (i : Nat) : Option StaleAttesterMove := do
+def staleAttesterMovesAt (s : State) (i : Nat) : List StaleAttesterMove := Id.run do
   let a := s.tasks.getD i default
-  if !isDone a || implements a then none
-  else
-    let (p, input) ← s.tasks.findSome? (fun merger => gateStaleRead s merger a)
-    return if onMain a then .oweOnMain i p input else .rejoin i
+  if !isDone a || implements a then
+    return []
+  let mut moves := []
+  for j in List.range a.line.length do
+    let p := Int64.ofNat (j + 1)
+    let inputs := staleGateInputs s a p
+    if inputs.isEmpty then
+      continue
+    if !onMain a then
+      return [.rejoin i]
+    moves := .oweOnMain i p a.passedHead inputs :: moves
+  return moves.reverse
 
 def staleAttesterMoves (s : State) : List StaleAttesterMove :=
   if !s.attests || s.lingers || s.tasks.any (·.state == TaskVerifying) then []
-  else (List.range s.tasks.length).filterMap (staleAttesterMove s)
+  else (List.range s.tasks.length).flatMap (staleAttesterMovesAt s)
+
+/-- Recheck eligibility when the pass reaches the selected task. -/
+def finishedRejoinAllowed (t : Task) : Bool :=
+  isDone t && !implements t && !onMain t
+
+def rejoinFinishedAt (st : Stepping) (i : Nat) : Stepping :=
+  if finishedRejoinAllowed (st.s.tasks.getD i default) then rejoinAttester st i else st
 
 /-- The runner supplies the carrier of an auxiliary start. It does not use the rejoin path to
 run an attester whose work is on main. -/
 def repairStaleFinishedAttestersWith
-    (oweOnMain : Stepping → Nat → Int64 → Input → Stepping) (st : Stepping) : Stepping :=
+    (oweOnMain : Stepping → Nat → Int64 → String → List Input → Stepping) (st : Stepping) : Stepping :=
   (staleAttesterMoves st.s).foldl (fun current move => match move with
-    | .rejoin i =>
-      if onMain (current.s.tasks.getD i default) then current else rejoinAttester current i
-    | .oweOnMain i p input => oweOnMain current i p input) st
+    | .rejoin i => rejoinFinishedAt current i
+    | .oweOnMain i p head inputs => oweOnMain current i p head inputs) st
 
 /-- A rejoin and an auxiliary start each preserve their own caller's invariant. -/
 theorem repairStaleFinishedAttesters_keeps {P : Stepping → Prop}
-    (oweOnMain : Stepping → Nat → Int64 → Input → Stepping) (st : Stepping) (h : P st)
+    (oweOnMain : Stepping → Nat → Int64 → String → List Input → Stepping) (st : Stepping) (h : P st)
     (keepRejoin : ∀ x i, P x → onMain (x.s.tasks.getD i default) = false → P (rejoinAttester x i))
-    (keepStart : ∀ x i p input, P x → P (oweOnMain x i p input)) :
+    (keepStart : ∀ x i p head inputs, P x → P (oweOnMain x i p head inputs)) :
     P (repairStaleFinishedAttestersWith oweOnMain st) := by
   unfold repairStaleFinishedAttestersWith
   suffices all : ∀ (moves : List StaleAttesterMove) (x : Stepping), P x →
       P (moves.foldl (fun current move => match move with
-        | .rejoin i =>
-          if onMain (current.s.tasks.getD i default) then current else rejoinAttester current i
-        | .oweOnMain i p input => oweOnMain current i p input) x) from all _ _ h
+        | .rejoin i => rejoinFinishedAt current i
+        | .oweOnMain i p head inputs => oweOnMain current i p head inputs) x) from all _ _ h
   intro moves
   induction moves with
   | nil => exact fun _ hx => hx
@@ -1181,13 +1193,14 @@ theorem repairStaleFinishedAttesters_keeps {P : Stepping → Prop}
     intro x hx
     cases m with
     | rejoin i =>
-      by_cases hm : onMain (x.s.tasks.getD i default) = true
-      · simpa only [List.foldl_cons, hm, ↓reduceIte] using ih x hx
-      · cases hMain : onMain (x.s.tasks.getD i default)
-        · simpa only [List.foldl_cons, hMain, Bool.false_eq_true, ↓reduceIte] using
-            ih _ (keepRejoin x i hx hMain)
-        · exact absurd hMain hm
-    | oweOnMain i p input => exact ih _ (keepStart x i p input hx)
+      apply ih
+      unfold rejoinFinishedAt
+      split
+      · rename_i hgo
+        simp only [finishedRejoinAllowed, Bool.and_eq_true, Bool.not_eq_true'] at hgo
+        exact keepRejoin x i hx hgo.2
+      · exact hx
+    | oweOnMain i p head inputs => exact ih _ (keepStart x i p head inputs hx)
 
 /-- Perform the rejoin transitions. `staleAttesterMoves` also identifies auxiliary starts,
 which are dispatched through the separate carrier of `repairStaleFinishedAttestersWith`. -/
@@ -1195,24 +1208,28 @@ def rejoinStaleFinishedAttesters (st : Stepping) : Stepping :=
   let indices := (staleAttesterMoves st.s).filterMap fun
     | .rejoin i => some i
     | .oweOnMain .. => none
-  indices.foldl (fun current i =>
-    if onMain (current.s.tasks.getD i default) then current else rejoinAttester current i) st
+  indices.foldl rejoinFinishedAt st
 
 theorem rejoinStaleFinishedAttesters_keeps {P : Stepping → Prop} (st : Stepping) (h : P st)
-    (keep : ∀ x i, P x → onMain (x.s.tasks.getD i default) = false → P (rejoinAttester x i)) :
+    (keep : ∀ x i, P x → isDone (x.s.tasks.getD i default) = true →
+      implements (x.s.tasks.getD i default) = false → onMain (x.s.tasks.getD i default) = false →
+      P (rejoinAttester x i)) :
     P (rejoinStaleFinishedAttesters st) := by
   unfold rejoinStaleFinishedAttesters
   suffices all : ∀ (indices : List Nat) (x : Stepping), P x →
-      P (indices.foldl (fun current i =>
-        if onMain (current.s.tasks.getD i default) then current else rejoinAttester current i) x) from all _ _ h
+      P (indices.foldl rejoinFinishedAt x) from all _ _ h
   intro indices
   induction indices with
   | nil => exact fun _ hx => hx
   | cons i rest ih =>
     intro x hx
-    cases hm : onMain (x.s.tasks.getD i default)
-    · simpa only [List.foldl_cons, hm, Bool.false_eq_true, ↓reduceIte] using ih _ (keep x i hx hm)
-    · simpa only [List.foldl_cons, hm, ↓reduceIte] using ih x hx
+    apply ih
+    unfold rejoinFinishedAt
+    split
+    · rename_i hgo
+      simp only [finishedRejoinAllowed, Bool.and_eq_true, Bool.not_eq_true'] at hgo
+      exact keep x i hx hgo.1.1 hgo.1.2 hgo.2
+    · exact hx
 
 theorem rejoinStaleFinishedAttesters_not_attests {st : Stepping} (h : st.s.attests = false) :
     rejoinStaleFinishedAttesters st = st := by

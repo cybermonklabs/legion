@@ -173,10 +173,14 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
   omega
 
 /-- `settle_passes` over a step function rejects `broken`: on `s0`, which does not attest and holds no task at its
-retro, the rule's `Settle` writes one effect, `broken` three. -/
+retro, the return pass and the final rejoin pass change nothing, and the rule's `Settle` writes one effect, `broken`
+three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
+  have hS : broken s0 (NewSettle 300) =
+      ((rejoinStaleFinishedAttesters (returnLacking D)).s, (rejoinStaleFinishedAttesters (returnLacking D)).effects) :=
+    hS
   have hK := hA.kept
   have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0
@@ -184,7 +188,8 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (SettlePasses.later_attests hK rfl hB hC hD hfin).trans rfl
   have he : NewSettle 300 = eS := rfl
-  rw [Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
+  rw [Workflow.returnLacking_not_attests hDa, Workflow.rejoinStaleFinishedAttesters_not_attests hDa, he,
+    broken_at (Or.inr rfl)] at hS
   have h1 : (endsB eS).2.length = 3 := by decide +kernel
   have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
   have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel

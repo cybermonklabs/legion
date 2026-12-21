@@ -426,7 +426,7 @@ theorem eventKeeps_settle_of
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
   have h2 := returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))
-  exact (rejoinStaleFinishedAttesters_keeps _ h2 fun _ ti hx _ => rejoinAttester_keeps hx ti).invAt hid
+  exact (rejoinStaleFinishedAttesters_keeps _ h2 fun _ ti hx _ _ _ => rejoinAttester_keeps hx ti).invAt hid
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settleStart

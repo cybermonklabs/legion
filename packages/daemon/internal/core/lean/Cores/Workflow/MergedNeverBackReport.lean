@@ -435,7 +435,7 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
   let h := KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns hk)))
-  exact mout_keepsR hr (rejoinStaleFinishedAttesters_keeps _ h fun _ _ hx hm => hx.rejoinAttester hm)
+  exact mout_keepsR hr (rejoinStaleFinishedAttesters_keeps _ h fun _ _ hx _ _ hm => hx.rejoinAttester hm)
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by

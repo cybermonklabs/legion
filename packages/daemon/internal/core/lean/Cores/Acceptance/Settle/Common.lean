@@ -134,6 +134,12 @@ theorem settleWith_patchedSettle_at (bad out : Stepping)
       ((settleAfterAttestations out).s, (settleAfterAttestations out).effects) :=
   settleWith_at _ bad out (patchedSettle_bad bad out) hb
 
+/-- Where `staleAttesterMoves` names no move, the settle's final pass (`rejoinStaleFinishedAttesters`) changes nothing:
+it rejoins only the tasks those moves name. -/
+theorem rejoinStale_of_noMoves {st : Stepping} (h : staleAttesterMoves st.s = []) :
+    rejoinStaleFinishedAttesters st = st := by
+  simp [rejoinStaleFinishedAttesters, h]
+
 instance (T : Task) (m : List Effect) : Decidable (AsksJoin T m) := by
   unfold AsksJoin
   infer_instance

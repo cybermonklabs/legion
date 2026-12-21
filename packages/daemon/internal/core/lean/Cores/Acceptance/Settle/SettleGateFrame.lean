@@ -16,8 +16,10 @@ once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 done, so the gate is shut) with a read of `m`'s own head `h` standing, a core-owned held start of `o` (episode 3) and
 the allocator at 3. The copy's settle of the attestations changes nothing there (`base_facts`). The read of `h` stands
 because a task that waits at the merge's gate whose read is due and can never be asked, no run of it standing, is
-returned by the settle's last pass (LEGION's decision of 2026-12-17 08:05Z), and this module reads a shut gate the
-later passes keep. Each planted output below changes one field the held move does not write, and the statements
+returned by the settle's return pass (`returnLacking`, LEGION's decision of 2026-12-17 08:05Z), and this module reads a
+shut gate the later passes keep. The settle's final pass (`rejoinStaleFinishedAttesters`) rejoins only a finished task
+that implements nothing, and every task here implements, so it keeps the gate's stepping too (`rejoinStale_of_noMoves`).
+Each planted output below changes one field the held move does not write, and the statements
 reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejected`
 through `settle_passes`', by `Acceptance.Settle.Common`'s `SettleMovesFor` and `SettlePassesFor`, which
 `settleMovesFor_copy` and `settlePassesFor_copy` check are the registered statements word for word):
@@ -225,7 +227,7 @@ theorem planted_moves_rejected :
   · obtain ⟨h1, h2⟩ := key _ h; exact (chain_rejects h1 h2).2.2.2.2.2.2.2 rfl
 
 /-- The later passes of the copy's `Settle`, run on a planted first pass's output at `gateBase`. -/
-def later (out : Stepping) : Stepping := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+def later (out : Stepping) : Stepping := settleAfterAttestations out
 
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
 left, so the `Settle` keeps each planted field, which no held move writes. -/
@@ -245,13 +247,20 @@ theorem planted_passes_rejected :
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
     obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    have hS : settleWith (patchedSettle gateBase out) gateBase.s gateBase.«at» =
+        ((rejoinStaleFinishedAttesters (returnLacking D)).s,
+         (rejoinStaleFinishedAttesters (returnLacking D)).effects) := hS
     rw [settleWith_patchedSettle_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hDknown⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := by
       rw [hDknown]
       apply returnLacking_none
       decide +kernel
-    rw [hD0] at hS
+    have hDr : rejoinStaleFinishedAttesters D = D := by
+      apply rejoinStale_of_noMoves
+      rw [hDknown]
+      decide +kernel
+    rw [hD0, hDr] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
     have he : (later out).effects = D.effects := congrArg Prod.snd hS
     exact ⟨A, h1, h2, by rw [hs, h3], by rw [hs, h4], by rw [hs, h5], by rw [hs, h6], by rw [hs, h7], by rw [hs, h8],

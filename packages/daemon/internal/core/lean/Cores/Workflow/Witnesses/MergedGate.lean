@@ -262,7 +262,10 @@ def broadGate (st : Stepping) (ti : Nat) : Bool × Stepping :=
 theorem broad_gate_refuted :
     (broadGate (coReadGate false (coReadEvidence "ha")) 0).1 = false ∧
     (mergeAttested (coReadGate false (coReadEvidence "ha")) 0).1 = true ∧
-    broadGate (coReadGate true (coReadEvidence "ha")) 0 = mergeAttested (coReadGate true (coReadEvidence "ha")) 0 := by
+    (broadGate (coReadGate true (coReadEvidence "ha")) 0).1 = false ∧
+    (mergeAttested (coReadGate true (coReadEvidence "ha")) 0).1 = false ∧
+    (broadGate (coReadGate true (coReadEvidence "ha")) 0).2.effects =
+      (mergeAttested (coReadGate true (coReadEvidence "ha")) 0).2.effects := by
   decide +kernel
 
 /-- A needs U, which attests B. B and U are done, but U's report covers B's old head. -/
@@ -364,8 +367,24 @@ theorem on_main_attester_requests_fresh_entry :
     let x := finishedAttesterAtGate
     let t := x.s.tasks.getD 2 default
     let s := { x.s with tasks := x.s.tasks.set 2 { t with passedHeadOnMain := true } }
-    staleAttesterMoves s = [.oweOnMain 2 1 { key := "b", head := "hb" }] ∧
+    staleAttesterMoves s = [.oweOnMain 2 1 "hu" [{ key := "b", head := "hb" }]] ∧
       (mergeAttested { x with s } 0).1 = false := by
+  decide +kernel
+
+/-- U's report co-reads B and C. A asks only for B, and Z asks only for C. -/
+def auxReadUnion (cDone : Bool) : State :=
+  let s := finishedAttesterAtGate.s
+  let a := { s.tasks.getD 0 default with needs := ["b"] }
+  let u := { s.tasks.getD 2 default with needs := ["b", "c"], passedHeadOnMain := true }
+  let c := { bInput cDone with
+    id := "c", passedHead := if cDone then "hc" else "", state := if cDone then TaskDone else TaskRunning }
+  let z := { a with id := "z", needs := ["c"] }
+  { s with tasks := [a, s.tasks.getD 1 default, u, c, z] }
+
+theorem on_main_requests_only_the_union_of_ready_reads :
+    staleAttesterMoves (auxReadUnion false) = [.oweOnMain 2 1 "hu" [{ key := "b", head := "hb" }]] ∧
+    staleAttesterMoves (auxReadUnion true) =
+      [.oweOnMain 2 1 "hu" [{ key := "b", head := "hb" }, { key := "c", head := "hc" }]] := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.MergedGate.co_read_recursion_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
