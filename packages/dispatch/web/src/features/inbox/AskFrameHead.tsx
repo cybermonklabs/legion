@@ -566,10 +566,10 @@ export function AskFrameHead({
   const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
   const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
   // When the page names the issue, keep the controls row at the same depth as the Inbox
-  // card without its issue row. On a phone the Inbox also puts the issue outside the card.
+  // card without its issue row. Below md both heads take the height of the controls.
   const hostOwnsIssue = placement === "host";
   const headInset = inReadingView
-    ? "min-h-9 max-md:py-0"
+    ? "md:min-h-9 max-md:py-0"
     : hostOwnsIssue
       ? "max-md:py-0 md:pointer-coarse:pt-1 md:pointer-coarse:pb-0"
       : "";
