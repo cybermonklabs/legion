@@ -1013,6 +1013,33 @@ cmd_ordinary() {
   esac
 }
 
+# The comparison tamper of a scratch branch (never merged; the tamper patch adds
+# .github/drill/tamper-target, which names one label of the daily set): after the fresh run's
+# evidence is kept, and before bazel-cache daily reads it, the fresh BEP's result and summary of
+# that label change from their status to another, the untouched BEP is kept as
+# fresh/bep.untampered.json and the change as daily/tamper.txt, so the comparator must name it.
+TAMPER_FILE=.github/drill/tamper-target
+tamper_fresh() {
+  local target from to
+  target=$(sed -n '/^[^#]/{p;q}' "$TAMPER_FILE")
+  [[ " ${daily[*]} " == *" $target "* ]] ||
+    fail "$TAMPER_FILE names \"$target\", which the daily set (${daily[*]}) does not hold"
+  from=$(jq -R -r --arg label "$target" 'fromjson? | select(.id.testSummary.label == $label) | .testSummary.overallStatus' "$legdir/fresh/bep.json" | tail -n 1)
+  [ -n "$from" ] || fail "the run from nothing left no TestSummary of $target, the tamper's target"
+  to=FAILED
+  [ "$from" != FAILED ] || to=PASSED
+  mv "$legdir/fresh/bep.json" "$legdir/fresh/bep.untampered.json"
+  jq -R -r --arg label "$target" --arg to "$to" '
+    . as $line | (try fromjson catch null) as $event
+    | if $event == null then $line
+      elif $event.id.testResult.label == $label then
+        $event | .testResult.status = $to | .testResult.executionInfo.exitCode = (if $to == "PASSED" then 0 else 1 end) | tojson
+      elif $event.id.testSummary.label == $label then $event | .testSummary.overallStatus = $to | tojson
+      else $line end' "$legdir/fresh/bep.untampered.json" > "$legdir/fresh/bep.json"
+  printf '%s %s -> %s\n' "$target" "$from" "$to" > "$legdir/daily/tamper.txt"
+  echo "ci-leg: $job leg $leg: tamper: $target's fresh result is now $to (it was $from), before the comparator reads it"
+}
+
 cmd_daily() {
   mkdir -p "$legdir/daily"
   frozen_rc
@@ -1036,6 +1063,9 @@ cmd_daily() {
   bazel --output_base="$fresh_base" --bazelrc="$rc" shutdown || true
   local evidence=0
   bash "$script_dir/leg-evidence.sh" "$job" "$leg" fresh || evidence=$?
+  if [ -f "$TAMPER_FILE" ]; then
+    tamper_fresh
+  fi
   local targets=() label
   for label in "${daily[@]}"; do
     targets+=(--target "$label")

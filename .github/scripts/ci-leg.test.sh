@@ -342,8 +342,15 @@ case "$command" in
             jq --argjson work "${STUB_TEST_WORK_JSON:-null}" '.test_work = $work' "$STUB_VERDICTS/$uuid.json"
             ;;
           daily)
+            fresh=
             while [ "$#" -gt 0 ]; do
-              [ "$1" != --target ] || echo "same $2"
+              [ "$1" != --fresh-bep ] || fresh=$2
+              if [ "$1" = --target ]; then
+                echo "same $2"
+                # What the comparator would read of the target's fresh side, as it reads it.
+                [ -z "$fresh" ] || printf 'daily reads %s %s\n' "$2" \
+                  "$(jq -R -r --arg label "$2" 'fromjson? | select(.id.testSummary.label == $label) | .testSummary.overallStatus' "$fresh")" >> "$STUB_LOG"
+              fi
               shift
             done
             exit "${STUB_DAILY_EXIT:-0}"
@@ -1797,6 +1804,33 @@ leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict judges the fresh run over the set" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt $temp/leg/fresh/bep.json")"
+
+new_case "tamper (scratch): the daily step changes the named target's fresh result before the comparator reads it"
+mkdir -p "$root/.github/drill"
+printf '# the target\n//:pass_test\n' > "$root/.github/drill/tamper-target"
+ready test-arm64 1 '["//:pass_test", "//:reports_test"]' '["//:pass_test", "//:reports_test"]'
+leg daily test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says what it changed" "$(contains "$out" "tamper: //:pass_test's fresh result is now FAILED (it was PASSED), before the comparator reads it")"
+check "records it" "$(is "$(cat "$temp/leg/daily/tamper.txt")" "//:pass_test PASSED -> FAILED")"
+check "keeps the run's own BEP whole" "$(is "$(cmp -s "$temp/leg/fresh/bep.untampered.json" "$shapes/cold/bep.json" && echo same)" same)"
+check "changes the target's TestResult and TestSummary alone" \
+  "$(is "$(diff "$temp/leg/fresh/bep.untampered.json" "$temp/leg/fresh/bep.json" | grep -c '^>')" 2)"
+check "the comparator reads the target's changed result" "$(has "$calls" "daily reads //:pass_test FAILED")"
+check "and the other target's as the run left it" "$(has "$calls" "daily reads //:reports_test PASSED")"
+check "the fresh run's evidence keeps its own result" \
+  "$(is "$(jq -r 'select(.id.label == "//:pass_test") | .status' "$temp/leg/fresh/test-results.jsonl")" PASSED)"
+echo "  the stand-in Bazel's daily call and what it read:"
+grep -F -e '-- daily ' -e 'daily reads ' <<<"$calls" | sed 's/^/    /'
+
+new_case "tamper (scratch): a target outside the daily set fails the daily step by name"
+printf '//:flaky_test\n' > "$root/.github/drill/tamper-target"
+ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+leg daily test-arm64 1
+check "a target outside the daily set: exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "names \"//:flaky_test\", which the daily set (//:pass_test) does not hold")"
+check "no comparator call" "$(is "$(count "$calls" "bazel-cache -- daily")" 0)"
+rm -rf "$root/.github/drill"
 
 new_case "a comparator difference fails the leg verdict"
 ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
