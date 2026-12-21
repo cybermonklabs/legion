@@ -761,6 +761,9 @@ MODULES = {
     "Cores.Workflow.Faults.AttestationReleasable": [
         "Cores.Workflow.Witnesses.SettleAgain",
     ],
+    "Cores.Workflow.Faults.AttestationSteps": [
+        "Cores.Workflow.Review",
+    ],
     "Cores.Workflow.Faults.AttesterUnreadWaits": [
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
@@ -1857,6 +1860,7 @@ ENTRIES = {
             "Cores.Workflow.Fact",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.AttestationSteps",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
