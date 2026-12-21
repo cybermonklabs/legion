@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -87,5 +89,28 @@ func TestAGroupHandedToTheCoreStartsEachMemberOnTheGroupsWork(t *testing.T) {
 				t.Fatalf("the hand-off owes the steps %v (effects %s), want both members, 2 and 3", places, encoded(st.effects))
 			}
 		})
+	}
+}
+
+func TestAJoinedAcceptanceIsNotNotifiedAgainOnARepeatedHandOff(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{
+		{Phase: Testing, Role: Tester, Claim: cTester},
+		{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Agent: "shared-reviewer", Together: true},
+		{Phase: Accepting, Role: Architect, Owner: true, Together: true},
+	}
+	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
+		Tasks: []Task{{ID: "a", Line: line, At: 1, State: TaskRunning}}, RunningAgentsKnown: true,
+		RunningAgents: []AgentOccupant{{Task: "b", Place: 1, Agent: "shared-reviewer"}}}
+	event := NewAwaitAgent(200, Owe{Task: "a", Place: 1, Phase: Testing, Role: Tester, Claim: cTester})
+	next, effects := Step(s, event)
+	if !slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectAwaitAgent && f.Owe.Place == 2 }) ||
+		!slices.ContainsFunc(effects, func(f Effect) bool {
+			return f.Kind == EffectNotice && f.Notice.Kind == NoticeOwnerStepStart && f.Notice.Place == 3
+		}) {
+		t.Fatalf("the first hand-off emitted %s; want a reviewer wait at place 2 and an owner notice at place 3", encoded(effects))
+	}
+	if repeated, effects := Step(next, event); len(effects) != 0 || !reflect.DeepEqual(next, repeated) {
+		t.Fatalf("the repeated hand-off changed the state or emitted %s; want neither", encoded(effects))
 	}
 }

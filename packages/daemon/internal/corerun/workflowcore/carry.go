@@ -151,8 +151,10 @@ func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workf
 
 // queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued
 // starts where any stand, else at once (message).
+// A joined acceptance's notice also waits for a deferred move into the group.
 func (c Core) queueMessage(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-	if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && (len(q.queued) > 0 ||
+		f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeOwnerStepStart) {
 		q.queued = append(q.queued, queued{subject: subject, message: f})
 		return nil
 	}
@@ -938,6 +940,13 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 // architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
 // the phase n names, else those of the place it is of, and its summary, verdict and topic.
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
+	if n.Kind == workflow.NoticeOwnerStepStart {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.StartJoinedAcceptance(ctx, tx, issue, n.Task, int(n.Place), n.Why)
+	}
 	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
 	if err != nil {
 		return err

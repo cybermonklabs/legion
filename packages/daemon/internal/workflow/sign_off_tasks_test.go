@@ -186,6 +186,7 @@ func TestAnOwnersSignOffReportsItsJoinedAcceptance(t *testing.T) {
 		{name: "named task", named: true},
 		{name: "acceptance leads", lead: true},
 		{name: "the head changes after sign-off", pushed: true},
+		{name: "the head changes when acceptance leads", lead: true, pushed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -208,6 +209,10 @@ func TestAnOwnersSignOffReportsItsJoinedAcceptance(t *testing.T) {
 				})
 			})
 			implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+			initial := noticesOf(t, pool, root.Key, record.OwnerStepNotice)
+			if len(initial) != 1 || initial[0].OwnerStep == nil || initial[0].OwnerStep.Place != acceptancePlace {
+				t.Fatalf("joined acceptance at place %d has owner notices %+v; want one owner-step notice at that place", acceptancePlace, initial)
+			}
 			fact := rootsSignOff(t, pool, engine, root.Key)
 			if tc.named {
 				fact.Task = plan.DefaultTask
@@ -230,6 +235,10 @@ func TestAnOwnersSignOffReportsItsJoinedAcceptance(t *testing.T) {
 				testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
 				if task := taskOf(t, pool, engine, root.Key); task.Place != stepPlace(3) || !slices.Equal(task.JoinReported, []int{testerPlace}) {
 					t.Fatalf("after passing on the new head, task is at %+v with joined reports %v; want only the tester's report at %d, pending a new sign-off", task.Place, task.JoinReported, testerPlace)
+				}
+				if notices := noticesOf(t, pool, root.Key, record.OwnerStepNotice); len(notices) != 2 || notices[1].OwnerStep == nil ||
+					notices[1].OwnerStep.Place != acceptancePlace || notices[1].OwnerStep.Starts <= initial[0].OwnerStep.Starts {
+					t.Fatalf("joined acceptance on the new head has notices %+v; want a new owner-step run at place %d", notices, acceptancePlace)
 				}
 				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, root.Key))
 			} else {

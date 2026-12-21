@@ -112,6 +112,8 @@ type Engine interface {
 	// AcceptancePart is the `Pull request:` line of the phase-finished notice that hands the
 	// architect its acceptance of task: each open pull request of the issue's set at its head.
 	AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (string, error)
+	// StartJoinedAcceptance opens and tells the owner's run without owing a worker start.
+	StartJoinedAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place int, reason string) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).

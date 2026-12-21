@@ -67,6 +67,29 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 	return step, true
 }
 
+// StartJoinedAcceptance notifies the owner at the member's own place, which need not be the
+// task's standing. The move into an acceptance-led join may already have opened that run.
+func (e *Engine) StartJoinedAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place int, reason string) error {
+	if place <= 0 || !record.InWorkflow(issue) {
+		return nil
+	}
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil || s.activeJoinedPlace(claim.RoleArchitect) != place {
+		return err
+	}
+	s = s.of(claim.RoleArchitect)
+	pull, err := e.startPull(ctx, tx, s, taskPull{})
+	if err != nil {
+		return err
+	}
+	latest, found, err := e.store.LatestRun(ctx, tx, issue.Key, s.walk.Place.StepPlace(task))
+	if err != nil || found && latest.Mark == record.RunOpen && latest.Ref.Generation() == issue.Generation &&
+		latest.StartCommit == headOf(pull.row) {
+		return err
+	}
+	return e.startWith(ctx, tx, s, claim.RoleArchitect, record.WaitedStart{StartReason: reason}, startMarks{}, pull)
+}
+
 // tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
 // the move into accepting or a parent's return from awaiting_children to it (start): one
 // owner-step with the run the start just counted and told(at), the whole task the agent of the

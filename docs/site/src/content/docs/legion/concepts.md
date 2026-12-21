@@ -262,6 +262,7 @@ The task moves once all joined steps have reported on that head.
 If they all pass, the task moves past the join.
 If any fail, the task returns once to the earliest step a failed report names and carries every report there.
 A step that reports on another head runs again on the current pull request head.
+For a joined `acceptance:owner`, Legion asks the owner to `sign_off` when the member starts and asks again if the sign-off was on an earlier head.
 Two joined steps that name one key share an agent and take turns.
 A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
