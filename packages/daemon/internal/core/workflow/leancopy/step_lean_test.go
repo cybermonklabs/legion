@@ -3024,7 +3024,7 @@ func caseAttesting() workflow.State {
 		Runs: []workflow.Run{
 			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true},
 			{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-b", Entry: 2, Given: true},
-			{Task: "c", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1, StepID: "run-c", Given: true},
 			{Task: "d", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-d", Entry: 3, Given: true},
 		},
 		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Commit: "a1", Record: "rec-a",
@@ -3432,6 +3432,11 @@ func stepCases() []stepCase {
 					!owed.MovedBack || s.Tasks[0].State != workflow.TaskRunning || s.Tasks[2].Wait != workflow.WaitAttestation || len(s.Told) != 1 {
 					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for attestation and one head told",
 						tell, owed, s.Tasks[0].State, s.Tasks[2].Wait, len(s.Told))
+				}
+				if !slices.ContainsFunc(s.Evidence, func(a workflow.Attestation) bool {
+					return a.Task == "a" && a.Attester == "c" && a.Verdict == workflow.VerdictFail && a.StepID == "run-c"
+				}) {
+					t.Fatalf("evidence %+v: want c's failure of a to name run-c", s.Evidence)
 				}
 			},
 		},

@@ -422,8 +422,9 @@ def attestationsKeptAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Rep
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := place, entry := entry.entry, attempt := t.joinAttempt,
-                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
+    kept := kept ++ [{ task := id, attester := t.id, position := place, entry := entry.entry, stepID := entry.stepID,
+                       attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit,
+                       verdict, report := r.record }]
   return kept
 
 def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation :=

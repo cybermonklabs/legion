@@ -26,19 +26,20 @@ instance : Wire MergerReceipt where
 
 instance : Wire Attestation where
   put x rest := Wire.put x.task <| Wire.put x.attester <| Wire.put x.position <| Wire.put x.entry <|
-    Wire.put x.attempt <| Wire.put x.sourceHead <| Wire.put x.readHead <| Wire.put x.verdict <|
-    Wire.put x.report rest
+    Wire.put x.stepID <| Wire.put x.attempt <| Wire.put x.sourceHead <| Wire.put x.readHead <|
+    Wire.put x.verdict <| Wire.put x.report rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (attester, bs) ← Wire.get (α := String) bs
     let (position, bs) ← Wire.get (α := Int64) bs
     let (entry, bs) ← Wire.get (α := Int64) bs
+    let (stepID, bs) ← Wire.get (α := String) bs
     let (attempt, bs) ← Wire.get (α := Int64) bs
     let (sourceHead, bs) ← Wire.get (α := String) bs
     let (readHead, bs) ← Wire.get (α := String) bs
     let (verdict, bs) ← Wire.get (α := String) bs
     let (report, bs) ← Wire.get (α := String) bs
-    pure (⟨task, attester, position, entry, attempt, sourceHead, readHead, verdict, report⟩, bs)
+    pure (⟨task, attester, position, entry, stepID, attempt, sourceHead, readHead, verdict, report⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Told where
@@ -284,15 +285,16 @@ instance : Wire PullRead where
 
 instance : Wire Run where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.role <| Wire.put x.claim <|
-    Wire.put x.entry <| Wire.put x.movedBack <| Wire.put x.given <| Wire.put x.reviewed <|
-    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait <| Wire.put x.raisedAt <|
-    Wire.put x.pullRequest <| Wire.put x.linkedPulls rest
+    Wire.put x.entry <| Wire.put x.stepID <| Wire.put x.movedBack <| Wire.put x.given <|
+    Wire.put x.reviewed <| Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait <|
+    Wire.put x.raisedAt <| Wire.put x.pullRequest <| Wire.put x.linkedPulls rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
     let (role, bs) ← Wire.get (α := String) bs
     let (claim, bs) ← Wire.get (α := String) bs
     let (entry, bs) ← Wire.get (α := Int64) bs
+    let (stepID, bs) ← Wire.get (α := String) bs
     let (movedBack, bs) ← Wire.get (α := Bool) bs
     let (given, bs) ← Wire.get (α := Bool) bs
     let (reviewed, bs) ← Wire.get (α := String) bs
@@ -302,8 +304,8 @@ instance : Wire Run where
     let (raisedAt, bs) ← Wire.get (α := Core.Time) bs
     let (pullRequest, bs) ← Wire.get (α := Int64) bs
     let (linked, bs) ← Wire.get (α := List PullRead) bs
-    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait, raisedAt,
-      pullRequest, linked⟩, bs)
+    pure (⟨task, place, role, claim, entry, stepID, movedBack, given, reviewed, phase, reviewType, beforeWait,
+      raisedAt, pullRequest, linked⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReviewRead where
@@ -917,8 +919,9 @@ instance : Mark MergerReceipt where
 
 instance : Mark Attestation where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attester, Mark.mark (p + 3) x.position,
-    Mark.mark (p + 4) x.entry, Mark.mark (p + 5) x.attempt, Mark.mark (p + 6) x.sourceHead,
-    Mark.mark (p + 7) x.readHead, Mark.mark (p + 8) x.verdict, Mark.mark (p + 9) x.report⟩
+    Mark.mark (p + 4) x.entry, Mark.mark (p + 5) x.stepID, Mark.mark (p + 6) x.attempt,
+    Mark.mark (p + 7) x.sourceHead, Mark.mark (p + 8) x.readHead, Mark.mark (p + 9) x.verdict,
+    Mark.mark (p + 10) x.report⟩
 
 instance : Mark Told where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.key⟩
@@ -1000,10 +1003,10 @@ instance : Mark PullRead where
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
-    Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.movedBack,
-    Mark.mark (p + 7) x.given, Mark.mark (p + 8) x.reviewed, Mark.mark (p + 9) x.phase,
-    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait, Mark.mark (p + 12) x.raisedAt,
-    Mark.mark (p + 13) x.pullRequest, Mark.mark (p + 14) x.linkedPulls⟩
+    Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.stepID,
+    Mark.mark (p + 7) x.movedBack, Mark.mark (p + 8) x.given, Mark.mark (p + 9) x.reviewed,
+    Mark.mark (p + 10) x.phase, Mark.mark (p + 11) x.reviewType, Mark.mark (p + 12) x.beforeWait,
+    Mark.mark (p + 13) x.raisedAt, Mark.mark (p + 14) x.pullRequest, Mark.mark (p + 15) x.linkedPulls⟩
 
 instance : Mark ReviewRead where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.entry⟩
