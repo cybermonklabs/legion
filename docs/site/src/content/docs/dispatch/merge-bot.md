@@ -499,6 +499,9 @@ unchanged head stays excluded.
 
 A member leaves as `group_check_failed` when the staging did not prove a reached check of its issue.
 Its exact head stays excluded.
+Incomplete selection evidence defers the exact group without excluding any additional head.
+The bot still names known failed checks in the affected members' notices.
+The other notices say the group evidence is incomplete, not that a specific member caused the stop.
 A member that GitHub refused for review leaves as `refused`.
 It stays excluded until GitHub reports a later review event on that head, or the pull request has a new head.
 

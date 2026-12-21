@@ -315,31 +315,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	var unproved []StagingLeft
-	_, run := stagingPushPosition(l.s.Pushes)
-	for _, m := range rest {
-		results, err := l.b.landingMemberReady(ctx, l.s, seen, m)
-		if err != nil {
-			if errors.Is(err, errLandingWaits) {
-				return false, "", nil
-			}
-			return false, "", l.failFor(ctx, m, err.Error())
-		}
-		if first && len(results.GroupChecks) != 0 {
-			checks, complete, err := l.store.GroupTargetFailures(ctx, l.s.Repo, l.s.SHA, run, m, results.GroupChecks)
-			if err != nil {
-				return false, "", err
-			}
-			if !complete {
-				return false, "", l.failWithoutSelection(ctx, m, run)
-			}
-			if len(checks) != 0 {
-				unproved = append(unproved, stagingLeft(l.s, m, LeftGroupCheckFailed, run, strings.Join(checks, ", ")))
-			}
-		}
-	}
-	if len(unproved) > 0 {
-		return false, "", l.fail(ctx, "the staging run did not prove every reached issue check", unproved...)
+	if ready, err := l.recheckMembers(ctx, seen, rest, first); err != nil || !ready {
+		return false, "", err
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
@@ -504,25 +481,6 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		return false, "", revokeErr
 	}
 	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", top, refusal.Reason))
-}
-
-func (b *Bot) recordReviewRefusals(ctx context.Context, store LandStore, reads LandReads, repo string, action MergeAction, unmerged []MergeLayer, run int64) error {
-	for _, layer := range unmerged {
-		decision, err := reads.ReviewDecision(githubrate.WithCaller(ctx, GitHubCaller), repo, layer.Number, layer.Head)
-		if err != nil {
-			b.log().WarnContext(ctx, "dispatch: merge bot: review decision after a refusal is unread", "repo", repo, "number", layer.Number, "err", err)
-			continue
-		}
-		if decision != "REVIEW_REQUIRED" && decision != "CHANGES_REQUESTED" {
-			continue
-		}
-		left := StagingLeft{Repo: repo, Staging: action.Staging, Number: layer.Number, Head: layer.Head,
-			IssueKey: b.issueKeyOf(repo, layer.Number), Reason: LeftRefused, Run: run, Test: decision}
-		if err := store.RecordLandingDeparture(ctx, left); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // revokeAfter sets merge-bot back to failure on each head of journal row id whose pull request did
@@ -778,16 +736,6 @@ func (l *landing) fail(ctx context.Context, reason string, departures ...Staging
 		return err
 	}
 	return l.rollback(ctx, found.waiting, reason)
-}
-
-func (l *landing) failWithoutSelection(ctx context.Context, member Member, run int64) error {
-	const reason = "the staging run sent no selection report for this pull request"
-	l.b.log().ErrorContext(ctx, "dispatch: merge bot: "+reason, "repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "run", run)
-	left := make([]StagingLeft, 0, len(l.s.Members))
-	for _, m := range l.s.Members {
-		left = append(left, stagingLeft(l.s, m, LeftSelectionMissing, run, ""))
-	}
-	return l.fail(ctx, reason, left...)
 }
 
 func (l *landing) failFor(ctx context.Context, member Member, reason string) error {

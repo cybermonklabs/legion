@@ -95,7 +95,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftRefused:
 		reason = "GitHub refused the merge and reported an unmet review requirement at this head"
 	case mergebot.LeftSelectionMissing:
-		reason = "the staging run sent no selection report for this pull request"
+		reason = "selection evidence for the group is incomplete"
 	case mergebot.LeftCancelledThrice:
 		reason = "the staging work was cancelled 3 times"
 	case mergebot.LeftConflict:
