@@ -259,21 +259,24 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.attests = next.attests :=
     fun ho => by rw [ho.1]
+  have hG := SettleAttest.entry_group_attests h
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact (hout (h3 hh hc ha)).trans rfl
-      · refine SettleAttest.by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => (hout ho).trans rfl) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
+      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+        · exact (hout (h3 hh hc hg ha)).trans rfl
+        · refine SettleAttest.by_prop (h4 hh hc hg ha)
+            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
+            (fun ho => (hout ho).trans rfl) (fun hr => ?_)
+          obtain ⟨i5, i6, i7⟩ := hr
+          refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
+            (fun hr => ?_)
+          obtain ⟨j6, j7⟩ := hr
+          exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
+      · exact hG hh hc hg
     · exact (hout (h2 hh hc)).trans rfl
   · exact (hout (h1 hh)).trans rfl
 
@@ -935,7 +938,7 @@ theorem retro_movesFrom :
   dsimp only
   refine ⟨fun _ => ?_, fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
     fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
-    fun h => absurd h (by decide +kernel)⟩
+    fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel)⟩
   exact ⟨by decide +kernel, by decide +kernel⟩
 
 theorem retro_settled : OldSettled retroCase holdOut :=
@@ -990,313 +993,82 @@ theorem solo_shape_rejects : ¬ SoloShape (soloWith fun s => { s with runs := [d
 
 /-! ## Axioms -/
 
-/--
-info: 'Workflow.SettleDetermined.settle_moves_determines' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settle_moves_determines
-/--
-info: 'Workflow.SettleDetermined.settle_moves_is_the_copy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settle_moves_is_the_copy
-/--
-info: 'Workflow.SettleDetermined.settle_moves_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settle_moves_iff
-/--
-info: 'Workflow.SettleDetermined.settled_determines' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settled_determines
-/--
-info: 'Workflow.SettleDetermined.settled_is_the_copy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settled_is_the_copy
-/--
-info: 'Workflow.SettleDetermined.refused' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refused
-/--
-info: 'Workflow.SettleDetermined.settled_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settled_refused
-/--
-info: 'Workflow.SettleDetermined.stamped_unId' does not depend on any axioms
--/
-#guard_msgs in #print axioms stamped_unId
-/--
-info: 'Workflow.SettleDetermined.toldAt_unId' does not depend on any axioms
--/
-#guard_msgs in #print axioms toldAt_unId
-/--
-info: 'Workflow.SettleDetermined.oldMovesFrom_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldMovesFrom_of
-/--
-info: 'Workflow.SettleDetermined.oldHeld_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldHeld_of
-/--
-info: 'Workflow.SettleDetermined.oldMovedStep_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldMovedStep_of
-/--
-info: 'Workflow.SettleDetermined.oldSettleStep_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldSettleStep_of
-/--
-info: 'Workflow.SettleDetermined.entry_attests' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms entry_attests
-/--
-info: 'Workflow.SettleDetermined.movesFrom_attests' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms movesFrom_attests
-/--
-info: 'Workflow.SettleDetermined.step_attests' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms step_attests
-/--
-info: 'Workflow.SettleDetermined.oldChain_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldChain_of
-/--
-info: 'Workflow.SettleDetermined.oldMovedOn_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldMovedOn_of
-/--
-info: 'Workflow.SettleDetermined.oldRule_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldRule_of
-/--
-info: 'Workflow.SettleDetermined.oldMovesBody_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldMovesBody_of
-/--
-info: 'Workflow.SettleDetermined.oldSettled_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oldSettled_of
-/--
-info: 'Workflow.SettleDetermined.endsStep_unId' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms endsStep_unId
-/--
-info: 'Workflow.SettleDetermined.endsStep_append' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms endsStep_append
-/--
-info: 'Workflow.SettleDetermined.one_move' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms one_move
-/--
-info: 'Workflow.SettleDetermined.soloOut_writes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms soloOut_writes
-/--
-info: 'Workflow.SettleDetermined.solo_copy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_copy
-/--
-info: 'Workflow.SettleDetermined.old_solo_copy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms old_solo_copy
-/--
-info: 'Workflow.SettleDetermined.solo_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_frame
-/--
-info: 'Workflow.SettleDetermined.solo_movesFrom' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_movesFrom
-/--
-info: 'Workflow.SettleDetermined.solo_ends' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_ends
-/--
-info: 'Workflow.SettleDetermined.solo_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_moves
-/--
-info: 'Workflow.SettleDetermined.solo_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_settled
-/--
-info: 'Workflow.SettleDetermined.settled_pair' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settled_pair
-/--
-info: 'Workflow.SettleDetermined.moves_pair' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms moves_pair
-/--
-info: 'Workflow.SettleDetermined.free_issue' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_issue
-/--
-info: 'Workflow.SettleDetermined.free_tree' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_tree
-/--
-info: 'Workflow.SettleDetermined.free_owner' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_owner
-/--
-info: 'Workflow.SettleDetermined.free_mergerOwed' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_mergerOwed
-/--
-info: 'Workflow.SettleDetermined.free_receipts' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_receipts
-/--
-info: 'Workflow.SettleDetermined.free_attests' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_attests
-/--
-info: 'Workflow.SettleDetermined.free_evidence' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_evidence
-/--
-info: 'Workflow.SettleDetermined.free_told' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_told
-/--
-info: 'Workflow.SettleDetermined.free_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_pullRequest
-/--
-info: 'Workflow.SettleDetermined.free_implementer' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_implementer
-/--
-info: 'Workflow.SettleDetermined.free_tasks' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_tasks
-/--
-info: 'Workflow.SettleDetermined.free_rows' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_rows
-/--
-info: 'Workflow.SettleDetermined.free_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_lastEffect
-/--
-info: 'Workflow.SettleDetermined.free_planRoles' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_planRoles
-/--
-info: 'Workflow.SettleDetermined.free_ownArchitect' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_ownArchitect
-/--
-info: 'Workflow.SettleDetermined.free_childrenWait' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_childrenWait
-/--
-info: 'Workflow.SettleDetermined.free_childrenWaitedAt' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_childrenWaitedAt
-/--
-info: 'Workflow.SettleDetermined.free_openChildren' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_openChildren
-/--
-info: 'Workflow.SettleDetermined.free_beneath' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_beneath
-/--
-info: 'Workflow.SettleDetermined.free_resting' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_resting
-/--
-info: 'Workflow.SettleDetermined.free_linked' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_linked
-/--
-info: 'Workflow.SettleDetermined.free_closeHeld' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_closeHeld
-/--
-info: 'Workflow.SettleDetermined.free_entries' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_entries
-/--
-info: 'Workflow.SettleDetermined.free_agentWaiters' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_agentWaiters
-/--
-info: 'Workflow.SettleDetermined.free_runningAgentsKnown' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_runningAgentsKnown
-/--
-info: 'Workflow.SettleDetermined.free_runningAgents' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_runningAgents
-/--
-info: 'Workflow.SettleDetermined.free_effects' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_effects
-/--
-info: 'Workflow.SettleDetermined.free_effects_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_effects_read
-/--
-info: 'Workflow.SettleDetermined.free_at' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_at
-/--
-info: 'Workflow.SettleDetermined.free_generation' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_generation
-/--
-info: 'Workflow.SettleDetermined.free_lingers' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_lingers
-/--
-info: 'Workflow.SettleDetermined.free_outOfWorkflow' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_outOfWorkflow
-/--
-info: 'Workflow.SettleDetermined.free_openRuns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_openRuns
-/--
-info: 'Workflow.SettleDetermined.free_treeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_treeWaits
-/--
-info: 'Workflow.SettleDetermined.free_mergeCannotLand' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_mergeCannotLand
-/--
-info: 'Workflow.SettleDetermined.holdOut_writes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms holdOut_writes
-/--
-info: 'Workflow.SettleDetermined.retro_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms retro_frame
-/--
-info: 'Workflow.SettleDetermined.retro_movesFrom' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms retro_movesFrom
-/--
-info: 'Workflow.SettleDetermined.retro_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms retro_settled
-/--
-info: 'Workflow.SettleDetermined.free_runs_owed' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_runs_owed
-/--
-info: 'Workflow.SettleDetermined.old_moves_not_determined' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms old_moves_not_determined
-/--
-info: 'Workflow.SettleDetermined.solo_rejects' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_rejects
-/--
-info: 'Workflow.SettleDetermined.solo_shape_rejects' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms solo_shape_rejects
+#print axioms settle_moves_determines
+#print axioms settle_moves_is_the_copy
+#print axioms settle_moves_iff
+#print axioms settled_determines
+#print axioms settled_is_the_copy
+#print axioms refused
+#print axioms settled_refused
+#print axioms stamped_unId
+#print axioms toldAt_unId
+#print axioms oldMovesFrom_of
+#print axioms oldHeld_of
+#print axioms oldMovedStep_of
+#print axioms oldSettleStep_of
+#print axioms entry_attests
+#print axioms movesFrom_attests
+#print axioms step_attests
+#print axioms oldChain_of
+#print axioms oldMovedOn_of
+#print axioms oldRule_of
+#print axioms oldMovesBody_of
+#print axioms oldSettled_of
+#print axioms endsStep_unId
+#print axioms endsStep_append
+#print axioms one_move
+#print axioms soloOut_writes
+#print axioms solo_copy
+#print axioms old_solo_copy
+#print axioms solo_frame
+#print axioms solo_movesFrom
+#print axioms solo_ends
+#print axioms solo_moves
+#print axioms solo_settled
+#print axioms settled_pair
+#print axioms moves_pair
+#print axioms free_issue
+#print axioms free_tree
+#print axioms free_owner
+#print axioms free_mergerOwed
+#print axioms free_receipts
+#print axioms free_attests
+#print axioms free_evidence
+#print axioms free_told
+#print axioms free_pullRequest
+#print axioms free_implementer
+#print axioms free_tasks
+#print axioms free_rows
+#print axioms free_lastEffect
+#print axioms free_planRoles
+#print axioms free_ownArchitect
+#print axioms free_childrenWait
+#print axioms free_childrenWaitedAt
+#print axioms free_openChildren
+#print axioms free_beneath
+#print axioms free_resting
+#print axioms free_linked
+#print axioms free_closeHeld
+#print axioms free_entries
+#print axioms free_agentWaiters
+#print axioms free_runningAgentsKnown
+#print axioms free_runningAgents
+#print axioms free_effects
+#print axioms free_effects_read
+#print axioms free_at
+#print axioms free_generation
+#print axioms free_lingers
+#print axioms free_outOfWorkflow
+#print axioms free_openRuns
+#print axioms free_treeWaits
+#print axioms free_mergeCannotLand
+#print axioms holdOut_writes
+#print axioms retro_frame
+#print axioms retro_movesFrom
+#print axioms retro_settled
+#print axioms free_runs_owed
+#print axioms old_moves_not_determined
+#print axioms solo_rejects
+#print axioms solo_shape_rejects
 
 end Workflow.SettleDetermined

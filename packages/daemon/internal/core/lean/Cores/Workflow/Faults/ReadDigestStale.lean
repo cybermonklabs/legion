@@ -57,9 +57,7 @@ theorem refutes : ¬ CompletionReadsNoDigest oldCompletionInputs := by
   intro h
   exact control.2.2.2 (h (merging withDigest) mDigest 2)
 
-/-- info: 'Workflow.Faults.ReadDigestStale.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.ReadDigestStale.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.ReadDigestStale

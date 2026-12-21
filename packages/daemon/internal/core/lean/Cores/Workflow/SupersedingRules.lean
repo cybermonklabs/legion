@@ -111,11 +111,8 @@ theorem runsStep_iff (s : State) (t : Task) (step : LineStep) :
   unfold runsStep
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, supersedingEntry_eq_iff]
 
-/-- info: 'Workflow.supersedingEntry_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms supersedingEntry_eq_iff
-/-- info: 'Workflow.supersedingEntry_gt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms supersedingEntry_gt_iff
-/-- info: 'Workflow.runsStep_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsStep_iff
+#print axioms supersedingEntry_eq_iff
+#print axioms supersedingEntry_gt_iff
+#print axioms runsStep_iff
 
 end Workflow

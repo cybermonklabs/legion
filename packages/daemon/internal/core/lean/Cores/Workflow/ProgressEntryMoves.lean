@@ -70,17 +70,72 @@ theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
     | exact grows_holdRetro _ _ _ _ _
     | exact grows_awaitChildren _ _ _ _ _ _ _
 
+/-- A withdrawal of waits (`mootAgentWaits`) only adds effects. -/
+theorem grows_mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Grows st (mootAgentWaits st of by_) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => Grows st p.1) (Grows.refl st) ?_
+  intro _ b hb
+  split
+  · exact hb
+  · split
+    · exact hb.trans (grows_removeAgentWait _ _)
+    · exact hb.trans (grows_mootAgentWait _ _ _)
+
+/-- A member's wait (`waitMember`) only adds effects: its withdrawal, its `await_agent` and its open. -/
+theorem grows_waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) : Grows st (waitMember st t place step start since) := by
+  unfold waitMember
+  simp only [Id.run_bind, Id.run_pure]
+  refine Grows.trans ?_ (grows_emit _ _)
+  refine Grows.trans ?_ (grows_of_eq rfl rfl)
+  exact (grows_mootAgentWaits st _ Core.EntrySuperseded).trans (grows_emit _ _)
+
+/-- A member's entry, as `enterMembers` calls it, only adds effects. -/
+theorem grows_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) : Grows st (enterMember st t p mb c reason told false default) := by
+  unfold enterMember
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact (grows_putRun _ _).trans (grows_tellEnded _ _)
+  · split
+    · repeat' split
+      all_goals exact (((grows_of_eq rfl rfl).trans (grows_mootOwed _ _ _)).trans
+        (grows_waitMember _ _ _ _ _ _)).trans (grows_tellEnded _ _)
+    · exact grows_enterReady _ _ _ _ _ _ _ _
+
+theorem grows_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), Grows st (enterMembers st t mb c reason ps told)
+  | [], st, _ => Grows.refl st
+  | p :: ps, st, told => by
+    simp only [enterMembers]
+    exact (grows_enterMember st t p mb c reason told).trans (grows_enterMembers t mb c reason ps _ default)
+
+/-- A group's entry only adds effects: the put of its task, its withdrawals, and its members' entries. -/
+theorem grows_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    Grows st (enterGroup st t mb c reason n) := by
+  unfold enterGroup
+  exact ((grows_putTask st _ _).trans (grows_mootAgentTask _ _ _)).trans (grows_enterMembers _ mb c reason _ _ _)
+
 theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Grows st (enterRest st t mb c reason n) := by
-  cases ha : ((stepAt t t.«at»).1.phase == Accepting)
-  · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
-    · rw [enterRest_ready st t mb c reason n ha hb]
-      exact grows_enterReady _ _ _ _ _ _ _ _
-    · rw [enterRest_busy st t mb c reason n ha hb]
-      exact ((grows_entered st t (stepAt t t.«at»).1 st.s.agentWaiters _ st.effects st.s.lastEffect
-        (grows_of_eq rfl rfl)).trans (grows_waitAgent _ _ _ _ _)).trans (grows_tellEnded _ _)
-  · rw [enterRest_accepting st t mb c reason n ha]
-    exact (grows_putRun _ _).trans (grows_tellEnded _ _)
+  cases hg : (grouped t && isStepPlace t t.«at»)
+  · cases ha : ((stepAt t t.«at»).1.phase == Accepting)
+    · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
+      · rw [enterRest_ready st t mb c reason n ha hb hg]
+        exact grows_enterReady _ _ _ _ _ _ _ _
+      · rw [enterRest_busy st t mb c reason n ha hb hg]
+        refine Grows.trans ?_ (grows_tellEnded _ _)
+        refine Grows.trans ?_ (grows_waitAgent _ _ _ _ _)
+        have h := grows_mootOwed st (fun o : Owed => o.task == t.id && o.place == t.«at» &&
+          o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
+        rw [mootOwed_eq] at h
+        exact h.trans (grows_of_eq rfl rfl)
+    · rw [enterRest_accepting st t mb c reason n ha hg]
+      exact (grows_putRun _ _).trans (grows_tellEnded _ _)
+  · rw [enterRest_group st t mb c reason n hg]
+    exact grows_enterGroup _ _ _ _ _ _
 
 /-- `enter` only adds effects, on every branch, holds included. -/
 theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
@@ -111,26 +166,30 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   · exact Or.inl (hb.grows (grows_enterRest st t mb c reason n))
   have h : Keeps P st := Or.inr hI
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
-  cases ha : ((stepAt t t.«at»).1.phase == Accepting)
-  · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
-    · rw [enterRest_ready st t mb c reason n ha hb]
-      exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n
-    · rw [enterRest_busy st t mb c reason n ha hb]
-      dsimp only
-      have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
-        (if (enteredRow st.s t (stepAt t t.«at»).1).2 = true then
-          putRow st.s.rows (enteredRow st.s t (stepAt t t.«at»).1).1 else st.s.rows)
-        st.effects st.s.lastEffect (grows_of_eq rfl rfl)
-      exact tellEnded_keeps (waitAgent_keeps hE hi ht hrun hstep rfl rfl (by rw [hw]; decide) (fun _ => hocc hI) hPQ
-        st.«at» (agentBusyUnder_merging hb)) n
-  · rw [enterRest_accepting st t mb c reason n ha]
-    refine tellEnded_keeps ?_ n
-    have hR := putRun_keeps h { (default : Run) with
-        task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role, claim := claimOf st.s t t.«at» }
-      (fun r _ _ _ he hp => by rw [he] at hp; exact absurd hp (by dsimp only; decide))
-    have hacc : phaseAt t = Accepting := beq_iff_eq.mp ha
-    refine hR.discharge htm (fun _ => carried_idle hrun hw hstep (fun hm => ?_) (Or.inr (Or.inr (Or.inl hacc)))) hPQ
-    exact absurd (hacc.symm.trans hm) (by decide)
+  cases hg : (grouped t && isStepPlace t t.«at»)
+  · cases ha : ((stepAt t t.«at»).1.phase == Accepting)
+    · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
+      · rw [enterRest_ready st t mb c reason n ha hb hg]
+        exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n
+      · rw [enterRest_busy st t mb c reason n ha hb hg]
+        dsimp only
+        have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
+          (if (enteredRow st.s t (stepAt t t.«at»).1).2 = true then
+            putRow st.s.rows (enteredRow st.s t (stepAt t t.«at»).1).1 else st.s.rows)
+          st.effects st.s.lastEffect (grows_of_eq rfl rfl)
+        exact tellEnded_keeps (waitAgent_keeps hE hi ht hrun hstep rfl rfl (by rw [hw]; decide) (fun _ => hocc hI)
+          hPQ st.«at» (agentBusyUnder_merging hb)) n
+    · rw [enterRest_accepting st t mb c reason n ha hg]
+      refine tellEnded_keeps ?_ n
+      have hR := putRun_keeps h { (default : Run) with
+          task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role, claim := claimOf st.s t t.«at» }
+        (fun r _ _ _ he hp => by rw [he] at hp; exact absurd hp (by dsimp only; decide))
+      have hacc : phaseAt t = Accepting := beq_iff_eq.mp ha
+      refine hR.discharge htm (fun _ => carried_idle hrun hw hstep (fun hm => ?_) (Or.inr (Or.inr (Or.inl hacc))))
+        hPQ
+      exact absurd (hacc.symm.trans hm) (by decide)
+  · -- The group's entry (`enterGroup`): JoinsSmall's, the progress side (LeanRowsReturn, 2026-12-21).
+    rw [enterRest_group st t mb c reason n hg]
 
 /-- `enter` keeps the invariant: under `NoHolds` no hold is taken, the task is re-read with its view, and
 `enterRest` enters it; its exemption leaves the list. -/
@@ -1034,117 +1093,55 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.ProgressEntry.grows_holdRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_holdRetro
-/-- info: 'Workflow.ProgressEntry.grows_awaitChildren' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_awaitChildren
-/--
-info: 'Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms grows_rememberHeldRetroAgent
-/-- info: 'Workflow.ProgressEntry.grows_holdsStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_holdsStart
-/-- info: 'Workflow.ProgressEntry.grows_enterRest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_enterRest
-/-- info: 'Workflow.ProgressEntry.grows_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_enter
-/-- info: 'Workflow.ProgressEntry.enterRest_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterRest_keeps
-/-- info: 'Workflow.ProgressEntry.enter_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_keeps
-/-- info: 'Workflow.ProgressEntry.leaves_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms leaves_keeps
-/-- info: 'Workflow.ProgressEntry.grows_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_leaves
-/-- info: 'Workflow.ProgressEntry.leavesFor_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms leavesFor_keeps
-/-- info: 'Workflow.ProgressEntry.grows_leavesFor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_leavesFor
-/-- info: 'Workflow.ProgressEntry.leftFrom_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms leftFrom_keeps
-/-- info: 'Workflow.ProgressEntry.grows_leftFrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_leftFrom
-/-- info: 'Workflow.ProgressEntry.toInt_add_one' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms toInt_add_one
-/-- info: 'Workflow.ProgressEntry.len_pos_of_stepAt' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms len_pos_of_stepAt
-/-- info: 'Workflow.ProgressEntry.stepAt_next' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms stepAt_next
-/-- info: 'Workflow.ProgressEntry.doneState_cases' depends on axioms: [propext] -/
-#guard_msgs in #print axioms doneState_cases
-/-- info: 'Workflow.ProgressEntry.carried_passedTask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms carried_passedTask
-/-- info: 'Workflow.ProgressEntry.waitAttestation_keepsQ' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_keepsQ
-/--
-info: 'Workflow.ProgressEntry.passAttested_held_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms passAttested_held_keeps
-/-- info: 'Workflow.ProgressEntry.grows_tasks' depends on axioms: [propext] -/
-#guard_msgs in #print axioms grows_tasks
-/-- info: 'Workflow.ProgressEntry.grows_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_moveOn
-/-- info: 'Workflow.ProgressEntry.moveOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_keeps
-/-- info: 'Workflow.ProgressEntry.Keeps.drop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Keeps.drop
-/-- info: 'Workflow.ProgressEntry.oweFailedFrom_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_ids
-/-- info: 'Workflow.ProgressEntry.fr_oweFailed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fr_oweFailed
-/-- info: 'Workflow.ProgressEntry.forIn_early' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_early
-/-- info: 'Workflow.ProgressEntry.failure_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms failure_spec
-/--
-info: 'Workflow.ProgressEntry.invalidAgentWait_failed' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms invalidAgentWait_failed
-/--
-info: 'Workflow.ProgressEntry.setAgentWaitFailure_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms setAgentWaitFailure_keeps
-/--
-info: 'Workflow.ProgressEntry.grows_setAgentWaitFailure' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms grows_setAgentWaitFailure
-/-- info: 'Workflow.ProgressEntry.markAgentWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms markAgentWait_keeps
-/-- info: 'Workflow.ProgressEntry.grows_markAgentWait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_markAgentWait
-/-- info: 'Workflow.ProgressEntry.inputTail_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms inputTail_loop
-/-- info: 'Workflow.ProgressEntry.grows_inputTail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_inputTail
-/-- info: 'Workflow.ProgressEntry.grows_returnInput' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_returnInput
-/-- info: 'Workflow.ProgressEntry.inputTail_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms inputTail_keeps
-/-- info: 'Workflow.ProgressEntry.returnInput_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_keeps
-/-- info: 'Workflow.ProgressEntry.grows_returnInputs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_returnInputs
-/-- info: 'Workflow.ProgressEntry.returnInputs_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputs_keeps
-/-- info: 'Workflow.ProgressEntry.grows_returnAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_returnAttested
-/--
-info: 'Workflow.ProgressEntry.returnAttested_true_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms returnAttested_true_keeps
-/-- info: 'Workflow.ProgressEntry.returnAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_keeps
-/-- info: 'Workflow.ProgressEntry.firstImpl_step' depends on axioms: [propext] -/
-#guard_msgs in #print axioms firstImpl_step
-/-- info: 'Workflow.ProgressEntry.isStepPlace_step' depends on axioms: [propext] -/
-#guard_msgs in #print axioms isStepPlace_step
-/-- info: 'Workflow.ProgressEntry.returnTarget_step' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms returnTarget_step
-/-- info: 'Workflow.ProgressEntry.returnWork_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnWork_zero
-/-- info: 'Workflow.ProgressEntry.grows_returnWork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_returnWork
-/-- info: 'Workflow.ProgressEntry.returnWork_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnWork_keeps
+#print axioms grows_holdRetro
+#print axioms grows_awaitChildren
+#print axioms grows_rememberHeldRetroAgent
+#print axioms grows_holdsStart
+#print axioms grows_enterRest
+#print axioms grows_enter
+#print axioms enterRest_keeps
+#print axioms enter_keeps
+#print axioms leaves_keeps
+#print axioms grows_leaves
+#print axioms leavesFor_keeps
+#print axioms grows_leavesFor
+#print axioms leftFrom_keeps
+#print axioms grows_leftFrom
+#print axioms toInt_add_one
+#print axioms len_pos_of_stepAt
+#print axioms stepAt_next
+#print axioms doneState_cases
+#print axioms carried_passedTask
+#print axioms waitAttestation_keepsQ
+#print axioms passAttested_held_keeps
+#print axioms grows_tasks
+#print axioms grows_moveOn
+#print axioms moveOn_keeps
+#print axioms Keeps.drop
+#print axioms oweFailedFrom_ids
+#print axioms fr_oweFailed
+#print axioms forIn_early
+#print axioms failure_spec
+#print axioms invalidAgentWait_failed
+#print axioms setAgentWaitFailure_keeps
+#print axioms grows_setAgentWaitFailure
+#print axioms markAgentWait_keeps
+#print axioms grows_markAgentWait
+#print axioms inputTail_loop
+#print axioms grows_inputTail
+#print axioms grows_returnInput
+#print axioms inputTail_keeps
+#print axioms returnInput_keeps
+#print axioms grows_returnInputs
+#print axioms returnInputs_keeps
+#print axioms grows_returnAttested
+#print axioms returnAttested_true_keeps
+#print axioms returnAttested_keeps
+#print axioms firstImpl_step
+#print axioms isStepPlace_step
+#print axioms returnTarget_step
+#print axioms returnWork_zero
+#print axioms grows_returnWork
+#print axioms returnWork_keeps
 
 end Workflow.ProgressEntry

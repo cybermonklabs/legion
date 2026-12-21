@@ -54,10 +54,6 @@ type CoreEvents interface {
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
-	// Held says whether the core holds the start of task's step at place of issue in its agent
-	// queue (its wait for the step's agent, a group member's among them): the core starts that step
-	// when its agent is free, and the engine starts it no other way.
-	Held(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

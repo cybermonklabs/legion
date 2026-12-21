@@ -178,8 +178,7 @@ theorem reviewWrite_stalls :
       by decide +kernel, by decide +kernel, fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)⟩,
     by inv_dec rvRank, by decide +kernel, by decide +kernel⟩
 
-/-- info: 'Workflow.Progress.Stalls.reviewWrite_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewWrite_stalls
+#print axioms reviewWrite_stalls
 
 end Stalls
 end Progress

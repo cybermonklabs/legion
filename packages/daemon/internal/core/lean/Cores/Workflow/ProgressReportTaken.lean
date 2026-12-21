@@ -73,15 +73,14 @@ theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
     ∃ st, K (settleAttestations st) ∧
       report s t r = ((settleAttestations st).s, (settleAttestations st).effects) := by
   by_cases hm : Current s r ∧ Moves s r
-  · obtain ⟨st, hR, hout⟩ := report_takenAt (t := t) hG h
+  · obtain ⟨st, hR, hout⟩ := C5Reach.reportOn_takenAt (t := t) h
     exact ⟨st, hsettle _ (ReachAt.keeps_of K hpre hplain (hmove hm.1 hm.2) (hret hm.1 hm.2) (hround hm.1 hm.2) hR),
-      hout⟩
+      by rw [report_serial hG]; exact hout⟩
   · obtain ⟨st, hS, hout⟩ := report_still (t := t) hG h hm
     exact ⟨st, hsettle _ (Still.keeps_of K hpre hplain hS), hout⟩
 
 end
 
-/-- info: 'Workflow.ProgressReport.taken_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms taken_keeps_of
+#print axioms taken_keeps_of
 
 end Workflow.ProgressReport

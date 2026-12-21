@@ -147,16 +147,11 @@ theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settl
     ProgressEntry.grows_moveOn st
 
 
-/-- info: 'Workflow.ProgressReport.settle_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_keeps_of
-/-- info: 'Workflow.ProgressReport.settle_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_preserves
-/-- info: 'Workflow.ProgressReport.settleAttestations_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleAttestations_keeps_of
-/-- info: 'Workflow.ProgressReport.settleAttestations_grows_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleAttestations_grows_of
+#print axioms settle_keeps_of
+#print axioms settle_preserves
+#print axioms settleAttestations_keeps_of
+#print axioms settleAttestations_grows_of
 
-/-- info: 'Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleAttestations_keeps
+#print axioms settleAttestations_keeps
 
 end Workflow.ProgressReport

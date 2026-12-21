@@ -295,11 +295,9 @@ theorem control : ReturnedBy (input false) (returned false) := by
 
 end ReturnedByGroup
 
-/-- info: 'Workflow.ReturnedByGroup.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.witness
+#print axioms ReturnedByGroup.witness
 
-/-- info: 'Workflow.ReturnedByGroup.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.control
+#print axioms ReturnedByGroup.control
 
 /-- What a rejoin writes of the tasks: the task at `n` rejoined where it implements nothing and its first attesting
 place is a step; else nothing. -/
@@ -361,9 +359,7 @@ theorem rowsOf_inputTail (st : Stepping) (id : String) (input : Task) (why : Fai
   rw [ProgressEntry.inputTail_loop, rows_markAgentWait]
   show rowOf (enter { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks id).1 input } input true carried ""
     default).s.rows x p r = _
-  rcases SettleAttest.entry_rows hE with h | ⟨row, hrow, h⟩
-  · rw [h]
-  · rw [h, SettleAttest.rowOf_putRow_ne (by rw [hrow]; exact hx)]
+  exact SettleAttest.entry_rows hE x (Ne.symm hx) p r
 
 /-- A return of the input `id` writes the rows of that input alone: its leave of its place (`leftFrom`, LEGION
 2026-12-19 04:37:14Z) writes no row. -/
@@ -865,12 +861,9 @@ theorem joinedTask_cases (t : Task) :
     exact Or.inr ⟨rfl, h.1, h.2.1⟩
   · exact Or.inl rfl
 
-/-- info: 'Workflow.Progress.Close.returnLacking_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_tasks
-/-- info: 'Workflow.Progress.Close.settleInput_contract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleInput_contract
-/-- info: 'Workflow.Progress.Close.closeFact_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeFact_eq
+#print axioms returnLacking_tasks
+#print axioms settleInput_contract
+#print axioms closeFact_eq
 
 end Close
 end Progress

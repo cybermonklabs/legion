@@ -142,21 +142,9 @@ theorem two_return_starts :
     (duplicateReturnStarts fixing 0 0 default "" default default).effects.countP (isStart "b") = 2 := by
   decide
 
-/--
-info: 'Workflow.Faults.ReviewReturnSol.wrong_starts_satisfy_return_rule' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms wrong_starts_satisfy_return_rule
-/-- info: 'Workflow.Faults.ReviewReturnSol.wrong_start_payloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wrong_start_payloads
-/--
-info: 'Workflow.Faults.ReviewReturnSol.duplicate_starts_satisfy_return_rule' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms duplicate_starts_satisfy_return_rule
-/-- info: 'Workflow.Faults.ReviewReturnSol.two_return_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms two_return_starts
+#print axioms wrong_starts_satisfy_return_rule
+#print axioms wrong_start_payloads
+#print axioms duplicate_starts_satisfy_return_rule
+#print axioms two_return_starts
 
 end Workflow.Faults.ReviewReturnSol

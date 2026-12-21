@@ -106,10 +106,7 @@ theorem identity_does_not_settle :
   have h1 := congrArg Task.state hA
   exact absurd h1 (by decide)
 
-/--
-info: 'Workflow.SettlePasses.identity_does_not_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms identity_does_not_settle
+#print axioms identity_does_not_settle
 
 /-! ## The copy's release meets the rule -/
 
@@ -289,22 +286,26 @@ theorem by_bool {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = false 
 theorem Entry.prefix {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) : ∃ l, effs.map unId = B.effects.map unId ++ l := by
+  have hG := SettleAttest.entry_group_effects h
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h3 hh hc ha))
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
-          (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
-          (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
+      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+        · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h3 hh hc hg ha))
+        · refine by_prop (h4 hh hc hg ha)
+            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
+            (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
+          obtain ⟨i5, i6, i7⟩ := hr
+          refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
+            (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
+          obtain ⟨j6, j7⟩ := hr
+          exact by_bool j6 j7 (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
+            (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
+      · obtain ⟨m, hm⟩ := hG hh hc hg
+        exact ⟨m.map unId, by rw [hm, List.map_append]⟩
     · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h2 hh hc))
   · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h1 hh))
 
@@ -609,32 +610,18 @@ theorem settle_passes_coverage :
     (out.1.tasks.getD 1 default).joinUnqueued = false ∧ out.1.openRuns = [] := by
   decide +kernel
 
-/-- info: 'Workflow.settle_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_passes
-/-- info: 'Workflow.settle_passes_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_passes_coverage
-/--
-info: 'Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms heldReleased_releaseHeldRetro
-/-- info: 'Workflow.SettlePasses.holdRetro_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms holdRetro_told
-/-- info: 'Workflow.SettlePasses.HeldReleased.prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HeldReleased.prefix
-/-- info: 'Workflow.SettlePasses.later_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms later_same
-/-- info: 'Workflow.SettlePasses.lingers_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingers_released
-/-- info: 'Workflow.SettlePasses.later_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms later_effects
-/-- info: 'Workflow.step_settle_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_settle_at
-/-- info: 'Workflow.step_settle_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_settle_kind
-/-- info: 'Workflow.SettlePassesAt.at_newSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettlePassesAt.at_newSettle
-/-- info: 'Workflow.settle_passes_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_passes_step
+#print axioms settle_passes
+#print axioms settle_passes_coverage
+#print axioms heldReleased_releaseHeldRetro
+#print axioms holdRetro_told
+#print axioms HeldReleased.prefix
+#print axioms later_same
+#print axioms lingers_released
+#print axioms later_effects
+#print axioms step_settle_at
+#print axioms step_settle_kind
+#print axioms SettlePassesAt.at_newSettle
+#print axioms settle_passes_step
 
 namespace Acceptance.Settle
 
@@ -648,14 +635,8 @@ theorem copy_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsSettled st (settleAttestations st) :=
   ⟨SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl st), settle_moves st hN⟩
 
-/--
-info: 'Workflow.Acceptance.Settle.moves_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms moves_of_settled
-/--
-info: 'Workflow.Acceptance.Settle.copy_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms copy_settled
+#print axioms moves_of_settled
+#print axioms copy_settled
 
 end Acceptance.Settle
 

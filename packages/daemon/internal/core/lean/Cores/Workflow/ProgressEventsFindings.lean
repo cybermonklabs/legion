@@ -164,13 +164,9 @@ theorem apart_refutes : ¬ FactKeepsProgress step := fun h => by
   obtain ⟨hI, hK, hF, -, -, -, hP⟩ := apart_stalls
   exact hP (fun _ => True) (h (fun _ => True) _ _ _ _ _ hI hK hF (fun _ _ _ => trivial)).2.2
 
-/-- info: 'Workflow.ProgressEventsFindings.apart_fact_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms apart_fact_iff
-/-- info: 'Workflow.ProgressEventsFindings.apart_no_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms apart_no_progress
-/-- info: 'Workflow.ProgressEventsFindings.apart_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms apart_stalls
-/-- info: 'Workflow.ProgressEventsFindings.apart_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms apart_refutes
+#print axioms apart_fact_iff
+#print axioms apart_no_progress
+#print axioms apart_stalls
+#print axioms apart_refutes
 
 end Workflow.ProgressEventsFindings

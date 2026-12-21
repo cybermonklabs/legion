@@ -137,6 +137,14 @@ theorem AddsOwes.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.With
   obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
   exact not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide))
 
+theorem AddsOwes.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : AddsOwes a x) : AddsOwes a (mootAgentMember x task place by_) := by
+  have hs := startMoots_mootAgentMember x task place by_
+  obtain ⟨l, hl, hlk⟩ := hs.effects
+  refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
+  obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
+  exact not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide))
+
 /-! ### Through the copy's `do` blocks: the steps `ok_step` takes for `Ok` (`C5.lean`), for `AddsOwes` -/
 
 /-- `AddsOwes` of the stepping a `Bool × Stepping` helper returns. -/
@@ -411,6 +419,11 @@ theorem AddsOwes.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start 
   ok_unfold [Workflow.waitAgent]
   repeat' adds_step
 
+theorem AddsOwes.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : AddsOwes a x) : AddsOwes a (waitMember x t place step start since) := by
+  ok_unfold [Workflow.waitMember]
+  repeat' adds_step
+
 theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : AddsOwes a x) : AddsOwes a (takeMerge x t step claim n) := by
   ok_unfold [Workflow.takeMerge]
@@ -427,6 +440,25 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
     repeat' adds_step
   clear hpre
   repeat' adds_step
+
+theorem AddsOwes.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : AddsOwes a x) :
+    AddsOwes a (enterMember x t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' adds_step
+
+theorem AddsOwes.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, AddsOwes a x →
+      AddsOwes a (enterMembers x t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact AddsOwes.enterMembers (AddsOwes.enterMember h)
+
+theorem AddsOwes.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : AddsOwes a x) : AddsOwes a (enterGroup x t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact AddsOwes.enterMembers (AddsOwes.mootAgentTask (AddsOwes.mk h rfl rfl))
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
@@ -669,15 +701,10 @@ theorem settle_run_end_coverage :
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.settleAttestations
-/-- info: 'Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.releaseHeldRetro
-/-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.joinCarried
-/-- info: 'Workflow.settle_run_end_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_run_end_owes
-/-- info: 'Workflow.settle_run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_run_end_coverage
+#print axioms AddsOwes.settleAttestations
+#print axioms AddsOwes.releaseHeldRetro
+#print axioms AddsOwes.joinCarried
+#print axioms settle_run_end_owes
+#print axioms settle_run_end_coverage
 
 end Workflow

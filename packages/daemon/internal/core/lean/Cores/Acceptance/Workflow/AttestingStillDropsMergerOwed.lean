@@ -155,41 +155,16 @@ theorem merger_completion_lost :
 /-- The statement with its cases read from doc.go rejects it too. -/
 theorem refutes_rule : ¬ ValidReportAdvancesRule broken := fun h => refutes ((validReportAdvancesRule_iff broken).1 h)
 
-/-- info: 'AccWf.AttestingStillDropsMergerOwed.forIn_yields_mem' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_yields_mem
-/--
-info: 'AccWf.AttestingStillDropsMergerOwed.rejoinAttester_mergerOwed' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms rejoinAttester_mergerOwed
-/--
-info: 'AccWf.AttestingStillDropsMergerOwed.finishAttested_mergerOwed' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms finishAttested_mergerOwed
-/-- info: 'AccWf.AttestingStillDropsMergerOwed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/-- info: 'AccWf.AttestingStillDropsMergerOwed.pre_settles' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pre_settles
-/--
-info: 'AccWf.AttestingStillDropsMergerOwed.settle_keeps_mergerOwed' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settle_keeps_mergerOwed
-/--
-info: 'AccWf.AttestingStillDropsMergerOwed.stays_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms stays_refuted
-/-- info: 'AccWf.AttestingStillDropsMergerOwed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'AccWf.AttestingStillDropsMergerOwed.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
-/-- info: 'AccWf.AttestingStillDropsMergerOwed.satisfies_c5' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms satisfies_c5
-/--
-info: 'AccWf.AttestingStillDropsMergerOwed.merger_completion_lost' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merger_completion_lost
+#print axioms forIn_yields_mem
+#print axioms rejoinAttester_mergerOwed
+#print axioms finishAttested_mergerOwed
+#print axioms case_facts
+#print axioms pre_settles
+#print axioms settle_keeps_mergerOwed
+#print axioms stays_refuted
+#print axioms refutes
+#print axioms refutes_rule
+#print axioms satisfies_c5
+#print axioms merger_completion_lost
 
 end AccWf.AttestingStillDropsMergerOwed

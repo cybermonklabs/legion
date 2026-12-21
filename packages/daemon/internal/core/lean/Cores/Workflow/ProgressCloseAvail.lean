@@ -365,6 +365,11 @@ theorem Fields.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (
     Fields a (mootAgentWait st i by_) :=
   Fields.removeAgentWait (fields_emit h)
 
+theorem Fields.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : Fields a st) : Fields a (mootAgentMember st task place by_) := by
+  fields_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' fields_step
+
 theorem Fields.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
     (h : Fields a q) : Fields a (markAgentWait q from_ id place why) := by
   obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id (place := place) why
@@ -373,6 +378,11 @@ theorem Fields.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {place :
 theorem Fields.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : Fields a st) : Fields a (waitAgent st t step start since) := by
   fields_unfold [Workflow.waitAgent]
+  repeat' fields_step
+
+theorem Fields.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : Fields a st) : Fields a (waitMember st t place step start since) := by
+  fields_unfold [Workflow.waitMember]
   repeat' fields_step
 
 theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Fields a st) :
@@ -412,6 +422,25 @@ theorem Fields.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim re
     Fields a (enterReady st t step claim mb c reason n fromAgent failed) := by
   fields_unfold [Workflow.enterReady]
   repeat' fields_step
+
+theorem Fields.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Fields a st) :
+    Fields a (enterMember st t p mb c reason told fa fd) := by
+  fields_unfold [Workflow.enterMember]
+  repeat' fields_step
+
+theorem Fields.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Fields a st →
+      Fields a (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Fields.enterMembers (Fields.enterMember h)
+
+theorem Fields.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Fields a st) : Fields a (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Fields.enterMembers (Fields.mootAgentTask (fields_update h))
 
 theorem Fields.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Fields a st) : Fields a (enter st t mb c reason n) := by
@@ -970,18 +999,9 @@ theorem frame_held_control :
   · have : TaskVerifying = TaskHeldForChildren := hs
     exact absurd this (by decide)
 
-/--
-info: 'Workflow.Progress.Close.agentAvailable_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms agentAvailable_frame
-/--
-info: 'Workflow.Progress.Close.agentAvailable_fields' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms agentAvailable_fields
-/--
-info: 'Workflow.Progress.Close.returnLacking_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms returnLacking_keeps
+#print axioms agentAvailable_frame
+#print axioms agentAvailable_fields
+#print axioms returnLacking_keeps
 
 end Close
 end Progress

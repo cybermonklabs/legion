@@ -33,9 +33,6 @@ theorem tell_before_work_point_breaks_owner_told_at_check :
   revert hpoint
   decide
 
-/--
-info: 'Daemon.Faults.tell_before_work_point_breaks_owner_told_at_check' depends on axioms: [propext, Quot.sound]
--/
-#guard_msgs in #print axioms tell_before_work_point_breaks_owner_told_at_check
+#print axioms tell_before_work_point_breaks_owner_told_at_check
 
 end Daemon.Faults

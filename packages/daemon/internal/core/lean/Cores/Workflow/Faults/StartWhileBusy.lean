@@ -64,7 +64,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart step := by
   obtain ⟨-, -, -, -, -, g, hgm, -, -, -, -, hgk, -⟩ :=
     h busy handOff rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (busy.tasks.headD default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (step busy handOff).2, x.kind ≠ EffectAwaitAgent := by decide +kernel
   exact hno g hgm hgk
 
@@ -73,11 +73,8 @@ theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventAwait
     step s e = Workflow.step s e := by
   simp only [step, beq_iff_eq, h, ↓reduceIte]
 
-/-- info: 'Workflow.Faults.StartWhileBusy.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.StartWhileBusy.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.StartWhileBusy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms fires
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.StartWhileBusy

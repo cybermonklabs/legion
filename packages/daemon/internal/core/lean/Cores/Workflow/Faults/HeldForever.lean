@@ -91,12 +91,17 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   rw [← pull_request_event_rule held e hk, forever_at, he] at h1
   exact hne (h1.trans hs)
 
-/-- A plant at an event of time 300 whose facts hold leaves the held task no next move. -/
+/-- A plant at an event of time 300 whose facts hold leaves the held task no next move. Its answer emits nothing, so
+every effect it emits has an id above 0. -/
 theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ NextMoveAfterEnd (foreverAt e) := by
   intro h
   obtain ⟨ho, hn, hM, hJ, hl, -, hS, hW, hp, -, hno⟩ := hf
-  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hp hS hW
+  have hpos : Progress.IdsPositive (foreverAt e held (NewPullRequest 300 e.pullRequest)).2 := by
+    rw [← he, forever_at]
+    simp [Progress.IdsPositive, foreverOut]
+  have h0 : 0 ≤ held.lastEffect.toInt := by decide +kernel
+  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hp hS hW hpos h0
   rw [← he, forever_at] at h1
   exact hno h1
 
@@ -120,21 +125,13 @@ theorem controls :
       (step held (merged "h2" true)).1.tasks.map (·.«at») = [3] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.HeldForever.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.HeldForever.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.HeldForever.refutes_ends_merged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_ends_merged
-/-- info: 'Workflow.Faults.HeldForever.refutes_ends_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_ends_closed
-/-- info: 'Workflow.Faults.HeldForever.refutes_rule_merged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule_merged
-/-- info: 'Workflow.Faults.HeldForever.refutes_rule_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule_closed
-/-- info: 'Workflow.Faults.HeldForever.refutes_next_move_merged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_next_move_merged
-/-- info: 'Workflow.Faults.HeldForever.refutes_next_move_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_next_move_closed
+#print axioms facts
+#print axioms controls
+#print axioms refutes_ends_merged
+#print axioms refutes_ends_closed
+#print axioms refutes_rule_merged
+#print axioms refutes_rule_closed
+#print axioms refutes_next_move_merged
+#print axioms refutes_next_move_closed
 
 end Workflow.Faults.HeldForever

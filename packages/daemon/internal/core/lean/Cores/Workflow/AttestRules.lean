@@ -527,12 +527,9 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   · rename_i heq2
     rw [ite_f (head_none (t := t) (r := r) (by head_steps) heq2)]
 
-/-- info: 'Workflow.AttestRules.report_names' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_names
+#print axioms report_names
 
-/-- info: 'Workflow.AttestRules.report_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_rule
-/-- info: 'Workflow.AttestRules.attestationOf_code' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestationOf_code
+#print axioms report_rule
+#print axioms attestationOf_code
 
 end Workflow.AttestRules

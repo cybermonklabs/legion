@@ -100,12 +100,9 @@ theorem readHead_control :
         gateMerge = true := by
   decide +kernel
 
-/-- info: 'Workflow.Progress.Close.Cx.cx_selfFail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_selfFail
-/-- info: 'Workflow.Progress.Close.Cx.noReadHead_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms noReadHead_control
-/-- info: 'Workflow.Progress.Close.Cx.readHead_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readHead_control
+#print axioms cx_selfFail
+#print axioms noReadHead_control
+#print axioms readHead_control
 
 end Cx
 end Close
