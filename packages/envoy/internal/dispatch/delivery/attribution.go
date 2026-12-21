@@ -719,7 +719,7 @@ func NewAttributor() *Attributor {
 		batchQuery:      attributionBatchQuery(),
 		resolvedQuery:   resolvedCandidatesQuery(),
 		headQuery:       headAttributedQuery(),
-		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
+		windowQuery:     windowPullRequestsQuery(windowLinkedFrom(), false),
 		mergeInRead:     mergeInRead(),
 		waits:           clock.Real(),
 	}

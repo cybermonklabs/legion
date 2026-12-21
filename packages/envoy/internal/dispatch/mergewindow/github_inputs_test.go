@@ -95,7 +95,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			want := map[int]mergewindow.VerdictKind{1: mergewindow.Free, 2: tc.high, 3: mergewindow.WaitsForCap}
 			for _, a := range e.Admissions {
 				if expected, ok := want[a.Number]; !ok || a.Kind != expected {
-					t.Errorf("#%d admission = %s, want %s", a.Number, a.Kind, expected)
+					t.Errorf("#%d admission = %v, want %v", a.Number, a.Kind, expected)
 				}
 				delete(want, a.Number)
 			}

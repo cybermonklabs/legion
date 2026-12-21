@@ -855,8 +855,8 @@ func windowLayers(all []WindowPullRequest) map[string]int {
 	return byHeadRef
 }
 
-// observedWindowSubject selects potential holders by GitHub's answer, never by the
-// local review records. A queued entry remains a subject even when it is not ready.
+// observedWindowSubject keeps a possible holder until admission has checked that its
+// observation matches the current head and base. A queued entry stays a subject.
 func observedWindowSubject(p WindowPullRequest, lands bool, every bool) bool {
 	if f := p.Facts; f != nil && (f.Queued || slices.Contains(f.Unread, mergewindow.UnreadQueue)) {
 		return true
@@ -864,18 +864,7 @@ func observedWindowSubject(p WindowPullRequest, lands bool, every bool) bool {
 	if every {
 		return p.Facts == nil || p.Facts.Draft == nil || !*p.Facts.Draft
 	}
-	if !lands {
-		return false
-	}
-	if p.Facts == nil || p.Facts.GitHubReadiness == nil {
-		return true
-	}
-	switch p.Facts.GitHubReadiness.Review {
-	case "REVIEW_REQUIRED", "CHANGES_REQUESTED":
-		return false
-	default:
-		return true
-	}
+	return lands
 }
 
 // windowSubject is whether an open pull request is one ReadWindow answers for itself: approved
@@ -1161,7 +1150,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 // statement reads that issue beside the row's own issue, its read time and whether a link's read
 // of it is owed, so a link change, which writes the link and owes the read in one commit
 // (Attributor.QueueLinkedReads), is either read whole or not at all.
-func windowPullRequestsQuery(linkedFrom string) string {
+func windowPullRequestsQuery(linkedFrom string, reviewHistory bool) string {
+	vote := `null::text, null::text, null::bigint, null::bigint, null::text, null::timestamptz, 0::bigint, ''::text`
+	if reviewHistory {
+		vote = `f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
+			f.approval_check_conclusion, f.approval_check_completed_at, coalesce(f.approval_check_answered, 0),
+			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end`
+	}
 	return `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
@@ -1181,10 +1176,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 			end, f.mergeable_read_at,
 			c.head_sha, c.settlement, coalesce(c.unread, true),
 			` + linkedFrom + `,
-			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
-			f.approval_check_conclusion, f.approval_check_completed_at,
-			coalesce(f.approval_check_answered, 0),
-			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end,
+			` + vote + `,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then
 				case when w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
 					then f.github_readiness || jsonb_build_object('conflict', 'UNKNOWN', 'merge_checks', null)
@@ -1197,5 +1189,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 
-// windowPullRequests is ReadWindow's statement of the head rows, which reads no linking issue.
-var windowPullRequests = windowPullRequestsQuery("null::text")
+// ReadWindow exposes the retained legacy facts for diagnostics and rollback checks.
+var windowPullRequests = windowPullRequestsQuery("null::text", true)
+
+var windowTailPullRequests = windowPullRequestsQuery("null::text", false)
