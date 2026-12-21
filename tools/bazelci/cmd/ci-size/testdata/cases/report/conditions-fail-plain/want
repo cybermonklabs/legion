@@ -1,0 +1,2 @@
+exit 1
+FAIL	ci.yaml:test-arm64/first leg	((fromJSON(needs.targets.outputs.legs) == 1) && (needs.targets.outputs.first == 'true'))	reads needs other than a job's result

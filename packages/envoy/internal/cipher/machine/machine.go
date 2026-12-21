@@ -9,6 +9,9 @@
 // enrolls) logs in with its own projected Kubernetes ServiceAccount token instead (TokenLogin),
 // and no person approves it. A machine holding a Google identity token logs in nowhere here: the
 // RFC 8693 token exchange mints its launcher credential when it trades that token.
+// Every record this package opens, decides or expires is written through its RecordWriter, the
+// requests package's where cmd/cipherd builds the service (New): requests is the one writer of
+// the credential-request tables.
 //
 // A Dispatch sign-in is a device login of its own scope, which its person approves for Dispatch
 // alone: this file holds the login, and dispatch_signin.go the scope rules it reads — what scope
@@ -28,10 +31,10 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -169,6 +172,43 @@ func NewApprovalsWithoutGeneration(r *metrics.Registry) *metrics.Counter {
 		"Machine-login approves that carried no approver_session_generation, from a Dispatch that sends no approver fields; the no-generation fallback (machine.ApprovalInFlightWindow) comes out once it stays at zero.")
 }
 
+// RecordWriter writes a machine login's credential-request record and its events: the record a
+// login opens (LoginDevice), the decision a person makes of it (ApplyDecision) and the expiry of
+// one nobody decided (ExpirePending). The requests package is the one writer of the record
+// tables and implements it (requests.RecordWriter), which cmd/cipherd wires; this package declares
+// it because requests imports this package, which therefore cannot import requests. Each method
+// runs in tx, its caller's transaction, and commits nothing: a record commits with its login's
+// jti, and a decision's event with the credential it mints and the device decision it records.
+type RecordWriter interface {
+	// CreateLogin writes body as a launcher_credential record under its own id, with its approver,
+	// code and expiry, and dispatchScopes as its dispatch_scopes column: nil for a machine login,
+	// and the scopes a Dispatch sign-in asks for, {} for one that asks none.
+	CreateLogin(ctx context.Context, tx pgx.Tx, body record.Body, dispatchScopes *[]string) error
+	// DecideLogin writes record recordID's decision event, "approved" or "denied", by login, with
+	// credentialID as the credential an approval minted, nil for a denial. A record that already
+	// carries a terminal event is the insert's unique violation (store.IsUniqueViolation).
+	DecideLogin(ctx context.Context, tx pgx.Tx, recordID, event, login string, credentialID *string) error
+	// ExpireLogins writes an expired event for every launcher_credential record whose expires_at
+	// is before now and that carries no terminal event, and leaves alone one a decision committed
+	// first rather than fail on it.
+	ExpireLogins(ctx context.Context, tx pgx.Tx, now time.Time) error
+}
+
+// errNoRecordWriter is New's refusal of a nil RecordWriter.
+var errNoRecordWriter = errors.New("machine: a Service writes every machine-login record through a RecordWriter, and none was given")
+
+// New answers s writing each machine-login record through records, the requests package's
+// RecordWriter where cmd/cipherd builds it. It refuses a nil records (errNoRecordWriter): a
+// Service opens, decides and expires a login only by writing its record, so one without a writer
+// is never built.
+func New(s Service, records RecordWriter) (*Service, error) {
+	if records == nil {
+		return nil, errNoRecordWriter
+	}
+	s.records = records
+	return &s, nil
+}
+
 type Service struct {
 	Store  *store.Store
 	Enroll *enroll.Service
@@ -216,21 +256,30 @@ type Service struct {
 	// ApprovalsWithoutGeneration counts each approve ApplyDecision is handed that carries no
 	// session generation (NewApprovalsWithoutGeneration); nil counts nothing.
 	ApprovalsWithoutGeneration *metrics.Counter
+
+	// records writes each machine-login record (RecordWriter), set by New and by nothing else.
+	records RecordWriter
 }
 
 // jtiRetentionMargin is how long past a request object's expiry its jti is remembered, mirroring
 // proof.Verifier's and requests.Machine's own retention margin.
 const jtiRetentionMargin = time.Minute
 
-// embeddedJWK extracts the raw JWK embedded in a request object's JWS header. It is called only
-// after record.VerifyStoredRequestObject already checked that JWS's signature and structure, so
-// ApplyDecision can store the exact public key material a launcher credential is bound to.
+// embeddedJWK verifies a compact request object's cryptographic fields and returns its public
+// JWK. The caller already checked the request profile. This reread spends no replay entry.
 func embeddedJWK(compact string) (json.RawMessage, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 || sig.Signatures[0].Protected.JSONWebKey == nil {
-		return nil, fmt.Errorf("%w: no embedded key", record.ErrRequestInvalid)
+	var c struct {
+		JTI string `json:"jti"`
 	}
-	return sig.Signatures[0].Protected.JSONWebKey.MarshalJSON()
+	key, err := jws.Verify(jws.StripSpaces(compact), record.RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", record.ErrRequestInvalid, err)
+	}
+	raw, err := key.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("%w: public key does not encode", record.ErrRequestInvalid)
+	}
+	return raw, nil
 }
 
 func deref(s *string) string {
@@ -319,12 +368,12 @@ func (s *Service) CheckPersonLogin(compact, dpopJKT, scope string, now time.Time
 // and the user code the provider minted. form's request is the machine's signed request object
 // (verifyPersonLogin, its jti recorded, so a replay is refused), and its dpop_jkt must be that
 // object's key thumbprint, so the tokens the login is issued are bound to the key its credential
-// is (record.ErrRequestInvalid otherwise). The jti, like the record, is written in that
-// transaction (Replay reads it from ctx), so a login holds the one pooled connection its
-// transaction took and never waits for another, and a refused login leaves no jti behind. The
-// record's code is the user code; the machine polls with its device code. The record also carries
-// the request object, its approver, the credential lifetime an approval mints (CredentialLifetime),
-// the policy version, and an expiry PendingTTL past Clock's present.
+// is (record.ErrRequestInvalid otherwise). The jti, like the record (RecordWriter.CreateLogin), is
+// written in that transaction (Replay reads it from ctx), so a login holds the one pooled
+// connection its transaction took and never waits for another, and a refused login leaves no jti
+// behind. The record's code is the user code; the machine polls with its device code. The record
+// also carries the request object, its approver, the credential lifetime an approval mints
+// (CredentialLifetime), the policy version, and an expiry PendingTTL past Clock's present.
 //
 // form's scope (DeviceScope, servedScope) decides what the record is, and the record keeps it in
 // its dispatch_scopes column (migration 0053), which credential_requests' append-only trigger
@@ -369,9 +418,7 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 		ExpiresAt:       s.clock().Now().Add(s.PendingTTL).UTC().Truncate(time.Second),
 		Code:            userCode,
 	}
-	_, err = tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, code, expires_at, dispatch_scopes) values ($1,$2,'launcher_credential',$3,$4,$5,$6)`,
-		body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt, asked)
-	return err
+	return s.records.CreateLogin(ctx, tx, body, asked)
 }
 
 // verifyPersonLogin verifies a person's machine login request object at now (verifyLauncherRequest)
@@ -627,8 +674,7 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		credID = &idStr
 	}
 
-	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id, event, login, credential_id, actor) values ($1,$2,$3,$4,$5)`,
-		recordID, event, login, credID, record.HumanActor(login)); store.IsUniqueViolation(err) {
+	if err := s.records.DecideLogin(ctx, tx, recordID, event, login, credID); store.IsUniqueViolation(err) {
 		// Only ExpirePending can win this race: see the row-lock comment above.
 		return "", "", ErrLoginExpired
 	} else if err != nil {
@@ -706,26 +752,23 @@ func (s *Service) readServiceDenier(ctx context.Context, recordID, login string)
 }
 
 // decideDevice records a decision on the device login whose user code is code, in tx: an
-// approval's session names the record, the minted credential, the operator and the host, and, for
-// a Dispatch sign-in, the scopes its person approved (scopes, non-nil; oauthwire.ExtraDispatchScopes),
-// which every token the login is issued then carries, so its refresh and its trade read them from
-// the token (oauth.SessionDispatchScopes). A record
-// with no device code (oauth2.ErrNotFound: one an earlier broker's POST /v1/launcher-credentials
-// opened, still pending at the deploy) has nothing to record; a device code past its lifetime
-// (oauth2.ErrInvalidGrant) is ErrLoginExpired, and the decision rolls back. A broker with no OAuth
-// provider records nothing.
+// approval's session claims name the record, the minted credential, the operator and the host,
+// and, for a Dispatch sign-in, the scopes its person approved (scopes, non-nil;
+// oauthwire.Claims.DispatchScopes), which every token the login is issued then carries, so its
+// refresh and its trade read them from the token through the one reader (oauthwire.ReadClaims). A
+// record with no device code (oauth2.ErrNotFound: one an earlier broker's
+// POST /v1/launcher-credentials opened, still pending at the deploy) has nothing to record; a
+// device code past its lifetime (oauth2.ErrInvalidGrant) is ErrLoginExpired, and the decision
+// rolls back. A broker with no OAuth provider records nothing.
 func (s *Service) decideDevice(ctx context.Context, tx pgx.Tx, code string, approve bool, recordID string, credID *string, scopes *[]string, login, host string) error {
 	if s.OAuth == nil {
 		return nil
 	}
-	extra := map[string]any{"record_id": recordID, "operator": login, "host": host}
+	claims := oauthwire.Claims{RecordID: recordID, Operator: login, Host: host, DispatchScopes: scopes}
 	if credID != nil {
-		extra[oauthwire.ExtraCredentialID] = *credID
+		claims.CredentialID = *credID
 	}
-	if scopes != nil {
-		extra[oauthwire.ExtraDispatchScopes] = *scopes
-	}
-	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, extra)
+	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, claims)
 	switch {
 	case errors.Is(err, oauth2.ErrNotFound):
 		return nil
@@ -805,23 +848,22 @@ func tokenTx(ctx context.Context) (pgx.Tx, error) {
 // credential's row as it is (Live), and either is refused when the credential has ended; every
 // answer carries credential_id and credential_expires_at (RFC 3339) as the credential's row holds
 // it in that transaction: the minted expiry on the device code grant, the one Refreshed moved it
-// to on a refresh. Either grant of a Dispatch sign-in, a login whose session names its approved
-// scopes (oauth.SessionDispatchScopes), is refused oauth.DispatchSignInOff before anything else
-// on a broker that serves no Dispatch sign-in.
+// to on a refresh. Either grant of a Dispatch sign-in, a login whose session claims name its
+// approved scopes (oauthwire.Claims.DispatchScopes), is refused oauth.DispatchSignInOff before
+// anything else on a broker that serves no Dispatch sign-in. Each hook reads the session's claims
+// through the one reader (oauthwire.ReadClaims); the token answer's fields it returns are the
+// token response's own contract (oauthwire.ExtraCredentialID and its neighbours).
 func (s *Service) TokenHooks() oauth.TokenHooks {
 	var hooks oauth.TokenHooks
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return err
 		}
-		consented, err := oauth.SessionDispatchScopes(extra)
-		if err != nil {
-			return err
-		}
-		if consented != nil && !s.servesDispatchSignIn() {
+		if login.DispatchScopes != nil && !s.servesDispatchSignIn() {
 			return oauth.DispatchSignInOff()
 		}
+		id := login.CredentialID
 		switch grant {
 		case oauth2.GrantTypeRefreshToken:
 			_, err = s.Refreshed(ctx, id)
@@ -833,10 +875,11 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 		}
 	}
 	hooks.After = func(ctx context.Context, _ oauth2.GrantType, extra map[string]any) (map[string]any, error) {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return nil, err
 		}
+		id := login.CredentialID
 		tx, err := tokenTx(ctx)
 		if err != nil {
 			return nil, err
@@ -855,14 +898,22 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 	return hooks
 }
 
-// credentialOf is the launcher credential a device login's session extra names. A session naming
-// none has no login to refresh, so it is an oauth.ErrLoginEnded.
-func credentialOf(extra map[string]any) (string, error) {
-	id, ok := extra[oauthwire.ExtraCredentialID].(string)
-	if !ok || id == "" {
-		return "", fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+// loginOf is the claims a device login's session extra holds, read through the one reader
+// (oauthwire.ReadClaims). A session whose claims do not read is the broker's own failure, an
+// error; one naming no credential has no login to refresh, so it is an oauth.ErrLoginEnded.
+func loginOf(extra map[string]any) (oauthwire.Claims, error) {
+	login, err := oauthwire.ReadClaims(extra)
+	if err != nil {
+		var malformed *oauthwire.ClaimsError
+		if errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimCredentialID) {
+			return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential: %w", oauth.ErrLoginEnded, err)
+		}
+		return oauthwire.Claims{}, fmt.Errorf("machine: the login's session claims: %w", err)
 	}
-	return id, nil
+	if login.CredentialID == "" {
+		return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+	}
+	return login, nil
 }
 
 // recordState answers a record's current state ("pending" absent any terminal event, else the
@@ -945,16 +996,12 @@ func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, er
 }
 
 // ExpirePending writes an 'expired' event for every launcher_credential record whose own
-// expires_at has passed now and that has no terminal event yet. The insert's own ON CONFLICT
-// target is credential_request_events' partial unique index on (record_id) where event names a
-// decision, so a record a concurrent ApplyDecision just decided is silently left alone rather
-// than raising a constraint violation. That target spells the index's own predicate literally,
-// not record.TerminalEventNames(): Postgres infers a partial index only from a predicate it can
-// prove implies the index's, and a bound parameter proves nothing.
+// expires_at has passed now and that has no terminal event yet (RecordWriter.ExpireLogins), in a
+// transaction of its own that holds that one statement. A record a concurrent ApplyDecision just
+// decided is left alone rather than raising a constraint violation: the statement's ON CONFLICT
+// names credential_request_events' partial unique index of decisions (requests.RecordWriter).
 func (s *Service) ExpirePending(ctx context.Context, now time.Time) error {
-	_, err := s.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, actor)
-		select id, 'expired', 'broker' from credential_requests
-		where kind='launcher_credential' and expires_at < $1
-		on conflict (record_id) where event in ('approved','denied','expired','cancelled') do nothing`, now)
-	return err
+	return pgx.BeginFunc(ctx, s.Store.Pool, func(tx pgx.Tx) error {
+		return s.records.ExpireLogins(ctx, tx, now)
+	})
 }

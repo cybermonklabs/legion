@@ -20,20 +20,23 @@ import (
 )
 
 // edgeLiveCheck is how long after a token ends the edge listener closes a socket it opened: its
-// 20 s check of the token plus the 5 s its verifier keeps an answer (the relay socket's contract).
-const edgeLiveCheck = 25 * time.Second
+// check of the token every 20 s (cmd/listener's relaySocketCheckDefault, which this package cannot
+// import) plus the longest its verifier keeps the broker's answer, the answer's validity
+// (oauthwire.MaxValidFor) from the send of the introspection that produced it.
+const edgeLiveCheck = 20*time.Second + oauthwire.MaxValidFor
 
 // TestARestrictedTokenEndsWithinTheBound holds the arithmetic of the bound on a removal from an
 // access list: the broker's cache of Dispatch's answer that a person sees the project, then the
-// restricted token's lifetime, then the edge listener's live check, end at most 325 seconds after
+// restricted token's lifetime, then the edge listener's live check, end at most 328 seconds after
 // the removal. It holds with no revoke at all, since every trade is checked against Dispatch; the
 // revocation Dispatch pays after the removal commits only ends the person's tokens sooner.
 //
-// Control: RestrictedLifetime at five minutes, and the sum is 5m55s and the row fails naming it.
+// Controls: RestrictedLifetime at five minutes, and the sum is 5m58s and the row fails naming it;
+// oauthwire.MaxValidFor at nine seconds, and the sum is 5m29s and the row fails naming it.
 func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
 	t.Parallel()
-	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 325*time.Second {
-		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m25s",
+	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 328*time.Second {
+		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m28s",
 			projectaccess.CacheTTL, exchange.RestrictedLifetime, edgeLiveCheck, sum)
 	}
 }
@@ -72,7 +75,7 @@ func expiresIn(t *testing.T, body map[string]any) time.Duration {
 // introspectedLifetime is how long the token has left by its introspection's exp, read now.
 func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.Duration {
 	t.Helper()
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil || !answer.Active || answer.ExpiresAt == 0 {
 		t.Fatalf("Introspect = %+v, %v; want a live token with an exp", answer, err)
 	}
@@ -112,7 +115,7 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 
 			status, body := f.machineTrade(t, machine, project, key)
 			token := accessTokenOf(t, status, body)
-			answer, err := f.provider.Introspect(context.Background(), token)
+			answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 			if err != nil || !answer.Active || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
 				t.Fatalf("a restricted member's trade asking for %s introspects as %+v (%v), want project scope %s naming exactly [%s]",
 					project, answer, err, oauthwire.ProjectScopeNamed, project)
@@ -222,7 +225,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 		t.Fatalf("the trade: %v", result.err)
 	}
 	token := accessTokenOf(t, result.status, result.body)
-	introspected, err := f.provider.Introspect(ctx, token)
+	introspected, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !introspected.Active {
 		t.Fatalf("Introspect = %+v, %v; want a live token", introspected, err)
 	}

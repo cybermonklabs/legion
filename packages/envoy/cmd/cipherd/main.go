@@ -8,8 +8,7 @@
 // Dispatch in three places, each with its own projected ServiceAccount token: its model judge,
 // whether an issue is open (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may
 // see the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
-// issues resolve to, which it relays to an edge listener and holds a project-form GitHub profile
-// to (BROKER_PROJECT_REPOSITORIES_URL).
+// issues resolve to, which it relays to an edge listener (BROKER_PROJECT_REPOSITORIES_URL).
 package main
 
 import (
@@ -63,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -137,23 +137,28 @@ const policyRefresh = 5 * time.Minute
 const rereadListenWait = 5 * time.Second
 
 // oauthSecretTimeout bounds oauthstore.Store.Secret, one of the boot calls that run after the
-// bind: an insert ... on conflict do nothing and a select on a one-row table. It needs a bound
-// of its own because it runs on serving, which no signal cancels - a pod the load balancer may
-// already be sending requests to has to drain rather than die mid-request - and a hang there is
-// a pod holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL
-// at the end of the grace period. Ten seconds is far above any contention two statements against
-// a one-row table ever meet, and far below the 60-second shutdownTimeout the grace period
+// bind: a select of the issuer ring's signer (the one-row oauth_issuer_generation joined to its
+// key in oauth_issuer_keys), and on a fresh database, whose ring has no signer yet, an insert ...
+// on conflict do nothing into the one-row oauth_provider_secret, whose trigger writes the ring's
+// first key and generation (migration 0067), and the same select again. It needs a bound of its
+// own because it runs on serving, which no signal cancels - a pod the load balancer may already
+// be sending requests to has to drain rather than die mid-request - and a hang there is a pod
+// holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL at the
+// end of the grace period. Ten seconds is far above any contention those statements, each on a
+// table of a row or a few, ever meet, and far below the 60-second shutdownTimeout the grace period
 // already has to cover, so it can only fire on a database that has stopped answering.
 //
-// The headroom is measured, not assumed. Two sessions running these two statements at the same
-// moment against a fresh database - the contention a cold two-pod boot makes on
-// oauth_provider_secret, where both pods insert the row and one of them loses - take 2.7-6.3 ms
-// for the session that waits and 0.8-1.5 ms for the one that does not, over five runs: three
-// orders of magnitude inside this bound. The caveat belongs with the figure. That was measured
-// with psql against a one-row table of the same shape rather than through the broker's own pgx
-// call on the migrated schema, so it is the order of magnitude of the contention and not the
-// whole cost of the call. oauth_secret_timeout_test.go measures the call itself, and asserts a
-// margin rather than a duration.
+// The measured headroom covers two statements:
+// insert ... on conflict do nothing and a select on oauth_provider_secret. Two sessions running
+// those two statements at the same moment against a fresh database - the contention a cold
+// two-pod boot makes on oauth_provider_secret, where both pods insert the row and one of them
+// loses - take 2.7-6.3 ms for the session that waits and 0.8-1.5 ms for the one that does not,
+// over five runs: three orders of magnitude inside this bound. The caveat belongs with the
+// figures. They measured only those two statements, not the ring's select or the insert's
+// trigger, and with psql against a one-row table of the same shape rather than through the
+// broker's own pgx call on the migrated schema, so they are the order of magnitude of the
+// contention and not the whole cost of the call. oauth_secret_timeout_test.go measures the call
+// itself, and asserts a margin rather than a duration.
 const oauthSecretTimeout = 10 * time.Second
 
 // oauthSecretReadTimeout is oauthSecretTimeout in the broker's time unit (config.Config.TimeUnit):
@@ -365,7 +370,7 @@ func main() {
 	// Who a person signs in to the approval page as, logged once at boot, or that nobody does
 	// (BROKER_SIGNIN=off), so an operator reads from the log which of the two brokers this is.
 	// The client's secret is never logged.
-	if cfg.SignInOff {
+	if cfg.PolicyConfiguration.SignInOff {
 		slog.Info("approval sign-in off", "detail", "BROKER_SIGNIN=off: no approval page is served, and a request a person would approve is denied at once")
 	} else {
 		slog.Info("approval sign-in on", "issuer", redact.URL(cfg.SignIn.Issuer), "client_id", cfg.SignIn.ClientID, "domain", cfg.SignIn.Domain)
@@ -415,16 +420,14 @@ func main() {
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
 	// them all. It presents the broker's own projected ServiceAccount token for Dispatch's audience,
 	// read at call time, so a rotation needs no restart (projectAccessClient). config.Load holds the
-	// two settings to both or neither. Built before the loader, which serves a tagged secret, and
-	// each profile of one, only when this broker can ask whether its project is private
-	// (policy.Loader.ProjectChecks). Each call names the broker's build in its User-Agent
-	// (buildRelease). The reader of which repositories a project's issues resolve to is built from
-	// BROKER_PROJECT_REPOSITORIES_URL and its token file alone (projectRepositoriesClient), since
-	// Dispatch admits that route to the broker's own machine identity alone: GET
-	// /v1/project-repositories relays its answer to an edge listener, and the request machine holds
-	// each project-form GitHub profile to it; a broker with none answers every edge listener 503
-	// REPOSITORIES_UNKNOWN and refuses every project-form request 503 PROJECT_ACCESS_UNAVAILABLE.
-	// projectAccess is projectClient, for the hold
+	// two settings to both or neither, and BROKER_PROJECT_ACCESS_URL, which builds it, is what turns
+	// on the configuration's project check (policy.Configuration.ProjectChecks), so the loader serves
+	// a tagged secret, and each profile of one, only on a broker that holds this client. Each call
+	// names the broker's build in its User-Agent (buildRelease). The reader of which repositories a
+	// project's issues resolve to is built from BROKER_PROJECT_REPOSITORIES_URL and its token file
+	// alone (projectRepositoriesClient), since Dispatch admits that route to the broker's own machine
+	// identity alone: GET /v1/project-repositories relays its answer to an edge listener; a broker
+	// with none answers that route 503 REPOSITORIES_UNKNOWN. projectAccess is projectClient, for the hold
 	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
 	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
 	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
@@ -459,8 +462,7 @@ func main() {
 	// is the one the first release carries.
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
-	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
-	loader.ProjectChecks = projectAccess != nil
+	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
 	if persons != nil {
 		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
 		// so a pod's exchange, login and enrolment key on one decision of whom it acts for.
@@ -575,11 +577,15 @@ func main() {
 
 	lease := time.Duration(cfg.LeaseSeconds) * cfg.TimeUnit()
 	exchangePolicy := identities.Registry.Policy()
-	enr := &enroll.Service{
+	// An enrollment's end cancels its pending requests through the requests package, the one
+	// writer of the credential-request tables (requests.PendingEnder); enroll.New refuses a
+	// Service with no such writer.
+	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
-	}
+	}, requests.PendingEnder{})
+	fatal(err)
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
@@ -589,7 +595,7 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
-	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
+	reqMachine.Issuers = identities.Issuers
 	reqMachine.Persons = enr
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
 	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
@@ -600,7 +606,7 @@ func main() {
 	wireJudge(ctx, cfg, reqMachine, dispatch)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
 	oauthStore := oauthstore.New(st.Pool)
-	oauthStore.Reused = enroll.RevokeReusedCredential
+	oauthStore.Reused = enr.RevokeReusedCredential
 	// The approve capability's grants, which the proxy reads by a presented placeholder's hash
 	// and mints a token of this pod's key for (requests.MintedKind).
 	var approveSettings *oauth.ApproveSettings
@@ -623,9 +629,11 @@ func main() {
 	// moment this boot finishes begins the drain it asked for. What no signal cancels still has
 	// to be bounded, though, because nothing is serving the socket this pod has already bound:
 	// oauthSecretReadTimeout is that bound, oauthSecretTimeout where no test time unit is set, and
-	// oauthSecretTimeout's comment says what it is sized against.
+	// oauthSecretTimeout's comment says what it is sized against. Secret makes the issuer key
+	// ring's first key on a database that has none, and the provider is given no key: each request
+	// reads the ring's committed signer itself (oauthstore.Store.PinIssuer).
 	secretCtx, cancelSecret := context.WithTimeout(serving, oauthSecretReadTimeout(cfg))
-	oauthSecret, err := oauthStore.Secret(secretCtx)
+	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
 	// The exchange's identity providers, which hold the issuers whose tokens it accepts as a
@@ -633,10 +641,10 @@ func main() {
 	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one. The
-	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens the listed callers it names alone
-	// read back.
+	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens that the readers it names alone read
+	// back: listed callers, and the NATS auth service where an entry names nats.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
 	logIntrospectors(cfg)
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
@@ -688,6 +696,11 @@ func main() {
 		}
 		slog.Info("session handovers", "state", "on", "sessions", strings.Join(sessions, " "))
 	}
+	// The clock an introspection answer's valid_for is counted on: the system's, or the local
+	// stack's, moved by BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE (introspectionClock), which
+	// refuseAirlockTestSettingsInProduction refused above on a production start.
+	introspectionNow, err := introspectionClock(cfg)
+	fatal(err)
 	// verification_uri is Dispatch's machine-login page, where the person types the code. With
 	// no page (BROKER_MACHINE_LOGIN_URL unset) the provider composes no device grant at all:
 	// the broker mounts no device authorization route and its metadata document names no device
@@ -695,7 +708,7 @@ func main() {
 	// ever. The line says which of the two this broker is, so an operator reads it off the boot
 	// rather than out of a 404.
 	provider, err := oauth.New(oauth.Config{
-		Secret: oauthSecret, DeviceLifetime: machineLoginPendingTTL,
+		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
 		RefreshLifetime: credentialLifetime, VerificationURL: cfg.MachineLoginURL,
 		ProofSkew: time.Duration(cfg.ProofSkewSeconds) * time.Second,
@@ -705,6 +718,9 @@ func main() {
 		// Config.Load refuses BROKER_DISPATCH_SIGNIN=on without BROKER_MACHINE_LOGIN_URL, as
 		// oauth.New does, so a provider serves a Dispatch sign-in only beside its device grant.
 		DispatchSignIn: cfg.DispatchSignIn,
+		// The local stack's clock ahead of its holders' (introspectionNow above), nil for the
+		// system's.
+		IntrospectionNow: introspectionNow,
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -717,19 +733,23 @@ func main() {
 	} else {
 		slog.Info("Dispatch sign-in", "state", "off", "detail", "BROKER_DISPATCH_SIGNIN is off: every step of a Dispatch sign-in, its device request, approval, refresh and trade, is refused DISPATCH_SIGNIN_OFF")
 	}
-	mach := &machine.Service{
+	// A machine login's record is written through the requests package, the one writer of the
+	// credential-request tables (requests.RecordWriter); machine.New refuses a Service with no
+	// such writer.
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: current,
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second,
 		PendingTTL: machineLoginPendingTTL, CredentialLifetime: credentialLifetime,
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
-	}
+	}, requests.RecordWriter{})
+	fatal(err)
 	// The approval page signs a person in with the broker's own client and returns them to
 	// BROKER_PUBLIC_URL as resolved above. A broker that signs nobody in (BROKER_SIGNIN=off)
 	// builds none, so api.Register mounts no route of it and every one is a 404, and the
 	// request machine denies at once what the page would have put to a person.
 	var page *approval.Page
-	if !cfg.SignInOff {
+	if !cfg.PolicyConfiguration.SignInOff {
 		page, err = approval.New(approval.Config{
 			SignIn: cfg.SignIn, PublicURL: cfg.PublicURL, MachineLoginURL: cfg.MachineLoginURL,
 			Store: st, Machine: reqMachine, Hold: holdGate,
@@ -877,6 +897,16 @@ func main() {
 			// broker_answers_total, which counts the proxy's answers under caller class
 			// airlock beside the API port's.
 			Answers: answers,
+			// broker_airlock_value_entries, the grants whose real values the proxy holds on
+			// this pod, on the registry the metrics port serves.
+			ValueEntries: proxy.NewValueEntries(registry),
+			// broker_airlock_carried_calls and broker_airlock_carried_grants, the calls the proxy
+			// carries on this pod and the grants they depend on, each read once per watch interval.
+			CarriedCalls:  proxy.NewCarriedCalls(registry),
+			CarriedGrants: proxy.NewCarriedGrants(registry),
+			// broker_airlock_github_calls_total, the calls the proxy forwards to the GitHub API host
+			// by installation, profile and repeat status: this pod's one registration of it.
+			GitHubCalls: proxy.NewGitHubCalls(registry),
 			// The broker cluster's own ranges (BROKER_AIRLOCK_CLUSTER_RANGES), which the proxy
 			// refuses to dial beside every private address. config.Load has already refused a
 			// start in a cluster whose ranges miss its Service range.
@@ -901,6 +931,10 @@ func main() {
 			GitHubAPIHost:  cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
+		// A session's release on this pod hands the proxy here the value it minted for a check
+		// that must mint, as the grant's first value generation on this pod, rather than giving
+		// it back; the API serves no release before this is set.
+		reqMachine.AirlockPod = proxyServer
 	}
 	// The edge's own server, for a deployment that has one, on the socket the boot bound: the
 	// device login's two routes and the health check (api.RegisterEdge), on the same request
@@ -972,12 +1006,14 @@ func main() {
 	// and introspect against a broker that answers; it answers in the replicas' queue group until
 	// the drain begins. BROKER_NATS_SERVICES alone starts none (config.Load), and the record says
 	// which, with the edge listeners GET /v1/project-repositories answers either way, and the hub
-	// account it places each client in (BROKER_NATS_ACCOUNT).
+	// account it places each client in (BROKER_NATS_ACCOUNT). It reads a session's token back as
+	// the reader nats (natsIntrospect), so a token BROKER_EXCHANGE_INTROSPECTORS binds is admitted
+	// at the hub only when its entry names nats.
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
 		deps := natscallout.Deps{
-			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify,
+			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
@@ -1125,9 +1161,9 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions and revoke-dispatch-signins subcommands must not. All four
-// open the store here, so each subcommand reaches the same database and signs in to it the same
-// way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins, issuer-keys and policy-head
+// subcommands must not. All six open the store here, so each subcommand reaches the same database
+// and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
 	if err != nil {
@@ -1269,16 +1305,11 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// the BROKER_AIRLOCK_TEST_* settings, result grant's lifetime, time unit, project access's
+// failure cache, proxy chain, introspection clock and judge, unless the store is a development
+// store. These settings replace trusted endpoints, shorten lifetimes or bypass checks.
+// A production start must refuse them before it reaches the database or binds a socket.
+// The refusal names the setting so the operator knows which one to remove.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1306,6 +1337,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
 	} {
@@ -1405,6 +1437,24 @@ func proxyAuthority(ctx context.Context, cfg config.Config, rules proxyrules.Rul
 		"release_roots", len(releaseRoots))
 	go authority.Intermediates(ctx, pool, renewBefore)
 	return authority, nil
+}
+
+// introspectionClock is the clock an introspection answer's valid_for is counted on
+// (oauth.Config.IntrospectionNow): nil, the system's, unless
+// BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE names the local stack's file, whose Go duration moves
+// it as BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's moves the proxy's authority (proxy.OffsetFileClock,
+// read again at every reading). A file that cannot be read or holds no duration refuses the boot,
+// naming the setting.
+func introspectionClock(cfg config.Config) (func() time.Time, error) {
+	if cfg.IntrospectionTestClockOffsetFile == "" {
+		return nil, nil
+	}
+	clock, err := proxy.NewOffsetFileClock(cfg.IntrospectionTestClockOffsetFile)
+	if err != nil {
+		return nil, fmt.Errorf("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE: %w", err)
+	}
+	slog.Info("introspection clock", "source", "offset file", "file", cfg.IntrospectionTestClockOffsetFile)
+	return clock.Now, nil
 }
 
 // readProxyReleaseRoots is BROKER_PROXY_RELEASE_ROOTS_FILE's roots, none for an empty path. A
@@ -1677,73 +1727,71 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // decisions, revokes and lists and its chain check ask who is a member of a group.
 func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, kms *secrets.KMS, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
 	githubApp := newGitHubApp(cfg, retry, kms)
+	// The installations listing every GitHub App release behind the airlock reads its slots from
+	// (secrets.GitHubApp.Metadata, MetadataKMS), one for the process, held ten minutes and read again
+	// at a release that names an account it does not show.
+	githubApp.Listings = &secrets.InstallationListings{}
 	// The grant re-checks compare a frozen source under the two prefixes in the store's own source
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
 	// (BROKER_SECRETS_SECOND_PREFIX), and nothing else of the broker reads the second.
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
+	// Each type whose minter calls an endpoint the local stack stands in for carries that stand-in
+	// when the stack named it, and the real one otherwise: a minter left zero mints against
+	// GitHub, Google and Anthropic themselves. Each type's metadata reader comes from the same
+	// minter: what a session's release of a name behind the airlock reads in place of a mint.
+	minters := typeMinters(
+		githubApp,
+		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
+		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
+		// The google-service-account minter takes the deployment's binding of each of its
+		// secrets to the one account it may mint for, the policy configuration's
+		// (policy.Configuration.ServiceAccounts, BROKER_SERVICE_ACCOUNT_SECRETS): the broker
+		// holds Token Creator on every bound account, so the binding and not the secret's
+		// stored value is what chooses the account, and a secret the deployment binds to none
+		// mints nothing. It still impersonates with the broker pod's own Workload Identity
+		// credentials, which it finds on its first mint and keeps, and asks Google's own IAM
+		// endpoint. It is passed by pointer because that is where it keeps those credentials.
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
+		// The anthropic-federation minter takes the same binding: the broker may mint the
+		// identity token of every bound account, so the binding chooses the account. Each
+		// exchange presents an identity token read for it alone (no cache), which it sends
+		// once, and counts that one attempt on the same Retry. The local stack names its
+		// stand-ins of the exchange and of IAM's generateIdToken; empty, each is the real one.
+		&secrets.AnthropicFederation{
+			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
+			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
+			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
+			Retry:         retry,
+		})
 	m := &requests.Machine{
 		Store: st, Policy: current, Secrets: secretStore, PendingTTL: agentSecretPendingTTL,
 		SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Replay: replay,
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
-		AzureLoginSecret:  cfg.AzureLoginSecret,
-		// Each type whose minter calls an endpoint the local stack stands in for carries that
-		// stand-in when the stack named it, and the real one otherwise: a minter left zero mints
-		// against GitHub, Google and Anthropic themselves, and the azure-login minter reaches the
-		// cluster's API as its pod does (azureKubernetes).
-		Minters: typeMinters(
-			githubApp,
-			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
-			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-			// The google-service-account minter takes the deployment's binding of each such
-			// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
-			// broker holds Token Creator on every bound account, so the binding and not the
-			// secret's stored value is what chooses the account, and a secret the deployment
-			// binds to none mints nothing. It still impersonates with the broker pod's own
-			// Workload Identity credentials, which it finds on its first mint and keeps, and
-			// asks Google's own IAM endpoint. It is passed by pointer because that is where it
-			// keeps those credentials.
-			&secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets, Retry: retry},
-			// The anthropic-federation minter takes the same binding: the broker may mint the
-			// identity token of every bound account, so the binding chooses the account. Each
-			// exchange presents an identity token read for it alone (no cache), which it sends
-			// once, and counts that one attempt on the same Retry. The local stack names its
-			// stand-ins of the exchange and of IAM's generateIdToken; empty, each is the real one.
-			&secrets.AnthropicFederation{
-				Accounts:      cfg.ServiceAccountSecrets,
-				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
-				TokenURL:      cfg.AirlockTestAnthropicTokenURL,
-				Retry:         retry,
-			}),
+		AzureLoginSecret:  cfg.PolicyConfiguration.AzureLoginSecret,
+		Minters:           minters,
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
-		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
-		// endpoint and retry, a github-app-kms secret's as a github-app secret's, each counted
-		// under its own type: the revoke carries the token itself, and no App JSON Web Token. A
-		// github-installations token has no give-back: it is the token the secret stores, which
-		// every other release of it hands over too. Nor has the scope's token of a value-token
-		// profile behind the airlock, which every release of the scope is served.
+		// the mint, or a value minted for a check that no pod's proxy took - goes back to GitHub
+		// through the same minter's endpoint and retry, a github-app-kms secret's as a github-app
+		// secret's, each counted under its own type: the revoke carries the token itself, and no
+		// App JSON Web Token. A github-installations token has no give-back: it is the token the
+		// secret stores, which every other release of it hands over too. Nor has the scope's token
+		// of a value-token profile behind the airlock, which every release of the scope is served.
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack, policy.TypeGitHubAppKMS: githubApp.GiveBackKMS},
 		ScopeTokenCheck: githubApp.TokenLive,
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
-		// BROKER_SIGNIN=off: nobody signs in to approve, so a name that would wait for a
-		// person is denied at once.
-		SignInOff: cfg.SignInOff,
-		// BROKER_GITHUB_APP_FIELD=off: the github_app field an agent-secrets of a release before
-		// --target sends is refused 400 GITHUB_APP_FIELD_REMOVED rather than answered. Unset, it
-		// is answered for the requesters and the secrets below, and for nothing else.
-		GitHubAppFieldOff: cfg.GitHubAppFieldOff,
-		// BROKER_GITHUB_APP_FIELD_REQUESTERS: the registered services and people that field is
-		// answered for, separated by commas or spaces. Unset, the broker answers no service at
-		// all, and a person asking for their own App is answered whatever it names, so a
-		// deployment's own value is what turns the answer on for its pods.
-		GitHubAppFieldRequesters: cfg.GitHubAppFieldRequesters,
-		// BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets that field hands over
-		// outside the airlock, separated by commas or spaces. Unset, the broker names none, so
-		// it answers the field for no secret at all.
-		GitHubAppFieldSecrets: cfg.GitHubAppFieldSecrets,
-		Groups:                groupReader,
+		// The sign-in switch and the github_app field's switch and two lists are the policy
+		// configuration's (policy.Configuration.SignInOff, GitHubAppFieldOff,
+		// GitHubAppFieldRequesters and GitHubAppFieldSecrets, which document BROKER_SIGNIN,
+		// BROKER_GITHUB_APP_FIELD and its two lists), so the machine runs with what the
+		// configuration's digest certifies.
+		SignInOff:                cfg.PolicyConfiguration.SignInOff,
+		GitHubAppFieldOff:        cfg.PolicyConfiguration.GitHubAppFieldOff,
+		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
+		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
+		Groups:                   groupReader,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader
@@ -1897,21 +1945,24 @@ func settingsNamed(cfg config.Config) map[string]string {
 	return named
 }
 
-// policyLoader is the loader of the broker's policy: the namespace secretStore holds under
-// BROKER_SECRETS_PREFIX, the registered services, the service-account bindings, the profiles file,
-// the store-read counter on registry, groupReader, which the loader's Current stamps on every set
-// it makes live and names each full load's groups to, whether the uppercase names are off
-// (BROKER_UPPERCASE_NAMES), and githubApp, the broker's GitHub App minter, whose check of each
-// github-app-kms binding (secrets.GitHubApp.CheckValue) the first load and each new binding run,
-// so a pod serves no binding GitHub answers another App for.
-func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, githubApp secrets.GitHubApp) policy.Loader {
+// policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
+// runs with and which its digest certifies (policy.Loader.Configuration): the namespace
+// secretStore holds under BROKER_SECRETS_PREFIX, the registered services, the service-account
+// bindings, the project check and whether the uppercase names are off; beside it, revisions, the
+// policy head every load commits to, the profiles file, the store-read counter on registry,
+// groupReader, which the loader's Current stamps on every set it makes live and names each full
+// load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
+// broker's GitHub App minter, whose check of each github-app-kms binding
+// (secrets.GitHubApp.CheckValue) the first load and each new binding run, so a pod serves no
+// binding GitHub answers another App for.
+func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, githubApp secrets.GitHubApp) policy.Loader {
 	// The policy serves each profile by its name, checked against its source at every publish,
 	// and folds each profile's digest into its version, so an edit of a profile's entry ends that
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
 	// secret, whose tokens a profile alone scopes.
-	return policy.Loader{Store: secretStore, Prefix: cfg.Secrets.Prefix(), Services: serviceNames(cfg), ServiceAccounts: cfg.ServiceAccountSecrets, Profiles: profiles,
+	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
 		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
-		UppercaseNamesOff: cfg.UppercaseNamesOff, CheckValue: githubApp.CheckValue}
+		CheckValue: githubApp.CheckValue}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
@@ -1930,11 +1981,15 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
+		if errors.Is(err, policyrev.ErrHeadMoved) {
+			return nil, fmt.Errorf("broker: the policy head moved on all three initial loads; startup refused: %w", err)
+		}
 		return nil, err
 	}
 	firstReads, cancel := context.WithTimeout(serving, wait)
 	groupReader.WaitReads(firstReads)
 	cancel()
+	policy.NewPolicyGauges(registry, current)
 	policy.NewUnservableSecrets(registry, current)
 	return current, nil
 }
@@ -1957,7 +2012,7 @@ func judgeDispatch(cfg config.Config) *judge.Dispatch {
 
 // The request machine answers every question the model judge asks of the broker. The assertion
 // lives here, where the two already meet, and never in internal/cipher/requests: that package
-// must not import the judge, since the judge imports it. Breaking either of the three methods
+// must not import the judge, since the judge imports it. Breaking any method of judge.Requests
 // fails this build rather than a deployment's first judged request.
 var _ judge.Requests = (*requests.Machine)(nil)
 
@@ -1994,7 +2049,7 @@ func wireJudge(ctx context.Context, cfg config.Config, m *requests.Machine, disp
 		// config.Load refuses a judge beside BROKER_SIGNIN=off, so an off broker always lands here,
 		// and its line says what such a broker does with a request a person would decide.
 		detail := "none of " + strings.Join(config.JudgeSettings, ", ") + " is set, so every human-tier request waits for the person who decides it today"
-		if cfg.SignInOff {
+		if cfg.PolicyConfiguration.SignInOff {
 			detail = "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide"
 		}
 		slog.Info("model judge", "state", "off", "detail", detail)
@@ -2037,16 +2092,29 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 
 // logIntrospectors logs, once at boot, what BROKER_EXCHANGE_INTROSPECTORS binds: how many exchange
 // entries, none being a broker whose every token every listed caller reads back, and a line for
-// each bound entry naming its account and the listed accounts that alone read its tokens back, in
-// the order of the accounts' addresses.
+// each bound entry naming its account and the listed accounts that alone read its tokens back, the
+// NATS auth service as nats, in the order of the accounts' addresses.
 func logIntrospectors(cfg config.Config) {
 	slog.Info("introspection bindings", "entries", len(cfg.Introspectors))
 	for _, account := range slices.SortedFunc(maps.Keys(cfg.Introspectors), func(a, b identity.Account) int { return strings.Compare(a.Address, b.Address) }) {
 		readers := make([]string, len(cfg.Introspectors[account]))
 		for i, reader := range cfg.Introspectors[account] {
 			readers[i] = reader.Address
+			if reader == config.NATSAuthReader() {
+				readers[i] = config.NATSAuthReaderWord
+			}
 		}
 		slog.Info("introspection binding", "account", account.Address, "introspectors", strings.Join(readers, " "))
+	}
+}
+
+// natsIntrospect is the NATS auth service's read of a session's token: provider's introspection
+// as the reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
+// it to accounts that leave nats out is answered not live, and refused at the hub, as it is to a
+// listed caller its entry does not name. A token bound to none is read as before.
+func natsIntrospect(provider *oauth.Provider) func(context.Context, string) (oauthwire.Introspection, error) {
+	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		return provider.IntrospectAs(ctx, token, config.NATSAuthReader())
 	}
 }
 
@@ -2082,11 +2150,12 @@ func recordFirstIssuer(ctx context.Context, st *store.Store, issuers []oidc.Name
 
 // serviceNames is every registered service, sorted and each once: BROKER_SERVICES' and
 // BROKER_VM_SERVICES'. The policy loader serves a secret whose owner tag names one of them as that
-// service's, and refuses any other owner that is not a person.
+// service's, and refuses any other owner that is not a person. It is the policy descriptor's
+// registered_services (config.Config.PolicyConfiguration), the set config.Load's one parse of the
+// policy settings resolved (config.LoadPolicyInputs), so the loader and `policy-config descriptor`
+// read one registry and cannot disagree.
 func serviceNames(cfg config.Config) []string {
-	names := slices.AppendSeq(slices.Collect(maps.Values(cfg.ServicesByAccount)), slices.Values(cfg.Identity.Services()))
-	slices.Sort(names)
-	return slices.Compact(names)
+	return cfg.PolicyConfiguration.RegisteredServices
 }
 
 // issuerKeys reads issuer's published signing keys at boot, for Google's and GitHub's issuers: the
@@ -2102,26 +2171,29 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	return oidc.NewKeys(discovery, issuer)
 }
 
-// typeMinters is the broker's minter for each type. Its arguments are the production minters in
-// newRequestMachine; a test passes ones aimed at its own endpoints and projected token file, and
-// its own binding of each google-service-account and anthropic-federation secret to the account
-// that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
-// no binding at all mints no secret of that type. The google-service-account and
-// anthropic-federation minters are pointers: a method value would otherwise copy the credentials
-// each caches away from the minter every later mint reads. The other three are copied, and each
-// Retry they hold is a pointer, so minters given one Retry still draw from its one budget; the
-// GitHub App minter's KMS is a pointer too, so every copy of its github-app-kms minter reuses the
-// one token KMS keeps for each App. The github-installations minter takes no setting and calls no
-// endpoint: it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.Minter {
-	return map[string]requests.Minter{
-		policy.TypeGitHubApp:            githubApp.Mint,
-		policy.TypeGitHubAppKMS:         githubApp.MintKMS,
-		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{}.Mint,
-		policy.TypeGoogleLogin:          googleLogin.Mint,
-		policy.TypeAzureLogin:           azureLogin.Mint,
-		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
-		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
+// typeMinters registers each type's mint and metadata read together. The metadata answers from
+// the same minter's settings what its release would mint without minting it
+// (requests.Machine.Minters). Its arguments are the production minters in newRequestMachine; a
+// test passes ones aimed at its own endpoints and projected token file, and its own binding of
+// each google-service-account and anthropic-federation secret to the account that minter may mint
+// for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given no binding at all
+// mints no secret of that type. The google-service-account and anthropic-federation minters are
+// pointers: a method value would otherwise copy the credentials each caches away from the minter
+// every later mint reads. The other three are copied, and each Retry and the GitHub App listing
+// cache they hold are pointers, so minters given one Retry still draw from its one budget and
+// read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
+// KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:
+// it reads the tokens the secret stores, so it is built here.
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.TypeMinter {
+	installations := secrets.GitHubInstallations{}
+	return map[string]requests.TypeMinter{
+		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
+		policy.TypeGitHubAppKMS:         {Mint: githubApp.MintKMS, Metadata: githubApp.MetadataKMS},
+		policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
+		policy.TypeGoogleLogin:          {Mint: googleLogin.Mint, Metadata: googleLogin.Metadata},
+		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
+		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
+		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
 	}
 }
 
@@ -2311,9 +2383,11 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
+// endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
+// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `issuer-keys`
+// (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
+// `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
+// policyconfig.go) and `policy-head` (policyHeadCommand, policyhead.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -2322,8 +2396,8 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
-// reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
+// refused the same way, naming the one that replaced it. The names are few enough that a switch
+// reads as one thing, where cmd/dispatch/subcommands.go, with many more, keeps a table.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case endSessionsCommand:
@@ -2332,6 +2406,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return endSessions(ctx, strings.TrimSpace(args[1]), stdout, stderr)
+	case issuerKeysCommand:
+		return runIssuerKeys(ctx, args[1:], stdout, stderr)
 	case versionsCommand:
 		if len(args) != 1 {
 			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", versionsCommand)
@@ -2350,13 +2426,23 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return runProfilesCheck(args[2:], stdout, stderr)
+	case approvalsCommand:
+		if len(args) < 2 || args[1] != approvalsCountCommand {
+			fmt.Fprintln(stderr, approvalsCountUsage)
+			return 2
+		}
+		return runApprovalsCount(args[2:], stdout, stderr)
+	case policyConfigCommand:
+		return runPolicyConfig(args[1:], stdout, stderr)
+	case policyHeadCommand:
+		return runPolicyHead(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s add|activate <id>|list, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
 	return 2
 }
 

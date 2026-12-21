@@ -365,11 +365,11 @@ type servedOwnerTokens struct {
 	owner string
 }
 
-func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	if !strings.EqualFold(owner, t.owner) {
 		return appauth.Lease{}, fmt.Errorf("no installation of the %s App on %s covers the repository", role, owner)
 	}
-	return t.roleTokens.Token(ctx, role, owner, []string{"legion"})
+	return t.roleTokens.Token(ctx, role, owner)
 }
 
 // A transfer the deployment configures as a pair (`repository_renames`) leaves no record: GitHub

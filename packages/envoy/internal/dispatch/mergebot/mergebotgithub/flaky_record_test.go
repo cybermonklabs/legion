@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func recordTime(s string) time.Time {
@@ -90,6 +91,16 @@ func TestFlakyRecordACaseRowAuthorizesNoTarget(t *testing.T) {
 }
 func TestFlakyRecordACompleteRecordWithoutTheRowIsFalseWithNoError(t *testing.T) {
 	confirms(t, selectedRecord(t, recordFixture(t)), "//pkg:x_test", strings.Repeat("b", 64), 99, recordTime("2026-12-09T01:00:00Z"), false)
+}
+
+// A main record of a repository whose objects GitHub names in SHA-256 names its main commit by 64
+// hex digits, and its rows admit as a SHA-1 repository's 40 do (the test above them).
+func TestFlakyRecordOfASHA256RepositoryAdmitsItsRow(t *testing.T) {
+	data := changedRecord(t, func(m map[string]any) {
+		rows := m["confirmed_flaky"].([]any)
+		rows[0].(map[string]any)["main_commit"] = strings.Repeat("1", 64)
+	})
+	confirms(t, selectedRecord(t, data), "//pkg:x_test", recordKey, 99, recordTime("2026-12-09T01:00:00Z"), true)
 }
 
 func publication(id int64, created string) mergebotgithub.RecordPublication {
@@ -219,7 +230,7 @@ func TestFlakyRecordAFailedSelectionUsesNoCachedAnswer(t *testing.T) {
 		case "/repos/" + repo + "/actions/runs/10":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "path": mergebotgithub.MainRecordWorkflow, "head_branch": "main", "head_repository": map[string]any{"full_name": repo}, "status": "completed", "conclusion": "success"})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/1":
 			_, _ = w.Write(z)

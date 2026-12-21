@@ -22,7 +22,7 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"),
 		policytest.Secret("BOTH_GROUP_KEY", record.GroupPrefix+"both@example.com", policy.TierHuman, "both-v1"))
 	withSharedToken(t, m)
-	directory := withGroupApprovers(t, m, fixtureOperator)
+	directory := withGroupApprovers(t, m, "", fixtureOperator)
 	directory.Set("both@example.com", fixtureOperator, otherPerson)
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"INFRA": publicTeam,
@@ -104,7 +104,7 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 	}
 	remember(revoked, "revoked grant approved by A", false, false)
 	pod, key = service("expired")
-	expiredRequest, err := m.Create(t.Context(), pod, signRequestFor(t, m, key, 120, "A_KEY"), "")
+	expiredRequest, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequestFor(t, m, key, 120, "A_KEY"), "")
 	if err != nil {
 		t.Fatalf("create the grant to expire: %v", err)
 	}

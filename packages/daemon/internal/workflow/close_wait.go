@@ -43,23 +43,13 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 }
 
 // closeWaitFrom is closeWait with entered as the issue's newest entry into verifying: the moment
-// of a merge that enters it now, at which no read made before counts. The tree is read as the
-// store holds it, with issue in place of the issue's own row: a merge that enters verifying reads
-// the issues beneath it with the issue already there, so a child the daemon held at admitted under
-// it in merging counts as beneath it once it is no longer accepted (record.Accepted). The pull
-// requests of the issue's set that hold its close are setHolds' own, so a link added while the
-// issue waits in verifying holds its close there as it held the move into verifying
-// (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
-// where none holds.
+// of a merge that enters it now, so a read from before the merge does not count. The caller's
+// issue can hold a more recent merge than the stored row. The pull requests in the issue's
+// set that remain open hold the close as they held the move into verifying.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, entered time.Time) (closeView, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
 		return closeView{}, err
-	}
-	for i := range members {
-		if members[i].Key == issue.Key {
-			members[i] = issue
-		}
 	}
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
 	if err != nil {
@@ -1431,11 +1421,10 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // suspends a merged child's pod where its production check closed while it stood in verifying. In
 // a lingering tree no transition runs, so the close writes the member's done directly, as a merge
 // in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
-// withdrawal that left the close waiting for nothing. The move is that of the task that merges
-// (mergingScope), whose merge the issue waited on and which stands in verifying over its done
-// (TaskScope.at): the issue's every other task is done already. That task is done already too, and
-// stays where it stands (Walk.Place), as a leave's task does (endTasks): at its merge, or where the
-// end of a next change with no pull request left it (endChange).
+// withdrawal that left the close waiting for nothing. The closing row comes from the task that
+// merges (mergingScope), which stands in verifying over its done (TaskScope.at). It keeps its
+// place: at its merge, or where the end of a next change with no pull request left it (endChange).
+// In the lingering close, the other tasks end where they stand too (closeLingeringMember).
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	s, err := e.mergingScope(ctx, tx, issue)
@@ -1480,10 +1469,12 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
 // lingering tree, on row, the table's row out of verifying: the status done, the move's end named
 // at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
-// step and no reader reads that end (standingStep), its task done where it stands (closeOnChecks),
-// the issue written where its tasks put it (putScope), and child-closed to the architect above a
-// child. It retires nobody and suspends nothing: the linger's own rows already did, and the tree's
-// close retires every member's claims.
+// step and no reader reads that end (standingStep), each task of the run ended where it stands
+// (endTasks), as a leave ends them, so a task held for the verifying ends with the rest and the own
+// state the last move leaves is done's, the issue written where its tasks put it (putScope), and
+// child-closed to the architect above a child. The lingering tree owns worker retirement and pod
+// suspension. The production-check and retro handlers suspend the pod only when neither has open
+// work.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
@@ -1492,7 +1483,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err := e.nameMoveEnd(ctx, s, TriggerChecksPassed, placeNamed(s.walk.Place, row.To), record.PhaseRow{}); err != nil {
 		return err
 	}
-	if err := e.moveTask(ctx, tx, &s, row.To, s.walk.Place, record.TaskDone); err != nil {
+	if err := e.endTasks(ctx, tx, &s.issue, row.To, record.DoneStatus); err != nil {
 		return err
 	}
 	if status != "" {
@@ -1807,28 +1798,29 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // issue run again keeps the snapshot of an earlier generation's merge (Issue.Merge), which no clear
 // touches, and its own work has not merged. The current generation's work merged where the issue
 // waits in verifying, where a next change of it runs (record.OnNextChange), or where its own pull
-// request row merged in its run: each clear of a generation deletes every row that is not open
-// (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
-// request merged before it reached merging. No fact records a merge that GitHub's own time places
-// before the run, neither the read of a link (earlierRunCause,
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
-// delivers late (earlierRunChange), and a change of no known time counts in the run; the issue's
-// own merge that GitHub made while its run had no start is recorded, and the start its first phase,
-// or its retro step where the record holds no row of the run, writes is one at which that merge
-// counts (runStart). The row's merge counts by the rule of the issue's own merge at a leave
-// (madeInRun, own): where GitHub made it in the second of the run's start or later (changedInRun;
-// record.RunRetro, a carried start included), where no merged_at is known, or whenever it did in
-// a run the record holds no start of (dispatch://INFRA-5910 D6). Where it does not, the row counts
-// where the leave would take it: the merged row the issue's snapshot names, while the record holds
-// it (heldSnapshotMerge, the one rule of the leave and of this door; decision
-// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which a merged row a release
-// before this one wrote reaches where its known merged_at is before the run's start; main's rule
-// decides there (D10), so an architect's done on such a child is set back as on main. A row whose
-// merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue: it moved no phase, and its architect ends the issue with done
-// (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
-// (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
-// CloseRootRefusal both call).
+// request row merged in its run. A generation clear deletes ended rows except those whose end was
+// written while the issue worked in another repository (record's notOpen), which cannot supply
+// the issue's own merge. A tree clear also keeps the own pull request of a member standing at its
+// merge (record.Postgres.keptAtMerge): the member keeps its generation.
+// No fact records a merge that GitHub's own time places before the run, neither the read of a link
+// (earlierRunCause, dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a
+// merge event GitHub delivers late (earlierRunChange), save the merge of the own pull request of a
+// task standing at its merge, which is that task's whatever its date, and a change of no known
+// time counts in the run; the issue's own merge that GitHub made while its run had no start is
+// recorded, and the start its first phase, or its retro step where the record holds no row of the
+// run, writes is one at which that merge counts (runStart). The row's merge counts by the leave's
+// rule of the issue's own merge (ownMergeOfRun). A merged own row a release before this one wrote
+// counts by it too: migration 20261204192929 set merged_as_own on every merged row not into
+// another issue's branch, so the door counts it and an architect's done on such a child is set
+// back. Where the rule does not count the row, the row counts where the leave would take it: the
+// merged row the issue's snapshot names, while the record holds it (heldSnapshotMerge, the one rule
+// of the leave and of this door; decision
+// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c). A row whose merge was
+// recorded as one into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no phase, and its
+// architect ends the issue with done (otherIssueBaseReason). It is the one statement of the rule
+// for a child's architect's done (closesByChecks) and a root's close_root (closeRootRefusal, which
+// closeRoot and the route's CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
@@ -1845,7 +1837,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return false, err
 	}
-	if madeInRun(&row, true, issue, run) {
+	if ownMergeOfRun(&row, issue, run) {
 		return true, nil
 	}
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "the door of a done or close_root") != nil, nil

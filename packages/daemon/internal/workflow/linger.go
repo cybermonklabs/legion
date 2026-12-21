@@ -447,10 +447,9 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 // endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,
 // with the phase to (moveTask on each task's scope, leaveState), at the place the task stands
 // (Walk.Place), whether to is done or verifying, on the scopes read on issue as the caller passes
-// it, and gives issue the running steps and the own state the last move left (moveTask, which
-// reads that state from every task of the plan as the moves leave them: to's own once each task
-// is done or left). A leave ends its tasks here (endTaskWithLeave), and so does the end of a next
-// change with no pull request (endChange).
+// it. A bulk end replaces any earlier verifying with the state the caller requested, regardless
+// of which task moves last. The last move reads that state from every task as the moves leave
+// them (moveTask): to's own once each task is done or left.
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
@@ -458,6 +457,7 @@ func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, t
 	}
 	for i := range scopes {
 		s := &scopes[i]
+		s.issue.OwnState = record.IssueStateNone
 		if err := e.moveTask(ctx, tx, s, to, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
@@ -589,12 +589,15 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
-// (madeInRun), and a merge of another pull request of the set only where it went into no other
-// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's. Where none counts,
-// the merge the snapshot names, while the record holds its row merged, is the run's one merge
-// (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
-// production check of its own (the leave, openChecksInVerifying), and the newest of them is the
-// merge snapshot (newestMergeOfRun).
+// (madeInRun); the issue's own row counts also where it merged as its task's own
+// (record.PullRequest.MergedAsOwn) whatever its date, since the at-merge rule records the own merge
+// of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
+// merged own row the clear leaves is this generation's. A merge of another pull request of the set
+// counts only where it went into no other issue's branch (record.PullRequest.MergedIntoIssueBase)
+// and is no other task's. Where none counts, the merge the snapshot names, while the record holds
+// its row merged, is the run's one merge (heldSnapshotMerge), whose reader names the caller in its
+// log line. Each merge it answers opens a production check of its own (the leave,
+// openChecksInVerifying), and the newest of them is the merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -610,7 +613,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
+	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
 		merges = append(merges, own)
 	}
 	for at := range set {
@@ -719,6 +722,14 @@ func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record
 	return changedInRun(pr.MergedAt, own, issue, run)
 }
 
+// ownMergeOfRun says whether pr, the issue's own merged row, is a merge of issue's run: GitHub made
+// it in the run (madeInRun), or it merged as its task's own whatever its date
+// (record.PullRequest.MergedAsOwn). The leave (mergesOfRun) and the door of a done
+// (mergedThisGeneration) both count the own row by it.
+func ownMergeOfRun(pr *record.PullRequest, issue record.Issue, run *record.RunRetro) bool {
+	return madeInRun(pr, true, issue, run) || pr.MergedAsOwn
+}
+
 // changedInRun says whether a change GitHub made at made to a pull request of issue's set is of its run.
 func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunRetro) bool {
 	if made.IsZero() {
@@ -752,11 +763,24 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
 // branch. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
-// where the project checks production.
+// where the project checks production. A path a merge into another issue's join branch strands
+// (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
+// branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
+// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
+// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
+// carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
+// applied.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
 		switch {
+		case path.stranded != nil:
+			if path.stranded.Repo == pr.Repo && path.stranded.Number == pr.Number {
+				continue
+			}
+			if err := e.strandedNotice(ctx, tx, issue, pr.Branch, path.stranded); err != nil {
+				return err
+			}
 		case path.waitFor != "" && e.checkRole() != "":
 			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
@@ -764,6 +788,11 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 				return err
 			}
 		case path.carrier != nil:
+			if pr.MergedIntoIssueBase {
+				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
+					return err
+				}
+			}
 			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
 				return err
 			}
@@ -1004,11 +1033,12 @@ func InWorkflow(issue record.Issue) bool {
 // of the retro the root's own close starts or keeps (plan.agent, where plan is of a retro), and the
 // worker of each open production check of a member whose work does not run again. Each keeps its
 // turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a spared
-// claim. The retro's end writes it (finishRetroAfterClose), and so does the close of the issue's
-// last open check (checkClosed). Of the claims it spares, the root's own are told that the phase
-// work of a turn they are in stops (tellKeptTurns, with by, who moved the root): each retro's agent
-// as a retro's agent, and each checking worker as the checking worker; a member's issue did not
-// close, so its claims are told nothing.
+// claim. The retro's report or bound stops its agent and writes it (finishRetroAfterClose), and the
+// close of the issue's last open check stops its worker and writes it (checkClosed). Of the claims
+// it spares, the root's own are told that the phase work of a turn they are in stops
+// (tellKeptTurns, with by, who moved the root): each retro's agent as a retro's agent, and each
+// checking worker as the checking worker; a member's issue did not close, so its claims are told
+// nothing.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
@@ -1099,19 +1129,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // (record.Issue.CarriesRun is false at phase.Admitted), so the new root carries none either, and
 // its re-admission is another tree's work arriving rather than its own coming back: it is
 // checked against its blockers as any other arrival is (blockers.Exempt).
-//
-// Under a done root the rule is the member's own state and not why it waited: its tree closed
-// and it never started. A member standing at admitted is handed over whatever held it there — an
-// unfinished Dispatch blocker, an ancestor the daemon had accepted (record.HeldUnderAccepted),
-// such an ancestor that left the workflow during the linger, the children-first wait of a parent
-// whose own children are still open, or the admission cap alone, which counts issues and so
-// leaves a released child standing at admitted for a slot. The last two are ordinary rather than
-// rare under that cap, which is why the state and not the hold is read. Nothing would start such
-// a member where it stands: its tree has closed, the line offers a slot to nothing of a closed
-// tree, and a status it already carries moves nobody, so a member left todo at admitted in a
-// closed tree is left there for good — which is the whole of what the hand-over prevents. The
-// hold is not read because it can be gone by the expiry while the member still stands there: an
-// ancestor that held it can merge, or be moved to done or to backlog, during the linger.
 //
 // It is the record's status (record.Issue.Status) that says a member is in the workflow, under
 // either rule, and under a done root the phase is not read at all: a member a person took out of

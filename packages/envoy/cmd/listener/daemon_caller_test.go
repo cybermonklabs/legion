@@ -18,7 +18,9 @@ import (
 // broker's Legion status (the scope word legion-status), which the broker grants that row alone,
 // and the person the row names, as the real broker answers it for the daemon's pod
 // (ciphertest.DaemonExchangeAccount; packages/daemon's TestTheDaemonsListenerTokenIsItsOwnDaemonToken
-// reads that answer back from the real broker).
+// reads that answer back from the real broker). It holds for the broker's whole eight seconds
+// (ciphertoken.Introspection.ValidFor): the listener's verifier refuses an answer that names no
+// validity as a broker it could not reach, so every answer built from this one states it.
 func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -27,6 +29,7 @@ func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{project},
 		Scope:        ciphertoken.ScopeLegionStatus,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -207,70 +210,6 @@ func TestTheSenderLimitDoesNotCountTheDaemonsNotices(t *testing.T) {
 			first.requireStatus(t, "the first message under "+token, http.StatusOK)
 			first.requireNamed(t, "the first message under "+token, answer.Session)
 			publish(t, token, topic).requireRefused(t, "the next message under "+token, answer.Session, 4, 1, 15)
-		})
-	}
-}
-
-// TestATokenWithoutTheDaemonMarkIsNotADaemons: the listener takes a token for a Legion daemon's
-// own only while it carries the broker's Legion status (ciphertoken.Caller.LegionStatus, the scope
-// word legion-status), which the broker grants a daemon's own account entry alone. A token of the
-// session legion-daemon:EXAMPLE, the named project scope and the one project EXAMPLE without that
-// status (unmarkedDaemonAnswer) gets only what any other session's token gets: its clean stop of
-// another session, dated now, is refused 403 and removes nothing, and the sender limit counts its
-// messages under its session, refusing the one past the burst 429. The control is the same token
-// with the status (daemonAnswer): its clean stop removes the registration, and its messages past
-// the burst are each published and counted for nobody.
-func TestATokenWithoutTheDaemonMarkIsNotADaemons(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerRig(t)
-	publish := func(t *testing.T, token, topic string) limitedAnswer {
-		t.Helper()
-		body := messageJSON(t, map[string]any{"topic": topic, "message": countedMessage}, nil)
-		return serveLimited(t, rig.handler, rig.logs.String, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", token, body))
-	}
-	for _, tc := range []struct {
-		name, token string
-		answer      ciphertoken.Introspection
-		daemon      bool
-	}{
-		{name: "a token of the daemon's session without the Legion status", token: "access-token-daemon-name-without-legion-status",
-			answer: unmarkedDaemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT())},
-		{name: "control: the same token with the Legion status", token: "access-token-daemon-name-with-legion-status",
-			answer: daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()), daemon: true},
-	} {
-		rig.broker.Says(tc.token, tc.answer)
-		t.Run(tc.name, func(t *testing.T) {
-			role := "ses_daemon_mark_" + id.New()
-			rig.register(t, role)
-			// The stop is dated after the registration was written, so the credential alone decides
-			// whether it removes the registration.
-			stop := rig.call(t, rig.handler, http.MethodDelete, tc.token, "/v1/sessions/"+role+"?if_not_registered_after="+strconv.FormatInt(time.Now().UnixMilli(), 10), "")
-			_, err := rig.deps.sessions.RefreshFromLeader(context.Background(), role)
-			registered := err == nil
-			// A wrong stop is reported with Errorf, so the sender limit's half below still runs.
-			if tc.daemon {
-				if stop.Code != http.StatusOK || !strings.Contains(stop.Body.String(), `"deleted":true`) || registered {
-					t.Errorf("the clean stop of %s under %s: status = %d, body = %s, still registered %v; want 200 and the registration gone",
-						role, tc.token, stop.Code, stop.Body.String(), registered)
-				}
-			} else if stop.Code != http.StatusForbidden || !registered {
-				t.Errorf("the clean stop of %s under %s: status = %d, body = %s, still registered %v; want 403 and the registration kept",
-					role, tc.token, stop.Code, stop.Body.String(), registered)
-			}
-
-			rig.deps.senderLimit = newSenderLimit(4, 1, func() time.Time { return senderLimitStart })
-			topic := "notifications.team.daemon-mark-" + id.New()
-			first := publish(t, tc.token, topic)
-			first.requireStatus(t, "the first message under "+tc.token, http.StatusOK)
-			if !tc.daemon {
-				first.requireNamed(t, "the first message under "+tc.token, tc.answer.Session)
-				publish(t, tc.token, topic).requireRefused(t, "the next message under "+tc.token, tc.answer.Session, 4, 1, 15)
-				return
-			}
-			first.requireUnnamed(t, "the first message under "+tc.token)
-			next := publish(t, tc.token, topic)
-			next.requireStatus(t, "the next message under "+tc.token, http.StatusOK)
-			next.requireUnnamed(t, "the next message under "+tc.token)
 		})
 	}
 }

@@ -77,7 +77,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if after := f.count(t, "oauth_access_tokens"); after != before {
 		t.Fatalf("the trade stored %d access tokens; want none", after-before)
 	}
-	if answer, err := f.provider.Introspect(context.Background(), held); err != nil || answer.Active {
+	if answer, err := f.provider.IntrospectAs(context.Background(), held, testReader); err != nil || answer.Active {
 		t.Fatalf("the placeholder introspects as %+v, %v; want not live", answer, err)
 	}
 
@@ -90,7 +90,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if byHash, err := grants.MintedByPlaceholder(context.Background(), grant.PlaceholderSHA256); err != nil || byHash.ID != grant.ID {
 		t.Fatalf("the grant by its placeholder's hash = %+v, %v", byHash, err)
 	}
-	if len(grant.Scopes) != 1 || grant.Scopes[0] != "approve" || grant.Session != "ada-box-1" || grant.Extra[oauth.ClaimPerson] != person ||
+	if len(grant.Scopes) != 1 || grant.Scopes[0] != "approve" || grant.Session != "ada-box-1" || grant.Claims.Person != person ||
 		grant.EntryDigest != approveSettings().EntryDigest {
 		t.Fatalf("the grant = %+v; want the scope approve, session ada-box-1, %s and the entry digest", grant, person)
 	}
@@ -99,7 +99,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := f.provider.Introspect(context.Background(), minted)
+	answer, err := f.provider.IntrospectAs(context.Background(), minted, testReader)
 	if err != nil || !answer.Active || answer.Scope != "approve" || answer.ProjectScope != oauthwire.ProjectScopePerson ||
 		answer.Person != person || answer.Session != "ada-box-1" || len(answer.Projects) != 0 || answer.Thumbprint != thumbprint(t, pod) {
 		t.Fatalf("the minted token introspects as %+v, %v; want an approve-only token of %s bound to the pod's key", answer, err, person)
@@ -132,14 +132,14 @@ func TestAnApproveGrantNamesNoProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if projects, named := grant.Extra[oauth.ClaimProjects]; named || grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopePerson {
-		t.Fatalf("the grant's claims hold projects %v (%v) and project scope %v; want no projects and the project scope person", projects, named, grant.Extra[oauth.ClaimProjectScope])
+	if grant.Claims.Projects != nil || grant.Claims.ProjectScope != oauthwire.ProjectScopePerson {
+		t.Fatalf("the grant's claims hold projects %v (held %t) and project scope %v; want no projects and the project scope person", grant.Claims.Projects, grant.Claims.Projects != nil, grant.Claims.ProjectScope)
 	}
 	minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, newKey(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer, err := f.provider.Introspect(context.Background(), minted); err != nil || !answer.Active || len(answer.Projects) != 0 || answer.Scope != "approve" {
+	if answer, err := f.provider.IntrospectAs(context.Background(), minted, testReader); err != nil || !answer.Active || len(answer.Projects) != 0 || answer.Scope != "approve" {
 		t.Fatalf("the minted token introspects as %+v, %v; want live, scope approve, no project", answer, err)
 	}
 }

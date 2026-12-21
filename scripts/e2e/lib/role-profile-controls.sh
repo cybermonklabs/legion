@@ -65,9 +65,17 @@ control_mutation() {
       mutation_count=1
       ;;
     guidance-in-generic-prompt)
+      # The last line of its own (a letter or a digit, no heading or fence) of this checkout's role
+      # file for the implementer that names no skill:// and no agent="…": a name there would join
+      # the role prompts' references, which the boot gate asks the load probe for.
+      local roles line
+      roles=$(dirname "${BASH_SOURCE[0]}")/../../../.legion/roles/implementer.md
+      line=$(awk '{ t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t) }
+        t ~ /[[:alnum:]]/ && t !~ /^(#|```|~~~)/ && !index(t, "skill://") && !index(t, "agent=\"") { last = t }
+        END { print last }' "$roles")
       mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#'
-      mutation_mark='- **CI lanes (the negative control).**'
+      mutation_sed='$s#$#\n\n'$(printf '%s\n' "$line" | sed 's/[\\&#]/\\&/g')'#'
+      mutation_mark=$line
       mutation_count=1
       ;;
     *) return 1 ;;

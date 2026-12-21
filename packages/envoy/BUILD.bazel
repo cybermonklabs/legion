@@ -109,10 +109,12 @@ filegroup(
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/dispatch-freeze-test:all_files",
         "//packages/envoy/cmd/dispatch-grant:all_files",
+        "//packages/envoy/cmd/dispatch-migrate:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
@@ -123,6 +125,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/commitid:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
@@ -134,8 +137,10 @@ filegroup(
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
         "//packages/envoy/going:all_files",
+        "//packages/envoy/going/agentwire:all_files",
         "//packages/envoy/going/chips:all_files",
         "//packages/envoy/going/goingtest:all_files",
+        "//packages/envoy/hosttool:all_files",
         "//packages/envoy/httpoutage:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
@@ -165,6 +170,7 @@ filegroup(
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:all_files",
         "//packages/envoy/internal/bus/kvrecords:all_files",
         "//packages/envoy/internal/bus/signedrecord:all_files",
         "//packages/envoy/internal/census:all_files",
@@ -173,6 +179,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -191,11 +198,14 @@ filegroup(
         "//packages/envoy/internal/cipher/hold:all_files",
         "//packages/envoy/internal/cipher/identity:all_files",
         "//packages/envoy/internal/cipher/identity/boot:all_files",
+        "//packages/envoy/internal/cipher/identity/cmd/captureclaims:all_files",
         "//packages/envoy/internal/cipher/identity/github:all_files",
         "//packages/envoy/internal/cipher/identity/google:all_files",
         "//packages/envoy/internal/cipher/identity/identitytest:all_files",
         "//packages/envoy/internal/cipher/identity/kubernetes:all_files",
         "//packages/envoy/internal/cipher/judge:all_files",
+        "//packages/envoy/internal/cipher/jws:all_files",
+        "//packages/envoy/internal/cipher/jws/jwstest:all_files",
         "//packages/envoy/internal/cipher/kmssign:all_files",
         "//packages/envoy/internal/cipher/kmssign/kmssigntest:all_files",
         "//packages/envoy/internal/cipher/leasetime:all_files",
@@ -212,6 +222,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -345,6 +356,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+        "//packages/envoy/internal/dispatch/model/answercases:all_files",
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modelrun:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
@@ -369,6 +381,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/redeliver:all_files",
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
+        "//packages/envoy/internal/dispatch/rerank:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
         "//packages/envoy/internal/dispatch/reviewer:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",
@@ -508,6 +521,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -570,6 +584,7 @@ filegroup(
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
+        "//packages/envoy/loadtest/interestload:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/loadtest/natsmem:all_files",
         "//packages/envoy/lockwaittest:all_files",
@@ -655,10 +670,12 @@ filegroup(
         "//packages/envoy/cmd/dispatch:context_files",
         "//packages/envoy/cmd/dispatch-freeze-test:context_files",
         "//packages/envoy/cmd/dispatch-grant:context_files",
+        "//packages/envoy/cmd/dispatch-migrate:context_files",
         "//packages/envoy/cmd/dispatch-modules:context_files",
         "//packages/envoy/cmd/dispatch-readme-guard:context_files",
         "//packages/envoy/cmd/dispatch-route-adopt:context_files",
         "//packages/envoy/cmd/dispatch-seed:context_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:context_files",
         "//packages/envoy/cmd/github-native-cost:context_files",
         "//packages/envoy/cmd/intake-receiver:context_files",
         "//packages/envoy/cmd/listener:context_files",
@@ -669,6 +686,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:context_files",
         "//packages/envoy/cmd/natstail:context_files",
         "//packages/envoy/cmd/spec-check:context_files",
+        "//packages/envoy/commitid:context_files",
         "//packages/envoy/consumernames:context_files",
         "//packages/envoy/consumernames/pgstore:context_files",
         "//packages/envoy/deploy/scripts:context_files",
@@ -680,8 +698,10 @@ filegroup(
         "//packages/envoy/fileerr:context_files",
         "//packages/envoy/githubrate:context_files",
         "//packages/envoy/going:context_files",
+        "//packages/envoy/going/agentwire:context_files",
         "//packages/envoy/going/chips:context_files",
         "//packages/envoy/going/goingtest:context_files",
+        "//packages/envoy/hosttool:context_files",
         "//packages/envoy/httpoutage:context_files",
         "//packages/envoy/infra:context_files",
         "//packages/envoy/infra/aws:context_files",
@@ -711,6 +731,7 @@ filegroup(
         "//packages/envoy/internal/buildversion:context_files",
         "//packages/envoy/internal/bus:context_files",
         "//packages/envoy/internal/bus/bustest:context_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:context_files",
         "//packages/envoy/internal/bus/kvrecords:context_files",
         "//packages/envoy/internal/bus/signedrecord:context_files",
         "//packages/envoy/internal/census:context_files",
@@ -719,6 +740,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:context_files",
         "//packages/envoy/internal/cipher/appops:context_files",
         "//packages/envoy/internal/cipher/approval:context_files",
+        "//packages/envoy/internal/cipher/approvalload:context_files",
         "//packages/envoy/internal/cipher/awssdk:context_files",
         "//packages/envoy/internal/cipher/ciphertest:context_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:context_files",
@@ -737,11 +759,14 @@ filegroup(
         "//packages/envoy/internal/cipher/hold:context_files",
         "//packages/envoy/internal/cipher/identity:context_files",
         "//packages/envoy/internal/cipher/identity/boot:context_files",
+        "//packages/envoy/internal/cipher/identity/cmd/captureclaims:context_files",
         "//packages/envoy/internal/cipher/identity/github:context_files",
         "//packages/envoy/internal/cipher/identity/google:context_files",
         "//packages/envoy/internal/cipher/identity/identitytest:context_files",
         "//packages/envoy/internal/cipher/identity/kubernetes:context_files",
         "//packages/envoy/internal/cipher/judge:context_files",
+        "//packages/envoy/internal/cipher/jws:context_files",
+        "//packages/envoy/internal/cipher/jws/jwstest:context_files",
         "//packages/envoy/internal/cipher/kmssign:context_files",
         "//packages/envoy/internal/cipher/kmssign/kmssigntest:context_files",
         "//packages/envoy/internal/cipher/leasetime:context_files",
@@ -758,6 +783,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:context_files",
         "//packages/envoy/internal/cipher/policy:context_files",
         "//packages/envoy/internal/cipher/policy/policytest:context_files",
+        "//packages/envoy/internal/cipher/policyrev:context_files",
         "//packages/envoy/internal/cipher/projectaccess:context_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:context_files",
         "//packages/envoy/internal/cipher/projectrepos:context_files",
@@ -891,6 +917,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:context_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:context_files",
         "//packages/envoy/internal/dispatch/model:context_files",
+        "//packages/envoy/internal/dispatch/model/answercases:context_files",
         "//packages/envoy/internal/dispatch/modelpace:context_files",
         "//packages/envoy/internal/dispatch/modelrun:context_files",
         "//packages/envoy/internal/dispatch/modeltest:context_files",
@@ -915,6 +942,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/redeliver:context_files",
         "//packages/envoy/internal/dispatch/refs:context_files",
         "//packages/envoy/internal/dispatch/refs/refstest:context_files",
+        "//packages/envoy/internal/dispatch/rerank:context_files",
         "//packages/envoy/internal/dispatch/retry:context_files",
         "//packages/envoy/internal/dispatch/reviewer:context_files",
         "//packages/envoy/internal/dispatch/routefile:context_files",
@@ -1054,6 +1082,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:context_files",
         "//packages/envoy/internal/measurebounds:context_files",
         "//packages/envoy/internal/measurebounds/census:context_files",
+        "//packages/envoy/internal/mergestate:context_files",
         "//packages/envoy/internal/metrics:context_files",
         "//packages/envoy/internal/nettimeout:context_files",
         "//packages/envoy/internal/oauthrefusal:context_files",
@@ -1116,6 +1145,7 @@ filegroup(
         "//packages/envoy/loadtest:context_files",
         "//packages/envoy/loadtest/browsertype:context_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:context_files",
+        "//packages/envoy/loadtest/interestload:context_files",
         "//packages/envoy/loadtest/listenerclient:context_files",
         "//packages/envoy/loadtest/natsmem:context_files",
         "//packages/envoy/lockwaittest:context_files",
@@ -1201,8 +1231,8 @@ exports_files(
 # host before Docker compiles it inside the image), and the module tree the build reads as its
 # go-licenses-modules context. .github/scripts/check-image-trigger-paths.sh holds the list to the
 # Dockerfile: the data hold every file the build reads from the checkout and nothing more, but the
-# tree's own check script (bazel/tools/go-module-pinned.sh), an input of the action that makes the
-# tree.
+# tree's own downloader and check scripts (bazel/go/module-proxy.sh, bazel/tools/go-module-pinned.sh),
+# inputs of the action that makes the tree.
 # The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
 # a file the build reads.
 # The build reads no module proxy and no Alpine package: GOPROXY=off, so the build stage installs
@@ -1368,7 +1398,9 @@ harness_test(
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
-# the root .dockerignore, and each COPY source, a directory by its tree.
+# the root .dockerignore, and each COPY source, a directory by its tree, or by its context_tree
+# where that dockerignore drops every file CONTEXT_EXCLUDED matches (bazel/go/defs.bzl): its Go
+# test files and testdata, so a change to those builds no image.
 # keep
 step_test(
     name = "smoke_image",
@@ -1388,14 +1420,15 @@ step_test(
     data = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
+        # packages/envoy whole (COPY packages/envoy ./), less its Go test files and testdata, which
+        # the dockerignore drops; docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
-        ":tree",
+        ":context_tree",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
-        "//packages/design:all_files",
+        "//packages/design:src/theme.css",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
@@ -1462,6 +1495,11 @@ harness_test(
 # build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
 # the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
 # in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
+# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
+# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
+# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
+# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
+# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",
@@ -1476,6 +1514,10 @@ with_tools_test(
         "./agentloop/",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:2400",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1507,6 +1549,10 @@ with_tools_test(
 # Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
 # leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
+# resources and cpu, as go_vet_modellive_agentloop's: their compiles held 2,837 MB
+# (cipher_no_kubernetes, run 50601219288's test-arm64 (3), 08:29:19Z), 2,698 MB (cipher_no_google,
+# run 50592398535's test-arm64 (11), 06:54:38Z) and 3,122 MB (cipher_no_github, run 50592398535's
+# test-arm64 (3), 06:54:27Z) at once, each with margin.
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
@@ -1525,6 +1571,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3200",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1550,6 +1600,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3000",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1575,6 +1629,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3500",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1585,7 +1643,7 @@ with_tools_test(
 # Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
 # (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
 # after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
+# exclusive-if-local: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
 # deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
@@ -1601,7 +1659,8 @@ go_vet_darwin(
     name = "go_vet_darwin",
     deadline = 1800,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -1623,6 +1682,10 @@ sh_binary(
     ],
 )
 
+# resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
+# (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
+# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive-if-local:
+# Bazel runs those tests after all the others, so its 9.5 minutes would be its leg's serial tail.
 # keep
 with_tools_test(
     name = "go_vet_linux",
@@ -1636,6 +1699,10 @@ with_tools_test(
         "./...",
     ],
     env = {"GOOS": "linux"},
+    tags = [
+        "cpu:2",
+        "resources:memory:7100",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1647,14 +1714,17 @@ with_tools_test(
 # linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
-# exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
+# exclusive-if-local: its go vet compiles the module's packages several at once, the dispatch API's among
 # them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
 # so it runs alone.
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
     command = ":go_vet_command",
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
@@ -1725,6 +1795,25 @@ step_test(
     ],
 )
 
+# keep
+harness_test(
+    name = "github_verdict_probe_test",
+    timeout = "moderate",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github-probe_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github-probe.py",
+        "testdata/merge-verdict/github-probe.sh",
+        "testdata/merge-verdict/github-probe_test.py",
+        "testdata/merge-verdict/github_probe_fixture.py",
+        "testdata/merge-verdict/github_probe_http_fixture.py",
+        "testdata/merge-verdict/github_probe_live.py",
+    ],
+)
+
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
 # limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
@@ -1752,7 +1841,9 @@ step_test(
 # (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
 # added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
 # .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone.
+# published for linux/amd64 alone. It lists the added files with git over every migrations/
+# directory of packages/envoy outside testdata/; its data are the two there, Dispatch's and the
+# broker's, so a store with a migrations/ directory of its own adds that directory here.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -1762,10 +1853,11 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
         "//:.github/ci-images.yaml",
         "//:.squawk.toml",
         "//.github/scripts:squawk-migrations.sh",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:squawk-migrations-check.sh",
     ],
     deadline = 180,
@@ -1779,8 +1871,10 @@ step_test(
 
 # Job test-x86_64: the check that no migration a database may have run is edited without its
 # replaces line, run from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit through git
+# and the tree's from the checkout. `env` runs the command by its runfiles path, which checkout.sh
+# expands. Its data are the three directories it compares (the stores of its main.go): Dispatch's
+# and the broker's migrations and the event store's schema.
 # keep
 step_test(
     name = "edited_migrations",
@@ -1791,7 +1885,9 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
     env_inherit = ["LEGION_BASE_SHA"],
@@ -1832,7 +1928,7 @@ static_binaries(
     binaries = {
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
         "//packages/envoy/internal/cipher/ciphertest/requestseed": "requestseed",
         "//packages/envoy/internal/dispatch/store/cmd/connections": "connections",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
@@ -1859,7 +1955,7 @@ static_binaries(
         "//packages/envoy/cmd/cipherd": "cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
         "//packages/envoy/cmd/dev-proxy-stands": "dev-proxy-stands",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/spec-check": "spec-check",
         "//packages/envoy/internal/testnats/cmd/calloutd": "calloutd",
@@ -1915,12 +2011,16 @@ filegroup(
 )
 
 # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
-# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
+# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test), and the listener's tests
+# read the single-node file of (cmd/listener's single_node_compose_test.go).
 # keep
 filegroup(
     name = "deploy_compose",
     srcs = glob(["deploy/compose/**"]),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+    ],
 )
 
 # The Go sources a test of another package builds with the host go in this module
@@ -2017,24 +2117,30 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/cipherd:cipherd_test_time_unit",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/cmd/code-rules",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
         "//packages/envoy/cmd/dev-proxy-stands",
         "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_basebuild_head",
         "//packages/envoy/cmd/dispatch:dispatch_test_c1",
         "//packages/envoy/cmd/dispatch:dispatch_test_c2",
+        "//packages/envoy/cmd/dispatch:dispatch_test_current",
         "//packages/envoy/cmd/dispatch:dispatch_test_facts_c1",
         "//packages/envoy/cmd/dispatch:dispatch_test_facts_c2",
         "//packages/envoy/cmd/dispatch:dispatch_test_merge_group_cancel",
         "//packages/envoy/cmd/dispatch:dispatch_test_nats_down",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/cmd/dispatch:dispatch_test_rank_cutover",
         "//packages/envoy/cmd/dispatch-freeze-test",
         "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/dispatch-migrate",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-readme-guard",
         "//packages/envoy/cmd/dispatch-route-adopt",
         "//packages/envoy/cmd/dispatch-seed",
+        "//packages/envoy/cmd/dispatch/nextrelease",
         "//packages/envoy/cmd/github-native-cost",
         "//packages/envoy/cmd/intake-receiver",
         "//packages/envoy/cmd/listener",
@@ -2046,6 +2152,7 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test_held_windows",
         "//packages/envoy/cmd/listener:listener_test_plain",
         "//packages/envoy/cmd/listener:listener_test_prompt",
+        "//packages/envoy/cmd/listener:listener_test_quick_reread",
         "//packages/envoy/cmd/listener:listener_test_short_budget",
         "//packages/envoy/cmd/listener:listener_test_short_grant",
         "//packages/envoy/cmd/listener:listener_test_silent_cut",
@@ -2057,6 +2164,7 @@ go_srcs(
         "//packages/envoy/cmd/natsprobe",
         "//packages/envoy/cmd/natstail",
         "//packages/envoy/cmd/spec-check",
+        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/dispatchblocks",
@@ -2067,8 +2175,10 @@ go_srcs(
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
         "//packages/envoy/going/goingtest",
+        "//packages/envoy/hosttool",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
@@ -2083,6 +2193,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
@@ -2100,11 +2211,14 @@ go_srcs(
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/cmd/captureclaims",
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/jws",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/kmssign",
         "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/leasetime",
@@ -2121,6 +2235,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -2252,6 +2367,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/modeltest",
@@ -2275,6 +2391,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routefile",
@@ -2339,7 +2456,7 @@ go_srcs(
         "//packages/envoy/internal/intake/importtest",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/intake/stores:stores_test_provision",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
@@ -2411,6 +2528,7 @@ go_srcs(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge:mcpbridge_test_mock_server",
         "//packages/envoy/internal/measurebounds/census",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
@@ -2472,6 +2590,7 @@ go_srcs(
         "//packages/envoy/loadtest",
         "//packages/envoy/loadtest/browsertype",
         "//packages/envoy/loadtest/cmd/webhook-corpus",
+        "//packages/envoy/loadtest/interestload",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/loadtest/natsmem",
         "//packages/envoy/lockwaittest",
@@ -2556,10 +2675,12 @@ filegroup(
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/cmd/dispatch-freeze-test:go_files",
         "//packages/envoy/cmd/dispatch-grant:go_files",
+        "//packages/envoy/cmd/dispatch-migrate:go_files",
         "//packages/envoy/cmd/dispatch-modules:go_files",
         "//packages/envoy/cmd/dispatch-readme-guard:go_files",
         "//packages/envoy/cmd/dispatch-route-adopt:go_files",
         "//packages/envoy/cmd/dispatch-seed:go_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:go_files",
         "//packages/envoy/cmd/github-native-cost:go_files",
         "//packages/envoy/cmd/intake-receiver:go_files",
         "//packages/envoy/cmd/listener:go_files",
@@ -2570,6 +2691,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:go_files",
         "//packages/envoy/cmd/natstail:go_files",
         "//packages/envoy/cmd/spec-check:go_files",
+        "//packages/envoy/commitid:go_files",
         "//packages/envoy/consumernames:go_files",
         "//packages/envoy/consumernames/pgstore:go_files",
         "//packages/envoy/deploy/scripts:go_files",
@@ -2581,14 +2703,17 @@ filegroup(
         "//packages/envoy/fileerr:go_files",
         "//packages/envoy/githubrate:go_files",
         "//packages/envoy/going:go_files",
+        "//packages/envoy/going/agentwire:go_files",
         "//packages/envoy/going/chips:go_files",
         "//packages/envoy/going/goingtest:go_files",
+        "//packages/envoy/hosttool:go_files",
         "//packages/envoy/httpoutage:go_files",
         "//packages/envoy/internal/alonetest:go_files",
         "//packages/envoy/internal/bodybudget:go_files",
         "//packages/envoy/internal/buildversion:go_files",
         "//packages/envoy/internal/bus:go_files",
         "//packages/envoy/internal/bus/bustest:go_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:go_files",
         "//packages/envoy/internal/bus/kvrecords:go_files",
         "//packages/envoy/internal/bus/signedrecord:go_files",
         "//packages/envoy/internal/census:go_files",
@@ -2597,6 +2722,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:go_files",
         "//packages/envoy/internal/cipher/appops:go_files",
         "//packages/envoy/internal/cipher/approval:go_files",
+        "//packages/envoy/internal/cipher/approvalload:go_files",
         "//packages/envoy/internal/cipher/awssdk:go_files",
         "//packages/envoy/internal/cipher/ciphertest:go_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:go_files",
@@ -2615,11 +2741,14 @@ filegroup(
         "//packages/envoy/internal/cipher/hold:go_files",
         "//packages/envoy/internal/cipher/identity:go_files",
         "//packages/envoy/internal/cipher/identity/boot:go_files",
+        "//packages/envoy/internal/cipher/identity/cmd/captureclaims:go_files",
         "//packages/envoy/internal/cipher/identity/github:go_files",
         "//packages/envoy/internal/cipher/identity/google:go_files",
         "//packages/envoy/internal/cipher/identity/identitytest:go_files",
         "//packages/envoy/internal/cipher/identity/kubernetes:go_files",
         "//packages/envoy/internal/cipher/judge:go_files",
+        "//packages/envoy/internal/cipher/jws:go_files",
+        "//packages/envoy/internal/cipher/jws/jwstest:go_files",
         "//packages/envoy/internal/cipher/kmssign:go_files",
         "//packages/envoy/internal/cipher/kmssign/kmssigntest:go_files",
         "//packages/envoy/internal/cipher/leasetime:go_files",
@@ -2636,6 +2765,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:go_files",
         "//packages/envoy/internal/cipher/policy:go_files",
         "//packages/envoy/internal/cipher/policy/policytest:go_files",
+        "//packages/envoy/internal/cipher/policyrev:go_files",
         "//packages/envoy/internal/cipher/projectaccess:go_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:go_files",
         "//packages/envoy/internal/cipher/projectrepos:go_files",
@@ -2769,6 +2899,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:go_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:go_files",
         "//packages/envoy/internal/dispatch/model:go_files",
+        "//packages/envoy/internal/dispatch/model/answercases:go_files",
         "//packages/envoy/internal/dispatch/modelpace:go_files",
         "//packages/envoy/internal/dispatch/modelrun:go_files",
         "//packages/envoy/internal/dispatch/modeltest:go_files",
@@ -2793,6 +2924,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/redeliver:go_files",
         "//packages/envoy/internal/dispatch/refs:go_files",
         "//packages/envoy/internal/dispatch/refs/refstest:go_files",
+        "//packages/envoy/internal/dispatch/rerank:go_files",
         "//packages/envoy/internal/dispatch/retry:go_files",
         "//packages/envoy/internal/dispatch/reviewer:go_files",
         "//packages/envoy/internal/dispatch/routefile:go_files",
@@ -2932,6 +3064,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:go_files",
         "//packages/envoy/internal/measurebounds:go_files",
         "//packages/envoy/internal/measurebounds/census:go_files",
+        "//packages/envoy/internal/mergestate:go_files",
         "//packages/envoy/internal/metrics:go_files",
         "//packages/envoy/internal/nettimeout:go_files",
         "//packages/envoy/internal/oauthrefusal:go_files",
@@ -2994,6 +3127,7 @@ filegroup(
         "//packages/envoy/loadtest:go_files",
         "//packages/envoy/loadtest/browsertype:go_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:go_files",
+        "//packages/envoy/loadtest/interestload:go_files",
         "//packages/envoy/loadtest/listenerclient:go_files",
         "//packages/envoy/loadtest/natsmem:go_files",
         "//packages/envoy/lockwaittest:go_files",

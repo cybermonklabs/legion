@@ -9,6 +9,7 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -80,6 +81,10 @@ const gates = temporaryDirectory("ci-results-gates");
  * the CPUs the test runs on, a 3 s grant failed all 40 first writes at the CONNECT, the slowest
  * refused write ending 4.9 s after the test started the step; with 56 loops, a whole first write
  * took at most 2.3 s from the exchange. Fifteen seconds is about three times the slowest of these.
+ *
+ * The broker reads token expiry in whole seconds and reserves a second in introspection's
+ * validity. Dispatch requires at least a whole second of that validity for admission, so the
+ * first write has two to three seconds less than the grant's full length.
  */
 const SHORT_GRANT_SECONDS = 15;
 
@@ -122,7 +127,7 @@ const PROXY_USER = "agent-secrets";
  *  directory of the file's own. */
 async function exec(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
   const child = Bun.spawn([...argv], {
-    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env, ...bunCacheOff },
     stdout: "pipe",
     stderr: "pipe",
   });

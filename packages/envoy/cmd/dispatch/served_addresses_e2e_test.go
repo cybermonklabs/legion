@@ -46,6 +46,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -168,18 +169,18 @@ func newE2ERig(t *testing.T) *e2eRig {
 	rig.issuer = e2eStartIssuer(t, rig.atServed, rig.atCanonical)
 	rig.dispatchBin = os.Getenv(e2eDispatchBinEnv)
 	if rig.dispatchBin == "" {
-		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch")
+		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	t.Logf("envoy-dispatch: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
 	return rig
 }
 
-// holds makes the broker answer token as a live broker token of service, bound to caller's key, as
-// the broker's exchange mints a service's token.
+// holds makes the broker answer token as a live broker token of service, bound to caller's key and
+// holding for the broker's whole eight seconds, as the broker's exchange mints a service's token.
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
@@ -623,7 +624,7 @@ func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 			t.Fatal(err)
 		}
 	}
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun runs the dispatch command: %v", err)
 	}

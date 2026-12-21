@@ -43,8 +43,7 @@ function agentRowName(legion: Locator, sessionId: string): Locator {
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
 // itself, so under `iphone` it would start from the wrong layout.
-// @pr: The Collaborators tab's only row: the issue's people and its Legion agents, running or not.
-test("the Collaborators tab lists an issue's people and its Legion agents, running or not @pr", async ({
+test("the Collaborators tab lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();

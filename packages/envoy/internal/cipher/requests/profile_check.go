@@ -94,9 +94,8 @@ func gitHubProfile(served policy.Secret) bool {
 // Create answers, and nil both for profiles the broker could mint and for any it could not
 // decide. names are the names the request asks for, set the snapshot Create evaluates them
 // against, facts what Dispatch answered for them (projectFacts, resolved before this), reason
-// the request object's own reason, target the target its signed locations name (the zero
-// record.Target for none) and repositories what Dispatch answered of the requesting credential's
-// projects' repositories (readProjectRepositories), all as Create holds them. It runs
+// the request object's own reason, and target the target its signed locations name.
+// It runs
 // after reuseLiveGrant, which asks nobody for a grant that already exists, and before the
 // transaction, so a refusal writes no request row, makes no credential-request record and
 // interrupts no person; it also holds no row lock while it waits on GitHub, which is the rule
@@ -108,16 +107,15 @@ func gitHubProfile(served policy.Secret) bool {
 // refused before a person is asked as a repository the installation does not reach is. A request
 // that names none returns at once, reading nothing. The whole check runs only where the policy
 // would send this request to a person, which is the only case that spends an approval on a
-// profile the broker will not mint. To learn that, it reads the requester on the pool and
-// evaluates the policy once more for this one decision. That read races the transaction's own
-// read of the same rows — a name withheld, or an operator changed, in between — and the race is
-// harmless: it decides nothing but whether to check, and the transaction decides the request
-// itself. An error from either read, which includes policy.ErrUnknownSecret and
+// profile the broker cannot mint. It reads live withheld names on the pool and evaluates the
+// authenticated principal once more for this decision. A withhold can commit before the
+// transaction's own read, which is harmless: this check decides only whether to check the profile.
+// The transaction decides the request itself. An error from either read, including policy.ErrUnknownSecret and
 // ErrMixedApprovers, skips the check and changes no answer for the same reason: the transaction
 // answers those in a moment, in the order a caller reads them. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
 // for nothing.
-func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target, repositories *projectRepositories) error {
+func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target) error {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -128,7 +126,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 	if !profiled {
 		return nil
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
 		return nil
@@ -154,12 +152,12 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 		}
 		// The minter of the profile's own type: github-app's asks GitHub, and
 		// github-installations' reads the tokens its minter stored, as the release does.
-		mint := m.Minters[secretType]
+		mint := m.Minters[secretType].Mint
 		if mint == nil {
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
 			return nil
 		}
-		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target, repositories)
+		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target)
 		if !checked {
 			return nil
 		}
@@ -171,9 +169,8 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 	return nil
 }
 
-// checkProfile is the check mint's verdict on one GitHub profile, for the scope in effect: the
-// request's target, or the profile's own where it names none, a project-form profile's target
-// held to repositories (gitHubScope). checked
+// checkProfile is the check mint's verdict on the target's or profile's scope (gitHubScope).
+// checked
 // is true with no refusal where GitHub would serve its release, and true with the refusal Create
 // answers where it would not. checked is false where trouble ended the check instead — a stored
 // value that could not be read or that the minter cannot mint from, an answer that is neither a
@@ -192,12 +189,12 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 // the App's JWT, a 403 of some other kind and a 404 on the token route each say nothing about the
 // scope. Refusing the request for one of those would tell the caller to fix a profile that is not
 // at fault and would hide a broken App key behind it.
-func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, name, source string, served policy.Secret, target record.Target, repositories *projectRepositories) (checked bool, refusal error) {
+func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, name, source string, served policy.Secret, target record.Target) (checked bool, refusal error) {
 	// Create holds the target to the profile inside its transaction, once the policy has decided
 	// the names (checkTarget), which is after this check. This check runs only for a request the
 	// policy sends to a person, so no name here is denied, and a target gitHubScope refuses is
 	// answered now, as the refusal checkTarget would make, before GitHub is asked anything.
-	scope, err := gitHubScope(name, served, target, repositories)
+	scope, err := gitHubScope(name, served, target)
 	if err != nil {
 		return true, err
 	}

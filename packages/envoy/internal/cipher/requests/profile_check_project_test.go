@@ -36,9 +36,10 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	app.Tags[policy.TagProject] = privateAppProject
 	local := memory.New(app)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
 		`{"name": "PRIV_APP_READ", "source": "PRIV_APP_KEY", "github": {"accounts": ["`+otherOwner+`"], "permissions": {"contents": "read", "metadata": "read"}}}`))
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -65,7 +66,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: stand.service.URL()}.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 		Projects:   projectaccess.New(dispatch.URL, dispatch.Account, nil),
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)

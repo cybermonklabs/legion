@@ -13,7 +13,6 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -27,13 +26,13 @@ import (
 func withProvider(t *testing.T, svc *Service, deviceLifetime time.Duration) {
 	t.Helper()
 	st := oauthstore.New(svc.Store.Pool)
-	st.Reused = enroll.RevokeReusedCredential
-	secret, err := st.Secret(context.Background())
+	st.Reused = svc.Enroll.RevokeReusedCredential
+	_, err := st.Secret(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc.OAuth, err = oauth.New(oauth.Config{
-		Secret: secret, DeviceLifetime: deviceLifetime, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: deviceLifetime, AccessLifetime: 15 * time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: testAudience, ProofSkew: time.Minute,
 	}, st)
 	if err != nil {

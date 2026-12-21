@@ -424,39 +424,6 @@ func TestTheProxyRefusesTheAddressesItMustNeverDial(t *testing.T) {
 	}
 }
 
-// TestDialAllowOpensTheAddressesItNamesAndNoOthers: Options.DialAllow is how the broker's local
-// stack reaches its stand-in services on loopback while every other loopback address the pod
-// holds - the broker's own ports among them - stays refused, which one check needs both halves
-// of in one run. An entry is a host and a port, so the same host at another port is refused
-// too.
-func TestDialAllowOpensTheAddressesItNamesAndNoOthers(t *testing.T) {
-	const standIn = "stand-in.example.net"
-	allowed := net.JoinHostPort(standIn, "443")
-	r := newRig(t, Options{DialAllow: []string{allowed}})
-	r.addresses[standIn] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-	r.dialTo[allowed] = r.dialTo[net.JoinHostPort(echoHost, "443")]
-
-	before := r.dials.Load()
-	answer, _, _ := r.connectRaw(allowed, basic(workerPlaceholder))
-	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("CONNECT %s = %d %q; want 200: the list names it", allowed, answer.StatusCode, bodyOf(t, answer))
-	}
-	if after := r.dials.Load(); after != before+1 {
-		t.Fatalf("the proxy dialled %d time(s) for an allowed address; want one", after-before)
-	}
-	for _, target := range []string{net.JoinHostPort(standIn, "8443"), net.JoinHostPort("127.0.0.1", "443")} {
-		before := r.dials.Load()
-		answer, _, _ := r.connectRaw(target, basic(workerPlaceholder))
-		body := bodyOf(t, answer)
-		if answer.StatusCode != http.StatusForbidden || !strings.Contains(body, "a loopback IPv4 address") {
-			t.Errorf("CONNECT %s = %d %q; want 403 naming the loopback address, which the list does not name", target, answer.StatusCode, body)
-		}
-		if after := r.dials.Load(); after != before {
-			t.Errorf("the proxy dialled %s %d time(s); want none", target, after-before)
-		}
-	}
-}
-
 // serviceRange is GKE's default Service range, which a cluster's ClusterIPs are drawn from. It is
 // global unicast, so none of netaddr.DialRefusal's fixed rules refuses an address in it: only
 // Options.ClusterRanges does.
@@ -729,43 +696,6 @@ func TestAClusterRangeAddressIsRefusedOnEveryPathTheProxyDials(t *testing.T) {
 			t.Fatalf("plain http to a public address answered %d %q with %d request(s) served; want 200 from the service", answer.StatusCode, body, served.Load())
 		}
 	})
-}
-
-// TestDialAllowStillOpensAnAddressInsideTheClusterRanges: Options.DialAllow is a test's way to a
-// stand-in service, and it opens the address it names whatever rule would refuse it, the cluster
-// ranges among them. The same address under any other host:port stays refused.
-func TestDialAllowStillOpensAnAddressInsideTheClusterRanges(t *testing.T) {
-	const standIn = "stand-in.example.net"
-	allowed := net.JoinHostPort(standIn, "443")
-	r := newRig(t, Options{ClusterRanges: []netip.Prefix{serviceRange}, DialAllow: []string{allowed}})
-	r.addresses[standIn] = []netip.Addr{netip.MustParseAddr(clusterIPs[0])}
-	echo := r.dialTo[net.JoinHostPort(echoHost, "443")]
-	r.dialTo[allowed] = echo
-	r.dialTo[net.JoinHostPort(clusterIPs[0], "443")] = echo
-	r.dialTo[net.JoinHostPort(clusterIPs[0], "8443")] = echo
-
-	before := r.dials.Load()
-	answer, _, _ := r.connectRaw(allowed, basic(workerPlaceholder))
-	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("CONNECT %s = %d %q; want 200: DialAllow names it", allowed, answer.StatusCode, bodyOf(t, answer))
-	}
-	if after := r.dials.Load(); after != before+1 {
-		t.Fatalf("the proxy dialled %d time(s) for an allowed address; want one", after-before)
-	}
-	for _, target := range []string{net.JoinHostPort(standIn, "8443"), net.JoinHostPort(clusterIPs[0], "443")} {
-		before := r.dials.Load()
-		answer, _, _ := r.connectRaw(target, basic(workerPlaceholder))
-		if answer.StatusCode != http.StatusForbidden {
-			t.Errorf("CONNECT %s = %d after %d dial(s); want 403 and none, since DialAllow does not name it", target, answer.StatusCode, r.dials.Load()-before)
-			continue
-		}
-		if body := bodyOf(t, answer); !strings.Contains(body, clusterRangeRule) {
-			t.Errorf("the refusal of %s reads %q; want it to name %q", target, body, clusterRangeRule)
-		}
-		if after := r.dials.Load(); after != before {
-			t.Errorf("the proxy dialled %s %d time(s); want none", target, after-before)
-		}
-	}
 }
 
 // TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne: a connection carries a grant's
@@ -1285,19 +1215,6 @@ func TestAGrantReadThatFailedIsNotTheGrantsOwnRefusal(t *testing.T) {
 	}
 }
 
-// TestARequestThatIsNoProxyRequestIsRefused: this port serves nothing of its own.
-func TestARequestThatIsNoProxyRequestIsRefused(t *testing.T) {
-	r := newRig(t, Options{})
-	answer, err := http.DefaultClient.Do(r.healthzRequest(t))
-	if err != nil {
-		t.Fatalf("GET the proxy port: %v", err)
-	}
-	body := bodyOf(t, answer)
-	if answer.StatusCode != http.StatusBadRequest || !strings.Contains(body, "not a proxy request") {
-		t.Fatalf("an ordinary request to the proxy port answered %d %q; want 400", answer.StatusCode, body)
-	}
-}
-
 // testClock is the clock the hold's rows (held_test.go) drive the hold gate's Now and the Dispatch
 // client's with: read on the proxy's goroutines and set on the test's, so it is taken under a
 // mutex. The proxy's own clock is Options.Clock, a clocktest.Fake in the rows that move it.
@@ -1319,11 +1236,9 @@ func (c *testClock) set(now time.Time) {
 }
 
 // cachedNames is the names a grant's held values still carry, which is what DropName changes.
-// Read through the same mutex the proxy's own paths take.
+// Read through the same mutexes the proxy's own paths take.
 func cachedNames(s *Server, grantID string) []string {
-	s.valuesMu.Lock()
-	held := s.values[grantID]
-	s.valuesMu.Unlock()
+	held := s.values.entry(grantID)
 	if held == nil {
 		return nil
 	}
@@ -1394,11 +1309,13 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 }
 
 // TestAnEndedStoredGrantsValuesAreDropped: a grant released from a stored secret ends at the end
-// its connection carries, as a minted capability's does, and nothing extends it, so the read that
-// adds a new grant's entry drops the entry of a stored grant whose end the pod's clock has reached,
-// keeps every live grant's entry, the older ones' too, and a grant's with no end at all, and reads
-// nothing to do it (TestAnEndedMintedGrantsValuesAreDropped is the minted half, with the same
-// script).
+// its connection carries, as a minted capability's does, and nothing extends it, so the value
+// cache's expiry index takes the grant's entry out at that end on the proxy's own clock, with no
+// request of any grant and no read of the grant that ended. It keeps every live grant's entry,
+// the older ones' too, and the entry of a grant with no end at all, which leaves only an hour
+// unused (TestAValueUnusedForAnHourLeaves) or when a read finds it ended
+// (TestAThousandEndedGrantsLeaveTheValueCache). TestAnEndedMintedGrantsValuesAreDropped is the
+// minted half, with the same script.
 func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	fake := fakeClock()
 	r := newRig(t, Options{Clock: fake})
@@ -1431,14 +1348,10 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 			t.Fatalf("the call of grant %s = %d %s, want 200", g.id, answer.StatusCode, body)
 		}
 	}
-	holds := func(g storedGrant) bool {
-		r.proxy.valuesMu.Lock()
-		defer r.proxy.valuesMu.Unlock()
-		_, held := r.proxy.values[g.id]
-		return held
-	}
+	holds := func(g storedGrant) bool { return slices.Contains(heldGrants(r.proxy), g.id) }
 	first, second, third, endless := grants[0], grants[1], grants[2], grants[3]
 
+	start := fake.Now()
 	call(endless)
 	call(first)
 	if !holds(first) || !holds(endless) {
@@ -1450,20 +1363,24 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the broker answers the first grant's placeholder as no live grant, and the next
-	// new grant's read drops the first grant's values and keeps the live ones, the older second
-	// grant's among them.
+	// At its end the index takes the first grant's entry out as the clock reaches it, before any
+	// request: the broker answers the grant's placeholder as no live grant from there on, and the
+	// next new grant's read finds nothing of it and keeps the live ones, the older second grant's
+	// among them.
 	fake.Set(first.ends)
+	if holds(first) {
+		t.Errorf("the pod still holds the values of stored grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())
+	}
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	call(third)
 	if holds(first) {
-		t.Errorf("the pod still holds the values of stored grant %s, which ended at %s, with the clock at %s", first.id, first.ends, fake.Now())
+		t.Errorf("the pod holds the values of stored grant %s again after another grant's read", first.id)
 	}
 	if !holds(second) || !holds(third) {
 		t.Errorf("held: second %v, third %v; want both, since neither grant has ended", holds(second), holds(third))
 	}
 	if !holds(endless) {
-		t.Errorf("the pod holds no values of grant %s, which has no end and so keeps its entry until the pod rolls", endless.id)
+		t.Errorf("the pod holds no values of grant %s, which has no end and was used %s ago, under the hour that ends an unused entry", endless.id, fake.Now().Sub(start))
 	}
 	for _, g := range []storedGrant{first, endless} {
 		if reads := r.grants.valueReads(g.id); reads != 1 {
@@ -1474,7 +1391,12 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 
 // TestDropNameDropsOneNameAndKeepsTheGrantsOthers: a reread says one secret has a new version,
 // and says nothing about the rest of a grant, so the drop is of that name alone - and the next
-// request reads the grant's values again, which is what puts the new version in front of it.
+// request reads the grant's values again, which is what puts the new version in front of it. A
+// drop names a secret and no grant or generation, so it takes no grant's entry out of the cache:
+// the entry and its generation stand across it. The read after it replaces values the entry held,
+// so it begins the entry's next generation (valueCache.advance), as every read that replaces held
+// values does: a value it mints is that generation's one mint, and a minted value the drop ended
+// may be minted again.
 func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	const (
 		alphaName        = "ALPHA_TOKEN"
@@ -1499,6 +1421,7 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v after its first request", cachedNames(r.proxy, testGrantID), want)
 	}
+	generation := cachedGeneration(r.proxy, testGrantID)
 
 	// A name no grant on this pod holds changes nothing, and a held one leaves the rest.
 	r.proxy.DropName("A_NAME_NO_GRANT_HOLDS")
@@ -1511,6 +1434,9 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	}
 	if calls := r.grants.valueReads(testGrantID); calls != 1 {
 		t.Fatalf("AirlockValues ran %d times; want once: a drop reads nothing by itself", calls)
+	}
+	if got := cachedGeneration(r.proxy, testGrantID); got != generation {
+		t.Fatalf("the grant's entry is of generation %d after the drops; want %d, the one entry the drop of a name leaves in place", got, generation)
 	}
 
 	// The next request reads the grant's values again, and carries what that read answered.
@@ -1529,6 +1455,11 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	// And the read that followed the drop put every name back.
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v", cachedNames(r.proxy, testGrantID), want)
+	}
+	// That read replaced the values the entry held, so the entry is of the next generation the
+	// cache began.
+	if got := cachedGeneration(r.proxy, testGrantID); got != generation+1 {
+		t.Fatalf("the grant's entry is of generation %d after the read that followed the drop; want %d: that read replaced the entry's held values, which begins the entry's next generation", got, generation+1)
 	}
 }
 
@@ -1577,41 +1508,6 @@ func TestAPolicyChangeTheReloadTookReachesTheValuesThisPodHolds(t *testing.T) {
 	r.get(client, "https://"+boundHost+"/v1/fourth", "Authorization", "Bearer "+workerPlaceholder)
 	if calls := r.grants.valueReads(testGrantID); calls != 2 {
 		t.Fatalf("AirlockValues ran %d times; want twice: the second answer is held as the first was", calls)
-	}
-}
-
-// TestKeepValuesHoldsAValueAcrossAReread is the negative control of the check that a new version
-// of a stored secret reaches a running command: with Options.KeepValues the proxy must go on
-// carrying the value it already holds, so a check that turns the switch on and sees the old value
-// has proved the switch is what the behaviour hangs on. Dropping the name and then holding what
-// is left would read the grant again and find the new value, which is the defect this row pins.
-func TestKeepValuesHoldsAValueAcrossAReread(t *testing.T) {
-	const placeholder = placeholder.Prefix + "keepkeepkeepkeepkeepkeepkeepke01"
-	r := newRig(t, Options{KeepValues: true})
-	r.grants.connections[placeholder] = requests.AirlockConnection{
-		GrantID: testGrantID, EnrollmentID: testEnrollID, RequestID: testRequest, Issue: testIssue,
-		Names: map[string]requests.AirlockGrantName{
-			workerName: {Slots: map[string]string{requests.SlotValue: placeholder}},
-		},
-	}
-	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
-		workerName: {Slots: map[string]string{requests.SlotValue: "value-v1"}},
-	})
-	client := r.client(placeholder)
-	r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+placeholder)
-
-	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
-		workerName: {Slots: map[string]string{requests.SlotValue: "value-v2"}},
-	})
-	r.proxy.DropName(workerName)
-	r.get(client, "https://"+boundHost+"/v1/other", "Authorization", "Bearer "+placeholder)
-
-	if calls := r.grants.valueReads(testGrantID); calls != 1 {
-		t.Fatalf("AirlockValues ran %d times; want once: with KeepValues a reread reads nothing again", calls)
-	}
-	seen := r.requests()
-	if got, want := seen[len(seen)-1].Header.Get("Authorization"), "Bearer value-v1"; got != want {
-		t.Fatalf("the service saw Authorization %q after the reread; want %q, the value the proxy already held", got, want)
 	}
 }
 

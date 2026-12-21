@@ -911,11 +911,11 @@ type Issue struct {
 	HeldFrom string `json:"heldFrom,omitempty"`
 	// LingerUntil is when the linger of a tree whose work finished runs out
 	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:
-	// only a root carries a linger, and re-admission clears it. It is what keeps HoldReason's
-	// own suppression honest — a held issue of a lingering tree is served no reason, so without
-	// this key an absent reason reads either as a hold nobody has given a reason or as a tree
-	// that lingers, and a reader of the two cannot tell which. The controller's texts turn on
-	// that difference.
+	// only a root carries a linger, and a re-admission or a request on the root clears it. It is
+	// what keeps HoldReason's own suppression honest — a held issue of a lingering tree is served
+	// no reason, so without this key an absent reason reads either as a hold nobody has given a
+	// reason or as a tree that lingers, and a reader of the two cannot tell which. The
+	// controller's texts turn on that difference.
 	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
@@ -946,6 +946,9 @@ type Issue struct {
 	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
 	// without importing this package.
 	Workers map[claim.Role]PhaseView `json:"workers"`
+	// Claims lists each claim of the issue by its token, with its current role and state.
+	// Older callers continue to receive the role-keyed Workers and Architect views.
+	Claims map[claim.Token]IssueClaimView `json:"claims,omitempty"`
 	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
 	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
 	// review round, and where the issue has none, the newest open pull request of the issue's set
@@ -1201,7 +1204,10 @@ type Issue struct {
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
-// counts. A task that has not started names no place, and a branch only once one was given to it.
+// counts. A task whose rejoin or return the verifying of the task that merges holds (a passed task,
+// or a running one that waited for its attestation) waits for that verifying: Wait is "verifying"
+// and WaitsFor names that task (AgentStepView.Task). A task that has
+// not started names no place, and a branch only once one was given to it.
 // Needs is empty when it has none. Claim is the token of the claim that works the task's current
 // step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
 // not Agent's where the step is of another role than its agent's own (record.PlaceAgents), and a
@@ -1243,9 +1249,11 @@ type TaskView struct {
 	Counts         TaskCountsView   `json:"counts"`
 }
 
-// AgentStepView names the agent a task waits for and its delivered step, if it has one.
+// AgentStepView names the agent a task waits for and its delivered step, if it has one. For a task
+// that waits for a verifying (Wait "verifying") it names no agent, and Task is the task whose
+// verifying holds it, the task that merges.
 type AgentStepView struct {
-	Agent    string `json:"agent"`
+	Agent    string `json:"agent,omitempty"`
 	Task     string `json:"task,omitempty"`
 	Position int    `json:"position,omitempty"`
 }
@@ -1479,6 +1487,12 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	}
 	*p = PriorityView(priority)
 	return nil
+}
+
+// IssueClaimView identifies one claim independently of the role it currently holds.
+type IssueClaimView struct {
+	Role  claim.Role `json:"role"`
+	Claim ClaimView  `json:"claim"`
 }
 
 // MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves
@@ -2218,6 +2232,11 @@ type WaitingLineView struct {
 	// put it in the line and when, where it stands in its own part, and what that place means
 	// for the slot it waits for. A member the last decision does not rank is told it waits for
 	// the next decision, and where no decision ranks the line, why nothing starts from it.
+	// Where Dispatch serves no delivery-rank route (record.LineFacts.RankFallback), the reason
+	// tells every member that the line takes the order before the reader release. It says what
+	// that order is. It gives no place in the member's part. It also tells a member that holds its
+	// slot, or one that still waits on another issue (record.LineEntry.Waits) or on its worker's
+	// declared wait (record.LineEntry.WaitingOn), what it waits for (projection's fallbackLineReason).
 	Reason string `json:"reason,omitempty"`
 	// WaitingOn is what the member's worker declared it waits on, for a member of kind
 	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),

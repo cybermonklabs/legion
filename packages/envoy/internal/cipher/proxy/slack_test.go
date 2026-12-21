@@ -481,8 +481,9 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
 	local := memory.New(token)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file)
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -508,7 +509,7 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	request, err := m.Create(t.Context(), enrollmentID, compact, "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), compact, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want a grant at once, as the token is shared and agent tier", slackName, request, err)
 	}

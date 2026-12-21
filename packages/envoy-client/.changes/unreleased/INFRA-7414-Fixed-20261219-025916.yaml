@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An Envoy call whose broker trade is still out when an attempt's share of its deadline ends no
+  longer sends that attempt without a credential: it sends nothing and waits on the same trade in
+  the next attempt. Only the call's last attempt still goes without the credential. A role claim
+  that makes its rounds itself holds a round back the same way while more than 12 s of its 30 s
+  budget is left, so against a broker that never answers it goes without the credential at about
+  24 s, not 4 s. A cold trade that takes a little over the share (a task subagent's first send, on
+  a worker of its own) now carries the token instead of reaching the listener with none.
+time: 2026-12-19T02:59:16Z
+custom:
+    Issue: INFRA-7414

@@ -515,7 +515,12 @@ release_approved() { # <name> <ttl> <reason>
 			echo "airlock-check: the request for $1 is neither granted nor waiting for a person: $(cat "$WORK_DIR/request.err")" >&2
 			return 1
 		}
-		approve_record "$record" >/dev/null 2>&1 || true
+		# An approval the page answered 503 POLICY_STALE grants nothing, and is not posted again
+		# (approve_record): the release stops here rather than wait a minute for a grant.
+		if ! approve_record "$record" >/dev/null 2>&1 && grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
+			echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
+			return 1
+		fi
 		for ((i = 0; i < 60; i++)); do
 			GRANT_ID="$(agent-secrets status "$request" --json 2>/dev/null | jq -r '.grant_id // ""')"
 			[ -n "$GRANT_ID" ] && break
@@ -611,8 +616,10 @@ stored_value() { jq -r --arg n "$1" '.secrets[] | select(.name == $n) | .value' 
 header_of() { records "$1" | jq -r --argjson i "$2" --arg h "$3" '.[$i].header[$h][0] // ""'; }
 record_field() { records "$1" | jq -r --argjson i "$2" --arg f "$3" '.[$i][$f] // ""'; }
 
-# github_revokes is how many revokes of an installation token GitHub's stand-in has received.
+# github_revokes is how many revokes of an installation token GitHub's stand-in has received, and
+# github_tokens how many installation token requests it has been sent: each is a mint.
 github_revokes() { records github | jq '[(. // [])[] | select(.method == "DELETE" and .path == "/installation/token")] | length'; }
+github_tokens() { records github | jq '[(. // [])[] | select(.method == "POST" and (.path | endswith("/access_tokens")))] | length'; }
 
 psql_stack() { pg_url_run "$STACK_DB_URL" psql -Atq -v ON_ERROR_STOP=1 "$@"; }
 
@@ -684,9 +691,6 @@ EOF
 	# The broker's own answer to the CLI for this name, read with a release of its own. The
 	# answer is cleared first: `release` leaves RELEASE_JSON as it was when the request fails,
 	# which would search the previous case's answer and call its size this case's coverage.
-	# GitHub's revokes are counted first too, so check_k1 can wait on the one this release gives
-	# back.
-	K1_GITHUB_REVOKES="$(github_revokes)"
 	RELEASE_JSON=""
 	release "$name" 10m >/dev/null 2>&1 || true
 	K1_ANSWER_BYTES="${#RELEASE_JSON}"
@@ -724,7 +728,7 @@ check_k1() {
 	expect "each command exits 0"
 	expect "neither value is found in S's record aside: not in the broker's answer to the CLI, not in /proc/<pid>/environ, not in a scan of the command's readable memory, and not in any file under its working directory"
 	expect "the negative control, the same runs for names no profile has a proxy block for, finds both in env.txt and in the command's environment"
-	expect "the session's own release of the github-app secret gives back to GitHub the token it minted for the slots, and the token the proxy sent S is still live at GitHub afterwards"
+	expect "the session's own releases of the github-app secret send GitHub no token request and no revoke: GitHub mints one token for the run, the one the proxy sent S, which is still live at GitHub afterwards"
 
 	start_stack
 	stack_facts
@@ -743,35 +747,34 @@ check_k1() {
 		"the header is $(shape "$K1_HEADER") and the stored value is $(shape "$demo_value"), compared by SHA-256 and length"
 	k1_judge_places "the stored secret's value"
 
+	local tokens_before revokes_before
+	tokens_before="$(github_tokens)"
+	revokes_before="$(github_revokes)"
 	k1_case AIRLOCK_GITHUB_APP github "$github_token" true
 	judge "$([ "$K1_EXIT" = 0 ] && echo 0 || echo 1)" "the github-app command exits 0" "it exited $K1_EXIT"
 	judge "$(contains "$github_token" "$K1_HEADER" && echo 0 || echo 1)" \
 		"S gets the minted installation token in the Authorization header" \
 		"the header is $(shape "$K1_HEADER") and the minted token is $(shape "$github_token"), compared by SHA-256 and length"
 	k1_judge_places "the minted token"
-	# The session's own release of the name, which k1_case's last step made, minted a token only
-	# to learn the slots it hands placeholders for, and gives it back to GitHub in the background.
-	# The token the proxy sent S stays live: a give-back that ended it, as a stand-in that answers
-	# one string for every request would make it, would end the token the proxy holds for the
-	# grant the session is still running.
-	local proxy_token revokes_before revokes_after proxy_status
+	# The session's own releases of the name - the CLI's, and the one k1_case's last step made -
+	# read the App's installations listing for the slots they hand placeholders for and mint
+	# nothing. The proxy mints once, at the grant's first call on this broker's pod, the call to
+	# S, and nothing is revoked: the token the proxy sent S is the run's one token, and it stays
+	# live for the grant the session is still running. A release that minted to learn its slots
+	# and gave that token back would show two token requests and a revoke.
+	local proxy_token tokens_after revokes_after proxy_status
 	# The profile's proxy block names no kind and its github block takes the default value,
 	# installations, so the proxy sent S the whole released value, the JSON object of
 	# installations; the token is its one installation's.
 	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | .installations[]?.token) // empty' | head -n 1)"
-	revokes_before="$K1_GITHUB_REVOKES"
-	revokes_after="$revokes_before"
-	for _ in $(seq 30); do
-		revokes_after="$(github_revokes)"
-		[ "$revokes_after" -gt "$revokes_before" ] && break
-		sleep 0.5
-	done
+	tokens_after="$(github_tokens)"
+	revokes_after="$(github_revokes)"
 	# The token reaches curl on standard input, in no command line.
 	proxy_status="$(printf 'Authorization: Bearer %s' "$proxy_token" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$AIRLOCK_GITHUB_URL/repos/acme-org/k1")"
-	observe "github: GitHub got $((revokes_after - revokes_before)) revoke(s) after the session's own release, and a read at GitHub with the token the proxy sent S, $(shape "$proxy_token"), answered $proxy_status"
-	judge "$([ -n "$proxy_token" ] && [ "$revokes_after" -gt "$revokes_before" ] && [ "$proxy_status" = 200 ] && echo 0 || echo 1)" \
-		"the session's release gives back the token it minted for the slots, and the token the proxy sent S is still live at GitHub" \
-		"$((revokes_after - revokes_before)) revoke(s) after the session's release; the proxy's token, $(shape "$proxy_token") (empty is a header no token was read from), answered $proxy_status, where 200 is live and anything else (401 a token GitHub no longer knows, 000 no answer) is not"
+	observe "github: GitHub was sent $((tokens_after - tokens_before)) token request(s) and $((revokes_after - revokes_before)) revoke(s) over the command's run and the session's releases, and a read at GitHub with the token the proxy sent S, $(shape "$proxy_token"), answered $proxy_status"
+	judge "$([ -n "$proxy_token" ] && [ "$((tokens_after - tokens_before))" = 1 ] && [ "$revokes_after" = "$revokes_before" ] && [ "$proxy_status" = 200 ] && echo 0 || echo 1)" \
+		"the session's releases mint nothing and revoke nothing: GitHub mints one token, the proxy's for S's call, and it is still live at GitHub" \
+		"$((tokens_after - tokens_before)) token request(s) and $((revokes_after - revokes_before)) revoke(s) over the run; the proxy's token, $(shape "$proxy_token") (empty is a header no token was read from), answered $proxy_status, where 200 is live and anything else (401 a token GitHub no longer knows, 000 no answer) is not"
 
 	# The negative control: the same two runs for names no profile has a proxy block for. A
 	# plain stored value no profile names is served by its own name, so the control adds one to
@@ -1395,11 +1398,16 @@ k6_clients() {
 # page sends a browser to the stack's issuer, which signs the approver in with no form to fill,
 # and the decision is posted back with an Origin header, which the page requires. curl's own
 # cookie jar cannot be used - both cookies are Secure and this broker is on http - so each
-# Set-Cookie is read out of the headers and sent back by hand. Every printed and every
-# profile_digest field of the form is posted back: the page token is a MAC over every record the
-# page printed, so an approval that names fewer is refused 403 PAGE_TOKEN_INVALID, and an approval
-# names the fingerprint of each profile the page printed, so one that names fewer is refused as
-# "Profile changed". Either way nothing is decided.
+# Set-Cookie is read out of the headers and sent back by hand. Every printed and
+# scope_digest field is posted back: the page MAC binds each record to its shown
+# scope. A missing field is refused 403 PAGE_TOKEN_INVALID and decides nothing.
+#
+# The answer's status is appended to decisions. A 503 that is the page's POLICY_STALE answer -
+# the broker process that served the POST is behind the committed policy revision after its one
+# catch-up load, and decided nothing more of the form - appends the record to policy-stale,
+# which fails the run naming it (policy_stale_approvals), and answers 1. The decision is posted
+# once and never again: a retry that a replica at the head answered would hide the stale replica
+# the run surfaced.
 approve_record() { # <record id>
 	local rec="$1" d="$WORK_DIR/approve"
 	mkdir -p "$d"
@@ -1416,8 +1424,8 @@ approve_record() { # <record id>
 	curl -sS -H "Cookie: $session" -o "$d/page.html" "$AGENT_SECRETS_URL/approve/$rec"
 	# values is every value of the hidden field the page names, in the page's order, read one
 	# field at a time: the form prints all of its fields on one line, and a field it prints more
-	# than once - one printed field per record, one profile_digest field per profile, each
-	# "<record> <name> <digest>" - comes back once each. field is its first value.
+	# than once - one printed field and one scope_digest per record, each
+	# "<record>=<digest>" - comes back once each. field is its first value.
 	local value
 	values() { grep -o "name=\"$1\" value=\"[^\"]*\"" "$d/page.html" | sed 's/.*value="\([^"]*\)"/\1/'; }
 	field() { values "$1" | head -n 1; }
@@ -1426,16 +1434,36 @@ approve_record() { # <record id>
 		printed+=(--data-urlencode "printed=$value")
 	done < <(values printed)
 	while IFS= read -r value; do
-		digests+=(--data-urlencode "profile_digest=$value")
-	done < <(values profile_digest)
+		digests+=(--data-urlencode "scope_digest=$value")
+	done < <(values scope_digest)
 	# The page's form token reaches curl on standard input (`--data-urlencode token@-`), in no
 	# command line.
-	printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
+	local code
+	code="$(printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
 		--data-urlencode "decision=approve" --data-urlencode "record=$(field record)" \
 		"${printed[@]+"${printed[@]}"}" --data-urlencode token@- \
 		"${digests[@]+"${digests[@]}"}" \
-		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve" >>"$d/decisions"
-	echo >>"$d/decisions"
+		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve")"
+	printf '%s\n' "$code" >>"$d/decisions"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$d/decided.html"; then
+		printf '%s\n' "$rec" >>"$d/policy-stale"
+		echo "airlock-check: the approval of record $rec answered 503 POLICY_STALE" >&2
+		return 1
+	fi
+}
+
+# policy_stale_approvals fails the run once for each approval the page answered 503 POLICY_STALE
+# (approve_record), naming its record. approve_record runs in a background approver too
+# (approve_watch), whose verdicts would not reach this shell, so it records each one in a file
+# and the run reads them here, before its report.
+policy_stale_approvals() {
+	local stale="$WORK_DIR/approve/policy-stale" rec
+	[ -f "$stale" ] || return 0
+	while IFS= read -r rec; do
+		if [ -n "$rec" ]; then
+			fail "the approval page answered the approval of record $rec 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+		fi
+	done <"$stale"
 }
 
 # approve_watch is the approver sitting at the page while a command waits: it reads the record
@@ -1831,7 +1859,12 @@ check_k6() {
 # setting, with the public URL changed too because this broker must serve the release as well as
 # the proxy, and a session's proof is verified against the public URL it was signed for. Its
 # whole environment is the first stack broker's own, read out of /proc/<pid>/environ, so nothing
-# of the stack's settings is left out.
+# of the stack's settings is left out. Its profiles file is a change of the stack's, so it is at
+# the generation after the stack's (k7_consumer_add_fixtures): the broker's first load commits
+# that generation as the policy head, and from then on the stack's own brokers, at the stack's
+# generation, answer 503 POLICY_STALE to every request, decision and release. Every step after
+# k7_broker goes through this broker; the pod session's lease renewal, which the policy fence does
+# not cover, still goes through the stack's.
 #
 # The pod sets NO_PROXY=* and GIT_CONFIG_COUNT=9 with a GitHub credential helper. NO_PROXY=* is
 # left exactly as it is: the CLI must drop it, and that it does is part of what this check
@@ -1865,7 +1898,9 @@ k7_dotfiles() {
 # A release names the proxy's URL (BROKER_AIRLOCK_PROXY_URL), which the broker must hold at boot
 # while its proxy's port is known only once it has bound, so the proxy is named by a front bound
 # before the broker, pointed at the port the broker logs, as dev-airlock.sh's and dev-broker.sh's
-# fronts are.
+# fronts are. The ca stand is given the policy of this broker's file first
+# (k7_consumer_ca_policy), and the broker is ready once it logs its intermediate: one with no
+# intermediate binds its proxy port and completes no TLS handshake on it.
 k7_broker() {
 	local d="$WORK_DIR/k7" front_pid started proxy_addr
 	: >"$d/proxy-front.log"
@@ -1883,11 +1918,16 @@ k7_broker() {
 		BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 		BROKER_AIRLOCK_PROXY_URL="$K7_PROXY_URL" \
 		BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0"
+	K7_CONSUMER_WORK_DIR="$d" k7_consumer_ca_policy || {
+		echo "airlock-check: the ca stand at $PROXY_CA_URL refused the policy of k7's profiles file" >&2
+		exit 1
+	}
 	: >"$d/broker.log"
 	( with_broker_env "$BROKER_BIN" ) >"$d/broker.log" 2>&1 &
 	started=$!
 	EXTRA_BROKER_PIDS+=("$started")
 	await "k7's broker" 120 "$d/broker.log" '"message":"airlock proxy listening"' "$started"
+	await "k7's proxy intermediate" 60 "$d/broker.log" '"message":"proxy intermediate"' "$started"
 	K7_API_URL="http://$(logged_addr 'broker listening' "$d/broker.log")"
 	proxy_addr="$(logged_addr 'airlock proxy listening' "$d/broker.log")"
 	if [ "$K7_API_URL" = "http://" ] || [ -z "$proxy_addr" ]; then
@@ -2004,7 +2044,7 @@ check_k7() {
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_add_fixtures
 	k7_broker
-	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json")"
+	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json"), profile generation $(jq -c '.generation' "$WORK_DIR/k7/profiles.json") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE")"
 
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_write_pulumi
@@ -2139,9 +2179,11 @@ check_k7() {
 #
 # The rules test of the head's profiles file and of ten changed copies, each run as the
 # deployment's pull-request check runs it (`envoy-broker profiles check <copy> --against <head's
-# file>`), the local broker on each failing copy, and the policy load's refusal of a judge tag of
-# 1800 seconds. The pull request half of k8 (a draft pull request whose required check goes red)
-# is the deployment's and is not run here.
+# file> --config <descriptor> --against-config <descriptor>`, each copy at the generation after the
+# head's and each descriptor the stack broker's own, from its settings), the local broker on each
+# failing copy, and the policy load's refusal of a judge tag of 1800 seconds. The pull request half
+# of k8 (a draft pull request whose required check goes red) is the deployment's and is not run
+# here.
 
 # k8_start_broker starts a broker on one profiles file and answers 0 when it refused to start
 # for that file, leaving why in K8_WHY. Its environment is the running stack broker's own, with
@@ -2168,22 +2210,60 @@ k8_start_broker() { # <profiles file> <label>
 # what it changes, and the list of them, one "<label> <what it should do>" a line, where the
 # second word is fail or pass: a kind with no host, a kind's new host, header and variable, a
 # kind's changed fields, a new row of a kind's allow, a new row inside its kind's allow of a
-# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. The fields
-# copy is listed as unknown: a kind's fields are the named-fields slice's, which this head does
-# not build, so the copy is not written.
+# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. Each copy
+# but the one that is not JSON is at the generation after the head's, as a change of the file must
+# be. The fields copy is listed as unknown: a kind's fields are the named-fields slice's, which this
+# head does not build, so the copy is not written.
 k8_copies() { # <head's file> <directory>
-	local head="$1" d="$2"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) = []' "$head" >"$d/no-host.json"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]' "$head" >"$d/new-host.json"
-	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]' "$head" >"$d/new-header.json"
-	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]' "$head" >"$d/new-variable.json"
-	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]' "$head" >"$d/kind-allow-row.json"
-	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]' "$head" >"$d/profile-allow-row.json"
-	jq '.kinds |= map(select(.name != "aws"))' "$head" >"$d/removed-kind.json"
-	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}' "$head" >"$d/names-secret.json"
+	local head="$1" d="$2" next=' | .generation = ((.generation // 0) + 1)'
+	jq '(.kinds[] | select(.name == "stest") | .hosts) = []'"$next" "$head" >"$d/no-host.json"
+	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]'"$next" "$head" >"$d/new-host.json"
+	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]'"$next" "$head" >"$d/new-header.json"
+	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]'"$next" "$head" >"$d/new-variable.json"
+	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]'"$next" "$head" >"$d/kind-allow-row.json"
+	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]'"$next" "$head" >"$d/profile-allow-row.json"
+	jq '.kinds |= map(select(.name != "aws"))'"$next" "$head" >"$d/removed-kind.json"
+	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}'"$next" "$head" >"$d/names-secret.json"
 	printf '{"kinds": [{"name": "a", "hosts": ["a.airlock.test"], "ways": ["swap"]},], "profiles": []}' >"$d/malformed.json"
 	printf '%s\n' "no-host fail" "new-host pass" "new-header pass" "new-variable pass" "fields unknown" \
 		"kind-allow-row pass" "profile-allow-row pass" "removed-kind leaves" "names-secret fail" "malformed fail" >"$d/copies"
+}
+
+# k8_settings_json writes the settings file `envoy-broker policy-config descriptor` reads, from the
+# environment broker_env read (BROKER_ENV): one JSON object naming each setting <listed settings>
+# lists, one a line as `envoy-broker policy-config settings` prints them, with BROKER_ENV's value
+# of it, the last entry of the name winning as it does for the broker, and "" for one BROKER_ENV
+# does not hold. A setting outside the list, a credential among them, is never written, and every
+# value goes to jq on its standard input, never in an argument.
+k8_settings_json() { # <listed settings>
+	local name entry value
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		value=""
+		for entry in "${BROKER_ENV[@]}"; do
+			[[ "$entry" == "$name="* ]] && value="${entry#"$name="}"
+		done
+		printf '%s\0%s\0' "$name" "$value"
+	done <"$1" | jq -Rs 'split("\u0000") | .[:-1] as $f | [range(0; $f | length; 2) | {key: $f[.], value: $f[. + 1]}] | from_entries'
+}
+
+# k8_descriptor writes <descriptor file>, the policy configuration's descriptor `envoy-broker
+# policy-config descriptor` makes of <settings json>, and observes its digest. A descriptor command
+# that fails, and one that writes no digest, fail the run naming why and answer 1, which check_k8
+# stops on: every copy's run compares that descriptor, and an empty one would only fail them all.
+# Its status is read here rather than left to set -e, which would end the run before any verdict,
+# and jq of an empty file exits 0, so the digest's absence is read off jq -e.
+k8_descriptor() { # <settings json> <descriptor file>
+	local status=0 said digest=""
+	said="$("$BROKER_BIN" policy-config descriptor --settings-json "$1" 2>&1 >"$2")" || status=$?
+	said="$(printf '%s' "$said" | tail -n 1)"
+	[ "$status" -ne 0 ] || digest="$(jq -er '.digest | strings' "$2" 2>/dev/null)" || digest=""
+	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: ${digest:-none}"
+	if [ -n "$digest" ]; then
+		return 0
+	fi
+	fail "the stack broker's settings give the descriptor every copy's run compares — policy-config descriptor exited $status${said:+ saying '$said'}, and its descriptor holds no digest"
+	return 1
 }
 
 # k8_names is what each copy's output must name, beside its exit status: the kind and the value a
@@ -2270,6 +2350,18 @@ check_k8() {
 	k8_untagged "$d/secrets.json" aws >"$d/secrets-aws-untagged.json"
 	local aws_tagged
 	aws_tagged="$(jq -r '[.[] | select(.annotations.proxy == "aws") | .name] | length' "$d/secrets.json")"
+	# Each run compares the policy configuration too, as the deployment's gate does: the stack
+	# broker's own settings, each one envoy-broker policy-config settings lists, made a settings
+	# file, and that file's descriptor on both sides, since this check changes the profiles file
+	# alone. A run without the two would answer 3 (UNKNOWN) for the head's file against itself.
+	"$BROKER_BIN" policy-config settings >"$d/policy-settings.txt"
+	broker_env
+	k8_settings_json "$d/policy-settings.txt" >"$d/policy-settings.json"
+	k8_descriptor "$d/policy-settings.json" "$d/descriptor.json" || {
+		stop_stack
+		return
+	}
+	local configs=(--config "$d/descriptor.json" --against-config "$d/descriptor.json")
 
 	local label want status out failing=()
 	while read -r label want <&3; do
@@ -2277,9 +2369,9 @@ check_k8() {
 			unknown "the $label copy: a kind's fields are the named-fields slice's (s-fields), which this head does not build, so the copy was not run"
 			continue
 		fi
-		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 		status=$?
-		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:)' | head -n 4 | tr '\n' ' ')"
+		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:|generation |policy configuration)' | head -n 4 | tr '\n' ' ')"
 		case "$want" in
 		fail)
 			failing+=("$label")
@@ -2298,7 +2390,7 @@ check_k8() {
 			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && grep -qiE 'airlock[-_]aws[-_]key' <<<"$out" && echo 0 || echo 1)" \
 				"the $label copy, while a secret carries the aws kind's proxy tag, is refused, naming that secret and proxy-kind-unknown" \
 				"$aws_tagged secret(s) in the store list carry proxy=aws; it exited $status saying '$(printf '%s' "$out" | grep -iE 'proxy-kind-unknown|leaving' | head -n 2 | tr '\n' ' ')'"
-			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" 2>&1)"
+			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" "${configs[@]}" 2>&1)"
 			status=$?
 			observe "$label, with the aws kind's secrets untagged: exit $status; $(printf '%s' "$out" | grep -F 'kind "aws"' | head -n 2 | tr '\n' ' ')"
 			judge "$([ "$status" = 0 ] && k8_named "$label" "$out" && echo 0 || echo 1)" \
@@ -2321,7 +2413,7 @@ check_k8() {
 	judge "$([ "${#failing[@]}" -gt 0 ] && [ "$refusals" = "${#failing[@]}" ] && echo 0 || echo 1)" \
 		"the local broker refuses to start on each failing copy" "$refusals of ${#failing[@]} refused, naming the file"
 
-	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 	status=$?
 	control "the head's file against itself exited $status saying: $(printf '%s' "$out" | tail -n 1)"
 	judge "$([ "$status" = 0 ] && contains "nothing changed" "$out" && echo 0 || echo 1)" \
@@ -3049,7 +3141,7 @@ check_k47() {
 			"the iam stand minted $(k47_field "$exchanges" identity_tokens) identity token(s) of $account for https://api.anthropic.com and $(k47_field "$exchanges" other_audiences) for any other audience"
 		judge "$([ "$(k47_field "$exchanges" exchanges)" -ge 1 ] 2>/dev/null && [ "$(k47_field "$exchanges" matching)" = "$(k47_field "$exchanges" exchanges)" ] && [ "$(k47_field "$api" distinct)" = 1 ] && [ "$(k47_field "$api" token_ok)" = 3 ] && echo 0 || echo 1)" \
 			"$name: one exchange serves its three allowed requests, with the reader's token as its assertion and the ids of its stored value" \
-			"the three requests carried $(k47_field "$api" distinct) distinct token(s), one the exchange answered for $svac; the exchange was asked $(k47_field "$exchanges" exchanges) time(s) for $svac in this run (the session's release mints once to learn its slots, the proxy once for its calls), $(k47_field "$exchanges" matching) of them with the reader's token for $account and organization $org, rule $rule, workspace $ws"
+			"the three requests carried $(k47_field "$api" distinct) distinct token(s), one the exchange answered for $svac; the exchange was asked $(k47_field "$exchanges" exchanges) time(s) for $svac in this run (the session's release reads the stored ids and exchanges nothing, the proxy exchanges once for its calls), $(k47_field "$exchanges" matching) of them with the reader's token for $account and organization $org, rule $rule, workspace $ws"
 		judge "$([ "${K47OUT[placeholder]:-}" = yes ] && [ "${K47OUT[admin_token]:-}" = placeholder ] && echo 0 || echo 1)" \
 			"$name: the command's environment holds the placeholder in ANTHROPIC_ADMIN_TOKEN" \
 			"ANTHROPIC_ADMIN_TOKEN read '${K47OUT[admin_token]:-unread}' against $name (placeholder: ${K47OUT[placeholder]:-unread})"
@@ -3241,4 +3333,5 @@ k15) check_k15 ;;
 k47) check_k47 ;;
 esac
 
+policy_stale_approvals
 report
