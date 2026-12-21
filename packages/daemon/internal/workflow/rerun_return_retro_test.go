@@ -12,19 +12,19 @@ import (
 
 // A task leaves its merge when the workflow core returns it from there: its stale review step runs
 // again in place at the merge (INFRA-3570 S3), and a request for changes of that rerun returns the
-// work to implementing (the core's settleRound, Q2), a move the engine carries out through its door
-// for the core's moves (EnterStep). That move out of merging ends the open retro beside the merge of
-// the run stopped, as a return, as the engine's own move back out of merging does (transition,
-// endRetroBesideMerge, record.RetroEndReturn): the run_retros row ends stopped by the return, and the
-// retro's step row ends stopped with no rating. LEGION-208 walks `implementer reviewer` into its
-// merge, approved at headOne (approvedAtItsMerge), which opens the retro beside the merge; a head move
-// with new work at the merge resets the approval and runs the reviewer again at step 2
-// (moveHeadAtMerge); the reviewer completes at headTwo, and a person with write access requests
-// changes there.
+// work to implementing (the core's settleRound, Q2), a move back the engine counts through its door
+// for the core's moves back (RecordPass) and enters through EnterStep. That move out of merging ends
+// the open retro beside the merge of the run stopped, as a return, as the engine's own move back out
+// of merging does (transition, endRetroBesideMerge, record.RetroEndReturn): the run_retros row ends
+// stopped by the return, and the retro's step row ends stopped with no rating. LEGION-208 walks
+// `implementer reviewer` into its merge, approved at headOne (approvedAtItsMerge), which opens the
+// retro beside the merge; a head move with new work at the merge resets the approval and runs the
+// reviewer again at step 2 (moveHeadAtMerge); the reviewer completes at headTwo, and a person with
+// write access requests changes there.
 //
 // The fault it catches is a move the core makes out of merging that leaves the retro beside the merge
-// open (its control: EnterStep without the end of that retro, under which the run's retro is still
-// open after the return).
+// open (its control: RecordPass without the end of that retro, the code before this test's fix, under
+// which the run's retro is still open after the return).
 func TestARerunsRequestForChangesThatReturnsTheTaskFromItsMergeEndsTheRetroBesideIt(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

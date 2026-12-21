@@ -558,11 +558,21 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 // RecordPass counts the core's move of task back from from to to as a move back does (recordPass):
 // the task's pass and the move's pair, unless an open merge forward of the head excuses it, and
 // each deployment hook that counts it fires, unless waiting, the move's start held by an open
-// child.
+// child. A move back out of merging (from), the return of a task whose stale step ran again at its
+// merge and failed, first ends the open retro beside the merge of the run stopped, as a return
+// (endRetroBesideMerge, record.RetroEndReturn), as the engine's own move back out of merging does
+// (transition): the core's every move of a task back from its place is counted here before it is
+// written, whether its start then enters the step (EnterStep), waits for its agent or waits on open
+// children (AwaitChildren), so no such move leaves the retro open.
 func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
+	}
+	if from == phase.Merging {
+		if err := e.endRetroBesideMerge(ctx, tx, s.issue, record.RetroEndReturn); err != nil {
+			return err
+		}
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {

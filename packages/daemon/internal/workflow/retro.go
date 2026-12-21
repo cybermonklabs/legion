@@ -805,14 +805,16 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 // endRetroBesideMerge ends issue's open retro beside the merge of its current run as stopped by
 // cause, with no rating, as a todo ends an open retro (EndOpenRetro, through stopRetro): every move
 // of the task that merges out of its merge ends that retro then, each naming itself — the merger's
-// move back into its steps (transition, record.RetroEndReturn), the restart of that task stopped
-// there, whether it starts or waits for a need (startAtFirstStep, record.RetroEndRestart), and a
-// later version that moves the merge away from it, by removing it or by making another task need
-// it (writeVersion, record.RetroEndMergeMoved) — so an open retro run's task is the plan's task
-// that merges, and in the workflow it stands at its merge. A retro that has not reported ends there
-// with no rating, and the run gets no other (giveRetroBesideMerge). Its step row ends stopped at
-// the fact's settle, and any queued retro_bound or retro start row of that run is dropped from the
-// outbox. A run with no open retro on this generation changes nothing.
+// move back into its steps (transition, record.RetroEndReturn), the workflow core's return of that
+// task from its merge when a stale step that ran again there fails (RecordPass,
+// record.RetroEndReturn), the restart of that task stopped there, whether it starts or waits for a
+// need (startAtFirstStep, record.RetroEndRestart), and a later version that moves the merge away
+// from it, by removing it or by making another task need it (writeVersion,
+// record.RetroEndMergeMoved) — so an open retro run's task is the plan's task that merges, and in
+// the workflow it stands at its merge. A retro that has not reported ends there with no rating, and
+// the run gets no other (giveRetroBesideMerge). Its step row ends stopped at the fact's settle, and
+// any queued retro_bound or retro start row of that run is dropped from the outbox. A run with no
+// open retro on this generation changes nothing.
 func (e *Engine) endRetroBesideMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, cause record.RetroEndCause) error {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil || open.Generation != issue.Generation {
