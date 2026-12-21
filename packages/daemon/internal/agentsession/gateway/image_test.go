@@ -50,6 +50,7 @@ func TestPromptImageValidationHeap(t *testing.T) {
 			return base64.StdEncoding.EncodeToString(b.Bytes())
 		}},
 		{"progressive JPEG", "image/jpeg", 16_000_000, 256 * mib, cameraFixture("progressive-4000x4000.jpeg.gz")},
+		{"CMYK JPEG", "image/jpeg", 10_000_000, 256 * mib, cameraFixture("progressive-cmyk-4000x2500.jpeg.gz")},
 		{"opaque lossy WebP", "image/webp", 50_000_000, 96 * mib, cameraFixture("opaque-8000x6250.webp.gz")},
 		{"WebP with alpha", "image/webp", 12_000_000, 96 * mib, cameraFixture("alpha-4000x3000.webp.gz")},
 		{"lossless WebP", "image/webp", 16_000_000, 96 * mib, func(*testing.T) string { return solidLosslessWebP4000() }},
@@ -81,6 +82,19 @@ func TestPromptImageValidationHeap(t *testing.T) {
 				t.Errorf("validation used %d bytes of heap, want at most %d", peak, tc.limit)
 			}
 		})
+	}
+}
+
+func TestRejectsLargeJPEGWithColorConversion(t *testing.T) {
+	data := cameraFixture("progressive-cmyk-4000x4000.jpeg.gz")(t)
+	cfg, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
+	if err != nil || cfg.ColorModel != color.CMYKModel || cfg.Width != 4000 || cfg.Height != 4000 {
+		t.Fatalf("reading 4000×4000 CMYK fixture: %+v, %v", cfg, err)
+	}
+	err = checkImage("image/jpeg", data)
+	if err == nil || !strings.Contains(err.Error(), "JPEG with color conversion") ||
+		!strings.Contains(err.Error(), "4000×4000") || !strings.Contains(err.Error(), "10000000 pixels") {
+		t.Fatalf("checkImage = %v, want the named color-conversion limit", err)
 	}
 }
 

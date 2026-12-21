@@ -46,6 +46,8 @@ go_test(
         "testdata/alpha-4000x3000.webp.gz",
         "testdata/opaque-8000x6250.webp.gz",
         "testdata/progressive-4000x4000.jpeg.gz",
+        "testdata/progressive-cmyk-4000x2500.jpeg.gz",
+        "testdata/progressive-cmyk-4000x4000.jpeg.gz",
     ],
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
