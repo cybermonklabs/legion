@@ -115,6 +115,75 @@ func TestATasksRerunsKeepLineOrder(t *testing.T) {
 	})
 }
 
+// A task whose plan_tasks.reruns is null has no reruns (INFRA-4192's c38-store-before-b): the
+// column is nullable, as no added column may be not null before a switch, so each reader and writer
+// of it takes a null as none. The store reads the task with no reruns and no error, a move that
+// keeps the merge, a carried re-admission and a new plan version read and write it with no error and
+// leave it with none, and the core's write over it reads back as written. The row is checked to be
+// null before the read, so the read is of a null and not of the column's default '{}'.
+//
+// With a not-null column the null write is refused, and with a reader that scans the column into a
+// type that takes no null (its plant, s3-reruns-null-reader-plant.patch) the read fails.
+func TestATaskWhoseRerunsAreNullHasNone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	threeSteps := []PlanStep{
+		{Role: "implementer", Type: "implementation", Agent: "implementer"},
+		{Role: "tester", Type: "testing", Agent: "tester"},
+		{Role: "reviewer", Type: "review", Agent: "reviewer"},
+	}
+	isNull := func(t *testing.T, tx pgx.Tx, generation uint64) bool {
+		t.Helper()
+		var null bool
+		must(t, tx.QueryRow(ctx, `select reruns is null from plan_tasks where issue = $1 and generation = $2 and task = 'a'`,
+			planIssue, int64(generation)).Scan(&null))
+		return null
+	}
+	reruns := func(t *testing.T, tx pgx.Tx, when string, generation uint64) []int64 {
+		t.Helper()
+		a, ok := readPlan(t, tx, planIssue, generation).TaskOf("a")
+		if !ok {
+			t.Fatalf("%s: the plan of %s at generation %d holds no task a", when, planIssue, generation)
+		}
+		return a.Reruns
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		putKeyedPlan(t, tx, 1, 1, slices.Clone(threeSteps)...)
+		merge := TaskPlace{Kind: PlaceMerge}
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, merge, TaskRunning))
+		if _, err := tx.Exec(ctx, `update plan_tasks set reruns = null where issue = $1 and generation = 1 and task = 'a'`, planIssue); err != nil {
+			t.Fatalf("write a null plan_tasks.reruns: %v; want the column nullable", err)
+		}
+		if !isNull(t, tx, 1) {
+			t.Fatal("task a's reruns at generation 1 are not null after the null write")
+		}
+		if got := reruns(t, tx, "a null read", 1); len(got) != 0 {
+			t.Fatalf("task a with null reruns reads the reruns %v, want none", got)
+		}
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, merge, TaskRunning))
+		if got := reruns(t, tx, "a move that keeps the merge", 1); len(got) != 0 {
+			t.Fatalf("after a move that keeps the merge task a reads the reruns %v, want none", got)
+		}
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		if !isNull(t, tx, 2) {
+			t.Fatal("the carried task a at generation 2 does not keep its null reruns")
+		}
+		if got := reruns(t, tx, "the carried re-admission", 2); len(got) != 0 {
+			t.Fatalf("the carried task a reads the reruns %v, want none", got)
+		}
+		putKeyedPlan(t, tx, 2, 2, slices.Clone(threeSteps[:2])...)
+		if got := reruns(t, tx, "a new version", 2); len(got) != 0 {
+			t.Fatalf("after a new version task a reads the reruns %v, want none", got)
+		}
+		must(t, records.SetTaskReruns(ctx, tx, planIssue, 2, "a", []int64{2}))
+		if got := reruns(t, tx, "the core's write over a null", 2); !slices.Equal(got, []int64{2}) {
+			t.Fatalf("after the core's write of [2] over a null task a reads the reruns %v, want [2]", got)
+		}
+	})
+}
+
 func TestATasksRerunsEndWithItsStopOrMoveOutOfTheMerge(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -1437,6 +1437,8 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	if len(task.JoinReported) == 0 {
 		task.JoinReported = nil
 	}
+	// plan_tasks.reruns is nullable; pgx scans a null array as a nil slice, so a null reads as none,
+	// as '{}' does.
 	if len(task.Reruns) == 0 {
 		task.Reruns = nil
 	}
