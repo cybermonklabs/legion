@@ -6,10 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
-from pull import SCHEDULER, agent_written
+
+from pull import SCHEDULER, agent_written, direct_target, transcript_loads
 
 from sources import (SourceError, ch_string, ch_window, days, instant,
-                     stream_rows, tq_stream, write_rows)
+                     stream_rows, tq_stream, write_json, write_rows)
 
 ROW_FIELDS = "host, session_id, raw_file, raw_line, seq, toString(ts, 'UTC') AS ts, kind, role, text, tool_call_id"
 CARD = re.compile(r'^envoy:\n(?:  [^\n]*\n)*?  id: "?dispatch-(\d+)"?(?:\n|$)')
@@ -143,12 +144,19 @@ def _episode(word, key, rows, lines, previous, current, following, recipients, s
 
 
 def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, session_rows=None,
-                   raw_session=None, query=tq_stream, prior_dispatch=(), typed_host=None):
+                   raw_session=None, query=tq_stream, prior_dispatch=(), typed_host=None,
+                   direct_deliveries=None):
     if deliveries is None:
         deliveries = transcript_deliveries(start, end, query)
     if raw_session is None:
         raw_session = LegionSessions.from_environment().read
     past = set(prior_dispatch)
+    delivery_records = direct_deliveries or {}
+    prior_direct = defaultdict(list)
+    for identity, position in delivery_records.get('linked', {}).items():
+        if identity in past:
+            prior_direct[_session(position)].append(position['raw_line'])
+    delivered_positions = {(_session(row), row['raw_line']) for row in delivery_records.get('rendered', [])}
     if typed_host is None:
         typed_host = os.environ.get('ANALYSIS_TYPED_HOST')
     dispatch = {w.id for w in words if w.source == 'dispatch'}
@@ -164,7 +172,7 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
     counts = dict(unlinked_messages=0, multiple_delivery_messages=0, postgres_sessions_missing=0,
                   postgres_sessions_read=0, missing_transcripts=0, no_next_turn=0, no_agent_turn=0)
     for word in words:
-        if word.source == 'typed':
+        if word.raw_line is not None:
             key = word.host, word.session_id, word.raw_file
             boundaries[key].add(word.raw_line)
             groups[key].append((word, word.raw_line, []))
@@ -174,7 +182,14 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
             counts['unlinked_messages'] += 1
             unlinked.append(dict(id=word.id, message=asdict(word), status='unlinked'))
             continue
-        keys = sorted(matches, key=lambda key: (instant(matches[key]['ts']), key))
+        event = word.event or {}
+        payload = event.get('payload') or {}
+        preferred = set(payload.get('ask_sessions') or ())
+        preferred.add(direct_target(event) if event else None)
+        author = payload.get('author') or {}
+        if isinstance(author, dict) and author.get('kind') == 'session':
+            preferred.add(author.get('id'))
+        keys = sorted(matches, key=lambda key: (key[1] not in preferred, instant(matches[key]['ts']), key))
         for key in keys:
             boundaries[key].add(matches[key]['raw_line'])
         key = keys[0]
@@ -182,6 +197,13 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
                        raw_line=matches[other]['raw_line']) for other in keys[1:]]
         counts['multiple_delivery_messages'] += bool(others)
         groups[key].append((word, matches[key]['raw_line'], others))
+    if session_rows is None:
+        hosts = {host for host, _, _ in boundaries}
+        loaded = transcript_loads(hosts, query)
+        write_json(out_dir / 'episode-loads.json', loaded)
+        counts['stale_transcript_hosts'] = sum(not stamp or instant(stamp) < instant(end)
+                                               for stamp in loaded.values())
+
 
     def episodes():
         yield from unlinked
@@ -195,6 +217,7 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
             for key, rows in normalized.items():
                 first = min(boundaries[key])
                 prior = [r['raw_line'] for r in rows if r['raw_line'] < first and _card_id(r) in past]
+                prior.extend(line for line in prior_direct[key] if line < first)
                 last = max(prior, default=0)
                 if last:
                     boundaries[key].add(last)
@@ -202,6 +225,7 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
                     earlier_typed.extend(r for r in rows if last < r['raw_line'] < first
                                          and r['kind'] == r['role'] == 'user' and r['ts']
                                          and r['text'].strip() and not r['text'].startswith('[shaken')
+                                         and (key, r['raw_line']) not in delivered_positions
                                          and not SCHEDULER.match(r['text']))
             automated = agent_written(earlier_typed, query)
             for i, earlier in enumerate(earlier_typed):

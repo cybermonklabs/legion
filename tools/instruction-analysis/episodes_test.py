@@ -67,3 +67,19 @@ class EpisodesTest(unittest.TestCase):
                            raw_session=lambda *_: None, prior_dispatch={'dispatch:12'})
             [item] = read_rows(Path(d) / 'episodes.jsonl')
             self.assertEqual([r['raw_line'] for r in item['before']], [3])
+
+    def test_named_ask_author_wins_over_earlier_delivery_to_bystander(self):
+        from episodes import build_episodes
+        answer = Word('dispatch:17', '2026-01-01T00:00:01Z', 'Correct the result', 'dispatch',
+                      event={'payload': {'author': {'kind': 'session', 'id': 'author'}}})
+        early = row(3, 'system', 'envoy:\n  id: dispatch-17', session='bystander')
+        late = row(5, 'system', 'envoy:\n  id: dispatch-17', session='author')
+        early['role'] = late['role'] = 'custom:envoy-message'
+        rows = [row(2, 'assistant', 'Wrong session', session='bystander'), early,
+                row(4, 'assistant', 'Turn being corrected', session='author'), late]
+        with TemporaryDirectory() as d:
+            build_episodes([answer], Path(d), deliveries=[early, late], session_rows=lambda _: rows,
+                           raw_session=lambda *_: None)
+            [item] = read_rows(Path(d) / 'episodes.jsonl')
+            self.assertEqual(item['session_id'], 'author')
+            self.assertEqual([r['text'] for r in item['before']], ['Turn being corrected'])

@@ -222,12 +222,15 @@ def _prepare(args, output, gateway, third):
     if any(status != 'read' for status in receipt.sources.values()) or not receipt.kept:
         raise SourceError('UNKNOWN: no usable message corpus; see pull-receipt.json')
     prior = json.loads((output / 'prior-dispatch.json').read_text())
+    deliveries = json.loads((output / 'direct-deliveries.json').read_text())
     episodes = build_episodes([Word(**w) for w in read_rows(output / 'words.jsonl')], output,
-                              start=args.start, end=args.end, prior_dispatch=prior)
+                              start=args.start, end=args.end, prior_dispatch=prior, direct_deliveries=deliveries)
     records = list(read_rows(output / 'episodes.jsonl'))
     write_cases(output, records)
     if episodes['postgres_sessions_read'] == 0:
         raise SourceError('UNKNOWN: no linked episode was read from Legion Postgres')
+    if episodes.get('stale_transcript_hosts'):
+        raise SourceError('UNKNOWN: a transcript host last loaded before the window end; see episode-loads.json')
     eligible = [e for e in records if e['status'] == 'linked']
     random.Random(AUDIT_SEED).shuffle(eligible)
     if len(eligible) < AUDIT_SIZE:

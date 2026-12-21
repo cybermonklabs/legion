@@ -22,6 +22,9 @@ def _records(store):
         result = subprocess.run(['gcloud', 'storage', 'cat', str(store).rstrip('/') + '/**.json'],
                                 capture_output=True, text=True)
         if result.returncode:
+            if (not result.stdout and result.stderr.strip() ==
+                    'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.'):
+                return
             raise SourceError(f'page labels: gcloud storage cat exited {result.returncode}')
         # Object writers need not put a newline after the JSON object.
         decoder = json.JSONDecoder()

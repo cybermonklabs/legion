@@ -34,8 +34,12 @@ Where only a separate worker can use the Jev credential, run `--phase prepare` i
 Stage its protected output for the Jev worker, run `--phase jev` there with the same window and output directory, then return `jev-results.jsonl` and `jev-calls.jsonl` to the data pod.
 Run `--phase finish` there with the same window.
 The key does not move between workers.
+Repeat `jev` or `finish` with the same inputs to reuse completed judgments and retry unknown ones.
 
 The output records the authorship exclusions, raw episodes, versioned codebook, classifier probabilities, reader reasons, held-out judgments, and `diagnosis-v0.md`.
+Dispatch direct deliveries stay Dispatch messages even when the session represents them as user turns.
+The pull receipt also records typed rows that were their session's only prompt; that is not evidence that an agent wrote them.
+A transcript host whose last import predates the window end leaves coverage unknown, not clean.
 Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.
 Publish the report only after the run exits successfully and the episode links open from the private result directory.
 The first diagnosis does not attribute causes to instruction passages.

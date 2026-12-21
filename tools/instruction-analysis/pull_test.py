@@ -25,7 +25,7 @@ class PullTest(unittest.TestCase):
                     event(2, act={'session': 's2'}), event(3),
                     event(4, actor='someone@example.com'), event(5, at=END)]
         typed = [dict(host='legion-example', session_id='s1', raw_file='example.jsonl',
-                      raw_line=5, ts=AT, text='Continue EX-1 with the next phase.'),
+                      raw_line=5, ts=AT, text='Continue fixture. Issue: EX-1. Phase: testing.'),
                  dict(host='example-box', session_id='s3', raw_file='example.jsonl',
                       raw_line=9, ts=AT, text='Open the example output and respond.')]
         words, counts = collect_words(dispatch, typed, {1: {'call_id': 'c1'}}, START, END,
@@ -38,7 +38,10 @@ class PullTest(unittest.TestCase):
         self.assertEqual(counts['agent_written_prompts'], 1)
         self.assertEqual(counts['other_people'], 1)
         self.assertEqual(counts['outside_window'], 1)
-        self.assertEqual(sum(e['actor']['id'] == OWNER for e in dispatch[:3]) + len(typed), 5)
+        stripped = [dict(e, actor=dict(e['actor'], act=None)) for e in dispatch]
+        same_host = [dict(r, host='example-box') for r in typed]
+        account_only, _ = collect_words(stripped, same_host, {}, START, END, OWNER, 'example-box')
+        self.assertEqual(len(account_only), 5)
         with TemporaryDirectory() as path:
             file = Path(path) / 'labels.jsonl'
             file.write_text(json.dumps({'case_id': 'case-1', 'labeler': 'test@example.com',
@@ -74,3 +77,74 @@ class PullTest(unittest.TestCase):
                     [('2025-12-31T09:59:59Z', 'too-early'), (AT, 'same-time'),
                      ('2026-01-01T10:01:00Z', 'too-late'), ('2026-01-01T09:59:00Z', 'matches')]]
         self.assertEqual({i: call['call_id'] for i, call in agent_written(rows, query).items()}, {0: 'matches'})
+
+    def test_dispatch_replies_direct_messages_and_broadcast_copies_keep_dispatch_provenance(self):
+        from pull import pull_words
+        from sources import read_rows
+        messages = [event(1, kind='comment.answered'), event(2, kind='message.answered'),
+                    event(3, kind='message.created'), event(4, kind='message.created', actor='other@example.com')]
+        for item in messages[2:]:
+            item['payload']['target'] = 'session:target'
+            item['payload']['body'] = f'Example direct delivery {item["id"]}.'
+        messages[2]['payload']['broadcast_id'] = 'broadcast-fixture'
+        rows = [dict(host='example-box', session_id='target', raw_file='example.jsonl',
+                     raw_line=i, ts='2026-01-01T10:00:01Z', text=item['payload']['body'])
+                for i, item in enumerate(messages[2:], 1)]
+        def query(sql):
+            if 'FROM loads' in sql:
+                return [{'host': 'example-box', 'at': END}]
+            if 'session_id, raw_file, raw_line' in sql:
+                return rows
+            return []
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            receipt = pull_words(START, END, path, owner=OWNER, host='example-box',
+                                 get=lambda _: messages, query=query)
+            words = list(read_rows(path / 'words.jsonl'))
+            self.assertEqual([w['id'] for w in words], ['dispatch:1', 'dispatch:2', 'dispatch:3'])
+            self.assertEqual(words[-1]['raw_line'], 1)
+            self.assertEqual(receipt.exclusions['dispatch_rendered_rows'], 2)
+
+    def test_production_pull_counts_notices_and_single_prompts_and_marks_stale_load(self):
+        from pull import pull_words
+        from sources import read_rows
+        typed = dict(host='example-box', session_id='s0', raw_file='example.jsonl',
+                     raw_line=1, ts=AT, text='Please read the output.')
+        def query(sql):
+            if 'FROM loads' in sql:
+                return [{'host': 'example-box', 'at': AT}]
+            if 'GROUP BY session_id' in sql:
+                return [{'session_id': 's0', 'n': 1}]
+            if 'GROUP BY' in sql:
+                return [{'host': 'legion-example', 'daemon': 1, 'n': 3},
+                        {'host': 'other-example', 'daemon': 0, 'n': 4}]
+            if 'session_id, raw_file, raw_line' in sql:
+                return [typed]
+            return []
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            receipt = pull_words(START, END, path, owner=OWNER, host='example-box',
+                                 get=lambda _: [event(1), dict(event(2), actor={'kind': 'session', 'id': 'agent'})],
+                                 query=query)
+            self.assertTrue(receipt.sources['transcripts'].startswith('UNKNOWN'))
+            self.assertEqual(receipt.exclusions['daemon_notices'], 1)
+            self.assertEqual(receipt.exclusions['legion_host_other_typed_rows'], 2)
+            self.assertEqual(receipt.exclusions['other_hosts'], 4)
+            self.assertEqual(receipt.exclusions['other_actors'], 1)
+            self.assertEqual(receipt.exclusions['kept_single_prompt_rows'], 1)
+            [word] = [w for w in read_rows(path / 'words.jsonl') if w['source'] == 'typed']
+            self.assertTrue(word['single_prompt'])
+
+    def test_empty_cloud_label_prefix_is_not_an_access_refusal(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        from labels import read_labels
+        from sources import SourceError
+        command = ['gcloud', 'storage', 'cat']
+        with patch('labels.subprocess.run', return_value=CompletedProcess(
+                command, 1, '', 'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.\n')):
+            self.assertEqual(read_labels('gs://example-test/labels'), [])
+        with patch('labels.subprocess.run', return_value=CompletedProcess(
+                command, 1, '', 'ERROR: (gcloud.storage.cat) HTTPError 403: access denied.\n')):
+            with self.assertRaises(SourceError):
+                read_labels('gs://example-test/labels')
