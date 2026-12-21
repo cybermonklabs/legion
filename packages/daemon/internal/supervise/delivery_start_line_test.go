@@ -25,11 +25,11 @@ var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHe
 const startLine = "Start your working copy at this change's branch before you change a file: " +
 	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
 	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-209 --branch main && ` +
-	`t=$(jj log --no-graph -r legion/LEGION-209 -T 'commit_id ++ "\n"') && o=$(jj log --no-graph -r 'legion/LEGION-209@origin' -T 'commit_id ++ "\n"') && ` +
-	`if [ "$t" != "$o" ]; then echo "The copy did not move. Bookmark legion/LEGION-209 does not stand where origin's does: push it, or set it to origin's, then run this again." >&2; false; ` +
+	`t=$(jj log --no-graph -r 'exactly(legion/LEGION-209, 1)' -T commit_id) && o=$(jj log --no-graph -r 'exactly(legion/LEGION-209@origin, 1)' -T commit_id) && ` +
+	`if [ "$t" != "$o" ]; then echo 'The copy did not move. Bookmark legion/LEGION-209 does not stand where origin'\''s does: push it, or set it to origin'\''s, then run this again.' >&2; false; ` +
 	`else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then ` +
 	`w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(0000000000000000000000000000000000000003))) ~ (empty() & description(exact:""))') && ` +
-	`if [ -z "$w" ]; then jj new legion/LEGION-209; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)` +
+	`if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)` +
 	"`.\n\n"
 
 // fallbackLabel is what the start line writes before the plain jj it gives a role whose `legion`
@@ -299,7 +299,7 @@ func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	}
 }
 
-// The start line's plain jj holds to workspace.StartAtBranch's rule in three more places, each in
+// The start line's plain jj holds to workspace.StartAtBranch's rule in four more places, each in
 // a real jj layout of its own as provisioning leaves the issue's pod (fixturegit.IssueLayout):
 //   - A copy whose parents are the branch's commit and a second pushed commit is no copy at the
 //     branch. Holding no work origin lacks, it starts on the branch: its one parent is the
@@ -309,11 +309,15 @@ func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 //   - In a clone whose configuration abandons the commits a fetch leaves unreachable, jj's default,
 //     a start refused over an edit not committed leaves the copy on the merged head, with that
 //     head's files and the edit: the fetch keeps the head the squash merge left on no branch.
+//   - A bookmark another role moves after the line read it starts the copy on the commit the line
+//     read, not where the bookmark went: a jj ahead of the real one on the line's PATH moves the
+//     local bookmark elsewhere right before the line's `jj new`, and the check reads that it did.
 //
 // The faults it catches, each seen in a scratch run of the same commands: a line that reads the
 // parents as `@- & <branch>` exits 0 over the two parents and leaves both; one that reads no origin
-// row starts the copy at the local bookmark; and one whose fetch keeps nothing rebases the copy off
-// the merged head, whose files leave the disk, and then says the copy did not move.
+// row starts the copy at the local bookmark; one whose fetch keeps nothing rebases the copy off
+// the merged head, whose files leave the disk, and then says the copy did not move; and one whose
+// `jj new` names the bookmark starts the copy where the other role moved it.
 func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-209"
@@ -388,6 +392,28 @@ func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 		}
 		if parents(jj) != mergedHead || !holds(l, "work.txt", work) || !holds(l, "wip.txt", edit) {
 			t.Fatalf("after the refused start the copy's parents are %s, want %s, the merged head, with its work.txt and the edit where they were", parents(jj), mergedHead)
+		}
+	})
+
+	t.Run("a bookmark another role moves after the read", func(t *testing.T) {
+		t.Parallel()
+		l, jj := layout(t)
+		target := l.Push(l.Commit(branch, map[string]string{"t.txt": "t\n"}, "t"), branch)
+		elsewhere := l.Push(l.Commit("main", map[string]string{"x.txt": "x\n"}, "x"), "other")
+		jj("git", "fetch", "--branch", "other")
+		bin := t.TempDir()
+		mover := "#!/bin/sh\nfor a; do if [ \"$a\" = new ]; then '" + l.JJ + "' bookmark set " + branch + " -r " + elsewhere +
+			" --allow-backwards --ignore-working-copy -R \"$LEGION_WORKSPACE\" >/dev/null 2>&1; fi; done\nexec '" + l.JJ + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "jj"), []byte(mover), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, err := l.Shell("PATH='" + bin + "':\"$PATH\"; " + startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: target}))
+		if moved := jj("log", "--no-graph", "-r", branch, "-T", "commit_id", "--ignore-working-copy"); moved != elsewhere {
+			t.Fatalf("the local bookmark %s stands on %s after the line, want %s: the jj ahead of the real one did not move it", branch, moved, elsewhere)
+		}
+		if err != nil || parents(jj) != target {
+			t.Fatalf("the start line's plain jj with the bookmark moved after its read = %v (%s), the copy's parents %s; want the copy started on %s, the commit it read",
+				err, out, parents(jj), target)
 		}
 	})
 }

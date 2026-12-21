@@ -436,24 +436,27 @@ func workingCopyLine(d Delivery) string {
 // configuration says (git.abandon-unreachable-commits false, as StartAtBranch's fetch names it):
 // with jj's default, a fetch that moves the branch off the merged head abandons that head and
 // rebases the working copy off it, so even a start the line then refuses would have moved the copy.
-// It reads the branch's local bookmark and origin's row of it, and where they do not name the same
-// one commit (a move never pushed, a row the clone does not track, a bookmark in conflict) it moves
-// nothing and says so. Where the copy's parents are that one commit alone it changes nothing; a
-// copy with a second parent is no copy at the branch. Where the copy reaches a commit that no
-// remote bookmark and not s.MergedHead's ancestry holds, other than one with no change and no
-// description, it moves nothing, names those commits and fails, so the role pushes them first; else
-// it starts a new working-copy commit on the branch. Work only a local bookmark, a tag or another
+// It reads the commit of the branch's local bookmark and of origin's row of it, each as exactly one
+// commit (a bookmark in conflict, or one that is not there, fails the read), and where they are
+// not the same commit (a move never pushed, a row the clone does not track) it moves nothing and
+// says so. Where the copy's parents are that one commit alone it changes nothing; a copy with a
+// second parent is no copy at the branch. Where the copy reaches a commit that no remote bookmark
+// and not s.MergedHead's ancestry holds, other than one with no change and no description, it
+// moves nothing, names those commits and fails, so the role pushes them first; else it starts a new
+// working-copy commit on the commit it read, by its id, as StartAtBranch names it, never by the
+// bookmark, which another role can move after the read. Work only a local bookmark, a tag or another
 // working copy holds stops it too. Each read is an assignment the line goes on from only where it
-// succeeded, so a read that fails stops the line rather than read as nothing. The branch is the
-// issue's (claim.IssueBranch), a bare word in a revset, and the merged head a commit id.
+// succeeded, so a read that fails stops the line rather than read as nothing. Every value is one
+// shell word (shellprefix.Word), each revset and the refusal included.
 func startFallback(s StartAt) string {
-	branch, origin := shellprefix.Word(s.Bookmark), shellprefix.Word(s.Bookmark+"@origin")
-	const each = `'commit_id ++ "\n"'`
-	return `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch ` + branch + ` --branch ` + shellprefix.Word(s.Base) +
-		` && t=$(jj log --no-graph -r ` + branch + ` -T ` + each + `) && o=$(jj log --no-graph -r ` + origin + ` -T ` + each + `)` +
-		` && if [ "$t" != "$o" ]; then echo "The copy did not move. Bookmark ` + s.Bookmark + ` does not stand where origin's does: push it, or set it to origin's, then run this again." >&2; false` +
-		`; else p=$(jj log --no-graph -r @- -T ` + each + `) && if [ "$p" != "$t" ]; then w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(` + s.MergedHead + `))) ~ (empty() & description(exact:""))')` +
-		` && if [ -z "$w" ]; then jj new ` + branch + `; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)`
+	one := func(revset string) string { return shellprefix.Word("exactly(" + revset + ", 1)") }
+	leftBehind := shellprefix.Word(`::@ ~ ::(remote_bookmarks() | present(commit_id(` + s.MergedHead + `))) ~ (empty() & description(exact:""))`)
+	apart := shellprefix.Word("The copy did not move. Bookmark " + s.Bookmark + " does not stand where origin's does: push it, or set it to origin's, then run this again.")
+	return `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word(s.Bookmark) + ` --branch ` + shellprefix.Word(s.Base) +
+		` && t=$(jj log --no-graph -r ` + one(s.Bookmark) + ` -T commit_id) && o=$(jj log --no-graph -r ` + one(s.Bookmark+"@origin") + ` -T commit_id)` +
+		` && if [ "$t" != "$o" ]; then echo ` + apart + ` >&2; false` +
+		`; else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then w=$(jj log --no-graph -T 'commit_id ++ " "' -r ` + leftBehind + `)` +
+		` && if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)`
 }
 
 // BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
