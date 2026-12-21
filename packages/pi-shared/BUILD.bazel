@@ -106,13 +106,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The notice packages/daemon/internal/daemon/idle_release_decline_test.go compares with the wake
-# task's text (so daemon_test does not hold all of //packages/pi-shared:tree).
-exports_files(
-    ["src/workspace-recreated.ts"],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
-)
-
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
