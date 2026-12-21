@@ -134,7 +134,7 @@ a pod an earlier release made runs a plugin that sends no handoff report and nam
 It stands above the `stable-delivery-id` entry (id 20261215201949) that held it before, whose reason still holds:
 a pod a release before that one made runs a worker shim that forgets a delivery only at a refusal and keeps no result, so it would answer a provider error's retry, or a send after a turn that ran none, from its record under the task's one delivery id.
 Below both stands the `state-read-credential` entry (id 20261130025255) ([Rolling out the release that requires a credential of each state read](rolling-out-the-release-that-requires-a-credential-of-each-state-read.md#rolling-out-the-release-that-requires-a-credential-of-each-state-read)).
-The reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) start in the issue workspace that `LEGION_WORKSPACE` names, and review in their session's own working copy of the branch their task names, which their task's `legion working-copy` line makes.
+The reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) start in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed review roles use the ordinary workspace launch and backend session-resume paths.
 A review role can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
 The recorded head and base are those of the pull request of the review role's own step's task, a task branch's included.
@@ -167,6 +167,7 @@ The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the review role another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
+A review role's phase task adopts no working copy, and its turns, sends and background jobs hold another role's adoption of the shared checkout as every role's do.
 For the close of a left pod and a replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
 A built-in reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
 Each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) uses its own shim's answer directly, regardless of its recorded contract.

@@ -139,7 +139,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
 
-- Each agent session of an issue works in a working copy of its own, a jj workspace of the issue's shared clone, and work passes between sessions as pushed commits (`internal/workspace/session_copy.go`); the reviewer reads the head and base recorded at its launch, not its copy's moving head.
+- Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
   It reviews its task's pull request while that is open; else, while the issue's own pull request is not open, the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else its task's merged or closed pull request.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
   An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.

@@ -1,12 +1,7 @@
 import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
-import {
-  DISPATCH_KEY_PATTERN,
-  isStepRole,
-  type LegionRole,
-  type LegionStepRole,
-} from "@legion/contracts";
+import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -217,8 +212,8 @@ function issueBranch(env: NodeJS.ProcessEnv, purpose: string): { issue: string; 
 }
 
 /** The step a session's claim works, as `stepCopy` finds it: the working copy its jj runs in
- * (`""` where the pane names none, which leaves it to `LEGION_WORKSPACE` and `LEGION_AGENT`), the
- * branch it pushes, the phase it stands at and that branch's pull request. */
+ * (`""` where the pane names none, which leaves it to `LEGION_WORKSPACE`), the branch it pushes,
+ * the phase it stands at and that branch's pull request. */
 export interface StepCopy {
   readonly workspace: string;
   readonly bookmark: string;
@@ -230,14 +225,15 @@ const FOR_STEP = "the working copy of this session's step cannot be found";
 
 /** Find the task whose step the daemon names `token`'s claim as working (`tasks[].claim`), which is
  * not the plan's agent where the step is of another role than its agent's own, and not an
- * undelivered step waiting for the same claim. Its working copy is the session's own copy of the
- * step's branch (`taskDir`): each agent session works in a copy of its own. */
+ * undelivered step waiting for the same claim. */
 export function stepCopy(
   env: NodeJS.ProcessEnv,
   record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
   token: string
 ): StepCopy {
   const own = issueBranch(env, FOR_STEP);
+  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+  const workspace = env["LEGION_WORKSPACE"] ?? "";
   const task = record.tasks?.find(
     (task) =>
       task.claim === token &&
@@ -245,13 +241,13 @@ export function stepCopy(
   );
   if (task === undefined) {
     return {
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-      workspace: (env["LEGION_AGENT"] ?? "") === "" ? (env["LEGION_WORKSPACE"] ?? "") : "",
+      workspace,
       bookmark: own.bookmark,
       phase: record.phase,
       ...(record.pullRequest === undefined ? {} : { pullRequest: record.pullRequest }),
     };
   }
+  const dir = requiredVariable(env, "LEGION_WORKSPACE", FOR_STEP);
   const phase =
     task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase);
   if (phase === undefined) {
@@ -261,29 +257,19 @@ export function stepCopy(
   }
   const bookmark = task.branch ?? own.bookmark;
   return {
-    workspace: taskDir(env, own, bookmark, FOR_STEP),
+    workspace: taskDir(dir, own, bookmark),
     bookmark,
     phase,
     ...(task.pullRequest === undefined ? {} : { pullRequest: task.pullRequest }),
   };
 }
 
-/** Mirror workspace.CopyDir: the session's own working copy of `bookmark`, beside the issue's own
- * workspace (`LEGION_WORKSPACE`), named for the branch and the session's agent (`LEGION_AGENT`):
- * `<KEY>.agent.<agent>` for the issue's own branch and `<KEY>.<part>.agent.<agent>` for a task's,
- * lower-cased. A pane a daemon of the release before launched names no agent, and works the copy
- * every session of its issue shared: the issue's workspace for its own branch, and `<KEY>.<part>`
- * beside it for a task's. */
+/** Mirror workspace.TaskDir: derive a task's copy only from the issue's own working copy. */
 function taskDir(
-  env: NodeJS.ProcessEnv,
+  workspace: string,
   own: { readonly issue: string; readonly bookmark: string },
-  bookmark: string,
-  purpose: string
+  bookmark: string
 ): string {
-  const workspace = requiredVariable(env, "LEGION_WORKSPACE", purpose);
-  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-  const agent = env["LEGION_AGENT"] ?? "";
-  const session = agent === "" ? "" : `.agent.${agent}`;
   const repositoryDir = path.dirname(workspace);
   const ownerDir = path.dirname(repositoryDir);
   const owner = path.basename(ownerDir);
@@ -303,15 +289,7 @@ function taskDir(
       `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`
     );
   }
-  // A copy's name ends in its agent, so an agent named for a word the copy layout reserves beside
-  // the copies, a removal's aside or a copy's lock, has none (workspace's copyAgent).
-  if (
-    agent !== "" &&
-    (!isStepRole(agent) || agent.includes(".") || ["lock", "removing"].includes(agent))
-  ) {
-    throw new Error(`LEGION_AGENT ${JSON.stringify(agent)} names no agent session of an issue`);
-  }
-  if (bookmark === own.bookmark) return `${workspace}${session}`;
+  if (bookmark === own.bookmark) return workspace;
   const prefix = `${own.bookmark}.`;
   const part = bookmark.slice(prefix.length);
   const match = /^([a-z0-9][a-z0-9-]{0,39})(?:\.([2-9]|[1-9][0-9]+))?$/.exec(part);
@@ -324,22 +302,16 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
-  return `${workspace}.${part}${session}`;
+  return `${workspace}.${part}`;
 }
 
-/** The working copy a read of the session's step runs jj in: the step's own (`stepCopy`), or, for
- * a session the daemon names no step of, its own copy of the issue's branch (`taskDir`), which is
- * the issue's workspace for a pane that names no agent. */
 function stepWorkspace(
   env: NodeJS.ProcessEnv,
   step: StepCopy | undefined,
   purpose: string
 ): string {
   if (step?.workspace) return step.workspace;
-  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-  if ((env["LEGION_AGENT"] ?? "") === "") return requiredVariable(env, "LEGION_WORKSPACE", purpose);
-  const own = issueBranch(env, purpose);
-  return taskDir(env, own, own.bookmark, purpose);
+  return requiredVariable(env, "LEGION_WORKSPACE", purpose);
 }
 
 /** The revset of `<bookmark>@origin`: the branch head as the remote has it, which the
@@ -444,24 +416,25 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     );
   }
   const head = reportHead(report);
-  if (role !== "implementer") return head === undefined ? { report } : { commit: head, report };
-  // A left phase's report with a head goes as it stands. Only the implementer's current round
-  // runs the workspace checks.
-  if (!works && head !== undefined) return { commit: head, report };
-
-  const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
   const copyArg =
-    // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-    workspace === env["LEGION_WORKSPACE"] ? "" : ` -R '${workspace.replaceAll("'", "'\\''")}'`;
+    bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
+  // The implementer's report is held to a commit wherever its phase stands, and one naming no
+  // readable head is refused before the workspace is read, since the report is what has to
+  // change. Another role's goes as it stands.
   if (head === undefined) {
+    if (role !== "implementer") return { report };
     throw new Error(
       `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
+  // A left phase's report goes as it stands (the module doc's left-phase rule). Only the
+  // implementer's round, while the issue stands in implementing, runs the workspace checks.
+  if (role !== "implementer" || !works) return { commit: head, report };
 
   // In implementing, the implementer's round is the commit its working copy stands on, `@-`: its
   // step's branch at origin must carry that commit, at the branch's tip or behind it, and the
   // report must name it.
+  const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
   const stands = await jj(STANDING, workspace);
   // The branch's tip at origin when `@-` is on it, and nothing when it is not. A round that forgot
   // its push and wrote its report against the branch's tip at origin is refused here, and told of

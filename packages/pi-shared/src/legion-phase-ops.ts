@@ -633,8 +633,8 @@ export function legionToolDescription(host: {
     `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
-    "the refusal names, with `<copy>` your own working copy of your task's branch (the directory the `Working copy:` line of " +
-    "your task names, which `legion working-copy --branch <branch>` prints) and `<branch>` its branch: when that head holds your " +
+    "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
+    '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
     "commit, `jj -R <copy> git fetch`, then `jj -R <copy> new <branch>@origin`, and complete again with your report's `head` set to it; " +
     "when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +

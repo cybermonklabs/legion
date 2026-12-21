@@ -420,7 +420,6 @@ test("submit_review posts the review, its inline comments and the pull request i
 
 test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {
   const fixture = (await daemonFixture("task-dirs.json")) as {
-    agent: string
     cases: { name: string; workspace: string; branch: string; dir?: string }[]
   }
   const row = fixture.cases.find((row) => row.name === "a slug's second give")
@@ -464,11 +463,7 @@ test("ready_for_update reads the running step's directory and branch from the da
       {
         daemon: client,
         claim: () => claim,
-        env: {
-          LEGION_ISSUE: claim.issue,
-          LEGION_WORKSPACE: row.workspace,
-          LEGION_AGENT: fixture.agent,
-        },
+        env: { LEGION_ISSUE: claim.issue, LEGION_WORKSPACE: row.workspace },
         handoffReport: async () => {
           throw new Error("no handoff expected")
         },

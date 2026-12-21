@@ -1550,8 +1550,8 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-   * deployment defined the role of its step or without the slot of its claim, or, for a start whose
-   * role runs `legion working-copy`, by a daemon below that command's entry, which runs no process of
+   * deployment defined the role of its step or without the slot of its claim, or, for a start on a
+   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
    * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
    * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
    * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
@@ -3350,10 +3350,10 @@ export function legionHandoffReportRules(
  * completion is the head the report names (`head`, the 40-character lower-case commit the work the
  * report covers was done against), which is what a completion of an earlier phase entry is taken
  * at. The plugin refuses the implementer's completion before it goes when its `implement` report
- * names no head, when the commit the session's own working copy stands on (`@-`, in the directory
- * the task's `Working copy:` line names, which `legion working-copy --branch <branch>` prints)
- * is not on its task's branch at origin (`legion/<issue>@origin` for that task), and when the
- * report's head is not that pushed `@-`; a report naming no head leaves the planner's, the
+ * names no head, when the commit its task's working copy stands on (`@-`, in the directory the
+ * task's `Working copy:` line names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own
+ * branch) is not on its task's branch at origin (`legion/<issue>@origin` for that task), and when
+ * the report's head is not that pushed `@-`; a report naming no head leaves the planner's, the
  * tester's and the reviewer's completion without one. Retro and every completion of a phase its
  * role does not work report the commit the workspace stands on instead, the merger's reports the
  * head the merger merged, and a check report or a report of the retro after a close carries

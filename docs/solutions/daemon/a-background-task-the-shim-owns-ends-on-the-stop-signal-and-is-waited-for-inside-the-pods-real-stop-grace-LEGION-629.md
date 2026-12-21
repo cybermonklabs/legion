@@ -11,7 +11,7 @@ tags:
   - worker_stop_timeout_seconds
   - codegraph
 date: 2026-10-08
-status: superseded in part by INFRA-3570 — the shim runs no CodeGraph warm-up and takes no `--stop-grace` any more (each session's `legion working-copy` builds its copy's index, detached), so `MinWarmUpDrain` and the warm-up's drain are gone and the floor of `worker_stop_timeout_seconds` is the agent's grace plus the stdout drain, 6 s; the rule, that a background task a process owns ends on the stop signal and is waited for inside the real stop grace, stands
+status: active
 module: packages/daemon/internal/shim/shim.go
 applies_when:
   - The shim (or any process whose exit is coupled to a child's exit) starts a goroutine with a side effect to undo (a lease, a lock, a temporary file)

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The `legion` tool's completion and `ready_for_update` read jj in the session's own working copy of its step's branch, `<key>.agent.<agent>` or `<key>.<part>.agent.<agent>` beside `LEGION_WORKSPACE`, where `<agent>` is the launch's `LEGION_AGENT`, as the daemon's `legion working-copy` makes it. A session launched with no `LEGION_AGENT` reads the copy every session of its issue shared, as before.
-time: 2026-12-15T21:26:19Z
-custom:
-  Issue: INFRA-3570
