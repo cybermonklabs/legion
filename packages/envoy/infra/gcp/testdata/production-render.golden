@@ -749,6 +749,10 @@
                             "value": "0.0.0.0"
                           },
                           {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
+                          },
+                          {
                             "name": "NATS_URLS",
                             "value": "nats://example-hub.envoy.svc.cluster.local:4222"
                           },
@@ -4302,6 +4306,10 @@
                           {
                             "name": "DISPATCH_LISTEN_HOST",
                             "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
                           },
                           {
                             "name": "NATS_URLS",
@@ -12439,6 +12447,10 @@
                           {
                             "name": "DISPATCH_LISTEN_HOST",
                             "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
                           },
                           {
                             "name": "NATS_URLS",
