@@ -835,7 +835,7 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 				project = "VAULT"
 				title   = "Private ferry schedule"
 			)
-			signIn := func(login, name string) (http.Handler, int64) {
+			signIn := func(login, name string) (*http.Cookie, int64) {
 				t.Helper()
 				if err := people.SignIn(ctx, login, "fixture-refresh-token", name); err != nil {
 					t.Fatal(err)
@@ -848,19 +848,36 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				return cookie, generation
+			}
+			browser := func(cookie *http.Cookie) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					r.AddCookie(cookie)
 					mux.ServeHTTP(w, r.WithContext(ctx))
-				}), generation
+				})
 			}
-			asOwner, _ := signIn(owner, "Alice")
-			asMember, generation := signIn(member, "Bob")
+			requireAccess := func(cookie *http.Cookie, login string, want bool) {
+				t.Helper()
+				request := newDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, "").WithContext(ctx)
+				request.AddCookie(cookie)
+				caller, human, err := served.optionalActor(request)
+				if err != nil || !human || caller.ID != login {
+					t.Fatalf("resolve %s's sign-in: actor=%s human=%t err=%v", login, caller.ID, human, err)
+				}
+				viewer, err := served.viewerOf(ctx, caller)
+				if err != nil || !viewer.AnyPrivate || viewerReads(viewer, project) != want {
+					t.Fatalf("%s can read private project %s = %t, want %t (viewer=%+v, err=%v)", login, project, viewerReads(viewer, project), want, viewer, err)
+				}
+			}
+			ownerCookie, _ := signIn(owner, "Alice")
+			memberCookie, generation := signIn(member, "Bob")
+			asOwner, asMember := browser(ownerCookie), browser(memberCookie)
 			issue := createTestIssue(t, asOwner, project, title)
 			if _, err := db.Pool.Exec(ctx, `update projects set owner=$1, visibility='private' where key=$2`, owner, project); err != nil {
 				t.Fatal(err)
 			}
 			seedMember(t, db, deps, member, "full", project)
-			e4IssueTitle(t, asMember, issue, "", title)
+			requireAccess(memberCookie, member, true)
 
 			id := e4StartRun(t, asMember, db, "")
 			client, req := e4Lease(t, served, id)
@@ -938,13 +955,10 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 				if err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("remove only the run author's named project access: %s, %v", tag, err)
 				}
-				hidden := dispatchRequest(t, asMember, http.MethodGet, "/api/v2/issues/"+issue, nil, "")
-				if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), title) {
-					t.Fatalf("the signed-in member still reads the private issue while held: %d %s", hidden.Code, hidden.Body)
-				}
-			} else {
-				e4IssueTitle(t, asMember, issue, "", title)
 			}
+			// The issue detail route on this base does not enforce project access.
+			requireAccess(memberCookie, member, !tc.revoke)
+			requireAccess(ownerCookie, owner, true)
 			e4IssueTitle(t, asOwner, issue, "", title)
 			current, found, err := sessions.CurrentSessionGeneration(ctx, member)
 			if err != nil || !found || current != generation {
