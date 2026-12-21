@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -217,7 +216,10 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.clock = newRelayBounds()
 	relays.setOwned(true)
-	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
+	// Its client holds its own bounds to the give-up (heldClient), as the rig's other clients do:
+	// the lane's open waits for its subscription's flush, which an unheld client bounds by 10 s on
+	// the machine's clock.
+	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -272,7 +274,7 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 // seams, since a row's fault is a point every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t), session.WithSessionClock(rig.harness.sessionClock.Now)).config
+	cfg := newListenerDeliveryHarnessAt(rig.t, setupPublishTestClient(rig.t), rig.harness.sessionClock.Now, nil).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax
@@ -413,7 +415,7 @@ func (rig *crashRig) lateForward(previous, role, message string) string {
 func (rig *crashRig) storeToSession(sessionID string, n int) {
 	rig.t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
-	js, err := rig.lane.JetStream()
+	js, err := rig.lane.JetStream(testnats.MaxWait(rig.t))
 	if err != nil {
 		rig.t.Fatalf("open JetStream: %v", err)
 	}
@@ -644,9 +646,10 @@ func (rig *crashRig) claimPastItsBudget(routeClock *clocktest.Fake, sessionID, r
 	return testwait.Receive(rig.t, sessionID+"'s claim of "+role+" answering once its budget ended", answered)
 }
 
-// crashRenew writes role's claim back with its renewal stamped now on the wall clock: the clock the
-// harness's registry stamps a claim's renewal with and weighs it by, since it is opened with no
-// store.WithClock.
+// crashRenew writes role's claim back with its renewal stamped now on the wall clock, which is at
+// or ahead of the still clock the harness's registry weighs a renewal by
+// (listenerDeliveryHarness.sessionClock), so the claim reads renewed there. The rows that call it
+// turn on the write's revision, not on the renewal's age.
 func crashRenew(bucket natsgo.KeyValue, role string) error {
 	entry, err := bucket.Get(role)
 	if err != nil {

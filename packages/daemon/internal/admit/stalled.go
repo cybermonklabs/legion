@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -163,10 +163,11 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if a.stalledTreeNotice <= 0 {
 		return nil
 	}
-	// A nonempty unread line gets one notice period from the daemon's stored
-	// wait start. If there is no stored wait yet, this pass starts one. A line that takes the
-	// order before the reader release, since Dispatch serves no delivery-rank route, moves.
-	if !facts.RankCurrent && !facts.RankFallback && len(line) > 0 {
+	// A line whose entries no decision ranks while a read is due gets one notice period from the
+	// daemon's stored wait start. If there is no stored wait yet, this pass starts one. A line the
+	// last decision ranks part of moves (record.LineFacts.RankRanked), and so does one that takes
+	// the order before the reader release, since Dispatch serves no delivery-rank route.
+	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
@@ -337,11 +338,12 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		return err
 	}
 	// The step a stop ended is no running step, and the notice names its role all the same, read
-	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep).
+	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep, for no
+	// named task: the first stopped task's step while a stop holds the member).
 	stoppedSteps := map[string]claim.Role{}
 	for _, root := range unsent {
 		for _, member := range members[root.Key] {
-			step, ok, err := a.store.StoppedStep(ctx, tx, member)
+			step, ok, err := a.store.StoppedStep(ctx, tx, member, "")
 			if err != nil {
 				return err
 			}
@@ -364,7 +366,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		if err := a.store.MarkTreeStalledTold(ctx, tx, root.Key, measure.MovedAt); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: told the controller a tree has stopped", "issue", root.Key,
 				"quiet", measure.Quiet, "movedAt", measure.MovedAt)
 		})
@@ -468,7 +470,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
 		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, runs[worker.token], a.workerSilence, now) {
+		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}
@@ -732,13 +734,14 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 
 // waitsOnWorkOutsideItsTree says whether issue is a started issue that gave its slot back and
 // waits on work outside its own tree: an entry of the waiting line of the kind
-// record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits, blockers.waitsOf),
-// and each open child of it either released by the daemon (record.OpenChild.Released) or of
-// another project than issue's (claim.KeyOfProject). An entry of that kind whose wait has ended
-// waits for a row like any other entry and is no such issue.
+// record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits and WaitingOn,
+// blockers.waitsOf), and each open child of it either released by the daemon
+// (record.OpenChild.Released) or of another project than issue's (claim.KeyOfProject). An entry
+// of that kind whose wait has ended waits for a row like any other entry and is no such issue.
 // Outside is read from the waiting tree's side: nothing that tree has still to do itself moves
 // the wait, though a released child it waits on is a member of the tree, whose own work is its
-// own workers'.
+// own workers'. A worker's declared wait is such a wait too: it ends by its own time at the
+// latest, or by the news or new work its worker waits for, and no slot of this project moves it.
 //
 // It is one of the two waits of the daemon's own that silence a member whether or not the
 // project's line can move (everyIssueWaitsByDesign), beside an issue in verifying
@@ -796,7 +799,7 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		}
 	} else {
 		entry, stands := h.line[issue.Key]
-		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 {
+		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && entry.WaitingOn == "" {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
@@ -854,7 +857,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) and the promotion starts it under the cap
+//     the rule the promotion itself reads per kind) nor on its worker's declared wait
+//     (record.LineEntry.WaitingOn), and the promotion starts it under the cap
 //     and the P0 bound (capLets, the cap's half the promotion reads too, under the pass's own
 //     rule — facts — over the holders counted as the promotion counts them,
 //     record.SlotHolders): it takes a row the holders the cap counts (record.SlotRule.CapCounted)
@@ -866,10 +870,11 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     its row back to wait on another issue (releaseSlotsForWaits),
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
-//     on the very pass that promotes one of its issues. A line whose every entry waits on
-//     another issue, needs a row while the cap is full, or has no current rank decision
-//     cannot move through this term, but a line Dispatch serves no delivery-rank route for,
-//     which takes the order before the reader release (record.LineFacts.RankFallback).
+//     on the very pass that promotes one of its issues. An entry that waits on another issue,
+//     needs a row while the cap is full, or that no decision ranks while a fresh rank read is
+//     due cannot move through this term. An entry the last decision ranks can, current or not,
+//     and so can every entry of a line Dispatch serves no delivery-rank route for, which takes the
+//     order before the reader release (record.LineFacts.RankFallback).
 //
 // The slot term is over every issue of the project, and never over the trees the pass is about
 // to tell. An issue of a tree nobody is telling — a tree inside the bound, a tree already
@@ -900,11 +905,12 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		// the slot back, so the project's line can move.
 		return true
 	}
-	if !facts.RankCurrent && !facts.RankFallback {
-		return false
-	}
 	for _, entry := range holds.line {
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
+		if !facts.RankCurrent && !facts.RankFallback && entry.Band == "" {
+			// An entry no decision ranks waits for the fresh read (record.RankLine).
+			continue
+		}
+		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
 		}

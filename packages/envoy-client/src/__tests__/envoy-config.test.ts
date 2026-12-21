@@ -1,4 +1,4 @@
-import { describe, expect, jest, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { describe, expect, jest, setDefaultTimeout, setSystemTime, spyOn, test } from "bun:test";
 import {
   chmodSync,
   closeSync,
@@ -31,7 +31,6 @@ import {
 } from "../dispatch-config";
 import type * as EnvoyConfigModule from "../envoy-config";
 import {
-  askgateSetting,
   askNudgeSetting,
   commandTimeoutMs,
   type EnvoyConfig,
@@ -654,7 +653,6 @@ describe("readEnvoyConfig", () => {
         path: checkout,
         dispatch: { enabled: false },
         envoyError: null,
-        askgateError: null,
         askNudgeError: null,
       },
       missing: null,
@@ -673,21 +671,6 @@ describe("readEnvoyConfig", () => {
         path: checkout,
         dispatch: { enabled: false },
         envoyError: `${checkout}: envoy is not read from a checkout's envoy.json; put it in ${file}`,
-      },
-    });
-  });
-
-  test("a checkout's askgate section is named as not read", async () => {
-    const cwd = tempDir();
-    const file = writeFile(path.join(tempDir(), "envoy.json"), {});
-    const checkout = writeFile(path.join(cwd, ".envoy", "envoy.json"), {
-      askgate: { enabled: false },
-    });
-    expect(await readEnvoyConfig(file, { HOME: tempDir() }, { cwd })).toMatchObject({
-      checkout: {
-        kind: "valid",
-        envoyError: null,
-        askgateError: `askgate in ${checkout} is not read; set it in ${file}`,
       },
     });
   });
@@ -1171,6 +1154,7 @@ describe("a ! command in envoy.json", () => {
   // Each run of a command that hangs holds every read waiting on it for the whole timeout:
   // retrying it once a minute would stall the session's reads that often.
   test("one that ran out of time is kept failed for the life of the process", async () => {
+    useRowGuard(45_000);
     const home = tempDir();
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
@@ -1179,14 +1163,22 @@ describe("a ! command in envoy.json", () => {
     });
     const resolve = async () =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
-    const start = Date.now();
+    // The limit is a timer on Bun's fake clock, which the kept outcome's stamp reads too: the
+    // command runs in real time, and once it has written its run the row moves the clock to the
+    // limit, then 61 s past the stamp, out of the 60 s a failure that ended on its own is kept,
+    // then a day past it.
+    jest.useFakeTimers();
     try {
-      // The clock stands still from here, so the kept outcome is stamped at `start`: the first run
-      // takes the whole 10 s timeout, and the 61 s step would otherwise land inside a 60 s window.
-      setSystemTime(new Date(start));
-      const first = await resolve();
-      for (const later of [61_000, 24 * 60 * 60_000]) {
-        setSystemTime(new Date(start + later));
+      const reading = resolve();
+      // The shell makes the file as it opens it for `>>`, before `echo` writes the line.
+      await turnsUntil(
+        "the command to write its run",
+        () => existsSync(runs) && readFileSync(runs, "utf-8") === "run\n"
+      );
+      jest.advanceTimersByTime(commandTimeoutMs(env));
+      const first = await reading;
+      for (const step of [61_000, 24 * 60 * 60_000 - 61_000]) {
+        jest.advanceTimersByTime(step);
         expect(await resolve()).toEqual(first);
       }
       expect(readFileSync(runs, "utf-8")).toBe("run\n");
@@ -1196,7 +1188,7 @@ describe("a ! command in envoy.json", () => {
         error: `${file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
       });
     } finally {
-      setSystemTime();
+      jest.useRealTimers();
     }
   }, 45_000);
 
@@ -1503,6 +1495,7 @@ describe("a ! command in envoy.json", () => {
   // A test that holds a command on its own gate while it waits on other processes sets the bound
   // to its own timeout (claude-envoy's answers-hook rows); any other value keeps the 10 s.
   test("runs for as long as ENVOY_COMMAND_TIMEOUT_MS says, whole ms from 1 to 2^31 - 1, when it is set", async () => {
+    useRowGuard(45_000);
     const bounds: [string | undefined, number][] = [
       [undefined, 10_000],
       ["300", 300],
@@ -1542,32 +1535,73 @@ describe("a ! command in envoy.json", () => {
         settings: await dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() })),
       };
     };
-    const short = await read("300", `sleep 5 # ${home}`);
-    expect(short.settings).toEqual({
-      enabled: false,
-      notice: null,
-      error: `${short.file}: dispatch.token's command did not finish within 0.3 s, and does not run again in this process`,
-    });
-    // A value refused keeps the 10 s itself, not merely no other bound: a 30 s command ends, named
-    // as having run out of 10 s, and not before 10 s.
-    for (const bound of ["0", ""]) {
-      const started = Date.now();
-      const refused = await read(bound, `sleep 30 # ${bound === "" ? "empty" : bound} ${home}`);
-      const elapsed = Date.now() - started;
-      expect(refused.settings).toEqual({
+    // Each limit is a timer on Bun's fake clock, and each command runs in real time: the row moves
+    // the clock only once the command is under way, and reads the limit from the runner's kill of
+    // the command's group (`process.kill(-pid, "SIGKILL")`), which the timer makes as it runs.
+    const kill = spyOn(process, "kill");
+    const groupKills = () =>
+      kill.mock.calls.filter(([pid, signal]) => pid < 0 && signal === "SIGKILL").length;
+    jest.useFakeTimers();
+    try {
+      /** Reads a 30 s command under `bound`, moving the clock to a millisecond short of `limitMs`
+       *  once the command has marked its start, where its group is not killed, and then onto it. */
+      const ranOut = async (bound: string, limitMs: number) => {
+        const tag = bound === "" ? "empty" : bound;
+        const marker = path.join(home, `started-${tag}`);
+        const reading = read(bound, `touch ${shellQuote(marker)}; sleep 30 # ${tag} ${home}`);
+        await turnsUntil(`the command under the bound ${JSON.stringify(bound)} to start`, () =>
+          existsSync(marker)
+        );
+        const before = groupKills();
+        jest.advanceTimersByTime(limitMs - 1);
+        expect({ bound, killed: groupKills() - before }).toEqual({ bound, killed: 0 });
+        jest.advanceTimersByTime(1);
+        expect({ bound, killed: groupKills() - before }).toEqual({ bound, killed: 1 });
+        return reading;
+      };
+      const short = await ranOut("300", 300);
+      expect(short.settings).toEqual({
         enabled: false,
         notice: null,
-        error: `${refused.file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
+        error: `${short.file}: dispatch.token's command did not finish within 0.3 s, and does not run again in this process`,
       });
-      expect(elapsed).toBeGreaterThanOrEqual(10_000);
-    }
-    // The longest bound the runner keeps, and the values `setTimeout` would cut to 1 ms, all let a
-    // 0.5 s command finish.
-    for (const bound of ["2147483647", "2147483648", "4294967296", "4294967297"]) {
-      expect((await read(bound, `sleep 0.5; printf ${USER_TOKEN}`)).settings).toMatchObject({
-        enabled: true,
-        token: USER_TOKEN,
-      });
+      // A value refused keeps the 10 s itself, not merely no other bound: a 30 s command ends, named
+      // as having run out of 10 s, and not before 10 s.
+      for (const bound of ["0", ""]) {
+        const refused = await ranOut(bound, 10_000);
+        expect(refused.settings).toEqual({
+          enabled: false,
+          notice: null,
+          error: `${refused.file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
+        });
+      }
+      // The longest bound the runner keeps, and the values `setTimeout` would cut to 1 ms, all let a
+      // 0.5 s command finish. Each command waits on a FIFO the row holds open for writing once the
+      // command has opened it to read; the row moves the clock 0.5 s, then closes it, and the
+      // command prints its value.
+      for (const bound of ["2147483647", "2147483648", "4294967296", "4294967297"]) {
+        const gate = path.join(home, `gate-${bound}`);
+        expect(Bun.spawnSync(["mkfifo", gate]).exitCode).toBe(0);
+        const reading = read(bound, `cat ${shellQuote(gate)} >/dev/null; printf ${USER_TOKEN}`);
+        let held: number | undefined;
+        await turnsUntil(`the command under the bound ${bound} to wait on its gate`, () => {
+          try {
+            held = openSync(gate, constants.O_WRONLY | constants.O_NONBLOCK);
+          } catch (error) {
+            if (hasErrnoCode(error, "ENXIO")) return false;
+            throw error;
+          }
+          return true;
+        });
+        const before = groupKills();
+        jest.advanceTimersByTime(500);
+        expect({ bound, killed: groupKills() - before }).toEqual({ bound, killed: 0 });
+        if (held !== undefined) closeSync(held);
+        expect((await reading).settings).toMatchObject({ enabled: true, token: USER_TOKEN });
+      }
+    } finally {
+      jest.useRealTimers();
+      kill.mockRestore();
     }
   }, 45_000);
 
@@ -2056,7 +2090,6 @@ describe("the ask self-check switch", () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: { unknown: true },
       envoy: { unknown: true },
-      askgate: { enabled: "no" },
       askNudge: { enabled: false },
       natsUrls: ["nats://old.example"],
     });
@@ -2108,72 +2141,35 @@ describe("the ask self-check switch", () => {
   });
 });
 
-describe("askgateSetting", () => {
-  test("is on with no file, no section, or enabled: true, and off with enabled: false", async () => {
-    const dir = tempDir();
-    expect(await askgateSetting(path.join(dir, "none.json"))).toEqual({
-      enabled: true,
-      error: null,
-    });
-    const file = path.join(dir, "envoy.json");
-    writeFile(file, { dispatch: { enabled: true } });
-    expect(await askgateSetting(file)).toEqual({ enabled: true, error: null });
-    writeFile(file, { askgate: { enabled: true } });
-    expect(await askgateSetting(file)).toEqual({ enabled: true, error: null });
-    writeFile(file, { askgate: { enabled: false } });
-    expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
-  });
-
-  test("a section that does not parse leaves it on and names the file and the key", async () => {
-    const file = path.join(tempDir(), "envoy.json");
-    writeFile(file, { askgate: { enabled: "no" } });
-    expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: askgate.enabled must be true or false; AskGate stays on`,
-    });
-    writeFile(file, { askgate: { on: false } });
-    expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: unrecognized askgate key(s): askgate.on; the one askgate key is askgate.enabled, true or false; AskGate stays on`,
-    });
-    for (const section of [false, null]) {
-      writeFile(file, { askgate: section });
-      expect(await askgateSetting(file)).toEqual({
-        enabled: true,
-        error: `${file}: askgate.enabled must be true or false; AskGate stays on`,
-      });
-    }
-  });
-
-  test("a file that cannot be read or is not JSON leaves it on", async () => {
-    const file = writeFile(path.join(tempDir(), "envoy.json"), "{");
-    expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: invalid JSON at line 1, column 2; askgate.enabled is not read; AskGate stays on`,
-    });
-    const dir = tempDir();
-    const unreadable = await askgateSetting(dir);
-    expect(unreadable.enabled).toBe(true);
-    expect(unreadable.error).toStartWith(`${dir}: could not be read (`);
-    expect(unreadable.error).toEndWith("askgate.enabled is not read; AskGate stays on");
-  });
-
-  test("the section never changes Dispatch's settings", async () => {
+// envoy.json's top level is loose: a section no setting reads, as an `askgate` section left in a
+// session's or a checkout's file is, loads as if it were not there, with no error and no notice.
+describe("a leftover askgate section", () => {
+  test("a leftover askgate section in the session's envoy.json and in a checkout's is ignored", async () => {
     const env = { HOME: tempDir() };
     const cwd = tempDir();
-    const dispatch = { enabled: true, serverUrl: "https://dispatch.example", token: "t" };
-    const read = async (askgate?: unknown) => {
-      const file = writeFile(
-        path.join(tempDir(), "envoy.json"),
-        askgate === undefined ? { dispatch } : { dispatch, askgate }
-      );
-      return dispatchSettings(env, await readEnvoyConfig(file, env, { cwd }));
+    const file = path.join(tempDir(), "envoy.json");
+    const checkout = path.join(cwd, ".envoy", "envoy.json");
+    const read = async (leftover: Record<string, unknown>) => {
+      writeFile(file, { dispatch: dispatchOn, envoy: envoyOn, ...leftover });
+      writeFile(checkout, { dispatch: { enabled: true }, ...leftover });
+      const config = await readEnvoyConfig(file, env, { cwd });
+      return {
+        config,
+        dispatch: await dispatchSettings(env, config),
+        envoy: await envoySettings(env, config),
+        askNudge: await askNudgeSetting(file),
+      };
     };
-    const plain = await read();
-    expect(plain.enabled).toBe(true);
-    for (const askgate of [{ enabled: false }, { enabled: "no" }, { on: false }]) {
-      expect(await read(askgate)).toEqual(plain);
-    }
+    const plain = await read({});
+    expect(plain.config).toMatchObject({
+      kind: "read",
+      checkout: { kind: "valid", envoyError: null, askNudgeError: null },
+      warnings: [],
+    });
+    expect(plain.dispatch.enabled).toBe(true);
+    expect(plain.envoy.enabled).toBe(true);
+    expect(plain.askNudge).toEqual({ enabled: true, error: null });
+    expect(await read({ askgate: { enabled: true } })).toEqual(plain);
   });
 });
 
@@ -2267,11 +2263,15 @@ describe("a file the settings read reads", () => {
     }
   }, 20_000);
 
-  test("AskGate's switch in envoy.json is read while the process goes on serving its timers", async () => {
+  test("the ask self-check switch in envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");
-    const stop = raceForFifo(file, { askgate: { enabled: false } }, { askgate: { enabled: true } });
+    const stop = raceForFifo(
+      file,
+      { askNudge: { enabled: false } },
+      { askNudge: { enabled: true } }
+    );
     try {
-      expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
+      expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
     } finally {
       stop();
     }

@@ -63,6 +63,8 @@ type idleRigPods struct {
 	// started counts the launchers started for a pod, by pod name: a pod that came back is a
 	// second start, which is what a wake must produce.
 	started map[string]int
+	// stopped counts pods whose launchers and child processes have all ended.
+	stopped map[string]int
 	ghDirs  map[string]map[string]string // pod and slot to the directory of projected gh files
 
 	// dirMu guards dirNext, the counter privateDir numbers each launcher's directory with.
@@ -132,6 +134,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
 		dirRoot: root, workspace: located.Dir}
+	p.stopped = map[string]int{}
 	t.Cleanup(p.stopAll)
 	return p
 }
@@ -255,6 +258,9 @@ func (p *idleRigPods) podGone(pod string) {
 		for _, dir := range processes.dirs {
 			_ = os.RemoveAll(dir)
 		}
+		p.mu.Lock()
+		p.stopped[pod]++
+		p.mu.Unlock()
 	}
 	for _, dir := range gh {
 		_ = os.RemoveAll(dir)
@@ -278,6 +284,12 @@ func (p *idleRigPods) starts(pod string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.started[pod]
+}
+
+func (p *idleRigPods) stops(pod string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopped[pod]
 }
 
 // log is every launcher's output so far.
@@ -321,8 +333,14 @@ func idleRigSessionFile(issue, role string) string {
 // idleRigURLVariable itself, so the rig's own test process never sets it: each rig writes its own
 // stand-in (toolsDir), and the rigs run beside each other, which a t.Setenv refuses. Where the
 // test binary has a deadline, the script also names in idleRigDeadlineVariable the moment the
-// process's requests to the daemon's API end, idleRigRequestSpare before that deadline, since the
+// process's requests to the daemon's API end, replySpare before that deadline, since the
 // process runs with -test.timeout=0 and reads none of its own; under -timeout 0 it names none.
+//
+// A binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, and the
+// launcher answers a stop only once its child has exited (internal/launcher's manager.wait), so
+// that sleep would hold every release's stop of a role a second longer. The script turns the sleep
+// off and keeps whatever else the test process's GORACE asks for, as the launcher's own re-entered
+// helpers do (internal/launcher's roleInitHelperLaunch).
 func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -330,9 +348,11 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "legion")
-	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n"
+	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n" +
+		"GORACE=" + shellQuote(gorace) + "\nexport GORACE\n"
 	if deadline, bounded := t.Deadline(); bounded {
-		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-idleRigRequestSpare).UTC().Format(time.RFC3339Nano)) +
+		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"
 	}
 	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=0 -test.count=1 \"$@\"\n"

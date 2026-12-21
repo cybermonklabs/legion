@@ -1,20 +1,9 @@
 #!/usr/bin/env bash
-# Tests for rules 12 to 19 of `check-workflow-files.sh`, the rules of `ci_workflow_rules.py` that
-# hold ci.yaml's router and the workflows beside it: no push condition in a job or step condition of
-# ci.yaml or a file only ci.yaml calls (12), the re-run term in every job's `if:` (13), the cache
-# key and path
-# pairs between the fill workflows and every restore (14), no merge-group workflow but ci.yaml
-# (15), the job shapes ci-ok's accounting reads, and the verdict jobs' cancellation condition (16),
-# the browser-binaries fill's texts (17), the go test lines of a job that runs the results action
-# (18) and the results workflows (19).
+# Tests for rules 12 to 14 and 18 of check-workflow-files.sh: push conditions, the merge-group
+# private-names job, cache save and restore pairs, and the go test lines of results jobs.
+# Each case builds a miniature repository and runs the real check-workflow-files.sh in it.
 #
-# Rule 17's cases are written for the table the rule holds itself. Each case builds a miniature
-# repository under a temporary directory, the router fixture() writes, and runs the real
-# check-workflow-files.sh in it, so the script under test is the file CI runs; the check's own
-# rules 1 to 11 hold the fixture too, and it passes them. The boundary harnesses are described
-# in .github/ci-notes/README.md.
-#
-# It needs python3 with PyYAML, and jq, which rule 16 runs ci-ok-classes.jq with.
+# It needs python3 with PyYAML.
 #
 # Run from anywhere: .github/scripts/ci-workflow-rules.test.sh
 set -euo pipefail
@@ -27,10 +16,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a router, ci.yaml with the shape its rules read - the changes job with the ref
-# step and the output ref_is_main, the jobs app, image (a pull request's alone) and lint, each
-# ending with the ci-ok report, and pr-title, private-names and ci-ok, the jobs main's ruleset
-# requires - with check-workflow-files.sh and ci-ok-classes.jq linked in. Echoes the fixture root.
+# fixture <name>: a ci.yaml with the jobs app, image (a pull request's alone) and lint, and
+# pr-title and ci-ok, the jobs main's ruleset requires, named as the real ci.yaml names them, with
+# check-workflow-files.sh linked in. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -38,70 +26,28 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows"
-  for linked in check-workflow-files.sh ci-ok-classes.jq; do
-    ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
-  done
+  ln -s "$script_dir/check-workflow-files.sh" "$root/.github/scripts/check-workflow-files.sh"
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: [pull_request]
-env:
-  CI_OK_EXEMPT: '["ci-ok", "pr-title", "private-names"]'
 jobs:
-  changes:
-    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
-    runs-on: ubuntu-24.04
-    outputs:
-      app: ${{ steps.select.outputs.app }}
-      image: ${{ steps.select.outputs.image }}
-      site: ${{ steps.select.outputs.site }}
-      ref_is_main: ${{ steps.ref.outputs.is_main }}
-    steps:
-      - name: Read whether this run's ref is exactly refs/heads/main
-        id: ref
-        run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      - name: Answer which jobs this run reaches
-        id: select
-        run: echo app=true >> "$GITHUB_OUTPUT"
   app:
-    needs: changes
-    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     steps:
       - name: Test the app
         run: go test ./cmd/app ./lib
         working-directory: mod
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
   image:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - name: Build
         run: go build ./...
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
   lint:
-    needs: changes
-    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     steps:
       - name: Lint everything
         run: echo lint
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: ${{ !github.event.pull_request.draft }}
@@ -109,24 +55,14 @@ jobs:
     steps:
       - name: Check the pull request's text
         run: echo text
-  private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check the tree's names
-        run: echo names
   ci-ok:
-    name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
-    needs: [changes, app, image, lint]
+    name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
+    needs: [app, image, lint]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Judge every job of this run
         run: echo verdict
-      - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
-        run: echo reconcile
 YAML
   echo "$root"
 }
@@ -151,34 +87,24 @@ replace() {
   printf '%s\n' "${text/"$old"/"$new"}" > "$file"
 }
 
+# has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
+# which contains would read as a regex.
+has() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
+
 # calls_workflow <root>: a `suite` job of ci.yaml that calls .github/workflows/suite.yaml, whose
-# `rows` job builds ./cmd/app and ends with the ci-ok report for suite, with the output and the
-# verdict job's need that go with it. The verdict job waits for every job of the file, and a job of
-# ci.yaml carries the term that holds it back on a re-run attempt of a merge-group run: rules 13
-# and 16 hold this job to both, as they hold the real dispatch-browser job that calls
-# dispatch-browser.yaml.
+# `rows` job builds ./cmd/app, with the verdict job's need that goes with it.
 calls_workflow() {
   local root=$1
-  replace "$root/.github/workflows/ci.yaml" "      image: \${{ steps.select.outputs.image }}" \
-    $'      image: ${{ steps.select.outputs.image }}\n      suite: ${{ steps.select.outputs.suite }}'
-  replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
-    "    needs: [changes, app, image, lint, suite]"
+  replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" \
+    "    needs: [app, image, lint, suite]"
   cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
   suite:
-    needs: changes
-    if: needs.changes.outputs.suite == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/suite.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 YAML
   cat > "$root/.github/workflows/suite.yaml" <<'YAML'
 name: Suite
 on:
   workflow_call:
-    inputs:
-      ci-ok-changes:
-        type: string
-        default: ""
 jobs:
   rows:
     runs-on: ubuntu-24.04
@@ -186,508 +112,96 @@ jobs:
       - name: Build the app
         run: go build ./cmd/app
         working-directory: mod
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: suite
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
 YAML
 }
 
-echo "case: the router fixture passes every rule"
-root=$(fixture router)
+echo "case: the fixture passes every rule"
+root=$(fixture plain)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "and says what rules 12 to 19 held" \
+check "and says what rules 12 to 14 and 18 held" \
   "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
 
-echo "case: a ci.yaml with no changes job is no router"
-root=$(fixture no-router)
-replace "$root/.github/workflows/ci.yaml" "  changes:" "  setup:"
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
-  "    if: needs.changes.outputs.app == 'true'"
-run_check "$root"
-check "holds it to no rule of the router: the app job's missing re-run term passes" \
-  "$(is "$(contains "$out" "job app's if: has no")" false)"
-
-echo "case: a job joins ci-ok's classes by its if: alone"
-# The fixture writes no list of the classes: ci-ok-classes.jq reads app and image off their if:s,
-# each selected by its own output, and lint and changes as the jobs that run on every change.
-root=$(fixture ci-ok-classes-read)
-run_check "$root"
-check "passes with CI_OK_EXEMPT the only list in the env" "$(is "$status" 0)"
-
-echo "case: the env still binds a list of a class"
-# A list of a class is read by nothing, and it would stand beside the jobs as the line two
-# branches that each add a job both edit.
-for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_MERGE_GROUP_ONLY CI_OK_ALWAYS_RUN; do
-  root=$(fixture "ci-ok-stale-$list")
-  replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT:" "  $list: '[]'
-  CI_OK_EXEMPT:"
-  run_check "$root"
-  check "$list: fails" "$(is "$status" 1)"
-  check "$list: names it and what replaces it" \
-    "$(contains "$out" "the env binds $list, a list of ci-ok's classes, which ci-ok reads off each job's if: (.github/scripts/ci-ok-classes.jq): delete it")"
-done
-
-echo "case: a job whose if: tests two outputs of changes"
-# ci-ok.sh judges a job by the one output that selects it, so a second one leaves it in no class.
-root=$(fixture ci-ok-two-outputs)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
-  "    if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.site == 'true') && "
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and both outputs" \
-  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, site), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
-
-echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
-# The second output skips the job on a run that selects both, where ci-ok, which reads the job as
-# selected by the first, fails its skip: a job with such a term must be named in CI_OK_EXEMPT,
-# outside ci-ok's accounting.
-root=$(fixture ci-ok-not-true-beside)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
-  "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and both outputs" \
-  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, image), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
-
-echo "case: a job whose if: tests one output for not 'true' and none for 'true'"
-# The term skips the job on exactly the runs that output selects, so ci-ok, reading the job as
-# selected by it or as running on every change, fails that skip: the job is in no class.
-root=$(fixture ci-ok-not-true-alone)
-replace "$root/.github/workflows/ci.yaml" "  lint:
-    needs: changes
-    if: (github.event_name" "  lint:
-    needs: changes
-    if: needs.changes.outputs.image != 'true' && (github.event_name"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job, the output and the way out" \
-  "$(contains "$out" "job lint's if: tests output image of changes for not 'true', which skips the job on a run that output selects, so ci-ok cannot judge it by a class and ci-ok.sh fails its result; gate it on an output tested for 'true', or name it in CI_OK_EXEMPT")"
-
-echo "case: ci-ok-classes.jq that cannot run"
-root=$(fixture ci-ok-program-broken)
-rm "$root/.github/scripts/ci-ok-classes.jq"
-echo 'this is not jq (' > "$root/.github/scripts/ci-ok-classes.jq"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the program" "$(contains "$out" "ci-ok-classes.jq cannot read ci.yaml's jobs")"
-
-echo "case: a job whose last step is not the ci-ok report"
-root=$(fixture ci-ok-unreported)
-replace "$root/.github/workflows/ci.yaml" "        if: always()" "        if: success()"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and what its last step must be" \
-  "$(contains "$out" "job app's last step is not \`uses: ./.github/actions/ci-ok-report\` with \`if: always()\`")"
-
-# cancel_job <root>: appends a merge-group-only job that exists to stop a run the queue has
-# thrown away. It reports nothing to ci-ok, as a job of CI_OK_EXEMPT must not.
-cancel_job() {
+# router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a
+# merge group, the merge bot's staging push and the scheduled run get the check from, as the real
+# ci.yaml holds them, ci-ok's need of that job, and the push trigger of the bot's branches that the
+# job's if: tests.
+router() {
+  replace "$1/.github/workflows/ci.yaml" "on: [pull_request]" $'on:\n  pull_request:\n  push:\n    branches: [\'automation/merge-bot/**\']'
+  replace "$1/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
   cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
-  cancel:
-    if: github.event_name == 'merge_group' && github.run_attempt == '1'
+  targets:
     runs-on: ubuntu-24.04
-    permissions:
-      actions: write
     steps:
-      - name: Cancel the rest of the run
-        run: gh run cancel "$GITHUB_RUN_ID"
+      - name: Select the tests
+        run: echo select
+  private-names:
+    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1') && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')) || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the public rules
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: echo names
 YAML
 }
 
-echo "case: a job CI_OK_EXEMPT names passes without the ci-ok report step"
-root=$(fixture ci-ok-exempt)
-cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
+echo "case: a router ci.yaml with its private-names job"
+root=$(fixture router-private-names)
+router "$root"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "says what it checked" "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
 
-echo "case: a job CI_OK_EXEMPT does not name still needs the ci-ok report step"
-root=$(fixture ci-ok-exempt-absent)
-cancel_job "$root"
+echo "case: a router ci.yaml without a private-names job"
+root=$(fixture router-no-private-names)
+router "$root"
+replace "$root/.github/workflows/ci.yaml" "  private-names:" "  public-names:"
+replace "$root/.github/workflows/ci.yaml" "'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)'" \
+  "'public-names' || github.event_name == 'schedule' && 'public-names (schedule)' || 'public-names (not run)'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job and what its last step must be" \
-  "$(contains "$out" "job cancel's last step is not \`uses: ./.github/actions/ci-ok-report\` with \`if: always()\`")"
+check "names the missing job" \
+  "$(has "$out" "::error file=.github/workflows/ci.yaml::this file has no private-names job: no pull_request_target run comes on a merge group")"
 
-echo "case: a job with no term holding it back on a re-run attempt of a merge-group run"
-root=$(fixture rerun-guard)
-replace "$root/.github/workflows/ci.yaml" \
-  "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
-  "    if: needs.changes.outputs.app == 'true'"
+echo "case: a ci.yaml with no router job is held to no rule 13"
+root=$(fixture no-router)
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and the term it lacks" \
-  "$(contains "$out" "job app's if: has no \`(github.event_name != 'merge_group' || github.run_attempt == '1')\`")"
-check "says why the changes job's own skip is not enough" \
-  "$(contains "$out" 'gh run rerun --failed` does not re-run the `changes` that succeeded')"
+check "exits 0" "$(is "$status" 0)"
+check "and names no private-names job" "$(is "$(has "$out" "no private-names job")" false)"
 
-echo "case: a merge-group-only job with no attempt-1 term"
-root=$(fixture rerun-guard-cancel)
-cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" \
-  $'  cancel:\n    if: github.event_name == \'merge_group\' && github.run_attempt == \'1\'' \
-  $'  cancel:\n    if: github.event_name == \'merge_group\''
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and the term it lacks" \
-  "$(contains "$out" "job cancel runs on merge_group and its if: has no \`github.run_attempt == '1'\`")"
-
-echo "case: a job named for a required check"
-root=$(fixture ci-ok-job)
-replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n    name: ci-ok\n'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and the check" \
-  "$(contains "$out" "job image is named ci-ok, a check main's ruleset requires")"
-
-echo "case: a job named for the other required check"
-root=$(fixture pr-title-job)
-replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n    name: pr-title\n'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and the check" \
-  "$(contains "$out" "job image is named pr-title, a check main's ruleset requires, and is not the pr-title job")"
-
-# The two names, the reconcile step's if: and the ref step's run: the fixture carries, as
-# check_ci_ok holds them and prints them.
-ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
-prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
-reconcile_if="\${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
-ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
-# has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
-# which contains would read as a regex.
-has() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
-
-echo "case: a job named for a required check renamed away from the check"
-root=$(fixture pr-title-renamed)
-replace "$root/.github/workflows/ci.yaml" "    name: $prtitle_name" "    name: PR title"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the name it carries and the one it must carry" \
-  "$(has "$out" "job pr-title carries \`name: PR title\`, and pr-title is a check main's ruleset requires: give it \`name: $prtitle_name\`")"
-
-echo "case: a required check's job carries no name, so a dispatch of a branch would report it"
-# A required check's job with no name: a workflow_dispatch run of a pull request's branch posts
-# its own ci-ok, and its pr-title skipped, on the pull request's head, beside the pull request's
-# own, where a reader by name takes the newer.
-for job in ci-ok pr-title; do
-  want=$ciok_name
-  [ "$job" = ci-ok ] || want=$prtitle_name
-  root=$(fixture "$job-unnamed")
-  replace "$root/.github/workflows/ci.yaml" $'\n'"    name: $want"$'\n' $'\n'
-  run_check "$root"
-  check "$job: fails" "$(is "$status" 1)"
-  check "$job: says it carries no name and names the one it must carry" \
-    "$(has "$out" "job $job carries no \`name:\`, and $job is a check main's ruleset requires: give it \`name: $want\`")"
-  check "$job: and says what a dispatch of a branch does" \
-    "$(has "$out" "never sits beside the pull request's $job on the branch's head")"
-done
-
-echo "case: a required check's job named apart on every dispatch, main's among them"
-# The bypass check's dispatch on main posts its verdict on main's tip under ci-ok, where a person
-# reading that commit looks for it; only a dispatch of another ref reports under its own name.
-root=$(fixture ci-ok-dispatch-everywhere)
-every="\${{ github.event_name == 'workflow_dispatch' && 'ci-ok (dispatch)' || 'ci-ok' }}"
-replace "$root/.github/workflows/ci.yaml" "    name: $ciok_name" "    name: $every"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the name it carries" "$(has "$out" "job ci-ok carries \`name: $every\`")"
-
-echo "case: ci-ok named apart by an expression's comparison of the ref, which ignores case"
-# GitHub's expression == and != ignore case, so github.ref != 'refs/heads/main' is false for the
-# branches refs/heads/Main and refs/heads/MAIN, which git accepts, and github.ref_name != 'main'
-# for those and for a tag named main: a dispatch of any of them reported ci-ok.
-n=0
-for form in "github.ref != 'refs/heads/main'" "github.ref_name != 'main'"; do
-  n=$((n + 1))
-  root=$(fixture "ci-ok-dispatch-expression-ref-$n")
-  named="\${{ github.event_name == 'workflow_dispatch' && $form && 'ci-ok (dispatch)' || 'ci-ok' }}"
-  replace "$root/.github/workflows/ci.yaml" "    name: $ciok_name" "    name: $named"
-  run_check "$root"
-  check "$form: fails" "$(is "$status" 1)"
-  check "$form: names the form it carries and the one it must carry" \
-    "$(has "$out" "job ci-ok carries \`name: $named\`, and ci-ok is a check main's ruleset requires: give it \`name: $ciok_name\`")"
-done
-
-echo "case: a job whose name expression can evaluate to a required check's name"
-# A plain-name comparison alone passes `\${{ … && 'ci-ok' || 'changes' }}`: on a run where the
-# term is true, that job posts the required check under its own result, and a skipped one posts a
-# pass.
-root=$(fixture ci-ok-in-expression)
-replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
-  $'\n  image:\n    name: ${{ github.event_name == \'merge_group\' && \'ci-ok\' || \'image\' }}\n'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job, its name and the check it can evaluate to" \
-  "$(contains "$out" "job image carries \`name: \${{ github.event_name == 'merge_group' && 'ci-ok' || 'image' }}\`, which evaluates to ci-ok on some run, a check main's ruleset requires, and is not the ci-ok job")"
-root=$(fixture image-named-by-expression)
-replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
-  $'\n  image:\n    name: ${{ github.event_name == \'merge_group\' && \'image (queue)\' || \'image\' }}\n'
-run_check "$root"
-check "a name expression that names no required check passes" "$(is "$status" 0)"
-
-echo "case: a ci-ok carrier whose job condition calls always() is refused, whatever its case or spacing"
-n=0
-for given in 'always()' 'AlWaYs ( )'; do
-  n=$((n + 1))
-  root=$(fixture "ci-ok-cancel-always-$n")
-  replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' "    if: \${{ $given }}"
-  run_check "$root"
-  check "$given: the carrier is refused, naming its name and the always() call" \
-    "$(is "$status $(has "$out" "job ci-ok can carry ci-ok (\`name: $ciok_name\`) and its \`if:\` calls \`always()\`")" '1 true')"
-done
-
-echo "case: a carrier named by its default job ID cannot keep always()"
-root=$(fixture ci-ok-cancel-default-name)
-replace "$root/.github/workflows/ci.yaml" "    name: $ciok_name"$'\n' ""
-replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' '    if: ${{ always() }}'
-run_check "$root"
-check "the default-named carrier is refused for its condition, apart from any refusal of its name" \
-  "$(is "$status $(has "$out" 'job ci-ok can carry ci-ok (`name: ci-ok`) and its `if:` calls `always()`')" '1 true')"
-
-echo "case: an extra job that can be named ci-ok, plainly or by an expression literal, cannot keep always()"
-for form in plain expression; do
-  root=$(fixture "ci-ok-cancel-extra-$form")
-  named=ci-ok
-  if [ "$form" = expression ]; then
-    named="\${{ github.event_name == 'merge_group' && 'ci-ok' || 'image' }}"
-  fi
-  replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n'"    name: $named"$'\n'
-  replace "$root/.github/workflows/ci.yaml" \
-    "    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'" \
-    "    if: always() && github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'"
-  run_check "$root"
-  check "the $form carrier is refused for its condition, apart from the refusal of its duplicate name" \
-    "$(is "$status $(has "$out" "job image can carry ci-ok (\`name: $named\`) and its \`if:\` calls \`always()\`")" '1 true')"
-done
-
-echo "case: always() in a quoted string, a job no carrier names or a step condition is allowed"
-root=$(fixture ci-ok-cancel-boundaries)
-replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' \
-  "    if: \${{ !cancelled() && 'always()' != '' && 'it''s AlWaYs ( )' != '' }}"
-replace "$root/.github/workflows/ci.yaml" \
-  "    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'" \
-  "    if: always() && github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'"
-run_check "$root"
-check "the strings, the other job's condition and the step conditions pass" "$(is "$status" 0)"
-
-echo "case: the verdict job's reconcile step runs on a dispatch of another ref, or after the hold"
-# On a dispatch of another ref every other ci-ok of the head is a pull request's or the queue's,
-# and the step would set each posted one to that run's verdict; `if: always()` alone runs the step
-# there, and the expression's comparison of github.ref reads refs/heads/Main as main. The third
-# shape runs the step on a merge group's first attempt whose verdict failed too, after the hold
-# step, which must end the job so its check run concludes the moment the group is the front.
-n=0
-for given in "always()" "\${{ always() && !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}" \
-  "\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}"; do
-  n=$((n + 1))
-  root=$(fixture "ci-ok-reconcile-if-$n")
-  replace "$root/.github/workflows/ci.yaml" "        if: $reconcile_if" "        if: $given"
-  run_check "$root"
-  check "if: $given: fails" "$(is "$status" 1)"
-  check "if: $given: names the step, the if: it carries and the one it must carry" \
-    "$(has "$out" "job ci-ok's step \"Set every other ci-ok on this head to this job's conclusion\" carries \`if: $given\`: give it \`if: $reconcile_if\`")"
-done
-
-echo "case: a deep dispatch must neither report nor reconcile the required ci-ok check"
-root=$(fixture ci-ok-deep-dispatch)
-workflow="$root/.github/workflows/ci.yaml"
-replace "$workflow" "on: [pull_request]" $'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      formal-models-deep:\n        type: boolean\n        default: false'
-limited_dispatch="github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')"
-deep_name="\${{ $limited_dispatch && 'ci-ok (dispatch)' || 'ci-ok' }}"
-deep_if="\${{ always() && !($limited_dispatch) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
-replace "$workflow" "    name: $ciok_name" "    name: $deep_name"
-replace "$workflow" "        if: $reconcile_if" "        if: $deep_if"
-run_check "$root"
-check "name and reconcile if both exclude deep dispatch: exit $status (want 0)" "$(is "$status" 0)"
-replace "$workflow" "    name: $deep_name" "    name: $ciok_name"
-run_check "$root"
-check "name omits inputs.formal-models-deep: exit $status (want 1)" "$(is "$status" 1)"
-check "names the required deep dispatch name" "$(has "$out" "give it \`name: $deep_name\`")"
-replace "$workflow" "    name: $ciok_name" "    name: $deep_name"
-replace "$workflow" "        if: $deep_if" "        if: $reconcile_if"
-run_check "$root"
-check "reconcile if omits inputs.formal-models-deep: exit $status (want 1)" "$(is "$status" 1)"
-check "names the required deep dispatch reconcile condition" "$(has "$out" "give it \`if: $deep_if\`")"
-
-echo "case: the changes job without the output the name and the reconcile step read"
-root=$(fixture ref-output-absent)
-replace "$root/.github/workflows/ci.yaml" $'      ref_is_main: ${{ steps.ref.outputs.is_main }}\n' ""
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the output it must carry" \
-  "$(has "$out" "the changes job has no output ref_is_main: give it \`ref_is_main: \${{ steps.ref.outputs.is_main }}\`")"
-
-echo "case: the changes job's ref step changed from the exact shell test"
-# A case-folding test reads refs/heads/Main as main again, a step held back by an if: writes
-# nothing on the runs it skips, and with no step the output is empty on every run.
-fold_run='if [ "${GITHUB_REF,,}" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
-for change in fold if absent; do
-  root=$(fixture "ref-step-$change")
-  case $change in
-    fold) replace "$root/.github/workflows/ci.yaml" "        run: $ref_run" "        run: $fold_run" ;;
-    if) replace "$root/.github/workflows/ci.yaml" $'        id: ref\n' \
-          $'        id: ref\n        if: github.event_name == \'workflow_dispatch\'\n' ;;
-    absent) replace "$root/.github/workflows/ci.yaml" \
-              $'      - name: Read whether this run\'s ref is exactly refs/heads/main\n        id: ref\n'"        run: $ref_run"$'\n' "" ;;
-  esac
-  run_check "$root"
-  check "$change: fails" "$(is "$status" 1)"
-  check "$change: names the step and the exact run: it must carry" \
-    "$(has "$out" "with id ref, and must hold exactly one, named \"Read whether this run's ref is exactly refs/heads/main\", with no \`if:\` and \`run: $ref_run\`")"
-done
-
-echo "case: the ref step the check holds ci.yaml to reads main case-sensitively"
-# The check holds ci.yaml's step to REF_STEP_RUN, ci_workflow_rules.py's own text, and this case runs
-# that text: only exactly refs/heads/main is main, and Main, MAIN, a tag named main, a branch whose
-# name starts with main and a pull request's merge ref are not.
-held_run=$(cd "$script_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c 'import ci_workflow_rules as c; print(c.REF_STEP_RUN)' 2>&1) ||
-  held_run="ci_workflow_rules.py holds no REF_STEP_RUN"
-check "is the fixture's step" "$(is "$held_run" "$ref_run")"
-for pair in refs/heads/main=true refs/heads/Main=false refs/heads/MAIN=false refs/tags/main=false \
-  refs/heads/main-next=false refs/pull/1/merge=false; do
-  ref=${pair%=*}
-  want=${pair#*=}
-  : >"$work/ref-output"
-  GITHUB_REF=$ref GITHUB_OUTPUT="$work/ref-output" bash -c "$held_run" 2>/dev/null || true
-  check "$ref: writes is_main=$want" "$(is "$(cat "$work/ref-output")" "is_main=$want")"
-done
-
-echo "case: a job named for a required check holding the re-run term"
-root=$(fixture pr-title-rerun-guard)
-replace "$root/.github/workflows/ci.yaml" \
-  "    if: \${{ !github.event.pull_request.draft }}" \
-  "    if: (github.event_name != 'merge_group' || github.run_attempt == '1')"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "says a skipped required check passes" \
-  "$(contains "$out" "job pr-title is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run")"
-
-echo "case: pr-title skipped on a dispatch, so its check run carries the name expression's text"
-# The shape this rule refuses: a dispatched run skipped pr-title, and GitHub, which evaluates a
-# skipped job's name nowhere, named its check run by the expression's literal text.
-root=$(fixture pr-title-skips-dispatch)
-replace "$root/.github/workflows/ci.yaml" \
-  "    if: \${{ !github.event.pull_request.draft }}" \
-  "    if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the if: it must carry and why" \
-  "$(contains "$out" "job pr-title carries \`if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}\`: give it \`if: \${{ !github.event.pull_request.draft }}\`, so that it runs on a dispatch too")"
-
-echo "case: the verdict job holding the re-run term"
-root=$(fixture ci-ok-rerun-guard)
-replace "$root/.github/workflows/ci.yaml" "    if: \${{ !cancelled() }}" \
-  "    if: \${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the verdict and what a skip would hand the group" \
-  "$(contains "$out" "job ci-ok is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run: a skipped job's check run is a passing required check, so that attempt would merge on ci-ok concluded by nothing")"
-
-echo "case: a job CI_OK_EXEMPT does not name the pr-title job"
-root=$(fixture pr-title-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "asks it for the report step no exempt job carries" \
-  "$(contains "$out" "job pr-title's last step is not \`uses: ./.github/actions/ci-ok-report\`")"
-check "and asks the verdict to need it" \
-  "$(contains "$out" "job ci-ok does not need pr-title, so it reaches the verdict while that job is still running and says nothing about it; add pr-title to its needs:")"
-
-echo "case: the file has no pr-title job"
-root=$(fixture pr-title-absent)
-replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the check nothing would carry" \
-  "$(contains "$out" "this file has no pr-title job, a check main's ruleset requires")"
-
-echo "case: the ci-ok job does not need a job of the file"
-root=$(fixture ci-ok-needs-missing)
-replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, lint]"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job it would judge nothing of" \
-  "$(contains "$out" "job ci-ok does not need image, so it reaches the verdict while that job is still running and says nothing about it; add image to its needs:")"
-
-echo "case: the ci-ok job needs a job CI_OK_EXEMPT names"
-root=$(fixture ci-ok-needs-exempt)
-cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
-replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, image, lint, cancel]"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the exempt job and why the verdict cannot read it" \
-  "$(contains "$out" "job ci-ok needs cancel, but CI_OK_EXEMPT holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job in none of ci-ok's classes; drop it from its needs:")"
-
-echo "case: CI_OK_EXEMPT does not name the ci-ok job"
-root=$(fixture ci-ok-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "says the verdict reports nothing to itself" \
-  "$(contains "$out" "CI_OK_EXEMPT does not name ci-ok, which reports no verdict to itself")"
-check "and asks it for the report step no exempt job carries" \
-  "$(contains "$out" "job ci-ok's last step is not \`uses: ./.github/actions/ci-ok-report\`")"
-
-echo "case: the private-names job, a required check posted on a merge group alone"
-names_name="    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}"
-names_if_text="(github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'"
-names_if="    if: $names_if_text"
-root=$(fixture merge-group-check-plain-name)
-replace "$root/.github/workflows/ci.yaml" "$names_name" "    name: private-names"
-run_check "$root"
-check "a plain name: fails" "$(is "$status" 1)"
-check "asks for the merge-group name" \
-  "$(contains "$out" "job private-names carries \`name: private-names\`, and private-names is a check main's ruleset requires that another workflow posts on a pull request's head")"
-root=$(fixture merge-group-check-no-attempt)
-replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'"
-run_check "$root"
-check "an if: with no attempt term: fails" "$(is "$status" 1)"
-check "asks for the merge-group if:" \
-  "$(has "$out" "job private-names carries \`if: (github.event_name == 'merge_group') || github.event_name == 'schedule'\`: give it \`if: $names_if_text\`")"
-check "and the re-run attempt term" \
-  "$(contains "$out" "job private-names runs on merge_group and its if: has no \`github.run_attempt == '1'\`")"
-# An if: that admits a pull request, and one of the merge group alone, which skips the job on a
-# scheduled run: each is refused for the pinned one.
-for drift in widened merge-group-only; do
+echo "case: a private-names job that drifted from its shape"
+group_if="(github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')"
+for drift in name if first-attempt push-arm needs secret verdict; do
+  root=$(fixture "router-drift-$drift")
+  router "$root"
   case $drift in
-    widened) drift_if="$names_if_text || github.event_name == 'pull_request'" label="an if: that admits a pull request too" ;;
-    merge-group-only) drift_if="github.event_name == 'merge_group' && github.run_attempt == '1'" label="an if: of the merge group alone" ;;
+    name) replace "$root/.github/workflows/ci.yaml" "'private-names (not run)'" "'private-names (skipped)'"
+          want="job private-names carries \`name: \${{ $group_if && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (skipped)' }}\`: give it" ;;
+    if) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+          "    if: \${{ ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
+        want="job private-names carries \`if: ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
+    # The shape before a merge group's failed jobs could be re-run: a re-run could not clear a
+    # scan that an infrastructure failure cut.
+    first-attempt) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+                     "    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'"
+                   want="job private-names carries \`if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
+    # The shape before the merge bot's staging push: no run of the bot's push would post the check.
+    push-arm) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+                "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'"
+              want="job private-names carries \`if: (github.event_name == 'merge_group') || github.event_name == 'schedule'\`: give it" ;;
+    needs) replace "$root/.github/workflows/ci.yaml" "  private-names:" $'  private-names:\n    needs: targets'
+           want="job private-names needs targets: it needs no job" ;;
+    secret) replace "$root/.github/workflows/ci.yaml" "          PRIVATE_NAME_PUBLIC_ONLY: 'yes'" \
+              "          PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}"
+            want="job private-names reads a secret: a merge group runs a pull request's own copy of this file" ;;
+    verdict) replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint, private-names]" "    needs: [app, image, lint]"
+             want="job ci-ok does not need private-names: main's ruleset requires ci-ok, not the check's own run, so the verdict must judge private-names wherever it ran, and on a merge group and on the merge bot's staging push it would post before private-names ends" ;;
   esac
-  root=$(fixture "merge-group-check-$drift")
-  replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: $drift_if"
   run_check "$root"
-  check "$label: fails" "$(is "$status" 1)"
-  check "asks for the pinned if:" \
-    "$(has "$out" "job private-names carries \`if: $drift_if\`: give it \`if: $names_if_text\`, the conditions its name holds, so it runs on a merge group's first attempt and on a scheduled run, and nowhere else")"
+  check "$drift: fails" "$(is "$status" 1)"
+  check "$drift: names the drift" "$(has "$out" "::error file=.github/workflows/ci.yaml::$want")"
 done
-root=$(fixture merge-group-check-absent)
-replace "$root/.github/workflows/ci.yaml" $'  private-names:\n'"$names_name"$'\n'"$names_if"$'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the tree\'s names\n        run: echo names\n' ""
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'"
-run_check "$root"
-check "no private-names job: fails" "$(is "$status" 1)"
-check "names the check nothing would carry on a merge group" "$(contains "$out" "this file has no private-names job")"
-
-echo "case: the file has no ci-ok job"
-# The job is the last of the fixture, and `replace` reads the file without its trailing newline,
-# so the block to cut starts at the newline before it and ends at its last line.
-root=$(fixture ci-ok-absent)
-replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$'\n    needs: [changes, app, image, lint]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: '"$reconcile_if"$'\n        run: echo reconcile' ""
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the check nothing would carry" \
-  "$(contains "$out" "this file has no ci-ok job, the check main's ruleset requires")"
-
 
 echo "case: a step of ci.yaml gated on a push, an event the workflow does not run on"
 root=$(fixture push-gated-step)
@@ -700,19 +214,22 @@ check "names the job, the step and the expression" \
 check "says where such work belongs instead" \
   "$(contains "$out" 'belongs in .github/workflows/ci-caches.yaml')"
 
-echo "case: a job of ci.yaml gated on main's ref"
+echo "case: a job of ci.yaml gated on a push, the comparison written the other way round"
 root=$(fixture push-gated-job)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' &&" \
-  "    if: needs.changes.outputs.app == 'true' && github.ref != 'refs/heads/main' &&"
+replace "$root/.github/workflows/ci.yaml" "    if: github.event_name == 'pull_request'" \
+  "    if: \${{ 'push' != github.event_name }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the comparison" \
-  "$(contains "$out" "job app has \`if: needs.changes.outputs.app == 'true' && github.ref != 'refs/heads/main' && (github.event_name != 'merge_group' || github.run_attempt == '1')\`, which tests \`github.ref != 'refs/heads/main'\`")"
+  "$(has "$out" "job image has \`if: \${{ 'push' != github.event_name }}\`, which tests \`'push' != github.event_name\`")"
+check "and nothing else" "$(contains "$out" '^1 problem(s) across ')"
 
-echo "case: github.ref_name, and github.ref outside such a comparison, are no push gate"
+echo "case: a comparison of github.ref or github.ref_name, and startsWith of github.ref, are no push gate"
+# ci.yaml's own conditions compare github.ref with refs/heads/main on a dispatch; ci-route.sh, not
+# this rule, holds which runs they admit.
 root=$(fixture push-gate-free)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' &&" \
-  "    if: needs.changes.outputs.app == 'true' && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') &&"
+replace "$root/.github/workflows/ci.yaml" "    if: github.event_name == 'pull_request'" \
+  "    if: github.event_name == 'pull_request' && github.ref != 'refs/heads/main' && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
@@ -779,14 +296,15 @@ check "fails" "$(is "$status" 1)"
 check "names both path lists" \
   "$(contains "$out" 'job fill saves family go-app from ~/go/pkg/mod, ~/.cache/go-build, but job app of .github/workflows/ci.yaml restores it into ~/go/pkg/mod, ~/.cache/go-build, ~/.cache/legion')"
 
-echo "case: a family ci-caches.yaml fills that ci.yaml and the workflows it calls restore nowhere"
+echo "case: a family ci-caches.yaml fills that no workflow but ci-caches.yaml itself restores"
+# ci-caches.yaml's own lookup of go-app reads nothing, so it does not make the fill a read one.
 root=$(fixture cache-unrestored)
 cache_workflow "$root"
 replace "$root/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' 'key: go-other-${{ runner.os }}'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the family nothing restores" \
-  "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
+  "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of a workflow of this repository but the fill workflows reads')"
 
 
 # A restore of a family no workflow saves misses on every run and fails nothing. A misspelled
@@ -896,7 +414,7 @@ check "names no unsaved family" "$(is "$(contains "$out" 'restores cache family 
 # release_restore <root> <key>: a workflow ci.yaml does not call - a release build, as
 # release.yaml and release-envoy-infra.yaml are here - restoring the go-app entry ci-caches.yaml
 # fills, under <key>. Its restore misses as silently as one of ci.yaml's when its key drifts, so
-# the save is held to it too; only the existence check stays ci.yaml's.
+# the save is held to it too, and it is a reader of the fill as ci.yaml's run is.
 release_restore() {
   cat > "$1/.github/workflows/release.yaml" <<YAML
 name: Release
@@ -939,9 +457,8 @@ cache_workflow "$root"
 release_restore "$root" 'go-app-${{ runner.os }}'
 replace "$root/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' 'key: go-other-${{ runner.os }}'
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "still names the family ci.yaml restores nowhere" \
-  "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
+check "names no fill as unread: the release build reads it" \
+  "$(is "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore')" false)"
 
 echo "case: a lookup of ci-caches.yaml whose key drifted from the key its own save writes"
 root=$(fixture cache-lookup-drift)
@@ -1083,6 +600,87 @@ check "exits 0" "$(is "$status" 0)"
 check "and the save does name the lookup's output" \
   "$(contains "$(<"$root/.github/workflows/ci-caches.yaml")" 'key: \${{ steps.go-app.outputs.cache-primary-key }}')"
 
+cache_template_pairs() {
+  cache_workflow "$1"
+  save_key "$1" '${{ steps.go-app.outputs.cache-primary-key }}'
+  replace "$1/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' \
+    'key: go-app-${{ runner.os }}-${{ env.SOURCE_COMMIT }}'
+  replace "$1/.github/workflows/ci-caches.yaml" 'key: go-app-${{ runner.os }}' \
+    'key: go-app-${{ runner.os }}-${{ env.SOURCE_COMMIT }}'
+  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
+    $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/pinned\n          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}\n      - name: Test the app'
+  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+      - id: go-pinned
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/pinned
+          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}
+          lookup-only: true
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/pinned
+          key: ${{ steps.go-pinned.outputs.cache-primary-key }}
+YAML
+}
+
+echo "case: each of two cache key templates in one family has its own matching paths and reader"
+root=$(fixture cache-template-pairs)
+cache_template_pairs "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a second cache template's unmatched reader cannot borrow the first template's fill"
+root=$(fixture cache-template-reader-drift)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" 'env.PINNED_COMMIT' 'env.MISSING_COMMIT'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the unmatched reader and its key" \
+  "$(contains "$out" 'job app of .github/workflows/ci.yaml restores it under .*MISSING_COMMIT')"
+
+echo "case: a third cache template with no CI reader cannot borrow either matched pair"
+root=$(fixture cache-template-unread-save)
+cache_template_pairs "$root"
+cat >> "$root/.github/workflows/ci-caches.yaml" <<'YAML'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/orphan
+          key: go-app-${{ runner.os }}-${{ env.ORPHAN_COMMIT }}
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the unread save's key" \
+  "$(contains "$out" 'job fill saves family go-app under key .*ORPHAN_COMMIT.*, but job app')"
+
+echo "case: a cache template's path drift is refused beside another complete pair"
+root=$(fixture cache-template-path-drift)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" 'path: /cache/pinned' 'path: /cache/missing'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the paths of the matching key template" \
+  "$(contains "$out" 'job fill saves family go-app from /cache/pinned, but job app of .github/workflows/ci.yaml restores it into /cache/missing')"
+
+echo "case: an unread template's own fill lookup is no substitute for a CI reader"
+root=$(fixture cache-template-self-read)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" \
+  $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/pinned\n          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}\n' ''
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the save that only its own lookup reads" \
+  "$(contains "$out" 'job fill saves family go-app under key .*PINNED_COMMIT.*, but job app')"
+
+echo "case: a third restore template cannot borrow either complete cache pair"
+root=$(fixture cache-template-unsaved-reader)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
+  $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/missing\n          key: go-app-${{ runner.os }}-${{ env.MISSING_COMMIT }}\n      - name: Test the app'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the reader no fill serves beside the two served readers" \
+  "$(contains "$out" 'job app of .github/workflows/ci.yaml restores it under .*MISSING_COMMIT')"
+
 echo "case: a save of ci-caches.yaml under the computed key of a step that is no restore of its job"
 root=$(fixture cache-computed-key-unknown)
 cache_workflow "$root"
@@ -1103,11 +701,9 @@ check "fails" "$(is "$status" 1)"
 check "names the job, the key and what to save under instead" \
   "$(contains "$out" "job fill saves under .*hashFiles('mod/go.mod').*, which holds hashFiles(): the save evaluates it after the build.*save under the key the lookup computed")"
 
-# A job of ci.yaml that calls a local workflow gives it its steps, cache steps among them: the
-# real dispatch-browser job restores go-browser-binaries, go-envoy and go-envoy-test in the
-# binaries, multiprocess, embedder and visual jobs of dispatch-browser.yaml. So the rule reads those jobs' restores as it
-# reads ci.yaml's own, and names the file that holds them. Read over ci.yaml alone, the fill below
-# would be a family nothing restores.
+# A job of ci.yaml that calls a local workflow gives it its steps, cache steps among them, so the
+# rule reads those jobs' restores as it reads ci.yaml's own, and names the file that holds them.
+# Read over ci.yaml alone, the fill below would be a family nothing restores.
 #
 # suite_cache <root>: a second family, go-suite, that ci-caches.yaml's fill job saves and only
 # the called workflow's `rows` job restores. Call it after cache_workflow and calls_workflow.
@@ -1212,8 +808,8 @@ action_cache_fixture "$root"
 replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n' ''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the family nothing of ci.yaml's run restores" \
-  "$(contains "$out" 'saves cache family bazel-repository, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
+check "names the family no workflow but the fill workflows restores" \
+  "$(contains "$out" 'saves cache family bazel-repository, which no actions/cache/restore of a workflow of this repository but the fill workflows reads')"
 
 echo "case: a composite call's cache cannot be filled under another suffix"
 root=$(fixture cache-action-suffix)
@@ -1235,20 +831,6 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the call, the action and the family no save writes" \
   "$(contains "$out" 'job app, through action .github/actions/setup-bazel/action.yml, restores cache family bazel-repository, which no actions/cache/save of any workflow or local action of this repository writes')"
-
-# A job that carries CONFIGURED_GROUP has its setup-bazel calls read from the configured catalog
-# (bazel/bazel_patterns.py's configured_units), as CI reads them.
-echo "case: a malformed catalog refuses the cache read, never an empty passing set of calls"
-root=$(fixture cache-action-catalog-refused)
-action_cache_fixture "$root"
-mkdir -p "$root/bazel" "$root/.github/ci"
-ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
-replace "$root/.github/workflows/ci.yaml" $'\n  app:\n' $'\n  app:\n    env:\n      CONFIGURED_GROUP: app/test\n'
-printf '{"configurations":[' > "$root/.github/ci/configurations.json"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the catalog and its failed read" \
-  "$(contains "$out" 'file=.github/ci/configurations.json::cannot read repository input: configurations:')"
 
 # The remote cache holds the builds and test results a job reuses, so no actions/cache step of a
 # workflow or local action may name a Bazel disk cache, by its family or its path.
@@ -1314,10 +896,10 @@ cat >> "$root/.github/actions/setup-bazel/action.yml" <<'YAML'
         key: ${{ inputs.disk-key }}
         path: ${{ inputs.disk-path }}
 YAML
-replace "$root/.github/workflows/suite.yaml" "      ci-ok-changes:" \
-  $'      cache-key:\n        type: string\n        required: true\n      ci-ok-changes:'
-replace "$root/.github/workflows/ci.yaml" '      ci-ok-changes: ${{ toJSON(needs.changes) }}' \
-  $'      cache-key: bazel-disk-suite\n      ci-ok-changes: ${{ toJSON(needs.changes) }}'
+replace "$root/.github/workflows/suite.yaml" $'  workflow_call:\n' \
+  $'  workflow_call:\n    inputs:\n      cache-key:\n        type: string\n        required: true\n'
+replace "$root/.github/workflows/ci.yaml" '    uses: ./.github/workflows/suite.yaml' \
+  $'    uses: ./.github/workflows/suite.yaml\n    with:\n      cache-key: bazel-disk-suite'
 replace "$root/.github/workflows/suite.yaml" "      - name: Build the app" \
   $'      - uses: ./.github/actions/setup-bazel\n        with:\n          disk-key: ${{ inputs.cache-key }}\n          disk-path: /tmp/legion-bazel/disk-cache\n      - name: Build the app'
 run_check "$root"
@@ -1359,12 +941,95 @@ check "fails" "$(is "$status" 1)"
 check "names the call and the input its key still reads" \
   "$(contains "$out" 'job app restores cache family bazel-repository through action .github/actions/setup-bazel/action.yml under key `bazel-repository-.*-${{ inputs.flavor }}-.*` into /tmp/legion-bazel/repository-cache, a key or a path that still reads an input of the action')"
 
+# matrix_action_fill <root>: a repository-cache fill with an input-dependent key, so matrix
+# resolution changes which calls its saves serve.
+matrix_action_fill() {
+  action_cache_fixture "$1"
+  replace "$1/.github/actions/setup-bazel/action.yml" $'runs:\n' \
+    $'inputs:\n  flavor:\n    default: X64\nruns:\n'
+  replace "$1/.github/actions/setup-bazel/action.yml" \
+    'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+    'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flavor }}-${{ github.sha }}'
+  replace "$1/.github/workflows/ci.yaml" "      - name: Build" \
+    $'      - uses: ./.github/actions/setup-bazel\n        with:\n          flavor: ARM64\n      - name: Build'
+  replace "$1/.github/workflows/ci-caches.yaml" $'  bazel-repository:\n    runs-on: ubuntu-24.04' \
+    $'  bazel-repository:\n    strategy:\n      matrix:\n        arch: [X64, ARM64]\n        exclude: [{arch: ARM64}]\n        include: [{arch: ARM64}]\n    runs-on: ubuntu-24.04'
+  replace "$1/.github/workflows/ci-caches.yaml" \
+    'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+    'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ github.sha }}'
+}
+
+echo "case: a cache input that reads a runtime-only matrix refuses the cache read"
+root=$(fixture cache-action-dynamic-refused)
+matrix_action_fill "$root"
+replace "$root/.github/workflows/ci-caches.yaml" \
+  $'        arch: [X64, ARM64]\n        exclude: [{arch: ARM64}]\n        include: [{arch: ARM64}]' \
+  '        include: ${{ fromJSON(needs.bazel-platforms.outputs.platforms) }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the workflow and the cache input it cannot resolve" \
+  "$(contains "$out" 'file=.github/workflows/ci-caches.yaml::cannot read repository input: .*cannot resolve cache inputs:.*known only at run time')"
+
+echo "case: native matrix axes, excludes and includes keep each input's own key"
+root=$(fixture cache-action-native-matrix)
+matrix_action_fill "$root"
+run_check "$root"
+check "the included platform has its own fill" "$(is "$status" 0)"
+replace "$root/.github/workflows/ci-caches.yaml" '        include: [{arch: ARM64}]' ''
+run_check "$root"
+check "an excluded platform with no include is unserved" "$(is "$status" 1)"
+check "names image, not app" "$(contains "$out" 'job image restores cache family bazel-repository.*but no save')"
+
 # suite_bazel_cache <root>: the called workflow's rows job sets Bazel up too, so it restores the
 # shared repository cache the fill saves.
 suite_bazel_cache() {
   replace "$1/.github/workflows/suite.yaml" "      - name: Build the app" \
     $'      - uses: ./.github/actions/setup-bazel\n      - name: Build the app'
 }
+
+echo "case: a reusable workflow passes its caller's scalar input into the action's cache key"
+root=$(fixture cache-action-workflow-input)
+action_cache_fixture "$root"
+calls_workflow "$root"
+suite_bazel_cache "$root"
+replace "$root/.github/actions/setup-bazel/action.yml" $'runs:\n' $'inputs:\n  flavor:\n    default: shared\nruns:\n'
+replace "$root/.github/actions/setup-bazel/action.yml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flavor }}-${{ github.sha }}'
+replace "$root/.github/workflows/ci-caches.yaml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-shared-${{ github.sha }}'
+replace "$root/.github/workflows/suite.yaml" $'  workflow_call:\n' \
+  $'  workflow_call:\n    inputs:\n      cache-flavor:\n        type: string\n        required: true\n'
+replace "$root/.github/workflows/ci.yaml" '    uses: ./.github/workflows/suite.yaml' \
+  $'    uses: ./.github/workflows/suite.yaml\n    with:\n      cache-flavor: shared'
+replace "$root/.github/workflows/suite.yaml" $'      - uses: ./.github/actions/setup-bazel\n' \
+  $'      - uses: ./.github/actions/setup-bazel\n        with:\n          flavor: ${{ inputs.cache-flavor }}\n'
+run_check "$root"
+check "the caller's own key is served" "$(is "$status" 0)"
+replace "$root/.github/workflows/ci.yaml" '      cache-flavor: shared' '      cache-flavor: other'
+run_check "$root"
+check "another caller input cannot use that save" "$(is "$status" 1)"
+check "names the called job and its own input's key" \
+  "$(contains "$out" 'file=.github/workflows/suite.yaml::job rows restores cache family bazel-repository through action .github/actions/setup-bazel/action.yml under `bazel-repository-.*-other-${{ github.sha }}`, but no save')"
+
+echo "case: a call with restore-cache false owes no repository-cache key"
+root=$(fixture cache-action-disabled-restore-cache)
+action_cache_fixture "$root"
+replace "$root/.github/actions/setup-bazel/action.yml" $'runs:\n' \
+  $'inputs:\n  restore-cache:\n    default: "true"\n  flavor:\n    default: shared\nruns:\n'
+replace "$root/.github/actions/setup-bazel/action.yml" '    - uses: actions/cache/restore@' \
+  $'    - if: inputs.restore-cache != \'false\'\n      uses: actions/cache/restore@'
+replace "$root/.github/actions/setup-bazel/action.yml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flavor }}-${{ github.sha }}'
+replace "$root/.github/workflows/ci-caches.yaml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-shared-${{ github.sha }}'
+replace "$root/.github/workflows/ci.yaml" "      - name: Build" \
+  $'      - uses: ./.github/actions/setup-bazel\n        with:\n          flavor: not-saved\n          restore-cache: false\n      - name: Build'
+run_check "$root"
+check "the disabled repository restore asks for no missing cache" "$(is "$status" 0)"
 
 # container_bazel_job <root>: after action_cache_fixture and calls_workflow, the called workflow's
 # rows job runs in a container: and sets Bazel up there, as dispatch-browser.yaml's shard and
@@ -1449,525 +1114,6 @@ replace "$root/.github/workflows/ci-caches.yaml" $'  fill:\n    runs-on: ubuntu-
 run_check "$root"
 check "exits 0: the save and the restore see one home" "$(is "$status" 0)"
 
-echo "case: the merge-group trigger belongs to ci.yaml alone"
-# ci-ok-report.sh POSTs the failing ci-ok of a merge-group run the reporting job's own result
-# decides, and a POSTed check run joins the Actions App's first check suite at that commit
-# rather than the posting run's, so the queue reads that POST only while ci.yaml is the one
-# workflow a merge group starts.
-root=$(fixture merge-group-only)
-replace "$root/.github/workflows/ci.yaml" "on: [pull_request]" $'on:\n  pull_request:\n  merge_group:'
-run_check "$root"
-check "passes with ci.yaml itself on merge_group" "$(is "$status" 0)"
-cat > "$root/.github/workflows/scan.yaml" <<'YAML'
-name: Scan
-on:
-  pull_request:
-  merge_group:
-jobs:
-  scan:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo scan
-YAML
-run_check "$root"
-check "fails once a second workflow runs on it" "$(is "$status" 1)"
-check "naming the file it found and the one workflow that may" \
-  "$(contains "$out" "::error file=.github/workflows/scan.yaml::.github/workflows/scan.yaml runs on merge_group, which only .github/workflows/ci.yaml may")"
-check "the early POST a second suite breaks" \
-  "$(contains "$out" "a POSTed check run joins the Actions App.s first check suite at that commit rather than the posting run.s")"
-check "and the measurement behind it" \
-  "$(contains "$out" 'measured on pull request #2847, which the queue refused to enqueue')"
-mv "$root/.github/workflows/scan.yaml" "$root/.github/workflows/scan.yml"
-run_check "$root"
-check "and reads the .yml spelling GitHub reads too" \
-  "$(contains "$out" "::error file=.github/workflows/scan.yml::")"
-
-echo "case: ci-results.yaml and its caller hold rule 19, letter by letter, and each program check names a job of it"
-# The passing ci-results.yaml runs on workflow_call, with the input depth alone, and on the
-# schedule; it has both reporting jobs, go-checks (at the depth ci alone, on ubuntu-24.04) and
-# formal-models (on ubuntu-24.04-arm, with its corpus-save after upload, at the depth deep alone),
-# each uploading its report as the artifact named for it, and a spec file with one program check
-# naming go-checks. The passing ci-results-push.yaml runs on a push, and its one job calls main's
-# copy of ci-results.yaml with contents: read and nothing more. Neither file holds a stored
-# secret, an ID token or a join of the tailnet. A stand-in for the results action, which saves no
-# cache, is there for the step of rule (q) that uses it. Each refusal below starts from a fresh
-# copy of both files, makes one change in one of them, and asserts the check fails naming the
-# rule's letter, the file and the job or step. go-checks' tests step runs the go -C "$dir" test
-# -json line and formal-models' the "$RUNNER_TEMP/models" run line, the two lines of
-# ci_workflow_rules.py's REPORT_FORMS, each word for word, so rule 19 (j), which holds each job
-# that reports to a line of that list as rule 18 holds a job that runs the results action, passes
-# over both.
-root=$(fixture ci-results)
-results="$root/.github/workflows/ci-results.yaml"
-caller="$root/.github/workflows/ci-results-push.yaml"
-refused_at="::error file=.github/workflows/ci-results.yaml::.github/workflows/ci-results.yaml"
-caller_refused_at="::error file=.github/workflows/ci-results-push.yaml::.github/workflows/ci-results-push.yaml"
-mkdir -p "$root/.github/actions/dispatch-results" "$root/.dispatch/spec"
-cat > "$root/.github/actions/dispatch-results/action.yml" <<'YAML'
-name: Dispatch results
-description: A stand-in for the results action, which saves no cache.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: echo report
-YAML
-cat > "$root/.dispatch/spec/probe.yaml" <<'YAML'
-id: probe
-type: check
-procedure: program
-test:
-  job: go-checks
-  runner: go
-  selector: example.com/m/lib TestData
-YAML
-cat > "$results" <<'YAML'
-name: CI results
-on:
-  workflow_call:
-    inputs:
-      depth:
-        description: ci on a push, deep on the schedule
-        type: string
-        default: ci
-  schedule:
-    - cron: '23 3 * * *'
-permissions:
-  contents: read
-jobs:
-  go-checks:
-    if: (inputs.depth || 'deep') == 'ci'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - id: checks
-        run: echo count=1 >> "$GITHUB_OUTPUT"
-      - id: tests
-        if: ${{ steps.checks.outputs.count != '0' }}
-        run: go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
-      - id: upload
-        if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: spec-report--go-checks--${{ github.run_attempt }}
-          path: ${{ runner.temp }}/spec-report/report.jsonl
-          retention-days: 7
-  formal-models:
-    runs-on: ubuntu-24.04-arm
-    permissions:
-      contents: read
-    steps:
-      - id: checks
-        run: echo count=1 >> "$GITHUB_OUTPUT"
-      - id: tests
-        if: ${{ steps.checks.outputs.count != '0' }}
-        run: |
-          "$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?
-      - id: upload
-        if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: spec-report--formal-models--${{ github.run_attempt }}
-          path: ${{ runner.temp }}/spec-report/report.jsonl
-          retention-days: 7
-      - id: corpus-save
-        if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: corpus
-          key: models-fuzz-corpus-${{ github.run_id }}
-YAML
-results_passing=$(<"$results")
-cat > "$caller" <<'YAML'
-name: CI results on a push
-on:
-  push:
-    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
-permissions:
-  contents: read
-jobs:
-  ci-results:
-    permissions:
-      contents: read
-    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-YAML
-caller_passing=$(<"$caller")
-call_uses="    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
-run_check "$root"
-check "passes with both reporting jobs, called on a push and run on the schedule" "$(is "$status" 0)"
-
-# results_step <id> [job]: the lines of one step of the passing file, of job go-checks unless
-# another is named, as the file spells them, with no newline after the last.
-results_step() {
-  awk -v job="  ${2:-go-checks}:" -v id="      - id: $1" '
-    $0 == job { in_job = 1; next }
-    in_job && /^  [^ ]/ { in_job = 0 }
-    in_job && $0 == id { on = 1; print; next }
-    on && (/^      - / || /^  [^ ]/) { exit }
-    on { print }' <<<"$results_passing"
-}
-# refused_in <file> <description> <regex> <old> <new> [<old> <new>]...: both passing files, with
-# each literal replacement made in turn in <file> (`replace` makes the first), checked: the check
-# fails, and its output matches <regex>, which names the rule's letter, the file and the place.
-refused_in() {
-  local file=$1 description=$2 expected=$3
-  shift 3
-  printf '%s\n' "$results_passing" > "$results"
-  printf '%s\n' "$caller_passing" > "$caller"
-  while [ $# -gt 0 ]; do
-    replace "$file" "$1" "$2"
-    shift 2
-  done
-  run_check "$root"
-  check "fails with $description" "$(is "$status" 1)"
-  check "  naming the letter, the file and the place" "$(contains "$out" "$expected")"
-}
-# results_refused and caller_refused <description> <regex> <old> <new>...: refused_in, with the
-# replacements made in ci-results.yaml and in ci-results-push.yaml.
-results_refused() { refused_in "$results" "$@"; }
-caller_refused() { refused_in "$caller" "$@"; }
-
-# One of the two files without the other, each way round, and neither: the tree passes again.
-printf '%s\n' "$results_passing" > "$results"
-rm "$caller"
-run_check "$root"
-check "fails with ci-results.yaml and no ci-results-push.yaml" "$(is "$status" 1)"
-check "  naming the letter and the file that is missing" \
-  "$(contains "$out" "::error file=.github/workflows/ci-results.yaml::.github/workflows/ci-results-push.yaml is missing, while .github/workflows/ci-results.yaml is there: rule 19 (p)")"
-printf '%s\n' "$caller_passing" > "$caller"
-rm "$results"
-run_check "$root"
-check "fails with ci-results-push.yaml and no ci-results.yaml" "$(is "$status" 1)"
-check "  naming the letter and the file that is missing" \
-  "$(contains "$out" "::error file=.github/workflows/ci-results-push.yaml::.github/workflows/ci-results.yaml is missing, while .github/workflows/ci-results-push.yaml is there: rule 19 (p)")"
-rm "$caller"
-run_check "$root"
-check "passes with neither file" "$(is "$status" 0)"
-
-# (a) Each trigger of ci-results.yaml but workflow_call and schedule, push among them, and a
-# schedule and a workflow_dispatch in the caller, which runs on a push alone. The merge-group rule
-# refuses merge_group too, and the case asserts (a)'s own message for it.
-for trigger in push pull_request pull_request_target workflow_run workflow_dispatch merge_group; do
-  results_refused "a $trigger trigger" "$refused_at runs on $trigger: rule 19 (a) of check-workflow-files.sh refuses it" \
-    $'\non:\n' $'\non:\n  '"$trigger"$':\n'
-done
-for trigger in schedule workflow_dispatch; do
-  caller_refused "a $trigger trigger in the caller" \
-    "$caller_refused_at runs on $trigger: rule 19 (a) of check-workflow-files.sh refuses it" \
-    $'\non:\n' $'\non:\n  '"$trigger"$':\n'
-done
-# (c) A save in go-checks in each form cache_save reads: actions/cache/save, actions/cache, a
-# setup-go whose cache input is not false, a local action one of whose steps saves one, and a local
-# action the rule cannot read; a setup-go with `cache: false`, which saves none and passes; a
-# remote action whose owner and repository are not in lower case, which GitHub reads as the same
-# action, in go-checks and in a step of a local action whose path, in mixed case, is read as
-# written; each part of formal-models' corpus-save the rule holds; and an `if:` of corpus-save on
-# github.event_name in place of the depth.
-results_refused "a cache save in go-checks" "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 19 (c)" \
-  "$(results_step checks)" \
-  $'      - id: save\n        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
-results_refused "an actions/cache step in go-checks" \
-  "$refused_at job go-checks step cache saves a cache (actions/cache, whose post step saves): rule 19 (c)" \
-  "$(results_step checks)" \
-  $'      - id: cache\n        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
-results_setup_go=$'      - id: setup-go\n        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        with:\n          go-version-file: mod/go.mod'
-results_refused "a setup-go in go-checks with no cache input" \
-  "$refused_at job go-checks step setup-go saves a cache (actions/setup-go, whose cache input is not false): rule 19 (c)" \
-  "$(results_step checks)" "$results_setup_go"$'\n'"$(results_step checks)"
-printf '%s\n' "$results_passing" > "$results"
-printf '%s\n' "$caller_passing" > "$caller"
-replace "$results" "$(results_step checks)" "$results_setup_go"$'\n          cache: false\n'"$(results_step checks)"
-run_check "$root"
-check "passes with a setup-go in go-checks whose cache is false" "$(is "$status" 0)"
-mkdir -p "$root/.github/actions/saver"
-cat > "$root/.github/actions/saver/action.yml" <<'YAML'
-name: Saver
-description: A local action one of whose steps saves a cache.
-runs:
-  using: composite
-  steps:
-    - name: Save the Go modules
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/go/pkg/mod
-        key: go-envoy-test-x
-YAML
-results_refused "a local action in go-checks whose step saves a cache" \
-  "$refused_at job go-checks step saver saves a cache (./.github/actions/saver, whose step Save the Go modules saves one: actions/cache/save): rule 19 (c)" \
-  "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/saver\n'"$(results_step checks)"
-rm -r "$root/.github/actions/saver"
-results_refused "a local action in go-checks the rule cannot read" \
-  "$refused_at job go-checks step saver saves a cache (./.github/actions/saver, which this rule cannot read, so it may save one): rule 19 (c)" \
-  "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/saver\n'"$(results_step checks)"
-results_refused "a cache save in go-checks whose owner and repository are not in lower case" \
-  "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 19 (c)" \
-  "$(results_step checks)" \
-  $'      - id: save\n        uses: Actions/Cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
-mkdir -p "$root/.github/actions/Saver"
-cat > "$root/.github/actions/Saver/action.yml" <<'YAML'
-name: Saver
-description: A local action at a path in mixed case, one of whose steps sets up Go with its cache.
-runs:
-  using: composite
-  steps:
-    - name: Set up Go
-      uses: Actions/Setup-Go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-      with:
-        go-version-file: mod/go.mod
-YAML
-results_refused "a local action at a mixed-case path whose step sets up Go under an owner and repository not in lower case" \
-  "$refused_at job go-checks step saver saves a cache (./.github/actions/Saver, whose step Set up Go saves one: actions/setup-go, whose cache input is not false): rule 19 (c)" \
-  "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/Saver\n'"$(results_step checks)"
-rm -r "$root/.github/actions/Saver"
-results_refused "a corpus-save that also saves at the depth ci" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not .*: rule 19 (c)" \
-  "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" "        if: \${{ !cancelled() }}"
-results_refused "a corpus-save with an if: on github.event_name" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not \`[$]{{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}\`: rule 19 (c)" \
-  "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" \
-  "        if: \${{ !cancelled() && github.event_name == 'schedule' }}"
-results_refused "a corpus-save not pinned by a commit SHA" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its uses: is not actions/cache/save pinned by a full commit SHA: rule 19 (c)" \
-  "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0" "actions/cache/save@v6.1.0"
-results_refused "a corpus-save under another family's key" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its key does not start with models-fuzz-corpus-: rule 19 (c)" \
-  "key: models-fuzz-corpus-" "key: go-envoy-test-"
-results_refused "a corpus-save before step upload" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and it does not stand after step upload: rule 19 (c)" \
-  "$(results_step upload formal-models)"$'\n'"$(results_step corpus-save formal-models)" \
-  "$(results_step corpus-save formal-models)"$'\n'"$(results_step upload formal-models)"
-# (d) In either file, and after a `}}` inside a quoted string, which ends no expression.
-results_refused "a vars expression" "$refused_at job go-checks step checks's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 19 (d)" \
-  "$(results_step checks)" "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ vars.LEVEL }}'
-caller_refused "a vars expression in the caller" \
-  "$caller_refused_at's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 19 (d)" \
-  $'\njobs:\n' $'\nenv:\n  LEVEL: ${{ vars.LEVEL }}\njobs:\n'
-results_refused "a vars read after a }} inside a quoted string" \
-  "$refused_at job go-checks step checks's env.LEVEL reads the vars context in \`format('}}{0}', vars.LEVEL)\`: rule 19 (d)" \
-  "$(results_step checks)" "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ format(\'}}{0}\', vars.LEVEL) }}'
-# (i) go-checks on ubuntu-latest, and formal-models on ubuntu-24.04, the runner of every other job.
-results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where job go-checks runs on ubuntu-24.04: rule 19 (i)" \
-  "    runs-on: ubuntu-24.04" "    runs-on: ubuntu-latest"
-results_refused "formal-models on ubuntu-24.04" \
-  "$refused_at job formal-models runs on \"ubuntu-24.04\", where job formal-models runs on ubuntu-24.04-arm: rule 19 (i)" \
-  "    runs-on: ubuntu-24.04-arm" "    runs-on: ubuntu-24.04"
-# (j) The order the rule holds, the if: of a step from tests on, step upload's action and inputs,
-# and the report lines: a -v in go-checks' tests line, a job none of whose lines is listed, and a
-# formal-models tests line with the `--` before the model ids left out, which no go test is.
-results_refused "a step between tests and upload" \
-  "$refused_at job go-checks runs checks, tests, extra, upload, where steps checks, tests, upload run in that order with no other step between them: rule 19 (j)" \
-  "$(results_step upload)" $'      - id: extra\n        run: echo extra\n'"$(results_step upload)"
-results_refused "upload before tests" \
-  "$refused_at job go-checks runs checks, upload, tests, where steps checks, tests, upload run in that order" \
-  "$(results_step tests)"$'\n'"$(results_step upload)" "$(results_step upload)"$'\n'"$(results_step tests)"
-results_refused "step upload that runs whatever the checks step did" \
-  "$refused_at job go-checks step upload has \`if: [$]{{ always() }}\`, where it has \`if: [$]{{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}\`: rule 19 (j)" \
-  "        if: \${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}" "        if: \${{ always() }}"
-# And a step missing, and a step from tests on with no if:.
-results_refused "a reporting job without step checks" \
-  "$refused_at job go-checks has no step checks: rule 19 (j)" \
-  "$(results_step checks)"$'\n' ""
-results_refused "step tests with no if:" \
-  "$refused_at job go-checks step tests has no if:, where it has \`if: [$]{{ steps.checks.outputs.count != '0' }}\`: rule 19 (j)" \
-  $'\n        if: ${{ steps.checks.outputs.count != \'0\' }}' ""
-upload_name="spec-report--go-checks--[$]{{ github.run_attempt }}"
-upload_with="{\"name\": \"$upload_name\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}"
-results_refused "an upload with another name" \
-  "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 19 (j)" \
-  "name: spec-report--go-checks--\${{ github.run_attempt }}" "name: spec-report"
-results_refused "an upload under the old name, with no attempt" \
-  "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report--go-checks\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 19 (j)" \
-  "name: spec-report--go-checks--\${{ github.run_attempt }}" "name: spec-report--go-checks"
-results_refused "an upload named with another expression in place of the attempt" \
-  "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report--go-checks--[$]{{ github.run_id }}\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 19 (j)" \
-  "name: spec-report--go-checks--\${{ github.run_attempt }}" "name: spec-report--go-checks--\${{ github.run_id }}"
-results_refused "an upload with another path" \
-  "$refused_at job go-checks step upload has \`with: {\"name\": \"$upload_name\", \"path\": \"[$]{{ runner.temp }}/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 19 (j)" \
-  "path: \${{ runner.temp }}/spec-report/report.jsonl" "path: \${{ runner.temp }}/report.jsonl"
-results_refused "an upload with another retention" \
-  "$refused_at job go-checks step upload has \`with: {\"name\": \"$upload_name\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 1}\`, where it has exactly \`with: $upload_with\`: rule 19 (j)" \
-  "retention-days: 7" "retention-days: 1"
-results_refused "an upload not pinned by a commit SHA" \
-  "$refused_at job go-checks step upload has \`uses: actions/upload-artifact@v7\`, where it uses actions/upload-artifact pinned by a full commit SHA: rule 19 (j)" \
-  "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "actions/upload-artifact@v7"
-results_refused "a -v in go-checks' tests line" \
-  "$refused_at job go-checks step tests runs \`go -C \"[$]dir\" test -json -count=1 -v -run .*\`, which is not a line of ci_workflow_rules.py's REPORT_FORMS: .*: rule 19 (j)" \
-  'go -C "$dir" test -json -count=1 -run' 'go -C "$dir" test -json -count=1 -v -run'
-results_refused "a reporting job that runs no listed go test line" \
-  "$refused_at job go-checks runs no line of ci_workflow_rules.py's REPORT_FORMS: .*: rule 19 (j)" \
-  "$(results_step tests)" $'      - id: tests\n        if: ${{ steps.checks.outputs.count != \'0\' }}\n        run: go run ./tools/make-report'
-results_refused "a formal-models tests line with no -- before the model ids" \
-  "$refused_at job formal-models runs no line of ci_workflow_rules.py's REPORT_FORMS: .*: rule 19 (j)" \
-  '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}"' '--summary "$GITHUB_STEP_SUMMARY" "${models[@]}"'
-# (k) The call's keys, a secret it declares among them, its one input and that input's keys, the
-# one schedule entry, and the caller's push, with its one key and its list.
-results_refused "a workflow_call with a key beside inputs" \
-  "$refused_at's on.workflow_call holds \[\"inputs\", \"outputs\"\], where it holds exactly the one key inputs: rule 19 (k)" \
-  $'        default: ci\n' $'        default: ci\n    outputs:\n      count:\n        value: one\n'
-results_refused "a workflow_call that declares a secret" \
-  "$refused_at's on.workflow_call holds \[\"inputs\", \"secrets\"\], where it holds exactly the one key inputs: rule 19 (k)" \
-  $'        default: ci\n' $'        default: ci\n    secrets:\n      CONFIG:\n        required: true\n'
-results_refused "a second input" \
-  "$refused_at's on.workflow_call.inputs holds \[\"depth\", \"level\"\], where it holds the one input depth: rule 19 (k)" \
-  $'        default: ci\n' $'        default: ci\n      level:\n        type: string\n'
-results_refused "a depth whose default is deep" \
-  "$refused_at's on.workflow_call.inputs.depth is {\"description\": \"ci on a push, deep on the schedule\", \"type\": \"string\", \"default\": \"deep\"}, where it is exactly {\"type\": \"string\", \"default\": \"ci\"}, with a description or none: rule 19 (k)" \
-  "        default: ci" "        default: deep"
-results_refused "a second schedule" \
-  "$refused_at's on.schedule is \[{\"cron\": \"23 3 \* \* \*\"}, {\"cron\": \"0 12 \* \* \*\"}\], where it is exactly .*: rule 19 (k)" \
-  "    - cron: '23 3 * * *'" $'    - cron: \'23 3 * * *\'\n    - cron: \'0 12 * * *\''
-results_refused "a schedule entry with a key beside cron" \
-  "$refused_at's on.schedule is \[{\"cron\": \"23 3 \* \* \*\", \"timezone\": \"UTC\"}\], where it is exactly .*: rule 19 (k)" \
-  "    - cron: '23 3 * * *'" $'    - cron: \'23 3 * * *\'\n      timezone: UTC'
-caller_refused "a branches-ignore without main" \
-  "$caller_refused_at's on.push.branches-ignore is \[\"gh-readonly-queue/\*\*\", \"dependabot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
-  "branches-ignore: [main, " "branches-ignore: ["
-caller_refused "a branches key beside branches-ignore" \
-  "$caller_refused_at's on.push holds \[\"branches\", \"branches-ignore\"\], where it holds the one key branches-ignore: rule 19 (k)" \
-  "    branches-ignore:" $'    branches: [\'**\']\n    branches-ignore:'
-caller_refused "a tags key" \
-  "$caller_refused_at's on.push holds \[\"tags\", \"branches-ignore\"\], where it holds the one key branches-ignore: rule 19 (k)" \
-  "    branches-ignore:" $'    tags: [\'v*\']\n    branches-ignore:'
-# And each trigger missing: the call, the schedule, and the caller's push.
-results_refused "no workflow_call" "$refused_at's on has no workflow_call: rule 19 (k)" \
-  $'  workflow_call:\n    inputs:\n      depth:\n        description: ci on a push, deep on the schedule\n        type: string\n        default: ci\n' ""
-results_refused "no schedule" "$refused_at's on has no schedule: rule 19 (k)" \
-  $'  schedule:\n    - cron: \'23 3 * * *\'\n' ""
-caller_refused "a caller with no push" "$caller_refused_at's on has no push: rule 19 (k)" \
-  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'dependabot/**\']\n' ""
-# (l)
-results_refused "a reporting job with a name" "$refused_at job go-checks has \`name: Go checks\`: rule 19 (l)" \
-  $'  go-checks:\n' $'  go-checks:\n    name: Go checks\n'
-# (n) With no if:, with one that runs it on the schedule too, and with an if: on github.event_name
-# in place of the depth.
-results_refused "go-checks with no if:" \
-  "$refused_at job go-checks has no if:, where it has \`if: (inputs.depth || 'deep') == 'ci'\`: rule 19 (n)" \
-  $'    if: (inputs.depth || \'deep\') == \'ci\'\n' ""
-results_refused "go-checks on the schedule too" \
-  "$refused_at job go-checks has \`if: always()\`, where it has \`if: (inputs.depth || 'deep') == 'ci'\`: rule 19 (n)" \
-  "    if: (inputs.depth || 'deep') == 'ci'" "    if: always()"
-results_refused "go-checks with an if: on github.event_name" \
-  "$refused_at job go-checks has \`if: github.event_name == 'push'\`, where it has \`if: (inputs.depth || 'deep') == 'ci'\`: rule 19 (n)" \
-  "    if: (inputs.depth || 'deep') == 'ci'" "    if: github.event_name == 'push'"
-# (p) A call of the local path, or of main's file at another ref, the secrets inherited or passed
-# by name, a with: that sets the depth, the permissions with another scope, a second job, and a
-# third workflow that calls ci-results.yaml at main, inheriting the secrets.
-caller_refused "a call of the local path" \
-  "$caller_refused_at job ci-results has \`uses: ./.github/workflows/ci-results.yaml\`, where it has exactly \`uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main\`: rule 19 (p)" \
-  "uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main" "uses: ./.github/workflows/ci-results.yaml"
-for ref in feature v1; do
-  caller_refused "a call at @$ref" \
-    "$caller_refused_at job ci-results has \`uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@$ref\`, where it has exactly \`uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main\`: rule 19 (p)" \
-    "ci-results.yaml@main" "ci-results.yaml@$ref"
-done
-caller_refused "secrets: inherit in the caller" \
-  "$caller_refused_at job ci-results has the key secrets, where its keys are exactly permissions and uses: rule 19 (p)" \
-  "$call_uses" "$call_uses"$'\n    secrets: inherit'
-caller_refused "a secrets: mapping in the caller" \
-  "$caller_refused_at job ci-results has the key secrets, where its keys are exactly permissions and uses: rule 19 (p)" \
-  "$call_uses" "$call_uses"$'\n    secrets:\n      CONFIG: ${{ secrets.CONFIG }}'
-caller_refused "a call with the depth deep" \
-  "$caller_refused_at job ci-results has the key with, where its keys are exactly permissions and uses: rule 19 (p)" \
-  "$call_uses" "$call_uses"$'\n    with:\n      depth: deep'
-caller_refused "a call that grants another scope" \
-  "$caller_refused_at job ci-results has \`permissions: {\"contents\": \"read\", \"actions\": \"read\"}\`, where it has exactly \`permissions: {\"contents\": \"read\"}\`: rule 19 (p)" \
-  $'      contents: read\n    uses:' $'      contents: read\n      actions: read\n    uses:'
-caller_refused "a second job in the caller" \
-  "$caller_refused_at holds 2 jobs (ci-results, other), where it holds exactly one, the call: rule 19 (p)" \
-  "$call_uses" "$call_uses"$'\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo other'
-cat > "$root/.github/workflows/other-call.yaml" <<'YAML'
-name: Another call
-on: [workflow_dispatch]
-jobs:
-  results:
-    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-    secrets: inherit
-YAML
-results_refused "a third workflow that calls ci-results.yaml at main, inheriting the secrets" \
-  "::error file=.github/workflows/other-call.yaml::.github/workflows/other-call.yaml job results calls \`cybermonklabs/legion/.github/workflows/ci-results.yaml@main\`, where no workflow but .github/workflows/ci-results-push.yaml calls .github/workflows/ci-results.yaml: rule 19 (p)"
-rm "$root/.github/workflows/other-call.yaml"
-# And a caller with no job.
-caller_refused "a caller with no job" \
-  "$caller_refused_at holds 0 jobs, where it holds exactly one, the call: rule 19 (p)" \
-  $'jobs:\n  ci-results:\n    permissions:\n      contents: read\n'"$call_uses" "jobs: {}"
-# (q) In either file: a read of the secrets context, in a step's env and in the caller's, in
-# another spelling in a step's name, and after a `}}` inside a quoted string that holds a quote
-# written twice, which ends no expression; and, with (d), vars and secrets as a quoted string's
-# text, which reads no context and passes; `id-token: write` in a job and in the file's
-# permissions of each file, and write-all in a job; and a step of the Tailscale action and of the
-# results action.
-results_refused "a secrets. expression in ci-results.yaml" \
-  "$refused_at job go-checks step tests's env.CONFIG reads the secrets context in \`secrets.CONFIG\`: rule 19 (q)" \
-  '        run: go -C "$dir" test' $'        env:\n          CONFIG: ${{ secrets.CONFIG }}\n        run: go -C "$dir" test'
-caller_refused "a secrets. expression in the caller" \
-  "$caller_refused_at's env.CONFIG reads the secrets context in \`secrets.CONFIG\`: rule 19 (q)" \
-  $'\njobs:\n' $'\nenv:\n  CONFIG: ${{ secrets.CONFIG }}\njobs:\n'
-results_refused "the secrets context in another spelling, in a step's name" \
-  "$refused_at job go-checks step checks's name reads the secrets context in \`toJSON(SECRETS)\`: rule 19 (q)" \
-  $'      - id: checks\n' $'      - id: checks\n        name: Checks ${{ toJSON(SECRETS) }}\n'
-results_refused "a secrets read after a }} inside a quoted string that holds a quote written twice" \
-  "$refused_at job go-checks step tests's env.CONFIG reads the secrets context in \`format('it''s }}', secrets.CONFIG)\`: rule 19 (q)" \
-  '        run: go -C "$dir" test' $'        env:\n          CONFIG: ${{ format(\'it\'\'s }}\', secrets.CONFIG) }}\n        run: go -C "$dir" test'
-printf '%s\n' "$results_passing" > "$results"
-printf '%s\n' "$caller_passing" > "$caller"
-replace "$results" "$(results_step checks)" \
-  "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ \'no vars.LEVEL\' }}\n          CONFIG: ${{ \'no secrets.CONFIG\' }}'
-run_check "$root"
-check "passes with vars and secrets only as a quoted string's text" "$(is "$status" 0)"
-results_refused "id-token: write in a job of ci-results.yaml" \
-  "$refused_at job go-checks's permissions grant \`id-token: write\`: rule 19 (q)" \
-  $'      contents: read\n' $'      contents: read\n      id-token: write\n'
-results_refused "id-token: write in ci-results.yaml's permissions" \
-  "$refused_at's permissions grant \`id-token: write\`: rule 19 (q)" \
-  $'permissions:\n  contents: read\n' $'permissions:\n  contents: read\n  id-token: write\n'
-caller_refused "id-token: write in the caller's job" \
-  "$caller_refused_at job ci-results's permissions grant \`id-token: write\`: rule 19 (q)" \
-  $'      contents: read\n    uses:' $'      contents: read\n      id-token: write\n    uses:'
-caller_refused "id-token: write in the caller's permissions" \
-  "$caller_refused_at's permissions grant \`id-token: write\`: rule 19 (q)" \
-  $'permissions:\n  contents: read\n' $'permissions:\n  contents: read\n  id-token: write\n'
-results_refused "write-all in a job of ci-results.yaml" \
-  "$refused_at job go-checks's permissions are \`write-all\`, which grants \`id-token: write\`: rule 19 (q)" \
-  $'    permissions:\n      contents: read\n' $'    permissions: write-all\n'
-results_refused "a tailscale/github-action step" \
-  "$refused_at job go-checks step tailnet uses \`tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf\`, which joins the tailnet: rule 19 (q)" \
-  "$(results_step upload)" "$(results_step upload)"$'\n      - id: tailnet\n        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0'
-results_refused "a ./.github/actions/dispatch-results step" \
-  "$refused_at job go-checks step report uses \`./.github/actions/dispatch-results\`, the results action, which writes results to Dispatch through the secrets broker: rule 19 (q)" \
-  "$(results_step upload)" "$(results_step upload)"$'\n      - id: report\n        uses: ./.github/actions/dispatch-results'
-# (m) A check naming formal-models passes while that job reports, and is refused, naming both jobs
-# that do, once the job is renamed; a spec file that is no YAML is refused by name; and a tree with
-# no spec directory has no check to hold.
-cat >> "$root/.dispatch/spec/probe.yaml" <<'YAML'
----
-id: models-probe
-type: check
-procedure: program
-test:
-  job: formal-models
-  runner: go
-  selector: example.com/m/lib TestData
-YAML
-printf '%s\n' "$results_passing" > "$results"
-printf '%s\n' "$caller_passing" > "$caller"
-run_check "$root"
-check "passes with a check naming formal-models" "$(is "$status" 0)"
-results_refused "the models job renamed away from the check's job" \
-  "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check models-probe names job formal-models, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: go-checks, models): rule 19 (m)" \
-  $'  formal-models:\n' $'  models:\n'
-# And no job that uploads its report, so each check is refused naming none.
-results_refused "no job that uploads its report" \
-  "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check probe names job go-checks, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: none): rule 19 (m)" \
-  "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "        uses: actions/github-script@v8" \
-  "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "        uses: actions/github-script@v8"
-printf 'id: broken\ntest: [\n' > "$root/.dispatch/spec/broken.yaml"
-results_refused "a spec file that is no YAML" \
-  "::error file=.dispatch/spec/broken.yaml::.dispatch/spec/broken.yaml: cannot be read as YAML (.*: rule 19 (m)"
-rm -r "$root/.dispatch"
-run_check "$root"
-check "passes with no .dispatch/spec" "$(is "$status" 0)"
-
 echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
 # go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a
 # -v replaces it, so a test could print a line that reads as its own pass. So a job that runs the
@@ -2007,7 +1153,7 @@ run_check "$root"
 check "passes with the listed line, a comment, and a job that does not run the action and passes -v" \
   "$(is "$status" 0)"
 check "and says what it read" \
-  "$(contains "$out" '; ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s); ')"
+  "$(contains "$out" '; ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
 check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
 # The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
 # test that is not on the list. Each is refused, naming the line and the list.
@@ -2037,152 +1183,4 @@ check "fails when no line of the job is on the list" "$(is "$status" 1)"
 check "naming the job and the list" \
   "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
 
-# binaries_case <name>: a router whose ci-caches.yaml (cache_workflow's) holds the browser-binaries
-# job, beside a dispatch-browser.yaml whose binaries job is that fill's reader, neither with its
-# cache steps: each sets Go up from packages/envoy/go.mod and then runs, in packages/envoy, the two
-# texts rule 17's table (ci_workflow_rules.BINARIES_FILLS) gives its pairs. Sets root.
-binaries_steps() { # binaries_steps <the suffix of each step's name>
-  cat <<YAML
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-      - name: Build the binaries the browser suite runs$1
-        run: |
-          mkdir -p "\$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "\$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "\$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
-        working-directory: packages/envoy
-      - name: Read the connections each stack's Postgres must allow$1
-        run: |
-          connections=\$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "\$connections" =~ ^[1-9][0-9]*\$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '\$connections', not a positive whole number"; exit 1; }
-          echo "connections=\$connections" >> "\$GITHUB_OUTPUT"
-        working-directory: packages/envoy
-YAML
-}
-binaries_case() {
-  root=$(fixture "$1")
-  cache_workflow "$root"
-  { printf '  browser-binaries:\n    runs-on: ubuntu-24.04\n    steps:\n'; binaries_steps ", as the binaries job does"; } \
-    >> "$root/.github/workflows/ci-caches.yaml"
-  { printf 'name: Dispatch browser\non: workflow_call\nenv:\n  GOPROXY: https://proxy.golang.org|direct\njobs:\n'
-    printf '  binaries:\n    runs-on: ubuntu-24.04\n    steps:\n'; binaries_steps ""; } \
-    > "$root/.github/workflows/dispatch-browser.yaml"
-}
-
-# The refusal of each side's build step, up to the first thing it names.
-fill_build="::error file=.github/workflows/ci-caches.yaml::job browser-binaries's step \"Build the binaries the browser suite runs, as the binaries job does\" is not what .github/scripts/ci_workflow_rules.py's BINARIES_FILLS gives its pair: "
-reader_build="::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the binaries the browser suite runs\" is not what .github/scripts/ci_workflow_rules.py's BINARIES_FILLS gives its pair: "
-broker_line=$'          CGO_ENABLED=0 go build -ldflags=\'-s -w\' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd'
-fill_dir=$'./cmd/cipherd\n        working-directory: packages/envoy\n      - name: Read the connections each stack\'s Postgres must allow, as'
-
-echo "case: the browser-binaries fill runs its reader's two texts in its reader's directory"
-binaries_case binaries-fill
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "and refuses no step of either side" "$(is "$(contains "$out" "BINARIES_FILLS")" false)"
-
-echo "case: the fill's build line with a GOFLAGS= prefix is another text"
-binaries_case binaries-fill-shape
-replace "$root/.github/workflows/ci-caches.yaml" "$broker_line" "${broker_line/CGO_ENABLED=0/GOFLAGS=-trimpath CGO_ENABLED=0}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "naming the file, the step, the table and the line that differs" "$(contains "$out" "${fill_build}its line 3 reads ")"
-check "and not the reader, whose step is its text" "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::job binaries")" false)"
-
-echo "case: the reader's build drifts from the text while the fill keeps it"
-binaries_case binaries-reader-drift
-replace "$root/.github/workflows/dispatch-browser.yaml" "$broker_line" "$broker_line ./cmd/dispatch"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "naming the reader's step" "$(contains "$out" "${reader_build}its line 3 reads ")"
-
-echo "case: the fill's build step runs in another directory"
-binaries_case binaries-fill-workdir
-replace "$root/.github/workflows/ci-caches.yaml" "$fill_dir" "${fill_dir/working-directory: packages\/envoy/working-directory: packages/envoy/cmd}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "naming both directories" "$(contains "$out" "${fill_build}it runs in packages/envoy/cmd, the pair's in packages/envoy\.")"
-
-echo "case: the fill's build step sets a variable go reads, or GOCACHE"
-for name in CGO_ENABLED GOCACHE; do
-  binaries_case "binaries-fill-env-$name"
-  replace "$root/.github/workflows/ci-caches.yaml" "$fill_dir" \
-    "${fill_dir/working-directory: packages\/envoy/working-directory: packages/envoy
-        env:
-          $name: '1'}"
-  run_check "$root"
-  check "$name: fails" "$(is "$status" 1)"
-  case $name in
-    CGO_ENABLED) want="step \"Build the binaries the browser suite runs, as the binaries job does\"'s env sets CGO_ENABLED" ;;
-    GOCACHE) want="its own env sets GOCACHE, which moves go's build cache off the ~/.cache/go-build" ;;
-  esac
-  check "$name: names it" "$(has "$out" "$want")"
-done
-
-echo "case: a step before the fill's build writes the job's environment"
-binaries_case binaries-fill-env-write
-replace "$root/.github/workflows/ci-caches.yaml" $'      - name: Build the binaries the browser suite runs, as' \
-  $'      - name: Export a setting\n        run: echo "GOFLAGS=-trimpath" >> "$GITHUB_ENV"\n      - name: Build the binaries the browser suite runs, as'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the step that writes it" "$(has "$out" "step \"Export a setting\" runs \`\$GITHUB_ENV\`, which every later step inherits")"
-
-echo "case: the fill's build step, or the reader's, runs under an if:"
-for side in ci-caches dispatch-browser; do
-  binaries_case "binaries-if-$side"
-  replace "$root/.github/workflows/$side.yaml" "$broker_line" "$broker_line
-        if: always()"
-  run_check "$root"
-  check "$side: fails" "$(is "$status" 1)"
-  check "$side: names the if:" "$(has "$out" "it runs under \`if: always()\`, so it may run nothing at all")"
-done
-
-echo "case: the fill job, or the reader job, is gone"
-binaries_case binaries-fill-gone
-replace "$root/.github/workflows/ci-caches.yaml" "  browser-binaries:" "  other-binaries:"
-run_check "$root"
-check "fill gone: names the file and the table" \
-  "$(has "$out" "::error file=.github/workflows/ci-caches.yaml::this workflow has no job browser-binaries, which .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names")"
-binaries_case binaries-reader-gone
-replace "$root/.github/workflows/dispatch-browser.yaml" "  binaries:" "  build:"
-run_check "$root"
-check "reader gone: names the file and the table" \
-  "$(has "$out" "::error file=.github/workflows/dispatch-browser.yaml::this workflow has no job binaries, which .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names")"
-
-echo "case: the fill's connections step is renamed"
-binaries_case binaries-fill-renamed
-replace "$root/.github/workflows/ci-caches.yaml" "must allow, as the binaries job does" "must allow"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the step it lacks" \
-  "$(has "$out" "job browser-binaries has no step \"Read the connections each stack's Postgres must allow, as the binaries job does\", which .github/scripts/ci_workflow_rules.py's BINARIES_FILLS pairs with")"
-
-echo "case: the fill sets Go up from another file than the reader's, or sets none up, or under an if:"
-binaries_case binaries-go-file
-replace "$root/.github/workflows/ci-caches.yaml" "go-version-file: packages/envoy/go.mod" "go-version-file: packages/daemon/go.mod"
-run_check "$root"
-check "another file: names both setups" \
-  "$(has "$out" "job browser-binaries's last actions/setup-go step before \"Build the binaries the browser suite runs, as the binaries job does\" gives \`go-version-file: packages/daemon/go.mod\`, where .github/workflows/dispatch-browser.yaml's binaries job's last before")"
-binaries_case binaries-go-none
-replace "$root/.github/workflows/ci-caches.yaml" "          go-version-file: packages/envoy/go.mod" "          cache: false"
-run_check "$root"
-check "none: names the job and the step" \
-  "$(has "$out" "::error file=.github/workflows/ci-caches.yaml::job browser-binaries has no actions/setup-go step that gives a go-version-file or go-version before \"Build the binaries the browser suite runs, as the binaries job does\"")"
-binaries_case binaries-go-if
-replace "$root/.github/workflows/ci-caches.yaml" $'        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        with:\n          go-version-file: packages/envoy/go.mod\n      - name: Build the binaries the browser suite runs, as' \
-  $'        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        if: always()\n        with:\n          go-version-file: packages/envoy/go.mod\n      - name: Build the binaries the browser suite runs, as'
-run_check "$root"
-check "under an if:: names it" "$(has "$out" "job browser-binaries's last actions/setup-go step before \"Build the binaries the browser suite runs, as the binaries job does\", a step .github/scripts/ci_workflow_rules.py's BINARIES_FILLS pairs, has an \`if:\` of its own")"
-
-echo "case: the reader job runs a go command no pair names"
-binaries_case binaries-unpaired
-printf '      - name: Build the seed\n        run: go build -o seed ./cmd/dispatch\n        working-directory: packages/envoy\n' \
-  >> "$root/.github/workflows/dispatch-browser.yaml"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the step and its command" \
-  "$(has "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the seed\" runs \`go build -o seed ./cmd/dispatch\`, and no pair of .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names it")"
-
-summary "rules 12 to 19 of check-workflow-files.sh"
+summary "rules 12 to 14 and 18 of check-workflow-files.sh"

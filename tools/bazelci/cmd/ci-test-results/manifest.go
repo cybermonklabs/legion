@@ -124,6 +124,7 @@ type proofManifest struct {
 	Sources    []sourceInput `json:"sources"`
 	Reports    []reportInput `json:"reports"`
 	Race       *raceInput    `json:"race,omitempty"`
+	Reading    *readingInput `json:"reading,omitempty"`
 	Moves      []moveInput   `json:"moves,omitempty"`
 	// PullRequest, Suites and InputExceptions are the run-provenance profile's candidate, the
 	// consumer's declared suite set and the reports whose base and head inputs may differ.
@@ -138,11 +139,10 @@ type pullRequestInput struct {
 	BaseRef string `json:"base_ref"`
 }
 
-// suiteInput is a suite the consumer's check needs, with the class the consumer declares for it:
-// a slow suite is held back from pull requests. The class is declared, not read from ci.yaml.
+// suiteInput is a suite the consumer's check needs: a ci.yaml test job, named without its matrix
+// suffix.
 type suiteInput struct {
 	Suite string `json:"suite"`
-	Slow  bool   `json:"slow"`
 }
 
 // inputException names reports whose base and head runs may differ in the named dispatch inputs.
@@ -172,8 +172,13 @@ func (m *proofManifest) validate() error {
 	if m.Schema != 1 || m.Repository != proofRepository {
 		return fmt.Errorf("schema must be 1 and repository must be %s", proofRepository)
 	}
-	if !slices.Contains(supportedProfiles, m.Profile) {
+	switch {
+	case isReadingProfile(m.Profile):
+		return m.validateReading()
+	case !slices.Contains(supportedProfiles, m.Profile):
 		return fmt.Errorf("profile %q is unsupported; use profiles for the supported list", m.Profile)
+	case m.Reading != nil:
+		return fmt.Errorf("only a reading profile takes reading")
 	}
 	if m.Binding.Consumer == "" || m.Binding.Population == "" {
 		return fmt.Errorf("binding needs consumer and reviewed complete population description")
@@ -327,7 +332,7 @@ func (m *proofManifest) validate() error {
 				return fmt.Errorf("an input exception names its reports and input keys")
 			}
 			for _, k := range e.Keys {
-				if k != "as-pull-request-labels" && k != "migration-base" {
+				if k != "migration-base" {
 					return fmt.Errorf("input %q may not differ between base and head", k)
 				}
 			}

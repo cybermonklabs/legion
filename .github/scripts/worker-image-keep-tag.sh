@@ -3,7 +3,8 @@
 # runs keep any image it names. A release keeps it only when main attested it for this commit
 # and its version label matches this release. The step runs after the registry login; the build
 # skips when it writes a digest, and the keeping run attests nothing.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+# A tag cannot say which run pushed the image under it, since every run of the workflow can push
+# there; only main's attestation says a run on main built it.
 #
 # Its inputs, from the step's env:
 #   IMAGE            the image repository, which the job's image step wrote to $GITHUB_ENV.
@@ -40,7 +41,7 @@
 #
 # Run from anywhere: IMAGE=... TAG=... BUILT_SHA=... GH_TOKEN=... GITHUB_REPOSITORY=...
 #   GITHUB_SERVER_URL=... GITHUB_OUTPUT=... .github/scripts/worker-image-keep-tag.sh
-# Its tests are in worker-image-keep-tag.test.sh, which ci.yaml's test job runs.
+# Its tests are in worker-image-keep-tag.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 
 for input in IMAGE TAG BUILT_SHA GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT; do

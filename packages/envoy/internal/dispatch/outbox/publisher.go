@@ -138,6 +138,15 @@ type Deps struct {
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
+	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
+	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
+	// not read or decode; the INFO line of one it backs off to wait for its role's holder
+	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
+	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
+	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
+	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
+	// is. A test that reads those lines passes one of its own, so it runs beside the others.
+	Logger *slog.Logger
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
@@ -173,6 +182,16 @@ func (d Deps) now() time.Time {
 		return d.clock()
 	}
 	return time.Now()
+}
+
+// log is the logger a line of the outbox written through Logger goes to: Logger, or the default
+// logger as it is now when that is nil. Nothing keeps its answer, so a nil Logger writes where the
+// default points at each line.
+func (d Deps) log() *slog.Logger {
+	if d.Logger == nil {
+		return slog.Default()
+	}
+	return d.Logger
 }
 
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
@@ -380,7 +399,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				})
 				continue
 			}
-			event.outcome = settleEvent(event, releaseUnacknowledged)
+			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -726,10 +745,10 @@ type refusedDestination struct {
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
-func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
+func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
-		return backOff(result, event.pendingEvent, event.failureLog, event.failure)
+		return d.backOff(result, event.pendingEvent, event.failureLog, event.failure)
 	}
 	var failures []error
 	// holds are the forwards behind those failures that are a holder's hold and nothing else: an
@@ -763,19 +782,19 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	}
 	switch {
 	case release:
-		slog.Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
+		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
 	case len(failures) > 0:
 		if len(holds) == len(failures) {
-			return waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
+			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
-		return backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
+		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
 	case len(blockers) > 0 || event.mentionPending:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
-			slog.Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
+			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
 		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
@@ -787,9 +806,11 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	return result
 }
 
-func backOff(result outcome, item pendingEvent, what string, cause error) outcome {
-	slog.Error(what, "event_id", item.event.ID, "error", cause)
-	return backOffAttempt(result, item, cause)
+// backOff logs the event's failure at ERROR under what, to the outbox's logger (Deps.Logger), and
+// backs it off (backOffAttempt).
+func (d Deps) backOff(result outcome, item pendingEvent, what string, cause error) outcome {
+	d.log().Error(what, "event_id", item.event.ID, "error", cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
@@ -798,27 +819,27 @@ func backOff(result outcome, item pendingEvent, what string, cause error) outcom
 // the holders and the states they were held on, and an operator who greps ERROR or alerts on the
 // publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
-func waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
+func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
 		holders = append(holders, hold.holder)
 		states = append(states, hold.heldState)
 	}
-	slog.Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
+	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
 		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", cause)
-	return backOffAttempt(result, item, cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
 // record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
 // however the attempt itself was reported: an event given up on is a failure, one held for a
 // holder that never answered among them.
-func backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
+func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
 	result.attempts = item.attempts + 1
 	if result.attempts == retry.DeadLetterAttempts {
-		slog.Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
 	}
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
@@ -1090,7 +1111,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // short transaction of its own, and each takes the gate the lookups take for the whole of its own
 // run (lanes.statement): they share the scan's one mark of the pool's one-connection-per-caller
 // rule with every other batch, and a settle waiting on the comment owner's lock would otherwise
-// refuse, or be refused by, whatever another batch runs beside it (store.ErrNestedAcquire). The
+// refuse, or be refused by, whatever another batch runs beside it (poolguard.ErrNestedAcquire). The
 // first pass, which answers nothing, writes nothing.
 //
 // It answers the roles it resolved for those attempts, which the batch's own role routes read
@@ -1243,11 +1264,11 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 	}
 }
 
-// eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
-// topic (item.item.Topic), then - for an event that notifies and is not a targeted message - its
-// owner's route, its claimant route, its primary document's sessions and its author routes, then
-// its follower routes, the agents and roles an answer's text names (addAnswerParties) and the
-// previous claimant's notice. It answers the whole reading: the list,
+// eventDestinations lists item's destinations in the order they are recorded: its owner's
+// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// notifies and is not a targeted message - its owner's route, its claimant route, its primary
+// document's sessions and its author routes, then its follower routes, the agents and roles an
+// answer's text names (addAnswerParties) and the previous claimant's notice. It answers the list
 // and whether a session's copy was held back for a mention still being sent (destinations.leftTo).
 // A session a mention already delivered the comment to is no destination of it, and the batch
 // sends it nothing: that delivery is recorded under the attempt's own receipt (deliveredGraph).
@@ -1318,9 +1339,13 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			return d, err
 		}
 	}
-	ownerTopic := item.item.Topic
+	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
+	if _, collecting := look.(*wanted); !collecting {
+		for _, subject := range OwnerSubjects(event, item.item) {
+			d.add(subject, "publish owner topic", subject)
+		}
+	}
 	routing := item.routing
-	d.add(ownerTopic, "publish owner topic", ownerTopic)
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	if event.Notify && !targeted {
@@ -1897,6 +1922,25 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 	return delivered
 }
 
+// Envelope is the envelope the outbox publishes event under on its owner subjects (envelope),
+// slug naming the document of a document's event. A reader of the bus that must be handed what
+// the outbox sends, the event store's tests (internal/dispatch/telemetry), builds it here rather
+// than copy the outbox's rule.
+func Envelope(event model.Event, slug string) (contracts.Envelope, error) {
+	return envelope(event, slug)
+}
+
+// OwnerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
+// names its project, the project's form of the issue's subject too. A row without a stored
+// project still reaches its legacy issue topic.
+func OwnerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+	}
+	return []string{item.Topic}
+}
+
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
 // event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
 // reader following its owner topic. A reader takes it as the whole answer, where `notify` says
@@ -1923,7 +1967,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 		}
 		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
 	} else if event.IssueKey != nil {
-		topic = dispatchTopicPrefix + "issue." + *event.IssueKey + "." + event.Type
+		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
 	} else {
@@ -1977,6 +2021,10 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 	return item, nil
 }
 
+// deliveryRankCutoverSummary names the one rule in the human-readable summary of each envelope
+// the outbox publishes for a delivery-rank cutover event (payloadSummary).
+const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
+
 func payloadSummary(event model.Event, slug string) string {
 	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
@@ -2002,6 +2050,10 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = payloadString(event.Payload, "body")
 	case strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "suggestion."):
 		detail = payloadString(event.Payload, "body")
+	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
+		// The delivery-rank cutover's event carries the project row as every project.updated does,
+		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		detail = deliveryRankCutoverSummary
 	}
 	owner := ""
 	if event.ArtifactID != nil {

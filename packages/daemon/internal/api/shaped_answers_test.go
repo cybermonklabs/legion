@@ -476,10 +476,12 @@ func valueStripCases() map[string]valueStripCase {
 				served := waitingLineFieldsServed(t, mixed)
 				fixture := narrowingState(t)
 				for key, member := range waitingLineFieldsServed(t, whole) {
-					// The band of priorityContract follows the pod's highest contract too, and
-					// 133 is below it, so no member is served the priority that placed it.
+					// The bands of priorityContract and declaredWaitLineContract follow the pod's
+					// highest contract too, and 133 is below each, so no member is served the
+					// priority that placed it or the wait its worker declared.
 					want := maps.Clone(member)
 					delete(want, "priority")
+					delete(want, "waitingOn")
 					// This pod predates deliveryRankContract and is still served the root's board place.
 					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
 						want["rootRank"] = strconv.Quote(line.LegacyRootRank)
@@ -706,10 +708,11 @@ func valueStripCases() map[string]valueStripCase {
 		},
 		// A pod recording the contract before shapedAnswersContract and the cyber-policy entry's
 		// number is served every claim view whose failure cause or pending cause is `cyber_policy`
-		// with `provider_error` in its place: the word arrived at that entry, after the field, and
-		// the pod's older process reads both with a `z.enum` of the seven words before it. The
-		// failure record's other keys stay, its `detail` naming cyber_policy among them, and so
-		// does every view naming another word. The pod's claim at the entry's number states its
+		// with `provider_error` in its place, and every one whose cause is `assigned_head_moved`
+		// (reviewAssignmentContract) with `launch_refused`: each word arrived at its entry, after the
+		// field, and the pod's older process reads both fields with a `z.enum` of the seven words
+		// before. The failure record's other keys stay, its `detail` naming the word among them, and
+		// so does every view naming another word. The pod's claim at the entry's number states its
 		// own contract and is in no pod's reckoning (podContracts), so the pod alone at it is
 		// served this daemon's own body. The field is older than the floor's records of it only
 		// through recordFieldsContract's band, which the low contract is above, so the case names
@@ -728,8 +731,11 @@ func valueStripCases() map[string]valueStripCase {
 				served := failureCausesServed(t, mixed)
 				for at, cause := range failureCausesServed(t, whole) {
 					want := cause
-					if cause == string(supervise.CauseCyberPolicy) {
+					switch cause {
+					case string(supervise.CauseCyberPolicy):
 						want = string(supervise.CauseProviderError)
+					case string(supervise.CauseAssignedHeadMoved):
+						want = string(supervise.CauseLaunchRefused)
 					}
 					if served[at] != want {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip rewrites the word the pod's %d process refuses and nothing else",
@@ -742,6 +748,31 @@ func valueStripCases() map[string]valueStripCase {
 				Session: "ses_architect_shapes_5", State: "failed", PendingCause: undeclaredValue,
 				Failure: &ClaimFailureView{Cause: undeclaredValue, Detail: "a cause no row declares"},
 			}},
+		},
+		// The strip of the gone-review-give-ups entry reads a mixed pod recording the contract
+		// before shapedAnswersContract and the entry's number, and no pod reading counts the
+		// entry's claim (podContracts leaves out a claim at shapedAnswersContract or above). So the
+		// pod is served as its older process alone, and `intakeGiveUps` arrived at
+		// intakeGiveUpsContract, above that process: the band of that contract takes the whole key
+		// first, and the strip finds nothing left to take on this pod. A caller that states a
+		// contract between the two holds the strip itself (TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp),
+		// and the value no row declares holds its half below. The field's arrival is no contract a
+		// pod reading can place above, so the case names no value that arrived with it.
+		droppedGiveUpReason: {
+			state: stateCarryingEveryDeclaredValue, low: shapedAnswersContract - 1, high: entryNumber(goneReviewGiveUpsContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.Contains(slices.Collect(maps.Values(giveUpReasonsServed(t, body))), string(record.GiveUpGone))
+			},
+			stays: func(t *testing.T, _, mixed []byte) {
+				if served := giveUpReasonsServed(t, mixed); len(served) != 0 {
+					t.Errorf("the {%d, %d} pod is served the open give-ups %v, want none: the pod's %d process knows no intakeGiveUps",
+						shapedAnswersContract-1, entryNumber(goneReviewGiveUpsContract), served, shapedAnswersContract-1)
+				}
+			},
+			// An open give-up whose reason no row declares.
+			undeclaredState: State{IntakeGiveUps: IntakeGiveUpsView{Newest: []IntakeGiveUpView{
+				{ID: 7, Consumer: "legion-go-SHAPES-github", Reason: record.IntakeGiveUpReason(undeclaredValue)},
+			}}},
 		},
 	}
 }
@@ -785,6 +816,31 @@ func failureCausesServed(t *testing.T, body []byte) map[string]string {
 		}
 	}
 	return causes
+}
+
+// giveUpReasonsServed is the reason of every open give-up a served body lists in
+// `intakeGiveUps.newest`, keyed by its record id; a body that carries no `intakeGiveUps` lists none.
+func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	var state struct {
+		IntakeGiveUps *struct {
+			Newest []struct {
+				ID     int64  `json:"id"`
+				Reason string `json:"reason"`
+			} `json:"newest"`
+		} `json:"intakeGiveUps"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	reasons := map[string]string{}
+	if state.IntakeGiveUps == nil {
+		return reasons
+	}
+	for _, given := range state.IntakeGiveUps.Newest {
+		reasons[strconv.FormatInt(given.ID, 10)] = given.Reason
+	}
+	return reasons
 }
 
 // onBasisStatus is whether status is one of the two words a step on an ancestor's basis reads.
@@ -1324,10 +1380,10 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 // its own is an answer this names and that does not, which is a programming error rather than a
 // body served unshaped.
 //
-// Each row is handed a body its own route could write, because the six rows whose shape has
-// moved shape a State, an Issue, the release records, a refusal and the two registrations and
-// panic on anything else: a row handed the wrong type would fail here as an answer with no row
-// does, and never serve that body unshaped.
+// Each row is handed a body its own route could write, because the eight rows that shape a body
+// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
+// the agent actions' answer and the owed answer, and panic on anything else: a row handed the
+// wrong type would fail here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	state := populatedState(t)
 	for _, answer := range Answers() {
@@ -1383,21 +1439,27 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
 			case AnswerPlanRegister:
-				// A task that runs carries `running` from the running-step entry on, and a caller
-				// below it is served the task without it, on a copy: the body the route built
-				// keeps it.
-				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Tasks: []RegisteredTask{
-					{ID: "a", Steps: []string{"implementer"}, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
+				// A task that runs carries `running` from the running-step entry on, and each task
+				// `needs` and the plan `added` from the several-tasks entry on; a caller below an
+				// entry is served the answer without what it added, on a copy: the body the route
+				// built keeps it.
+				needs, added := []string{}, []string{"a"}
+				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Added: &added, Tasks: []RegisteredTask{
+					{ID: "a", Steps: []string{"implementer"}, Needs: &needs, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
 				below, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract)-1, entryNumber(runningStepContract)-1)
-				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil {
-					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running`", below)
+				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
+					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running` or `needs`, and no `added`", below)
 				}
-				if taken.Plan.Tasks[0].Running == nil {
+				if taken.Plan.Tasks[0].Running == nil || taken.Plan.Tasks[0].Needs == nil || taken.Plan.Added == nil {
 					t.Error("the shaping wrote the task of the body the route built: the tasks are copied before one is written")
 				}
 				at, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract), entryNumber(runningStepContract))
-				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil {
-					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running`", at)
+				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
+					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running` and without `needs`, and no `added`", at)
+				}
+				several, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(severalTasksContract), entryNumber(severalTasksContract))
+				if !reflect.DeepEqual(several, any(taken)) {
+					t.Errorf("register_plan's answer served at the several-tasks entry = %+v, want the body the route built, `needs` and `added` with it", several)
 				}
 			case AnswerRegister:
 				registration := claim.RegisterResponse{ClaimToken: "legion-legion-legion-208-architect", PromptAgents: []string{"oracle"}, Replaces: "ses_before"}
@@ -1425,6 +1487,17 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerAgentAction, action, entryNumber(claimStartContract), entryNumber(claimStartContract)); shaped != any(action) {
 					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
 				}
+			case AnswerOwed:
+				// The step-run waits entry added `wait` to the owed answer: a caller below the entry
+				// is served the answer without it, and a caller at the entry the body the route built.
+				owed := OwedResponse{Owes: true, Work: "the testing phase of LEGION-208", Wait: waitContractView()}
+				below := entryNumber(stepRunWaitsContract) - 1
+				if shaped, _ := shapeAnswer(AnswerOwed, owed, below, below); !reflect.DeepEqual(shaped, any(OwedResponse{Owes: owed.Owes, Work: owed.Work})) {
+					t.Errorf("the owed answer was shaped to %+v below the step-run waits entry, want it without `wait`, which stepRunWaitsContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerOwed, owed, entryNumber(stepRunWaitsContract), entryNumber(stepRunWaitsContract)); !reflect.DeepEqual(shaped, any(owed)) {
+					t.Errorf("the owed answer was shaped to %+v at the step-run waits entry's number, want the body it was given", shaped)
+				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
 				if shaped, _ := shapeAnswer(answer.ID, body, ServingFloor, ServingFloor); !reflectEqualBody(shaped, body) {
@@ -1435,11 +1508,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The seven rows that shape a body of their own panic on a body of another type, as a row that
+// The eight rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {

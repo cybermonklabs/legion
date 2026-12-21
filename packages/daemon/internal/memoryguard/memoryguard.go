@@ -1,10 +1,12 @@
 // Package memoryguard ends a process it may end when a container nears its memory limit, the
-// process that grew the most over its last few reads, else the largest one new to its stay in the
-// band, else the one that grew the most since its stay's first kill, else the largest, a fork that
-// still runs its parent's program counted by what it holds over its parent, so that the kernel
-// does not end the whole sandbox instead (INFRA-3557, by the rules of INFRA-3531). Under gVisor
-// the host kernel sees one sandbox and not its processes: a container that passes its limit loses
-// every process at once, which in an issue pod is every role's turn.
+// process that grew the most over its last few reads, else the one that added the most memory
+// during its stay in the band, one new to the stay by its size and one read before by its growth
+// since the stay's first kill, else the largest, a fork that still runs its parent's program
+// counted by what it holds over its parent, so that the kernel does not end the whole sandbox
+// instead (INFRA-3557, by the rules of INFRA-3531 and INFRA-9312); before all of them, a CodeGraph
+// warm-up whose set holds the floor (below). Under gVisor the host
+// kernel sees one sandbox and not its processes: a container that passes its limit loses every
+// process at once, which in an issue pod is every role's turn.
 //
 // The guard reads the pod's anonymous memory, AnonPages of /proc/meminfo, and the container's
 // limit, the cgroup's memory.limit_in_bytes, once each interval. The cgroup's counter,
@@ -47,44 +49,68 @@
 // burst from the rest of the pod, and the urgent share adds the window's growers alone, none of the
 // three sets of the stay. A fork whose parent's size covers its own is not ended for being new to
 // the stay or for starting during it. Then
-// it takes a reading at each interval. The order (rank, INFRA-3531 R1 of spec version 31) is the
-// most grown first: a process's growth is its size at this read less its size at its oldest read
-// within the last growthWindow (300 ms), and growth under growthNoise
-// (1 MiB) is none. Of those that did not grow over the window, those new to this stay in the band
-// that hold memory of their own follow, the largest first: a process the guard has read at most
-// once since the band's second-to-last reading, at the readings before the one it decides on, has
-// no earlier read to grow from, or one alone, and can be a runaway that began between two readings
-// or just before the band's last one (newToStay); a fork whose parent's size covers its own ranks
-// at nothing, is not a process the guard has learned anything from, and ranks in the tiers below
-// (inNewTier, INFRA-3531 R1 of spec version 34). The most grown since the first kill of this stay
-// in the band follow, by growth since that kill as sinceStayKill measures it, also from
-// growthNoise; before the stay's first kill no process has any. Those that grew by none of these
-// follow, largest first, so where none grew and none is in the new tier the largest ends first.
-// The tier of the new is there because this issue's tester measured, at e3a1923c, the latepool
-// probe at 4 GiB (six growers starting together while a parent and three sleeping forks of a
-// shared block held the pod at 84%) end a process that shares the block, a sleeping fork or the
-// parent, first in 7 of 7 runs, the closest run's highest reading 2.4 MiB below the kernel's kill
-// point; at 778c42de, where the tier held only the processes the reading before had not read, the
-// run `4g-latepool-zrr4d` lost a sleeping fork first, its growers started 5 ms before the band's
-// last reading. The tier of growth since the kill is there because a throttled pod reads 170 to
-// over 300 ms apart, so the window can hold one read of each process: in the latepool and
-// sharedpool probes under gVisor (INFRA-3531 T17) the guard went on after a kill by ending the
-// largest, a sleeping fork, while the growers lived. It measures from the stay's first kill, not
-// the previous one, since growers that step every 250 ms show no step in the 100 ms after the
-// previous kill: at d22d8da3, `4g-latepool-kxv5k` and `4g-latepool-zxhnw` lost the probe's parent
-// and a sleeping fork after a fall while the growers lived. Under gVisor each forked process
-// reports the pages it shares with its parent as its own, and no smaps field tells them apart, so
-// the largest can be a sleeping fork whose end frees nothing while another process fills the pod;
-// for the same reason a process with no earlier read in the window, a fresh fork among them,
-// counts as not grown. Where the tier of the new or the largest ranks by size, a process that runs
-// its parent's executable with its parent's arguments, its parent read in this stay, is a fork
-// that has not run a new program, and ranks by its size less its parent's at the guard's latest
-// read of the parent, nothing where its size is less (INFRA-3531 R1 of spec version 33,
-// discountForks): at 23fdd92f the new tier ended first a sleeping fork of a 2.4 GB parent in 2 of
-// 7 latepool runs at 4 GiB. The parent itself ranks whole. Each kill's line names the tier that
+// it takes a reading at each interval. The order (rank, INFRA-3531 R1 of spec version 31, as
+// INFRA-9312 changed it) is the most grown first: a process's growth is its size at this read less
+// its size at its oldest read within the last growthWindow (300 ms), and growth under growthNoise
+// (1 MiB) is none. Of those that did not grow over the window, those that added memory during this
+// stay in the band follow, ranked together by what each added, the most first (addedInStay;
+// dispatch://INFRA-9312, the owner's proxy's decision of 2026-12-19 11:39Z, which changes
+// INFRA-3531 R1). A process new to the stay that holds memory of its own counts its size: a process
+// the guard has read at most once since the band's second-to-last reading, at the readings before
+// the one it decides on, has no earlier read to grow from, or one alone, and can be a runaway that
+// began between two readings or just before the band's last one (newToStay); a fork whose parent's
+// size covers its own ranks at nothing, is not a process the guard has learned anything from, and
+// does not count as new (inNewTier, INFRA-3531 R1 of spec version 34). Every other process counts
+// its growth since the first kill of this stay in the band, as sinceStayKill measures it, also from
+// growthNoise; before the stay's first kill no process has any. Those that added nothing by either
+// follow, largest first, so where none grew and none added memory the largest ends first.
+// The processes new to the stay are in the order because this issue's tester measured, at
+// e3a1923c, the latepool probe at 4 GiB (six growers starting together while a parent and three
+// sleeping forks of a shared block held the pod at 84%) end a process that shares the block, a
+// sleeping fork or the parent, first in 7 of 7 runs, the closest run's highest reading 2.4 MiB
+// below the kernel's kill point; at 778c42de, where the order took as new only the processes the
+// reading before had not read, the run `4g-latepool-zrr4d` lost a sleeping fork first, its growers
+// started 5 ms before the band's last reading. Growth since the kill is in the order because a
+// throttled pod reads 170 to over 300 ms apart, so the window can hold one read of each process: in
+// the latepool and sharedpool probes under gVisor (INFRA-3531 T17) the guard went on after a kill
+// by ending the largest, a sleeping fork, while the growers lived. It measures from the stay's
+// first kill, not the previous one, since growers that step every 250 ms show no step in the 100 ms
+// after the previous kill: at d22d8da3, `4g-latepool-kxv5k` and `4g-latepool-zxhnw` lost the
+// probe's parent and a sleeping fork after a fall while the growers lived. The two rank together
+// because at fe34fe7a, which put every process new to the stay before every process grown since the
+// first kill, the guard in LINUX-3929's issue pod ended 24 small new commands of a role over 21 s
+// while a python3.14 that grew in steps the window did not see reached 10.65 GB, and ended it 1.6 s
+// before the kernel ended the pod. Under gVisor each forked process reports the pages it shares
+// with its parent as its own, and no smaps field tells them apart, so the largest can be a sleeping
+// fork whose end frees nothing while another process fills the pod; for the same reason a process
+// with no earlier read in the window, a fresh fork among them, counts as not grown. Where the order
+// ranks a process by its size, as new to the stay or among the largest, a process that runs its
+// parent's executable with its parent's arguments, its parent read in this stay, is a fork that has
+// not run a new program, and ranks by its size less its parent's at the guard's latest read of the
+// parent, nothing where its size is less (INFRA-3531 R1 of spec version 33, discountForks): at
+// 23fdd92f the order's tier of the new ended first a sleeping fork of a 2.4 GB parent in 2 of 7
+// latepool runs at 4 GiB. The parent itself ranks whole. Each kill's line names the measure that
 // chose it, or the urgent rule for a process ended beside the first at an urgent reading, where
 // the sizes it was chosen by came from and how much of its size its rank did not count (INFRA-3531
 // R3 of spec version 31; lines.go).
+//
+// Before every process the order ranks goes a CodeGraph warm-up's set: in an issue
+// pod the classifier marks the warm-up a role's shim starts and every process under it as a set of
+// its own (Class.WarmUp). At each decision the order of ends ranks, the reading at the mark's
+// (endHeld), one on a reading's own assessment (act, but where the urgent rule chose the first in
+// the wait, urgentFirst) and the first kill of an urgent reading of the wait (endKnown), the
+// largest set whose processes hold the floor between them by their whole sizes, of equal sets the
+// one whose warm-up has the lower pid, ends first, whatever the others' growth, tier or size, all
+// of it in one batch, the warm-up first and each process by its own pidfd (sendRanked). A warm-up
+// is a cache fill whose end costs one build at a later start, while each command of a role that
+// the order puts first fails. The rest decides as with no set: the urgent rule ends beside the
+// batch each process it ends with none, a second set's among them; a set is no reason to act in
+// the wait; the give-up's ends (endAgent, endSinceStop) take no set first; and the next decision
+// the order ranks takes the next set. The guard hands its sink no report of the kill of a process
+// of a set, whatever rule ended it, and keeps each process's mark by pid and start time until it
+// ends, so a process whose warm-up has ended, which the classifier no longer places under it,
+// ranks as any process and still sends none (warmUps). Every kill's line names the decision's
+// largest set and whether it is the decision's first kill (lines.go).
 //
 // So that it knows what grew when the reading reaches the mark, an armed guard reads those sizes
 // at each interval already in the band, the bandPercent (10%) of the limit below the mark, keeps
@@ -139,11 +165,12 @@
 // of the most grown before that search: a process the search finds has no growth over the window
 // and cannot go before it, so the first kill waits for no search it does not need (INFRA-3531 R1
 // of spec version 43).
-// It takes the order's second tier as one set, the processes new to the stay that it read at
-// the mark: the held ones a read at the mark reached, at the sizes they read, and the ones it found
-// started since. The largest of that set ends; a held process new to the stay that no read at the
-// mark reached ranks by its held size with the other held processes, the largest of which ends only
-// where the set holds none (settleNew). The six latepool growers of e3a1923c started after the
+// It counts as new to the stay, in the order, the processes new to it that it read at the mark:
+// the held ones a read at the mark reached, at the sizes they read, and the ones it found started
+// since. The largest of those ends, unless a held process grew more since the stay's first kill
+// (rank); a held process new to the stay that no read at the mark reached ranks by its held size
+// with the other held processes, the largest of which ends only where none of them added memory
+// during the stay (settleNew). The six latepool growers of e3a1923c started after the
 // band's last reading, and zrr4d's just before it. The search's reads before the kill are the
 // listing of the processes, the identities of the newest new ones (their stat, exe, ns/pid and
 // arguments) and their smaps, these two within the same budget; it takes the band's processes as
@@ -157,9 +184,10 @@
 // the guard may end that holds memory of its own, or has read one at all and one interval from the
 // reading at the mark has passed; and once it has, the reads that choose the first kill read
 // nothing more past the budget. Where that interval passes with only forks that rank at nothing
-// read, the tiers below the new decide. The budget governs those reads alone: at a reading at or
-// above the urgent share in a stay with history, the read-on after the kills reads up to one
-// interval from the reading at the mark, whatever they read (readOn).
+// read, none counts as new, and growth since the stay's first kill and size decide. The budget
+// governs those reads alone: at a reading at or above the urgent share in a stay with history, the
+// read-on after the kills reads up to one interval from the reading at the mark, whatever they read
+// (readOn).
 // So the first kill comes within one interval of the reading reaching the mark, also where the
 // pod's CPU is throttled, and within two where a stall delays a read or the first kill must search
 // for a process started after the band's last reading (INFRA-3531 R1 of spec version 35, T16):
@@ -242,7 +270,7 @@
 // killed process has exited or the wait has passed, the guard first reads again, one at a time,
 // the smaps of the processes it read at the reading before, in the order that reading ranked them,
 // and ends each one that grew since the previous kill as soon as it reads it, the first by its
-// tier, where those processes hold the floor with the sizes read again, and the rest by the urgent
+// rule of the order, where those processes hold the floor with the sizes read again, and the rest by the urgent
 // rule, one read before the first, at whose read they did not hold the floor, with that first
 // kill; with that first kill it ends too each process that the urgent rule ends, the three sets of
 // the stay where one of the processes it is to read again is not new to it and still runs, which
@@ -276,7 +304,7 @@
 // and measures the next step from there (actAfterStop), since at an issue pod's act share of 75
 // many pods rest above the mark.
 //
-// The order's third tier is growth since the first kill of this stay in the band, measured the same
+// The order counts growth since the first kill of this stay in the band, measured the same
 // way from the sizes as of that kill (atFirstKill), and not since the previous kill, which decides
 // only whether the guard goes on (INFRA-3531 R1 of spec version 34): growers that step every 250 ms
 // in step with each other show no step in 100 ms since the previous kill nor in the window over
@@ -289,7 +317,7 @@
 // 15bdbd3c, in `8g-latepool-r2`, `8g-latepool-r3` and `8g-latefork2-r1`, one grower was left, the
 // reading went about 2 MB below the mark and came back, and a guard that let them go below the mark
 // saw no growth since the dip and ended the probe's 4.8 GB parent first, which freed about 6 MB.
-// In this tier alone, a process the guard never read before that kill counts from firstReadSince's
+// There alone, a process the guard never read before that kill counts from firstReadSince's
 // size: from 0 where its first read after that kill is no fork's read, and from that first read
 // where it is one, its parent read at that reading before or after it (firstReadSince;
 // INFRA-3368's architect's decision of 2026-11-20T08:13Z on INFRA-3531 R1 of spec version 43, and
@@ -318,15 +346,22 @@
 // the guard writes a processes line that names each large process with its role, its size and its
 // executable (processesLine; lines.go): at the hour's scans, at a stay's first reading at or above
 // the band's start and then once in each bandScanEvery, after a rise's first kill and after each
-// stopped line it writes (startScans, takeScan).
+// stopped line it writes (startScans, takeScan), and as its own next line a scan line with how
+// long that scan took (scanLine).
+//
+// Beside the guard, an issue pod's launcher runs Census (census.go), which lists the processes
+// with stat-level reads alone 2 seconds after each census ends, and logs each role's new hourly
+// highs of its process count and of its largest command tree. It ends nothing and changes none of
+// the guard's decisions; it shares the launcher's log writer and the classifier with the guard.
 //
 // What it may end is its caller's to say (Classifier): the launcher protects Legion's own
 // processes and the agents', in an issue pod's container and, as process 1 of the controller's
 // container, in the controller's pod (INFRA-3531), whose every process it reports as the
 // controller's and whose guard it starts at ControllerDefaults, or, where the controller's pod runs
 // the launcher's roles-dir form, at ControllerRolesDirStart. In an issue pod it marks each role's
-// agent too (Class.Agent) and runs the guard as an issue pod's (Config.IssuePod), which it tells by
-// the pod's roles and not by its form. The package protects only its own process.
+// agent too (Class.Agent) and each warm-up's set (Class.WarmUp), and runs the guard as an issue
+// pod's (Config.IssuePod), which it tells by the pod's roles and not by its form. The package
+// protects only its own process.
 //
 // In a pod that runs in a GKE Sandbox microVM (INFRA-3729) the launcher runs Guest in place of the
 // guard (guest.go). The microVM's kernel is the pod's own, and its out-of-memory killer stops one
@@ -350,7 +385,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -359,9 +393,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -444,11 +478,21 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 // otherwise give a rise up, the agent that grew the most since the stay's base scan, by the floor
 // or more, of a role whose newest acknowledgement carried AgentKills (endAgent). The guest watch
 // ignores it.
+//
+// WarmUp is the pid of the CodeGraph warm-up whose set the process is of, the warm-up's own pid
+// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's
+// classifier marks the warm-up a role's shim started and every process under it, from the tree of
+// each scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
+// order of ends ranks, the guard ends the largest set whose processes hold the floor between them
+// before every other process, in one batch (warmUpSet, sendRanked), and it hands the sink no report
+// of the kill of a process the classification it decided on or any earlier one marked, whatever
+// rule ended it (warmUps, reportKills). The guest watch ignores it.
 type Class struct {
 	Role      string
 	Protected bool
 	Session   bool
 	Agent     bool
+	WarmUp    int
 }
 
 // Classifier says, for each process of a scan, whose it is and whether the guard may end it. It
@@ -481,17 +525,23 @@ func (c Classifier) classes(t *Table) map[int]Class {
 // shimwire.MemoryKillCauseGuardAgent (endAgent); or ruleSinceStop for a process an issue pod's
 // guard ended after it gave the rise up, at a reading 1% of the limit or more above the lowest
 // since the give-up, as the one that grew the most since it, by 1% of the limit or more
-// (endSinceStop). Sizes is where the sizes it was chosen by came from (sizesBand, sizesReread,
-// sizesSearch or sizesReading), each ruleKernel and sizesKernel for a process the
-// guest kernel killed (INFRA-3531 R3 of spec version 31). LessParent is how much of its size its
-// rank did not count, as a fork that runs its parent's program (candidate.lessParent), 0 for every
-// other process and every kill of the guest kernel (INFRA-3531 R1 of spec version 33).
+// (endSinceStop); or ruleWarmUp for a process of the warm-up set a decision the order of ends ranks
+// ended first, in one batch (sendRanked). Sizes is where the sizes it was chosen by
+// came from (sizesBand, sizesReread, sizesSearch or sizesReading), each ruleKernel and sizesKernel
+// for a process the guest kernel killed (INFRA-3531 R3 of spec version 31). LessParent is how much
+// of its size its rank did not count, as a fork that runs its parent's program
+// (candidate.lessParent), 0 for every other process and every kill of the guest kernel (INFRA-3531
+// R1 of spec version 33).
 // NewRead is what the reads at the reading at the mark read of the processes new to the stay, for
 // a first kill those reads decided (newRead.field), and the same for each kill of the urgent rule
 // beside it, which carries the first kill's: how many they read, and of those how many hold memory
 // of their own, the read-on's reads among them (readOn); "" for every other kill, which the line
-// writes as `-`. The ended line carries the four (writeKill); the report on the wire carries none
-// of them.
+// writes as `-`. WarmUp is the whole size of the largest warm-up set among the processes of the
+// decision that ended it, taken before that decision's first kill, or warmUpNone where none of them
+// is of a set (warmUpSet.field), the same for every kill of the decision; and First is firstYes for
+// the decision's first kill sent and firstNo for every other. Both are "" for a
+// kill of the guest kernel, which no decision of the guard's chose and which the line writes as
+// `-`. The ended line carries the six (writeKill); the report on the wire carries none of them.
 type Kill struct {
 	shimwire.LauncherMemoryKill
 	Role       string
@@ -499,10 +549,13 @@ type Kill struct {
 	Sizes      string
 	LessParent uint64
 	NewRead    string
+	WarmUp     string
+	First      string
 }
 
 // Clock is the time a guard reads and waits on. After is called by the guard's loop alone, one
-// wait at a time, so a clock may reuse one timer for every wait.
+// wait at a time, so a clock may reuse one timer for every wait; Now is also called by the scan of
+// every process, on its own goroutine, to time the scan (scanLargest).
 type Clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
@@ -605,13 +658,16 @@ type killedProc struct {
 	exited bool
 }
 
-// sentKill is one kill sent at a reading (sendFirst, sendUrgent), before its line and report
-// (reportKills): the process as the decision read it, the rule its line names, and the guard's
-// clock at its send (Kill.At).
+// sentKill is one kill sent at a reading (sendFirst, sendBeside), before its line and report
+// (reportKills): the process as the decision read it, the rule its line names, the guard's clock
+// at its send (Kill.At), and whether the process is of a warm-up set, by the classification the
+// decision read it by or by a mark the guard keeps of an earlier one (warmUps), taken at its send:
+// its line is written and no report of it goes to the sink.
 type sentKill struct {
 	target candidate
 	rule   string
 	at     time.Time
+	warmUp bool
 }
 
 // The three numbers of the order of ends (rank, INFRA-3531 R1 of spec version 22). An armed guard
@@ -787,14 +843,17 @@ type scannedProcess struct {
 // window, and the reading it started at, at by the guard's clock, with the limit then. processes
 // are every process it read, the largest first and of equal sizes the lower pid first, so the
 // first is the largest the hour line names (takeScan), and unread counts those it could not read.
-// panicked is the off reason of a scan that panicked, which the loop turns into the guard's end at
-// its next reading (takeScan), and empty for every other scan.
+// elapsed is how long the scan took by the guard's clock, from its goroutine's start to its end,
+// which the scanLine after its processes line gives. panicked is the off reason of a scan that
+// panicked, which the loop turns into the guard's end at its next reading (takeScan), and empty for
+// every other scan.
 type processScan struct {
 	trigger        string
 	window, at     time.Time
 	reading, limit uint64
 	processes      []scannedProcess
 	unread         int
+	elapsed        time.Duration
 	panicked       string
 }
 
@@ -946,16 +1005,31 @@ type Guard struct {
 	atKill map[procKey]forkRead
 	// atFirstKill are the sizes, by process, as of the first kill of this stay in the band, kept
 	// the same way but for a process the guard never read before that kill, whose size there is
-	// firstReadSince's, from which the order's third tier measures growth (sinceStayKill);
+	// firstReadSince's, from which the order measures growth since that kill (sinceStayKill);
 	// firstKillKept is whether the stay has had that kill. Both are let go of where the stay ends
 	// (forgetSizes): below the band, while the guard is off and where it gives a rise up. A reading
 	// below the mark that is in the band ends a rise and keeps them.
 	atFirstKill   map[procKey]forkRead
 	firstKillKept bool
-	// sent are the kills sent at one reading (sendFirst, sendUrgent), whose lines and reports
+	// sent are the kills sent at one reading (sendFirst, sendBeside), whose lines and reports
 	// reportKills writes once every one of them is sent; their storage is kept from one reading's
-	// kills to the next.
-	sent []sentKill
+	// kills to the next. sentWarmUp is the largest warm-up set among the processes of the decision
+	// those kills are of, taken before its first kill, which each of their lines names (warm_up).
+	sent       []sentKill
+	sentWarmUp warmUpSet
+	// decided holds a decision's processes in its order where they are in no one slice in that
+	// order, so that a warm-up set's batch goes in it (sendRanked): at the kill before the search
+	// at the mark, the selected set of held processes, which the reads still to come take in
+	// rereadHeld's order (endHeld); and at an urgent reading of the wait, those read again and the
+	// rest (endKnown). Its entries are cleared after use, keeping its storage reusable.
+	decided []candidate
+	// warmUps are the processes of a warm-up set (Class.WarmUp), by pid and start time, that a
+	// classification the guard decided on marked (assess, startedSince), kept until a table of
+	// every process shows the process ended (assess): one whose stat could not be read keeps its
+	// mark. A process whose warm-up has ended is of no set at the next classification, and the
+	// guard still sends no report of its kill (sentKill.warmUp). The scans of every
+	// process, on their own goroutines, keep none.
+	warmUps map[procKey]bool
 	// lastRead are the processes the guard may end that it read at the previous reading of the
 	// wait after a kill, at the sizes it read and in the order that reading ranked them (rank):
 	// the assessment that a kill was decided on (act), or the one that followed a kill on the
@@ -1032,6 +1106,7 @@ func New(cfg Config) *Guard {
 		stays:        map[procKey]bandStay{},
 		scanMemfds:   map[memfdID]bool{},
 		agentBases:   map[procKey]uint64{},
+		warmUps:      map[procKey]bool{},
 	}
 	if g.clock == nil {
 		g.clock = &wallClock{}
@@ -1073,17 +1148,16 @@ func newKillWriter(logf func(format string, args ...any), sink func(Kill)) killW
 
 // writeKill takes the next sequence for k, a process the watch names as stopped for memory: it
 // writes the guard's own endedLine for k, with shmem, the pod's shared memory then, which the line
-// alone carries, and k's NewRead, `-` where it has none, and hands the sink k under the watch's id
-// and that sequence.
-func (w *killWriter) writeKill(k Kill, shmem uint64) {
+// alone carries, and k's NewRead, WarmUp and First, each `-` where it has none, and, where report
+// is set, hands the sink k under the watch's id and that sequence. Every kill counts in the
+// sequence, one whose report the sink is not handed among them (a process of a warm-up set,
+// reportKills), so a report's sequence still names one kill of the watch's.
+func (w *killWriter) writeKill(k Kill, shmem uint64, report bool) {
 	w.sequence++
 	k.Guard, k.Sequence = w.id, w.sequence
-	newRead := k.NewRead
-	if newRead == "" {
-		newRead = "-"
-	}
-	w.logf(endedLine, k.PID, roleName(k.Role), k.SizeBytes, k.ReadingBytes, k.CounterBytes, shmem, k.LimitBytes, k.Rule, k.Sizes, k.LessParent, newRead, k.Executable)
-	if w.sink != nil {
+	w.logf(endedLine, k.PID, roleName(k.Role), k.SizeBytes, k.ReadingBytes, k.CounterBytes, shmem, k.LimitBytes, k.Rule, k.Sizes, k.LessParent,
+		cmp.Or(k.NewRead, "-"), cmp.Or(k.WarmUp, "-"), cmp.Or(k.First, "-"), k.Executable)
+	if report && w.sink != nil {
 		w.sink(k)
 	}
 }
@@ -1195,7 +1269,7 @@ func (g *Guard) begin() bool {
 	}
 	if h, err := g.signal.Open(g.self); err == nil {
 		_ = h.Close()
-	} else if errors.Is(err, errors.ErrUnsupported) {
+	} else if f := fault.ProcError(fault.ProcSignal, err); f.Code == fault.ProcUnsupported {
 		g.die(fmt.Sprintf("pidfd_open is not supported here: %v", err))
 		return false
 	}
@@ -1356,13 +1430,13 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 		if sent {
 			// This reading's reads after the kill are the window's newest reads, and what the
 			// wait's first reading reads again first at or above the urgent share (endKnown), in
-			// the order of ends with the order's third tier (sinceStayKill), set before the sizes
+			// the order of ends with each one's growth since the stay's first kill (sinceStayKill), set before the sizes
 			// as of the kill are kept, as act's callers rank before act. The order matters at the
 			// stay's first kill: the stay has had none before keepKillSizes, so these reads keep
-			// the order without that tier, since at the reading of that kill no process has grown
+			// the order without that growth, since at the reading of that kill no process has grown
 			// since it (endsInStay); kept first, those sizes would count a step between a held
 			// process's band read and its read here as growth since that kill. At a later kill
-			// either order sets the same tier: there keepKillSizes changes the sizes as of the
+			// either order sets the same growth: there keepKillSizes changes the sizes as of the
 			// stay's first kill only by takes again that sinceStayKill makes too (takeFirstSince),
 			// and by taking again the size of a process that ended before these reads, which
 			// sinceStayKill has just dropped (dropEnded) and which none of these processes is
@@ -1435,12 +1509,13 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 //
 // Where those reads show no growth either, or whatever they show at a reading at or above the
 // urgent share (below), it looks for the processes it may end that started since the band's last
-// reading (startedSince), which no held read names, and takes the order's second tier as one set,
-// the processes new to this stay that it read at the mark (INFRA-3531 R1 of spec version 31): the
-// held ones a read at the mark reached, at the sizes they read, and the ones it found started
-// since. The largest of that set ends. A held process new to the stay that no read at the mark
-// reached is not in the set: it ranks by its held size with the other held processes, the largest
-// of which ends only where the set holds none (settleNew). This issue's tester measured, at
+// reading (startedSince), which no held read names, and counts as new to this stay, in the order,
+// the processes new to it that it read at the mark (INFRA-3531 R1 of spec version 31): the held
+// ones a read at the mark reached, at the sizes they read, and the ones it found started since. The
+// largest of those ends, unless a held process grew more since the stay's first kill (rank). A
+// held process new to the stay that no read at the mark reached does not count so: it ranks by its
+// held size with the other held processes, the largest of which ends only where none of them added
+// memory during the stay (settleNew). This issue's tester measured, at
 // e3a1923c, the latepool probe at 4 GiB, six growers starting together between the band's last
 // reading and the mark while a parent and three sleeping forks of a shared block held the pod at
 // 84%, end a process that shares the block, a sleeping fork or the parent, first in 7 of 7 runs,
@@ -1471,9 +1546,9 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 // interval, the search read nothing, and their parent ended first, 120.1 ms after the reading at
 // the mark. Once it has read what it must, the decision reads nothing more past the budget; the
 // read-on after the kills of an urgent reading in a stay with history is below (readOn). Where one
-// interval passes with only forks that rank at nothing read, those are not in the new tier
-// (inNewTier), and the tiers below it decide: growth since the first kill of this stay in the band
-// (sinceStayKill), none before that kill, and then the largest by rank size. A rise that follows a
+// interval passes with only forks that rank at nothing read, none of those counts as new
+// (inNewTier), and the order ranks by growth since the first kill of this stay in the band
+// (sinceStayKill), none before that kill, and then by rank size. A rise that follows a
 // dip below the mark in the band is of the same stay, so a grower left from the rise before ranks
 // by its growth since that rise's first kill, though no read since the dip has seen it grow
 // (INFRA-3531 R1 of spec version 37).
@@ -1541,12 +1616,23 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 // lines and reports of every kill of the reading come after the last kill is sent, in the order of
 // the kills, each with the decision's sizes and its new_read, the read-on's reads among those it
 // counts (reportKills), and the wait after the kills holds every one of them.
+//
+// Each of its first kills, before the search or after it, is a decision the order ranks:
+// where a warm-up set among the processes it decides on, the held ones at the
+// sizes the reads at the mark leave them and, after the search, the ones it found, holds the floor,
+// the set ends in its place, all of it in one batch in the order of ends, the warm-up first
+// (sendRanked), and the kill before the search is sent where a held process grew as it is without
+// a set. The urgent rule's kills and the read-on come after the batch as after a first kill, and
+// neither the reads after the batch nor they read or signal a process of it again (triedHere).
+// Before those reads it checks each retained set's leader against the band's table and its stat
+// once (clearEndedSets), so a leader that ended gives its surviving members no set priority.
 func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 	floor := share(limit, s.FloorPercent)
 	grew, heldBytes := g.orderHeld(now)
 	if len(g.held) == 0 || heldBytes < floor {
 		return false
 	}
+	g.clearEndedSets(g.held, g.heldTable)
 	sizes := sizesBand
 	// readField is the kill line's new_read, "" where the guard reads nothing before the kill.
 	var readField string
@@ -1576,10 +1662,24 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 				return false
 			}
 			g.sinceStayKill(g.held, g.heldTable)
-			if !g.sendFirst(now, s, reading, slices.MinFunc(g.held, orderOfEnds)) {
+			// A warm-up set goes in the order of ends, which the held processes take only after
+			// the reads at the mark still to come, which read them in rereadHeld's order.
+			set, cs := largestWarmUp(g.held), g.held
+			if set.holds(floor) {
+				for _, c := range g.held {
+					if c.warmUp == set.leader {
+						g.decided = append(g.decided, c)
+					}
+				}
+				rank(g.decided)
+				cs = g.decided
+			}
+			sent = g.sendRanked(now, s, reading, floor, set, cs, slices.MinFunc(g.held, orderOfEnds))
+			clear(g.decided)
+			g.decided = g.decided[:0]
+			if !sent {
 				return false
 			}
-			sent = true
 		}
 		if !grewSince || urgent {
 			// The rest of the held processes new to the stay that held memory of their own at
@@ -1587,7 +1687,10 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 			// at nothing at their band read, each group the newest first, within half the
 			// interval and past it while the reads at the mark read on (readOnNew).
 			inBudget := func() bool { return g.clock.Now().Before(half) || g.readOnNew(read, whole) }
-			take := func(*candidate) bool { return inBudget() }
+			// A process of a warm-up set's batch sent before the search is not read again; with no
+			// batch the reads take what they took before.
+			batch := sent && g.sent[0].rule == ruleWarmUp
+			take := func(c *candidate) bool { return inBudget() && (!batch || !g.triedHere(c)) }
 			// The search reads one process at a time once half the interval has passed.
 			pastHalf := func() bool { return !g.clock.Now().Before(half) }
 			g.readHeldNew(now, false, take, &read, &cache, nil)
@@ -1611,10 +1714,8 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 	}
 	g.sinceStayKill(g.held, g.heldTable)
 	rank(g.held)
-	if !sent {
-		if !g.sendFirst(now, s, reading, g.held[0]) {
-			return false
-		}
+	if !sent && !g.sendRanked(now, s, reading, floor, largestWarmUp(g.held), g.held, g.held[0]) {
+		return false
 	}
 	// Whether the decision holds a process that is not new to the stay, taken once on the set it
 	// decides on (urgentEnds).
@@ -1740,9 +1841,9 @@ func (g *Guard) readHeldNew(now time.Time, forks bool, take func(c *candidate) b
 	g.held = kept
 }
 
-// settleNew makes the held processes new to the stay the ones the order's second tier takes at the
+// settleNew makes the held processes new to the stay the ones the order counts as new at the
 // mark, once the reads at the reading taken at now are made (INFRA-3531 R1 of spec version 31):
-// those a read at now reached, at the size it read. One that no read reached is not in that tier
+// those a read at now reached, at the size it read. One that no read reached does not count so
 // (candidate.unreached), and ranks by its held size with the other held processes; it is still new
 // to the stay, and endUrgent counts it so where it asks whether the decision holds a process that
 // is not new (INFRA-3531 R1 of spec version 43), and it is in none of the sets the urgent rule ends
@@ -1880,7 +1981,9 @@ type startedSearch struct {
 // past the budget, and for the processes it placed and did not read before the read-on, since only
 // the classifier says which the guard may end. It reads the smaps of those it may end alone, the
 // newest by start time first; it reads no descriptor, and one whose smaps it cannot read is left
-// out. It finds none where none started, and asks the classifier nothing then.
+// out. It finds none where none started, and asks the classifier nothing then. Each process it
+// places that the classifier marks as of a warm-up set it keeps among the marks of the sets
+// (warmUps), and each it reads carries its set (candidate.warmUp).
 func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn func() bool, read *newRead, cache *argsCache, end func(c *candidate)) {
 	if !sr.listed {
 		if !goOn() {
@@ -1910,7 +2013,7 @@ func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn 
 			}
 			p, err := readProcess(g.proc, pid, cmdline)
 			if err != nil {
-				if p == nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errExited)) {
+				if p == nil && (fault.ProcScanClass(err) == fault.Gone || errors.Is(err, errExited)) {
 					continue
 				}
 				t.unread[pid] = err
@@ -1931,6 +2034,13 @@ func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn 
 		t.linkChildren()
 		g.applyKillFailures(t)
 		classes := g.classify.classes(t)
+		// The marks of the warm-up sets, kept past this decision (warmUps): the assessment of a
+		// later reading lets go of each once its process has ended.
+		for _, p := range placed {
+			if classes[p.PID].WarmUp != 0 {
+				g.warmUps[procKey{pid: p.PID, start: p.StartTime}] = true
+			}
+		}
 		slices.SortFunc(placed, func(x, y *Process) int {
 			return cmp.Or(cmp.Compare(y.StartTime, x.StartTime), cmp.Compare(y.PID, x.PID))
 		})
@@ -1949,7 +2059,7 @@ func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn 
 			if err != nil {
 				continue
 			}
-			c := candidate{Process: p, role: classes[p.PID].Role, size: size}
+			c := candidate{Process: p, role: classes[p.PID].Role, size: size, warmUp: classes[p.PID].WarmUp}
 			g.keepSize(now, &c)
 			g.discountFork(now, &c, t, cache)
 			read.add(&c)
@@ -2290,7 +2400,7 @@ func (g *Guard) decideWait(now time.Time, s Settings, reading, limit uint64, a *
 	}
 	// At every reading of the wait, so that a process first read after a kill has its first read
 	// kept. It answers whether one grew since the previous kill, a go-on, and sets each one's
-	// growth since the stay's first kill, the order's third tier (rank), so the processes are
+	// growth since the stay's first kill, by which the order ranks (rank), so the processes are
 	// ranked again by it.
 	grown := g.grownSinceKill(a.endable, a.table)
 	rank(a.endable)
@@ -2326,8 +2436,8 @@ func (g *Guard) decideWait(now time.Time, s Settings, reading, limit uint64, a *
 // before read (endKnown), and then lists the processes, its full read on those reads (readAgain;
 // INFRA-3531 R1 of spec versions 43 and 46, in the order of verification version 36). Where the
 // reads again send a kill, the full read decides only the rest: it leaves out each process killed
-// at this reading and each of the wait before that had not exited, sets the order's third tier
-// (sinceStayKill), and then sends the kills the urgent rule asks for on one history for the
+// at this reading and each of the wait before that had not exited, sets each one's growth since
+// the stay's first kill (sinceStayKill), and then sends the kills the urgent rule asks for on one history for the
 // reading, whether one of the processes the reads again take, which still runs, or one of the full
 // read's is not new to the stay, writes every line and report, keeps the sizes as of the kills
 // (keepKillSizes) and keeps the full read's processes as what the next reading of the wait reads
@@ -2358,7 +2468,7 @@ func (g *Guard) watchUrgent(now time.Time, s Settings, reading, limit uint64, ex
 	for _, k := range g.wait.kills {
 		a.leaveOut(k.key)
 	}
-	// The order's third tier, for endUrgent and the next reading (lastRead). Growth since the
+	// Growth since the stay's first kill, for endUrgent and the next reading (lastRead). Growth since the
 	// previous kill decides nothing here: the kills are sent, and keepKillSizes keeps theirs.
 	g.sinceStayKill(a.endable, a.table)
 	rank(a.endable)
@@ -2383,9 +2493,9 @@ type readAgain struct {
 // (lastRead), one at a time, in the order that reading ranked them (rank). It ends each one whose
 // read shows it grew since the previous kill, its size as of that kill (atKill) plus growthNoise or
 // more, a fork or not as the reading before read it, since it reads no executable (discountFork,
-// keepGrowth): the first by its tier (sendFirst), as soon as it has read it, before the next read,
+// keepGrowth): the first by its rule of the order (sendFirst), as soon as it has read it, before the next read,
 // where the processes it read at the reading before hold the floor at their sizes there, with the
-// sizes read again, and every other by the urgent rule (sendUrgent), one it read before that first
+// sizes read again, and every other by the urgent rule (sendBeside), one it read before that first
 // kill, at whose read they did not hold the floor, with that kill, and one it reads after it as
 // soon as it has read it. With that first kill it ends by the urgent rule too each process that
 // rule ends (urgentEnds), on the history it took before its first read (INFRA-3531 R1 of spec
@@ -2402,6 +2512,23 @@ type readAgain struct {
 // their handles, which nothing asks again, once its reads are done or a panic has stopped them. It
 // answers whether it sent a kill, that history, and those keys (left).
 //
+// That first kill is a decision the order of ends ranks: where the grower that
+// makes it holds the floor with the rest, a warm-up set among the processes it is to read again,
+// those it has read again at those reads and the rest at the sizes the reading before read, that
+// holds the floor ends first, all of it in one batch in the order the reading before ranked them
+// (sendRanked), and the grower then ends with the urgent rule's sweep, beside the batch, as each
+// process does that grew since the previous kill; it reads no process of the batch again. Where none
+// of the batch could be signalled, the grower ends first as with no set, and a later grower of the
+// reads again does not try the batch again. A set is one at this decision only while its warm-up
+// runs: before its first read it reads the stat of each set's warm-up, and a process whose warm-up
+// has ended, or whose warm-up's pid names another process or has a stat that cannot be read, is of
+// no set here (clearEndedSets). A kill of the decision before can end the warm-up of a set under
+// the floor while the reading before's classification still puts the rest in that set, and a
+// process of it that grew since that kill would otherwise make the set hold the floor and end its
+// flat siblings in a batch: the ordinary order ranks them, and each still sends no report
+// of its kill, by its mark (warmUps). No warm-up is read again once the decision has
+// begun to kill, so the batch's own kill of its warm-up does not break the batch.
+//
 // This is INFRA-3531 R1 of spec version 43 in the order verification version 36 states: "at an
 // urgent reading after a kill, every process the guard already knows grew since the previous kill
 // is ended before the guard reads the other processes for that reading". In the tester's run r17
@@ -2409,8 +2536,8 @@ type readAgain struct {
 // the second showed nothing grown since it, and the growers stepped before the next, 95.16%, where
 // the guard listed and read every process for 205 ms before it ended the four left; the reading
 // came 12.3 MiB from the 4 GiB kill point. The growers rank first there by their growth since the
-// stay's first kill, before the probe's 2.4 GB parent and its sleeping forks, which grow by none
-// of the order's tiers, so they are read first.
+// stay's first kill, before the probe's 2.4 GB parent and its sleeping forks, which added nothing
+// by any measure of the order, so they are read first.
 //
 // The history is whether the processes it is to read again hold one that is not new to the stay at
 // this reading and still runs. It takes it before its first read, and so before any kill, from what
@@ -2431,7 +2558,7 @@ type readAgain struct {
 // INFRA-3531 R1 of spec version 48; INFRA-3368's architect, 2026-11-21T08:54Z, item 1: "The early
 // kills at the wait's urgent reading must not wait for the full read"). The processes it read
 // before the first kill end with that kill because the order can put one of the sets before the
-// first process that grew since the kill: the reading before ranks the new tier by size, so pid 401
+// first process that grew since the kill: the reading before ranks the processes new to the stay by size, so pid 401
 // of 350 MiB is read before pid 400 of 300 MiB, which then grows (the subtest "401 ranks before
 // 400" of the same test).
 //
@@ -2450,10 +2577,11 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 	// filtering lastRead itself would leave it holding zeroed candidates until the wait sets it
 	// again.
 	known := slices.DeleteFunc(slices.Clone(g.lastRead), func(c candidate) bool { return g.triedHere(&c) })
+	g.clearEndedSets(known, g.lastTable)
 	// The history, before the first read and so before any kill, by what needs no read of a size.
 	history = slices.ContainsFunc(known, func(c candidate) bool {
 		r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]
-		return !r.newToStayAt(now) && g.stillRuns(&c)
+		return !r.newToStayAt(now) && g.stillRuns(c.Process)
 	})
 	var cache argsCache
 	kept := known[:0]
@@ -2473,7 +2601,13 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 			}
 		}
 	}()
+	// batched is whether this decision has tried a warm-up set's batch (sendRanked).
+	batched := false
 	for i, c := range known {
+		if sent && g.triedHere(&c) {
+			// A process the warm-up set's batch ended before this read: the full read leaves it out.
+			continue
+		}
 		key := procKey{pid: c.PID, start: c.StartTime}
 		size, err := g.size(c.PID, again.memfds)
 		if err != nil {
@@ -2487,7 +2621,24 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 		kept = append(kept, c)
 		if !sent && keepGrowth(g.atKill, &c) > 0 && sizeSum(kept)+sizeSum(known[i+1:]) >= floor {
 			before = slices.Clone(g.wait.kills)
-			sent = g.sendFirst(now, s, reading, c)
+			// The decision's processes, the ones read again so far and the rest, in one slice
+			// where a warm-up set is among them, in the order the reading before ranked them.
+			var set warmUpSet
+			cs := kept
+			if ofSet := func(c candidate) bool { return c.warmUp != 0 }; slices.ContainsFunc(kept, ofSet) || slices.ContainsFunc(known[i+1:], ofSet) {
+				g.decided = append(append(g.decided[:0], kept...), known[i+1:]...)
+				cs, set = g.decided, largestWarmUp(g.decided)
+			}
+			if batched {
+				// The batch this decision tried signalled none of its processes.
+				g.sentWarmUp = set
+				sent = !g.triedHere(&c) && g.sendFirst(now, s, reading, c)
+			} else {
+				batched = set.holds(floor)
+				sent = g.sendRanked(now, s, reading, floor, set, cs, c)
+			}
+			clear(g.decided)
+			g.decided = g.decided[:0]
 		}
 		if !sent {
 			continue
@@ -2498,12 +2649,12 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 		// rule ends it (INFRA-3531 R1 of spec version 43, verification version 36). keepGrowth
 		// answers as it did at that read: atKill has held the process's key since then, and
 		// nothing keeps sizes as of a kill before endRest (keepKillSizes). triedHere passes over
-		// the first kill, the wait's one kill since sendFirst, and over each process read before
-		// it whose own kill failed (noteKillFailure): a retry would send that kill again and log a
-		// second kill-failed line.
+		// the first kill, the wait's one kill since sendFirst, each of a warm-up set's batch, and
+		// each process read before it whose own kill failed (noteKillFailure): a retry would send
+		// that kill again and log a second kill-failed line.
 		for ; swept < len(kept); swept++ {
 			if p := &kept[swept]; !g.triedHere(p) && (keepGrowth(g.atKill, p) > 0 || g.urgentEnds(p, history)) {
-				g.sendUrgent(*p)
+				g.sendBeside(*p, ruleUrgent)
 			}
 		}
 	}
@@ -2517,19 +2668,44 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 	return sent, history, left
 }
 
-// stillRuns is whether c, a process the guard read at an earlier reading, still runs: its pid's
-// stat, read now, has c's start time and shows no exit (exited), so the pid still names c and c
+// stillRuns is whether p, a process the guard read at an earlier reading, still runs: its pid's
+// stat, read now, has p's start time and shows no exit (exited), so the pid still names p and p
 // has not ended, a zombie its parent has not reaped among the ended (endedSince). A stat that
 // cannot be read, as a missing process's (ENOENT, or ESRCH where it ends during the read), or
-// that does not parse, shows no process that runs. It reads nothing of c's size (endKnown).
-func (g *Guard) stillRuns(c *candidate) bool {
-	dir := filepath.Join(g.proc, strconv.Itoa(c.PID))
+// that does not parse, shows no process that runs. It reads nothing of p's size (endKnown,
+// clearEndedSets).
+func (g *Guard) stillRuns(p *Process) bool {
+	dir := filepath.Join(g.proc, strconv.Itoa(p.PID))
 	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
 	if err != nil {
 		return false
 	}
-	p, err := parseStat(stat)
-	return err == nil && p.StartTime == c.StartTime && !exited(dir, p.state)
+	read, err := parseStat(stat)
+	return err == nil && read.StartTime == p.StartTime && !exited(dir, read.state)
+}
+
+// clearEndedSets takes out of its warm-up set (candidate.warmUp) each of cs, the processes a
+// previous reading read, whose warm-up no longer runs: t, that reading's table, whose
+// classification put them in the set, does not list the warm-up's pid, or that
+// process has ended since, by its stat read now (stillRuns), or its pid names another process or
+// cannot be read. Such a process is of no set and the ordinary order ranks it, and its
+// kill still sends no report, by its mark (ofWarmUp, warmUps). It reads the stat of each set's
+// warm-up once, and none where no process of cs is of a set (endHeld, endKnown).
+func (g *Guard) clearEndedSets(cs []candidate, t *Table) {
+	for i := range cs {
+		leader := cs[i].warmUp
+		if leader == 0 || slices.ContainsFunc(cs[:i], func(c candidate) bool { return c.warmUp == leader }) {
+			continue
+		}
+		if p, listed := t.byPID[leader]; listed && g.stillRuns(p) {
+			continue
+		}
+		for j := i; j < len(cs); j++ {
+			if cs[j].warmUp == leader {
+				cs[j].warmUp = 0
+			}
+		}
+	}
 }
 
 // urgentFirst is, at a reading at or above the urgent share (urgentShare) where cs, the processes
@@ -2540,7 +2716,7 @@ func (g *Guard) stillRuns(c *candidate) bool {
 // such a process is a reason to act, as growth since the kill is, and the first kill goes to that
 // first one (decideWait, act; INFRA-3531 R1 of spec version 46: "a process of these three sets is
 // a reason to act, as a process new to the stay is"). That first one is cs[0] where a process grew
-// over the window, since rank puts those first, and where the new tier or the growth since the
+// over the window, since rank puts those first, and where being new to the stay or the growth since the
 // stay's first kill is the reason, since the order puts those before the rest; but where a process
 // that started during the stay, is no fork and holds memory of its own is the one reason, the order
 // can put before it a larger process that has not grown since the stay's first kill, such as
@@ -2625,20 +2801,30 @@ func fell(atKill, reading, mark uint64) bool { return reading < atKill || readin
 // among them, of those of the program it runs (keepKillSizes).
 //
 // Above the floor it sends the first (sendFirst), whose line names the urgent rule where first is
-// not 0, since the order did not put it first, and then the rest (endRest). Where it does not send
-// the first, it sends none and keeps nothing, and the guard decides again at the next reading.
-// endHeld sends its kills as act does, its first before its search where a held process grew at an
-// urgent reading at the mark, and at an urgent reading in a stay with history reads on after them,
-// ending what the read-on reads (readOn), before the lines and reports.
+// not 0, since the order did not put it first, and then the rest (endRest). Where first is 0 the
+// order decides, and a warm-up set among a's processes that holds the floor goes before the order's
+// first, all of it in one batch (sendRanked); where first is not 0 the urgent rule
+// chose it, and no set goes before it, though each process of a set that rule ends ends beside it.
+// Where it does not send the first, it sends none and keeps nothing, and the guard decides again at
+// the next reading. endHeld sends its kills as act does, its first before its search where a held
+// process grew at an urgent reading at the mark, and at an urgent reading in a stay with history
+// reads on after them, ending what the read-on reads (readOn), before the lines and reports.
 func (g *Guard) act(now time.Time, s Settings, reading, limit uint64, a *assessment, first int, history bool) {
-	if len(a.endable) == 0 || a.endableBytes < share(limit, s.FloorPercent) {
+	floor := share(limit, s.FloorPercent)
+	if len(a.endable) == 0 || a.endableBytes < floor {
 		g.giveUp(now, s, reasonNothingToEnd, reading, limit, a)
 		return
 	}
-	if !g.sendFirst(now, s, reading, a.endable[first]) {
-		return
-	}
-	if first > 0 {
+	set := largestWarmUp(a.endable)
+	if first == 0 {
+		if !g.sendRanked(now, s, reading, floor, set, a.endable, a.endable[0]) {
+			return
+		}
+	} else {
+		g.sentWarmUp = set
+		if !g.sendFirst(now, s, reading, a.endable[first]) {
+			return
+		}
 		// The order puts another process first: the urgent rule chose this one (urgentFirst).
 		g.sent[0].rule = ruleUrgent
 	}
@@ -2757,12 +2943,14 @@ func (g *Guard) endAgent(now time.Time, s Settings, reading, limit uint64, a *as
 // endChosen sends the reading's one kill, of c, a process of a, this reading's assessment, that
 // rule chose where the guard would otherwise give the rise up (endAgent, endSinceStop), as act
 // sends its first (sendFirst), so the wait after a kill follows and the guard decides again at the
-// next reading: its line names rule with the reading's sizes, and its report the cause rule has
+// next reading: its line names rule with the reading's sizes and the largest warm-up set among a's
+// processes, which goes before no process here, and its report the cause rule has
 // (reportKills); the sizes as of the kill are kept (keepKillSizes); and a's processes are what the
 // next reading of the wait reads again first (lastRead). It answers whether it sent the kill:
 // where c has ended, its pid names another process or the kill fails (signalKill), it sends none
 // and keeps nothing.
 func (g *Guard) endChosen(now time.Time, s Settings, reading, limit uint64, a *assessment, c candidate, rule string) bool {
+	g.sentWarmUp = largestWarmUp(a.endable)
 	if !g.sendFirst(now, s, reading, c) {
 		return false
 	}
@@ -2882,7 +3070,8 @@ func grewMost(cs []candidate, least uint64, base func(*candidate) (uint64, bool)
 // lasts while one of them has not exited, and no longer than the wait setting. From then on a read
 // at now is one after the kill (keepSize). Each kill of the reading is at its own time by the
 // guard's clock (Kill.At), and none has its line and report before every kill of the reading is
-// sent (reportKills).
+// sent (reportKills); whether its process is of a warm-up set, which sends no report, is taken at
+// its send (ofWarmUp), before a later assessment lets go of the mark of a process that has ended.
 func (g *Guard) sendFirst(now time.Time, s Settings, reading uint64, first candidate) bool {
 	h := g.signalKill(first)
 	if h == nil {
@@ -2895,36 +3084,143 @@ func (g *Guard) sendFirst(now time.Time, s Settings, reading uint64, first candi
 		at:       now,
 		deadline: now.Add(s.Wait),
 	}
-	g.sent = append(g.sent[:0], sentKill{target: first, rule: first.rule(), at: g.clock.Now()})
+	g.sent = append(g.sent[:0], sentKill{target: first, rule: first.rule(), at: g.clock.Now(), warmUp: g.ofWarmUp(&first)})
 	return true
 }
 
+// warmUpSet is one CodeGraph warm-up set among the processes of a decision (candidate.warmUp):
+// leader, the pid of its warm-up, 0 where the decision holds none, and bytes, the sum of its
+// processes' whole sizes as the decision read them, as the floor counts them and not as the fork
+// discount ranks them (discountForks), so a fork of the warm-up counts what it reports.
+type warmUpSet struct {
+	leader int
+	bytes  uint64
+}
+
+// largestWarmUp is the largest warm-up set among cs, a decision's processes, of equal sizes the one
+// whose warm-up has the lower pid, whether or not it holds the floor; none where no process of cs
+// is of a set. Each set is summed once, from its first process in cs, and it allocates nothing.
+func largestWarmUp(cs []candidate) warmUpSet {
+	var largest warmUpSet
+	for i := range cs {
+		leader := cs[i].warmUp
+		if leader == 0 || slices.ContainsFunc(cs[:i], func(c candidate) bool { return c.warmUp == leader }) {
+			continue
+		}
+		set := warmUpSet{leader: leader}
+		for _, c := range cs[i:] {
+			if c.warmUp == leader {
+				set.bytes += c.size
+			}
+		}
+		if largest.leader == 0 || set.bytes > largest.bytes || set.bytes == largest.bytes && leader < largest.leader {
+			largest = set
+		}
+	}
+	return largest
+}
+
+// holds is whether w is a set that holds floor, the decision's first end where the order of ends
+// ranks its processes (sendRanked).
+func (w warmUpSet) holds(floor uint64) bool { return w.leader != 0 && w.bytes >= floor }
+
+// field is w as the ended line's warm_up writes it: its bytes, or warmUpNone where the decision
+// holds no set.
+func (w warmUpSet) field() string {
+	if w.leader == 0 {
+		return warmUpNone
+	}
+	return strconv.FormatUint(w.bytes, 10)
+}
+
+// sendRanked sends the first kills of a decision the order of ends ranks, of cs, the decision's
+// processes in its order, first being the process that order puts first, and answers whether it
+// sent one. set is the largest warm-up set among the decision's processes (largestWarmUp), taken
+// before its first kill, which the decision's lines name (sentWarmUp). Where set holds the floor,
+// it ends before every other process the order ranks, whatever their growth, their tier or their
+// size, all of it in one batch (sendWarmUp): a warm-up is a cache fill, whose end
+// costs one build at a later start and no role's work, as the kernel's OOM killer ends first a
+// process whose oom_score_adj puts it first. Where none of the set's processes could be signalled,
+// it sends first, as where no set holds the floor, unless first is of the set and its kill failed
+// in the batch, so no process is signalled twice at one decision (triedHere). Only the largest
+// set goes first: the urgent rule ends beside it what it ends with no set (endUrgent, urgentEnds),
+// a second set's processes among them, and the next decision the order ranks takes the next set.
+func (g *Guard) sendRanked(now time.Time, s Settings, reading, floor uint64, set warmUpSet, cs []candidate, first candidate) bool {
+	g.sentWarmUp = set
+	if !set.holds(floor) {
+		return g.sendFirst(now, s, reading, first)
+	}
+	return g.sendWarmUp(now, s, reading, set.leader, cs) || !g.triedHere(&first) && g.sendFirst(now, s, reading, first)
+}
+
+// sendWarmUp sends, as the decision's first kills, the kills of the processes of cs, a decision's
+// processes in its order, that are of the set of the warm-up leader, in one batch before any other
+// kill or read: the warm-up first where cs holds it, then each other process of the set in cs's
+// order, each by its own pidfd (signalKill), so a process that ended, a pid another process took or
+// a kill that failed is left out and the rest go on; a kill of the warm-up's process group could
+// check no start time. The first sent starts the wait as sendFirst does, and each after it joins
+// that wait beside it (sendBeside), every one by ruleWarmUp; a process the decision has killed or
+// failed to kill is not tried again (triedHere). It answers whether it sent one.
+func (g *Guard) sendWarmUp(now time.Time, s Settings, reading uint64, leader int, cs []candidate) bool {
+	sent := false
+	send := func(c *candidate) {
+		if g.triedHere(c) {
+			return
+		}
+		if sent {
+			g.sendBeside(*c, ruleWarmUp)
+			return
+		}
+		if sent = g.sendFirst(now, s, reading, *c); sent {
+			g.sent[0].rule = ruleWarmUp
+		}
+	}
+	for i := range cs {
+		if cs[i].PID == leader && cs[i].warmUp == leader {
+			send(&cs[i])
+		}
+	}
+	for i := range cs {
+		if cs[i].warmUp == leader && cs[i].PID != leader {
+			send(&cs[i])
+		}
+	}
+	return sent
+}
+
+// ofWarmUp is whether c is of a warm-up set: by the classification the decision read it by
+// (candidate.warmUp), or by a mark the guard keeps of an earlier one (warmUps), as for a process
+// whose warm-up has ended and which the classifier no longer places under it.
+func (g *Guard) ofWarmUp(c *candidate) bool {
+	return c.warmUp != 0 || g.warmUps[procKey{pid: c.PID, start: c.StartTime}]
+}
+
 // endUrgent ends, at a reading at or above the urgent share (urgentShare), each process of cs, the
-// decision's processes in the order of ends, other than the first kill sendFirst sent, that the
-// urgent rule ends (urgentEnds), history being the decision's, by that rule (sendUrgent). Below
-// the urgent share it ends nothing. At the reading at the mark the processes new to the stay that
-// the reads of the decision did not reach are the read-on's, after these kills (readOn). At an
-// urgent reading of the wait where the reads again before the full read sent kills (endKnown), cs
-// is the full read's processes with those killed at that reading left out, and these kills follow
-// theirs (watchUrgent).
+// decision's processes in the order of ends, that the urgent rule ends (urgentEnds), history being
+// the decision's, by that rule (sendBeside), but each the decision has killed already or failed to
+// kill (triedHere): its first kill, and each of a warm-up set's batch (sendRanked). Below the
+// urgent share it ends nothing. At the reading at the mark the processes new to the stay that the
+// reads of the decision did not reach are the read-on's, after these kills (readOn). At an urgent
+// reading of the wait where the reads again before the full read sent kills (endKnown), cs is the
+// full read's processes with those killed at that reading left out, and these kills follow theirs
+// (watchUrgent).
 //
-// rank puts the processes that grew over the window first, the most grown first, the new tier next,
-// the largest first, and the growth since the stay's first kill after them, but a process that
-// started during the stay, is no fork, holds memory of its own and is in none of these ranks with
-// the rest by its size, after a larger one that never grew: the processes endUrgent ends are no run
-// of cs, so it reads the whole of cs, and passes over the first kill wherever that is: where
-// endHeld sent it before its search, a held process that a later read at the mark found grown more
-// can rank before it, and in the wait it can be one urgentFirst chose. A kill it does not send, of
-// a process that ended or whose pid another process took, is left out, and the others go on.
+// rank puts the processes that grew over the window first, the most grown first, and those that
+// added memory during the stay next, by what each added, new to the stay or grown since its first
+// kill, but a process that started during the stay, is no fork, holds memory of its own and is in
+// none of these ranks with the rest by its size, after a larger one that never grew: the processes
+// endUrgent ends are no run of cs, so it reads the whole of cs, and passes over the kills sent
+// wherever they are: where endHeld sent the first before its search, a held process that a later read at the mark found
+// grown more can rank before it, in the wait it can be one urgentFirst chose, and a warm-up set's
+// batch is wherever the order ranks its processes. A kill it does not send, of a process that
+// ended or whose pid another process took, is left out, and the others go on.
 func (g *Guard) endUrgent(s Settings, reading, limit uint64, cs []candidate, history bool) {
 	if reading < urgentShare(limit, s.ActPercent) {
 		return
 	}
-	first := g.wait.kills[0].key
 	for i := range cs {
-		c := &cs[i]
-		if (procKey{pid: c.PID, start: c.StartTime}) != first && g.urgentEnds(c, history) {
-			g.sendUrgent(*c)
+		if c := &cs[i]; !g.triedHere(c) && g.urgentEnds(c, history) {
+			g.sendBeside(*c, ruleUrgent)
 		}
 	}
 }
@@ -2979,7 +3275,7 @@ func withHistory(cs []candidate) bool {
 // endsInStay is whether c, a process the guard may end, is of the sets the urgent rule ends for the
 // stay beside the processes that grew over the window, where the decision holds one that is not
 // new to the stay (urgentEnds): where c is new to the stay and holds memory of its own (inNewTier);
-// where it grew since the stay's first kill, growthNoise or more, as the order's third tier
+// where it grew since the stay's first kill, growthNoise or more, as the order
 // measures it with this reading's reads (sinceFirstKill), none at the reading of that kill itself,
 // whose sizes as of it are that reading's own; and where it started during the stay
 // (startedInStay), is not a fork and holds memory of its own, its rank size above nothing
@@ -2990,8 +3286,8 @@ func withHistory(cs []candidate) bool {
 // started during the stay is not ended for that, whether it ranks at nothing beside its parent, at
 // the 1 MiB it holds over it (`4g-latepool-6gd5t`) or, its parent ended, at its whole size. A held
 // process new to the stay that no read at the mark has reached is in none of these
-// (candidate.unreached): the read-on reads it and decides on that read (readOn), as for the new
-// tier.
+// (candidate.unreached): the read-on reads it and decides on that read (readOn), as for the
+// processes the order counts as new.
 //
 // They are there because of `4g-r15latepool-r206` at 00405eb3: four growers that started together
 // inside the band, read three times and not yet stepped at an urgent reading of 93.95%, were in no
@@ -3015,14 +3311,16 @@ func (g *Guard) startedInStay(c *candidate) bool {
 	return g.stayTable != nil && !lists(g.stayTable, procKey{pid: c.PID, start: c.StartTime})
 }
 
-// sendUrgent sends the kill of c beside the first kill of the reading, by the urgent rule
-// (ruleUrgent), at once: the wait after the kills holds it, and its line and report come with the
-// reading's others (reportKills). A kill it does not send, of a process that ended or whose pid
-// another process took, is left out (signalKill).
-func (g *Guard) sendUrgent(c candidate) {
+// sendBeside sends the kill of c beside the first kill of the reading, by rule, at once: the urgent
+// rule (ruleUrgent), or, for a process of a warm-up set's batch after its first, the warm-up rule
+// (ruleWarmUp, sendWarmUp). The wait after the kills holds it, and its line and report come with
+// the reading's others (reportKills), whether its process is of a warm-up set taken at its send
+// (ofWarmUp). A kill it does not send, of a process that ended or whose pid another process took,
+// is left out (signalKill).
+func (g *Guard) sendBeside(c candidate, rule string) {
 	if h := g.signalKill(c); h != nil {
 		g.wait.kills = append(g.wait.kills, killedProc{handle: h, key: procKey{pid: c.PID, start: c.StartTime}})
-		g.sent = append(g.sent, sentKill{target: c, rule: ruleUrgent, at: g.clock.Now()})
+		g.sent = append(g.sent, sentKill{target: c, rule: rule, at: g.clock.Now(), warmUp: g.ofWarmUp(&c)})
 	}
 }
 
@@ -3036,7 +3334,7 @@ func (g *Guard) sendUrgent(c candidate) {
 // no process once one interval has passed since the reading at the mark (whole), and ends the one
 // whose read is in hand: the clock is asked before each read. It reads no process it has killed at
 // this reading, or whose kill failed, again. Each it reads it counts in read, and ends at once,
-// before the next read, by the urgent rule (sendUrgent), where that rule ends it, the decision
+// before the next read, by the urgent rule (sendBeside), where that rule ends it, the decision
 // having history (urgentEnds): every process it reads is new to the stay, so that is where it grew
 // over the window, holds memory of its own, its rank above nothing after the fork discount, or, by
 // that read, grew since the stay's first kill, which no process has where this reading's first
@@ -3067,7 +3365,7 @@ func (g *Guard) readOn(now, whole time.Time, sr *startedSearch, read *newRead, c
 		}
 		// The read-on runs only where the decision has history (endHeld).
 		if g.urgentEnds(c, true) {
-			g.sendUrgent(*c)
+			g.sendBeside(*c, ruleUrgent)
 		}
 	}
 	g.readHeldNew(now, false, take, read, cache, end)
@@ -3089,13 +3387,17 @@ func (g *Guard) triedHere(c *candidate) bool {
 }
 
 // reportKills writes the ended line and the report of each kill sent at the reading (sent), in the
-// order of the kills, each carrying sizes and newRead, the decision's: it reads the counter and the
+// order of the kills, each carrying sizes and newRead, the decision's, and the decision's largest
+// warm-up set (sentWarmUp), with first on the first kill's line alone: it reads the counter and the
 // reading's Shmem once, once every kill of the reading is sent, and builds the fields the kills
 // share once. A read of the counter costs about 18 ms under gVisor, and a grower's kill that waited
 // behind it and the lines and reports before it would wait for nothing the kill needs. Each report's
 // cause is the guard's own, shimwire.MemoryKillCauseGuard, but a role's agent's, ruleAgent's kill,
 // whose cause is shimwire.MemoryKillCauseGuardAgent, so the daemon tells that role its agent
-// stopped (endAgent).
+// stopped (endAgent). The kill of a process of a warm-up set (sentKill.warmUp) has its line and no
+// report, whatever rule ended it, so the daemon sends its role no note of an end it did not cause;
+// the wire's frame is unchanged, and the kill of any other process of the
+// decision reports as before.
 func (g *Guard) reportKills(reading, limit uint64, sizes, newRead string) {
 	shared := Kill{
 		LauncherMemoryKill: shimwire.LauncherMemoryKill{
@@ -3106,9 +3408,11 @@ func (g *Guard) reportKills(reading, limit uint64, sizes, newRead string) {
 		},
 		Sizes:   sizes,
 		NewRead: newRead,
+		WarmUp:  g.sentWarmUp.field(),
+		First:   firstNo,
 	}
 	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
-	for _, k := range g.sent {
+	for i, k := range g.sent {
 		kill := shared
 		kill.PID = k.target.PID
 		kill.Executable = processName(k.target.Process)
@@ -3119,8 +3423,11 @@ func (g *Guard) reportKills(reading, limit uint64, sizes, newRead string) {
 		if k.rule == ruleAgent {
 			kill.Cause = shimwire.MemoryKillCauseGuardAgent
 		}
+		if i == 0 {
+			kill.First = firstYes
+		}
 		kill.LessParent = k.target.lessParent
-		g.writeKill(kill, shmem)
+		g.writeKill(kill, shmem, !k.warmUp)
 	}
 }
 
@@ -3162,10 +3469,11 @@ func (g *Guard) signalKill(target candidate) Handle {
 // the guard off, a process that has ended (ESRCH) leaves the guard to decide again (signalKill),
 // and any other failure is noted against the process (noteKillFailure).
 func (g *Guard) killFailed(p *Process, err error) {
+	f := fault.ProcError(fault.ProcSignal, err)
 	switch {
-	case errors.Is(err, errors.ErrUnsupported):
+	case f != nil && f.Code == fault.ProcUnsupported:
 		g.die(fmt.Sprintf("pidfd is not supported here: %v", err))
-	case errors.Is(err, syscall.ESRCH):
+	case f != nil && f.Class == fault.Gone:
 	default:
 		g.noteKillFailure(p, err)
 	}
@@ -3207,7 +3515,7 @@ func (g *Guard) applyKillFailures(t *Table) {
 // after a kill is new at the reading after it; one the reading at the mark finds started since the
 // band's last reading is (startedSince); and every process is where no reading of the stay came
 // before the one decided on. Of the held processes at the reading at the mark, which decides
-// before it reads every size, the order's tier of the new takes those alone that a read at that
+// before it reads every size, the order counts as new to the stay those alone that a read at that
 // reading reached: unreached is whether it is a held process new to the stay that no read at the
 // mark reached (settleNew), which ranks with the other held processes and is new to the stay all
 // the same, so whether the decision holds a process that is not new reads newToStay alone
@@ -3218,7 +3526,7 @@ func (g *Guard) applyKillFailures(t *Table) {
 // stay in the band (sinceStayKill), 0 under growthNoise and wherever the stay has had no kill.
 // descriptorBytes is the part of size that the memfds it holds by a descriptor alone make up
 // (addHeldMemfds), which a read of its smaps again at the mark adds as it was counted
-// (rereadHeld). lessParent is how much of size the tiers that rank by size do not count, for a
+// (rereadHeld). lessParent is how much of size the order does not count where it ranks by size, for a
 // fork that has not run a new program, and 0 for every other process, by the fork test alone
 // (discountForks). fork is whether its read is a fork's read (discountFork): set where the read
 // passes that test, or where the process still runs the executable and arguments that a read which
@@ -3226,7 +3534,10 @@ func (g *Guard) applyKillFailures(t *Table) {
 // 2026-11-20T09:24Z). It says at a reading that measures growth since a kill whether a size as of
 // the kill from a fork's read still counts (keepGrowth), and at an urgent reading whether a process
 // that started during the stay is in the set the urgent rule ends for that (endsInStay; INFRA-3531
-// R1 of spec version 46, by INFRA-3368's architect's decision of 2026-11-20T14:58Z).
+// R1 of spec version 46, by INFRA-3368's architect's decision of 2026-11-20T14:58Z). warmUp is the
+// warm-up whose set the classification the decision read it by put it in (Class.WarmUp), 0 for
+// none: a ranked decision ends the largest set that holds the floor first (largestWarmUp,
+// sendRanked), and the order of ends itself (rank) does not read it.
 type candidate struct {
 	*Process
 	role            string
@@ -3239,18 +3550,32 @@ type candidate struct {
 	sinceFirstKill  uint64
 	descriptorBytes uint64
 	lessParent      uint64
+	warmUp          int
 }
 
-// rankSize is the size c ranks by where its tier ranks by size: its size less its parent's where
-// it is a fork that has not run a new program (lessParent).
+// rankSize is the size c ranks by where the order ranks it by size, as new to the stay or among
+// the largest: its size less its parent's where it is a fork that has not run a new program
+// (lessParent).
 func (c *candidate) rankSize() uint64 { return c.size - c.lessParent }
 
-// inNewTier is whether c is in the order's tier of the processes new to the stay: new to it, read
-// at the reading at the mark where it is a held process there (unreached), and holding memory of
-// its own, its rank size above nothing (INFRA-3531 R1 of spec versions 31 and 34). A fork whose
-// parent's size covers its own is not a process the guard has learned anything from, and the tiers
-// below rank it, by its growth since the stay's first kill or its rank size.
+// inNewTier is whether the order counts c as new to the stay: new to it, read at the reading at the
+// mark where it is a held process there (unreached), and holding memory of its own, its rank size
+// above nothing (INFRA-3531 R1 of spec versions 31 and 34). A fork whose parent's size covers its
+// own is not a process the guard has learned anything from, and the order ranks it by its growth
+// since the stay's first kill or its rank size, as a process the stay read before.
 func (c *candidate) inNewTier() bool { return c.newToStay && !c.unreached && c.rankSize() > 0 }
+
+// addedInStay is the memory c added during this stay in the band, by which the order ranks the
+// processes that did not grow over the window, the most first, before those that added none
+// (rank): its rank size where the order counts it as new to the stay (inNewTier), and otherwise its
+// growth since the stay's first kill (sinceFirstKill), none under growthNoise or before that kill
+// (dispatch://INFRA-9312, the owner's proxy's decision of 2026-12-19 11:39Z).
+func (c *candidate) addedInStay() uint64 {
+	if c.inNewTier() {
+		return c.rankSize()
+	}
+	return c.sinceFirstKill
+}
 
 // discountForks sets the lessParent of each of cs, the processes the guard may end at a decision
 // whose table is t (INFRA-3531 R1 of spec version 33). A process that runs its parent's executable
@@ -3384,10 +3709,10 @@ func (g *Guard) wholeArgs(p *Process, cache *argsCache) []byte {
 	return data
 }
 
-// rule is the tier of the order of ends (rank) that puts c first where it is first, which the
-// ended line names: ruleGrew where it grew over the window, else ruleNew where it is in the tier of
-// the processes new to the stay (inNewTier), else ruleGrewSinceKill where it grew since the rise's
-// first kill, else ruleLargest.
+// rule is the measure of the order of ends (rank) that puts c first where it is first, which the
+// ended line names: ruleGrew where it grew over the window; else, where it added memory during the
+// stay (addedInStay), ruleNew where the order counts it as new to the stay (inNewTier), by its rank
+// size, and ruleGrewSinceKill where it grew since the stay's first kill; else ruleLargest.
 func (c *candidate) rule() string {
 	switch {
 	case c.growth > 0:
@@ -3438,7 +3763,13 @@ func (a *assessment) leaveOut(key procKey) {
 // holders and the mappers of memfds among which a memfd counts once (addHeldMemfds). Each size is
 // kept as read at now, the time of the reading the assessment is made at, and its growth measured
 // from the reads kept before it (keepSizes). again is the reads made at that reading before it
-// (readAgain).
+// (readAgain). Each process the classifier marks as of a warm-up set it keeps among the marks of
+// the sets (warmUps), and it lets go of the mark of each process that has ended: its table lists
+// the pid with another start time, a process that took the pid, or neither lists it nor counts it
+// unread, so it has left /proc. A pid whose stat could not be read, unread and not listed, keeps
+// its mark, since nothing says its process has ended (as Guest.snapshot keeps what it knows of
+// one): a process of a set whose stat fails at one reading still sends no report of its kill once
+// a later one reads it.
 func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 	t, err := Scan(g.proc)
 	if err != nil {
@@ -3449,7 +3780,18 @@ func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 	a := assessment{table: t, classes: classes}
 	clear(g.memfds)
 	maps.Copy(g.memfds, again.memfds)
+	for key := range g.warmUps {
+		p, listed := t.byPID[key.pid]
+		_, unread := t.unread[key.pid]
+		if listed && p.StartTime != key.start || !listed && !unread {
+			delete(g.warmUps, key)
+		}
+	}
 	for _, p := range t.Processes() {
+		class := classes[p.PID]
+		if class.WarmUp != 0 {
+			g.warmUps[procKey{pid: p.PID, start: p.StartTime}] = true
+		}
 		if !g.mayEnd(t, classes, p.PID) {
 			continue
 		}
@@ -3457,13 +3799,13 @@ func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 		if !reread {
 			var err error
 			if size, err = g.size(p.PID, g.memfds); err != nil {
-				if !errors.Is(err, fs.ErrNotExist) && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+				if fault.ProcScanClass(err) != fault.Gone && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
 					t.unread[p.PID] = fmt.Errorf("read the smaps: %w", err)
 				}
 				continue
 			}
 		}
-		a.endable = append(a.endable, candidate{Process: p, role: classes[p.PID].Role, size: size})
+		a.endable = append(a.endable, candidate{Process: p, role: class.Role, size: size, warmUp: class.WarmUp})
 	}
 	// A held memfd counts at most the Shmem of the reading the decision is made on. A meminfo
 	// with no Shmem line gives 0, and a memfd held and not mapped then counts nothing; Linux and
@@ -3742,7 +4084,7 @@ func (g *Guard) forgetSizes() {
 // Each size is kept as the size as of the previous kill of the rise (atKill), from which
 // grownSinceKill measures growth until the next kill, a go-on; the sizes of the kill before go.
 // At the first kill of the stay in the band each is kept as the size as of that kill too
-// (atFirstKill), from which sinceStayKill measures the order's third tier for the rest of the
+// (atFirstKill), from which sinceStayKill measures the order's growth since that kill for the rest of the
 // stay, across a dip below the mark that stays in the band. At the stay's first kill a process the
 // guard never read before it has firstReadSince's size as of it. A process the guard first reads at
 // a later reading has no size here: keepGrowth keeps one from that first read, and
@@ -3783,7 +4125,7 @@ func (g *Guard) forgetSizes() {
 //   - At 28732f65, in `8g-latepool-r2`, the guard first read five of six growers after the stay's
 //     first kill, kept those first reads as their sizes as of it, saw none grown since, and its
 //     third kill ended the probe's 4.8 GB parent by rule=largest while four of them lived. None of
-//     them was a fork at that first read, so each counts from 0 in the third tier.
+//     them was a fork at that first read, so each counts from 0 in the order's growth since that kill.
 //   - At c1c86b9e, in the deep review's probe of run r40's shape, the search at a later mark read
 //     a fork before its parent and stopped before the parent, the kill went, and the full read
 //     after it read the parent and flagged only its own read of the fork. A guard that took the
@@ -4018,8 +4360,8 @@ func (r *procReads) read(i int) forkRead {
 // a fork's read by its own flag (read), its parent read at that reading before or after it, since
 // a fork reports its parent's shared pages as its own; and 0 where it is not. By INFRA-3368's
 // architect's decision of 2026-11-20T08:13Z on INFRA-3531 R1 of spec version 43, item 2, a process
-// that is no fork there holds memory of its own, and the order's third tier is there so that a
-// grower ranks before a process that never grew. It is for that tier alone: the go-on's sizes as of
+// that is no fork there holds memory of its own, and the order's growth since the stay's first kill
+// is there so that a grower ranks before a process that never grew. It is for that measure alone: the go-on's sizes as of
 // a kill (atKill) keep that first read, so below the urgent share a process that never grew still
 // cannot make the guard go on.
 //
@@ -4072,7 +4414,7 @@ func (g *Guard) grownSinceKill(cs []candidate, t *Table) bool {
 // sinceStayKill sets the sinceFirstKill of each of cs, the processes the guard may end at a reading
 // whose table is t, to its growth since the first kill of this stay in the band, from its size as
 // of that kill (atFirstKill), growthNoise or more, measured as keepGrowth measures it; and it drops
-// the sizes of each process t no longer lists (dropEnded). That is the order's third tier (rank,
+// the sizes of each process t no longer lists (dropEnded). The order ranks by that growth (rank,
 // INFRA-3531 R1 of spec versions 34 and 37). A process the guard never read before that kill
 // counts from firstReadSince's size (growthSinceStayKill). It answers whether the stay has had its
 // first kill: before it no process has any such growth, and it sets and keeps nothing. decide
@@ -4094,7 +4436,7 @@ func (g *Guard) sinceStayKill(cs []candidate, t *Table) bool {
 }
 
 // growthSinceStayKill is how much c, a process read at a reading after the first kill of this stay
-// in the band, grew since that kill, the order's third tier (sinceStayKill, endKnown, readOn),
+// in the band, grew since that kill, by which the order ranks (sinceStayKill, endKnown, readOn),
 // measured from its size as of that kill (atFirstKill) as keepGrowth measures it. Where atFirstKill
 // holds no size of c, which the guard first read after that kill, or holds one still marked
 // (procReads.firstTaken), it takes firstReadSince's from c's reads at its newest read's reading
@@ -4210,21 +4552,23 @@ func addHeldMemfds(cs []candidate, proc, link string, counted map[memfdID]bool, 
 	rank(cs)
 }
 
-// rank sorts cs in the guard's order of ends (INFRA-3531 R1 of spec version 31): the most grown
-// over the window first (growth); then, of those that did not grow over the window, those new to
-// this stay in the band that hold memory of their own (inNewTier), the largest first, a process
-// new to the stay that ranks at nothing ranking in the tiers below (spec version 34); then the most
-// grown since the first kill of this stay in the band (sinceFirstKill, set by sinceStayKill at each
-// reading after that kill, and none before it; spec versions 34 and 37); then, of those that grew
-// by none of these, the largest first; and the newest first among equal sizes: of a parent and the
-// child it forked that has run a program of its own, which read the same, the child is the one
-// that was started for the work. Where none of cs grew or is in the new tier, the largest is first,
-// and where all of them are in it, as where no reading of the stay came before the one decided on,
-// the order is by size. Each size it orders by is the rank size, the size less what discountForks
-// takes off a fork that runs its parent's program (INFRA-3531 R1 of spec version 33). The ended
-// line names the tier that put the first one first (candidate.rule).
+// rank sorts cs in the guard's order of ends (INFRA-3531 R1 of spec version 31, its tiers of the
+// new and of growth since the first kill ranked as one by INFRA-9312): the most grown over the
+// window first (growth); then, of those that did not grow over the window, those that added memory
+// during this stay in the band, the most first, by addedInStay: a process new to the stay that
+// holds memory of its own (inNewTier) by its rank size, and every other by its growth since the
+// first kill of this stay in the band (sinceFirstKill, set by sinceStayKill at each reading after
+// that kill, and none before it; spec versions 34 and 37), a process new to the stay that ranks at
+// nothing (spec version 34) among them; then, of those that added nothing by either, the largest
+// first; and the newest first among equal sizes: of a parent and the child it forked that has run a
+// program of its own, which read the same, the child is the one that was started for the work.
+// Where none of cs grew or added memory during the stay, the largest is first, and where all of
+// them are new to the stay, as where no reading of the stay came before the one decided on, the
+// order is by size. Each size it orders by is the rank size, the size less what discountForks takes
+// off a fork that runs its parent's program (INFRA-3531 R1 of spec version 33). The ended line
+// names the measure that put the first one first (candidate.rule).
 //
-// The tier of the processes new to the stay is there because a runaway can begin between two
+// The processes new to the stay are in the order because a runaway can begin between two
 // readings, or just before the band's last one, and then has no earlier read to grow from, or one
 // alone: this issue's tester measured, at e3a1923c, the latepool probe at 4 GiB (six growers
 // starting together while a parent and three sleeping forks of a shared block held the pod at 84%)
@@ -4232,7 +4576,7 @@ func addHeldMemfds(cs []candidate, proc, link string, counted map[memfdID]bool, 
 // closest run's highest reading 2.4 MiB below the kernel's kill point; and at 778c42de the run
 // `4g-latepool-zrr4d` ended a sleeping fork first where its growers had started 5 ms before the
 // band's last reading, which read them once, to a guard whose tier held only the processes the
-// reading before had not read. The tier of growth since a kill is there because a throttled pod's
+// reading before had not read. Growth since a kill is in the order because a throttled pod's
 // readings come 170 to over 300 ms apart, so the window can hold one read of each process and show
 // no growth at all: in the latepool and sharedpool probes under gVisor (INFRA-3531 T17), the guard
 // then went on after a kill by ending the largest, a sleeping fork whose end frees nothing, while
@@ -4244,27 +4588,25 @@ func addHeldMemfds(cs []candidate, proc, link string, counted map[memfdID]bool, 
 // a rise and not the stay: at 15bdbd3c, in `8g-latepool-r2`, `8g-latepool-r3` and
 // `8g-latefork2-r1`, one grower left after a dip of about 2 MB below the mark lost the first kill
 // of the next rise to the probe's 4.8 GB parent, which freed about 6 MB.
+//
+// The two rank together, by what each added, because at fe34fe7a, where every process new to the
+// stay with memory of its own ranked before every process that grew since the stay's first kill,
+// whatever their sizes, LINUX-3929's issue pod on 2026-12-19 lost every role's turn: for 21 s the
+// guard ended 24 small new commands of the implementer, 1.1 to 35 MB each, by rule=new, while the
+// implementer's python3.14, which grew in steps the window did not see, reached 10.65 GB, and the
+// guard ended it 1.6 s before the kernel ended the container. Ranked by what it added, a runaway
+// new to the stay still goes before a process that grew a little since the first kill, the case
+// the tier of the new was there for, and a grower goes before the new commands once it has added
+// more than the largest of them holds (dispatch://INFRA-9312, the owner's proxy's decision of
+// 2026-12-19 11:39Z, which changes INFRA-3531 R1;
+// TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands).
 func rank(cs []candidate) { slices.SortFunc(cs, orderOfEnds) }
 
 // orderOfEnds compares x and y in the order of ends (rank): negative where x ends before y. The
 // first of a set is so the one rank puts first (endHeld).
 func orderOfEnds(x, y candidate) int {
-	// Growth since the stay's first kill orders those that are not in the new tier; the ones in it
-	// go by size alone.
-	sinceFirstKill := 0
-	if !x.inNewTier() && !y.inNewTier() {
-		sinceFirstKill = cmp.Compare(y.sinceFirstKill, x.sinceFirstKill)
-	}
-	return cmp.Or(cmp.Compare(y.growth, x.growth), cmp.Compare(ordinal(y.inNewTier()), ordinal(x.inNewTier())),
-		sinceFirstKill, cmp.Compare(y.rankSize(), x.rankSize()), cmp.Compare(y.StartTime, x.StartTime), cmp.Compare(y.PID, x.PID))
-}
-
-// ordinal is b as a number that orders true after false.
-func ordinal(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
+	return cmp.Or(cmp.Compare(y.growth, x.growth), cmp.Compare(y.addedInStay(), x.addedInStay()),
+		cmp.Compare(y.rankSize(), x.rankSize()), cmp.Compare(y.StartTime, x.StartTime), cmp.Compare(y.PID, x.PID))
 }
 
 // logUnread logs each unread process once for as long as its pid lives. A process the kill failed
@@ -4622,9 +4964,10 @@ func (g *Guard) startScan(trigger string, now time.Time, reading, limit uint64) 
 	return true
 }
 
-// takeScan writes the processes line of a scan that has ended (writeProcesses) and takes its
-// result: an hour scan's first process becomes the window's largest, where the scan started in the
-// window that is still open, so a scan that ends after its hour is over is credited to no window.
+// takeScan writes the processes line of a scan that has ended (writeProcesses) and, right after
+// it, the scan's scanLine with its trigger, its at and how long it took, and takes its result: an
+// hour scan's first process becomes the window's largest, where the scan started in the window
+// that is still open, so a scan that ends after its hour is over is credited to no window.
 // Only then does it free the slot, so that no scan's result is replaced before its line is written
 // and the next scan, a pending one among them, can start after this reading's decision (startScans).
 // The loop calls it at each reading before it decides (rollWindow), and Run once more when its scans
@@ -4645,6 +4988,7 @@ func (g *Guard) takeScan() bool {
 		return false
 	}
 	g.writeProcesses(done)
+	g.logf(scanLine, done.trigger, stamp(done.at), done.elapsed.Round(time.Millisecond))
 	g.keepAgentBases(done)
 	if w := &g.window; done.trigger == triggerHour && done.window.Equal(w.start) {
 		w.largest, w.scanTaken = scannedProcess{}, true
@@ -4696,8 +5040,9 @@ func (g *Guard) writeProcesses(sc *processScan) {
 // and the hourly line's largest: those lines say what holds the memory, whatever the guard may end.
 // found is the scan as startScan started it, and shmem the Shmem of the reading that started it. It
 // sizes the processes as sizeEvery does, on its own smaps buffer and memfds, and keeps each it read
-// with its class and its name, the largest first and of equal sizes the lower pid first, and how
-// many it could not read. A panic here would end the launcher as one on the loop would (step), so
+// with its class and its name, the largest first and of equal sizes the lower pid first, how many
+// it could not read, and how long it took by the guard's clock (processScan.elapsed), which the
+// scanLine gives. A panic here would end the launcher as one on the loop would (step), so
 // the scan finishes with it as its off reason (processScan.panicked), and the loop turns the guard
 // off at its next reading, since the loop's state is the loop's own. However the scan ends, a panic
 // included, it lets go of its smaps buffer once that has grown past maxHeldFile (keepSmaps), and
@@ -4706,9 +5051,12 @@ func (g *Guard) writeProcesses(sc *processScan) {
 // them.
 func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	defer g.scans.Done()
+	began := g.clock.Now()
 	defer func() {
 		if p := recover(); p != nil {
 			found = processScan{panicked: panicReason("panic in the scan for the largest process", p)}
+		} else {
+			found.elapsed = g.clock.Now().Sub(began)
 		}
 		g.scanSmaps = keepSmaps(g.scanSmaps)
 		g.scanMu.Lock()
@@ -4751,7 +5099,7 @@ func (g *Guard) sizeEvery(t *Table, smaps *[]byte, counted map[memfdID]bool, shm
 		data, err := readAll(g.smapsPath(p.PID), *smaps)
 		*smaps = data
 		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+			if fault.ProcScanClass(err) != fault.Gone && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
 				unread++
 			}
 			continue

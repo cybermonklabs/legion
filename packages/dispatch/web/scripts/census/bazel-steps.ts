@@ -2,9 +2,9 @@
  *  two packages, read out of their `BUILD.bazel` files: each call of the Bun macros
  *  `bun_script_test` and `bun_test` (`bazel/bun/defs.bzl`) but one tagged `manual`.
  *
- *  CI runs each of them: every test target of the graph is held by a unit of some job, which the
- *  every-test-target-in-a-unit case of `.github/scripts/ci-bazel-jobs.test.sh` holds, so a job runs
- *  the target where a change reaches it. So a target here is a CI step of the Bazel form, as a
+ *  CI runs each of them: the `targets` job of `.github/workflows/ci.yaml` selects every test target
+ *  a change reaches from the graph, and `bazel/test-inventory.sh` holds every tracked test file to
+ *  a target, so a test leg runs the target where a change reaches it. So a target here is a CI step of the Bazel form, as a
  *  workflow step's `run:` is one, and the census reads both: the `scripts` group's first kind of
  *  place, and `scripts/check-programs.ts`'s programs CI compiles.
  *

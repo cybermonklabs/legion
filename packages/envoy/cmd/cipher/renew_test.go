@@ -97,6 +97,11 @@ func (c noWaitClock) NewTimer(d time.Duration) clock.Timer {
 	return nil
 }
 
+func (c noWaitClock) NewTimerAt(at time.Time) clock.Timer {
+	c.waited("NewTimerAt(" + at.Format(time.RFC3339Nano) + ")")
+	return nil
+}
+
 func (c noWaitClock) AfterFunc(d time.Duration, _ func()) clock.Timer {
 	c.waited(fmt.Sprintf("AfterFunc(%v)", d))
 	return nil

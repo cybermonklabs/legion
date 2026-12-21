@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261206010103_issues_in_flight.up.sql sha256:6d4769ddc21a16a39ce300de6ec6efad35266fa1343e1be872ae3b3174370775
 -- 20261206010103_issues_in_flight.up.sql
 --
 -- The index behind the first fault of GET /api/v1/priorities and its summary: the open issues that
@@ -26,5 +27,6 @@
 -- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on (20261117100010 gives the
 -- same reason). A failed build leaves an INVALID index of this name on issues, which the runner
 -- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+
 create index concurrently if not exists issues_in_flight on issues (key)
     where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro');

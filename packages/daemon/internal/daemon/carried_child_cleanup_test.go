@@ -48,6 +48,7 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo"}}, notices: &outboxPublisher{},
 		log: f.logger, now: func() time.Time { return clock },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	enqueueOutbox(t, f.pool, f.records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "start", Tree: childKey, Role: claim.RoleImplementer,
 		Generation: 2, Phase: phase.Implementing, Task: "Issue: " + childKey + ". Phase: implementing. Resume the existing phase work.", ResumeTask: true}, clock))
@@ -203,7 +204,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	if err := os.WriteFile(prompt, []byte("You are the role.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sup := newSupervisor(runtimeCtx, st, "legion", t.TempDir(), logger)
+	sup := newSupervisor(runtimeCtx, st, "legion", "LEGION", t.TempDir(), logger)
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: issueLaunchSpecs{prompt: prompt}, Clock: stillClock{}, Log: logger,
 		Limits:         supervise.Limits{LaunchFailures: 1, PromptFailures: 2, PromptRetires: 2},

@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useContext, useMemo, useState } from "react";
+import { useCallback, useContext, useMemo, useRef, useState } from "react";
 
 import { threadReadRequest } from "../../api/client";
 import { myRepliesKey, myRepliesOwnerQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { Ask, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { type EventFreshness, useIsHuman } from "../../hooks/useIsHuman";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { type DwellRef, useDwell } from "../shell/useDwell";
@@ -26,6 +26,20 @@ export function askRepliesOwner(
 
 /** The owner query a disabled hook names: never fetched, since `enabled` is false. */
 const NO_OWNER: RepliesOwner = { issue: "" };
+
+/** What one thread reads of its owner's unread set: its own row, and whether the set lists it.
+ *  Past the set's 200 rows a thread it leaves out may still be unread, so then every thread
+ *  counts as listed and the server, which writes nothing for a thread without a row, decides. */
+interface ThreadInSet {
+  readonly listed: boolean;
+  readonly row: MyReplyRow | undefined;
+}
+
+function threadInSet(set: MyRepliesResponse, threadId: string): ThreadInSet {
+  const rows = set.rows ?? [];
+  const row = rows.find((candidate) => candidate.thread_id === threadId);
+  return { listed: set.total > rows.length || row !== undefined, row };
+}
 
 export interface MarkThreadReadOptions {
   /** Whether the surface shows the thread's replies: a collapsed card marks nothing. */
@@ -91,17 +105,31 @@ export function useMarkThreadRead({
   const human = useIsHuman({ freshness, subscribed });
   const watching = enabled && human && owner !== undefined && newestShownAt !== undefined;
   const unreadSetQuery = { ...myRepliesOwnerQuery(owner ?? NO_OWNER), ...freshness };
-  const unreadSet = useQuery({ ...unreadSetQuery, enabled: watching, subscribed });
-  const rows = unreadSet.data;
+  const selectThread = useCallback(
+    (set: MyRepliesResponse) => threadInSet(set, threadId),
+    [threadId]
+  );
+  // Each read of the set carries a new `as_of`, and every refresh of the reader's threads reads it
+  // again, so the hook follows only this thread's facts in it, which keep their identity while
+  // unchanged: a thread of the largest issue holds hundreds of components. It follows each read
+  // (`dataUpdatedAt`, `useSendMarkOnce`'s wake) only while a mark it made waits for the set to drop
+  // the thread, so a refused mark is still sent again at the next read.
+  const markWaits = useRef(false);
+  const unreadSet = useQuery({
+    ...unreadSetQuery,
+    enabled: watching,
+    notifyOnChangeProps: () => (markWaits.current ? ["data", "dataUpdatedAt"] : ["data"]),
+    select: selectThread,
+    subscribed,
+  });
+  const thread = watching ? unreadSet.data : undefined;
   // This thread's own row of that set, which says both that it is unread and what in it is.
-  const row = watching
-    ? (rows?.rows ?? []).find((candidate) => candidate.thread_id === threadId)
-    : undefined;
+  const row = thread?.row;
   // Whether this thread is one the mark watches at all.
-  const watched =
-    watching && rows !== undefined && (rows.total > (rows.rows ?? []).length || row !== undefined);
+  const watched = thread?.listed === true;
   // The newest reply this surface saw dwell, for the thread it saw it in.
   const [seen, setSeen] = useState<{ readonly at: string; readonly threadId: string }>();
+  markWaits.current = watched && seen?.threadId === threadId;
   const ref = useDwell({
     enabled: watched,
     onDwell: () => {

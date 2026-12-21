@@ -61,12 +61,17 @@ go_binary(
 
 go_test(
     name = "dispatch-seed_test",
+    # Its seeds run near the 300 s a medium test is given, so the leg it lands in decides whether
+    # it ends; a long test's 900 s does not depend on the leg.
+    timeout = "long",  # keep
     srcs = [
         "ask_nodes_test.go",
         "decision_step_tick_test.go",
         "expert_press_test.go",
         "keyword_fill_test.go",
+        "meaning_partitions_test.go",
         "refusal_test.go",
+        "report_test.go",
         "seed_shapes_test.go",
         "seed_test.go",
         "seeded_times_test.go",
@@ -81,9 +86,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":dispatch-seed_lib"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/access",

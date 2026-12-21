@@ -1,0 +1,16 @@
+drop function if exists public.meaning_vectors_owner_changed();
+drop function if exists public.meaning_vectors_repair_owner(text, text);
+drop function if exists public.meaning_vectors_queue_owner_if_source(text, text);
+drop function if exists public.meaning_vectors_sync_owner(text, text);
+drop function if exists public.meaning_vectors_embedding_insert();
+drop function if exists public.meaning_vectors_embedding_update();
+drop function if exists public.meaning_vectors_embedding_clear_stmt();
+drop function if exists public.meaning_vectors_embedding_truncate();
+drop function if exists public.meaning_vectors_sync(text, text, text);
+drop function if exists public.meaning_vectors_embedding_delete_stmt();
+drop function if exists public.meaning_vectors_fill_batch(integer);
+drop function if exists public.meaning_vectors_owner(text, text);
+drop function if exists public.meaning_vectors_partition_name(text);
+drop table if exists public.meaning_vectors_owner_repairs;
+drop table if exists public.meaning_vectors_fill;
+drop table if exists public.meaning_vectors;

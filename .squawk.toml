@@ -1,6 +1,7 @@
 # Squawk's configuration for the migrations of packages/envoy, which
-# .github/scripts/squawk-migrations.sh lints in CI (envoy-go-build). Every rule Squawk turns on by
-# default stays on unless a line below turns it off with its reason, and no opt-in rule is on.
+# .github/scripts/squawk-migrations.sh lints in CI (//packages/envoy:squawk_migrations). Every rule
+# Squawk turns on by default stays on unless a line below turns it off with its reason, and no
+# opt-in rule is on.
 # A migration that needs to break a rule says so beside the statement with Squawk's own
 # `-- squawk-ignore <rule>` comment, where the review reads it.
 

@@ -18,12 +18,14 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
-import { blockSchemaRead } from "./block-schema";
+import { prebuiltProgram } from "../../test/prebuilt";
+import { blockSchemaRead, caseBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
   ENVOY_MODULE,
+  isRefusal,
   keptDispatchBlocks,
   openDispatchBlocks,
 } from "./dispatch-blocks";
@@ -38,6 +40,8 @@ import {
   DOCUMENT_TEXT_GLUE,
   docsGlueForm,
   documentTextGlue,
+  FORK_COPY_GLUE,
+  forkCopyGlue,
   glueForm,
   INPUT_GLUE,
   inputGlue,
@@ -63,27 +67,27 @@ import {
 } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
-  checkoutServed,
+  checkoutParser,
   dispatchIssue,
   parserCheckoutKey,
   repositoryParser,
   send,
 } from "./dispatch-fixtures";
 import { ReplayWrites } from "./replay-writes";
+import { checkoutServed, REPOSITORY_BUILD } from "./served-checkout";
 import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
-const servedCheckouts = temporaryDirectory("skill-scenarios-served-checkouts", {
-  removeInBackground: true,
-});
+const servedCheckouts = temporaryDirectory("skill-scenarios-served-checkouts");
 
 /** The import path of Dispatch's packages in a planted module. */
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
 /** The module declaration shared by the planted Dispatch modules. */
 const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 
-/** The tests' parser, built from this repository's envoy module, or opened where a build is kept
- *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
+/** The tests' parser: the build the run names (SKILL_SCENARIOS_DISPATCH_BLOCKS, or Bazel's
+ *  :repository_parsers, which //packages/pi-legion:bun_test names), else built from this
+ *  repository's envoy module or opened where a build is kept (repositoryParser). */
 const built = repositoryParser();
 
 /** Git as the served-checkout rows run it in `cwd`: hooks off, file transport only, and a fixture
@@ -107,7 +111,7 @@ function servedGit(cwd: string, ...args: string[]): string {
 let servedOrigins: { source: string; shallow: string; commit: string } | undefined;
 
 /** The origins both served-checkout rows read, planted once: `source`, a repository of one file
- *  whose served commit has a child that changes that file, which stands in for the public origin;
+ *  whose served commit has a child that changes that file, which stands in for this repository;
  *  and `shallow`, a depth-1 clone of it, which holds the child and not the served commit, as a
  *  depth-1 checkout misses an older served commit. A planted repository keeps the clones, the fetch
  *  and the checkout to that one file rather than this repository's tree, and holds no commit of
@@ -146,28 +150,31 @@ function plantedOrigins() {
   return servedOrigins;
 }
 
-// Catches a served checkout fetched from the fallback although the repository holds the commit (the
-// held row's fallback does not exist), or from the repository although it does not (the depth-1
-// clone misses the commit), or a checkout left at another commit or tree than the served one's.
-for (const holds of [false, true]) {
-  test(
-    holds
-      ? "a served commit held by the repository is checked out without reaching the fallback"
-      : "a served commit absent from a depth-1 repository is checked out from the fallback",
-    ...rowWithLimit(() => {
-      const { source, shallow, commit } = plantedOrigins();
-      const checkout = path.join(servedCheckouts, holds ? "held" : "missing");
-      checkoutServed(
-        commit,
-        checkout,
-        holds ? source : shallow,
-        holds ? path.join(servedCheckouts, "no-fallback") : source
-      );
-      expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
-      expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
-    }, PARSER_BUILD)
-  );
-}
+// Catches a served checkout made although the repository lacks the commit (a fetch from anywhere
+// else, which no test may reach), or refused although it holds it, or left at another commit or
+// tree than the served one's.
+test(
+  "a served commit held by the repository is checked out from it",
+  ...rowWithLimit(() => {
+    const { source, commit } = plantedOrigins();
+    const checkout = path.join(servedCheckouts, "held");
+    checkoutServed(commit, checkout, source);
+    expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
+    expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
+  }, PARSER_BUILD)
+);
+
+test(
+  "a served commit absent from a depth-1 repository is refused, naming where to declare it",
+  ...rowWithLimit(() => {
+    const { shallow, commit } = plantedOrigins();
+    const checkout = path.join(servedCheckouts, "missing");
+    expect(() => checkoutServed(commit, checkout, shallow)).toThrow(
+      "//packages/pi-legion:served_parsers"
+    );
+    expect(existsSync(checkout)).toBe(false);
+  }, PARSER_BUILD)
+);
 
 test("uncommitted parser sources have distinct stable kept-build keys", () => {
   const directory = fresh();
@@ -240,8 +247,10 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
 // The module declares what the ask-state, coverage and block-id glues read, which have no form for
 // a package that declares none of it, so the selector chooses a form of each and Go runs. The
-// control is this repository's envoy module, which the tests build the program in and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists.
+// control is this repository's envoy module, which the tests' parser is built from and which
+// declares writeHandlerError with the request and the four names DOCS_NAMES lists: built by the
+// test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null id
+// (REPOSITORY_BUILD), which that build is stamped with.
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
@@ -265,13 +274,35 @@ test(
       )
     );
     const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+    const stamp =
+      prebuiltProgram("SKILL_SCENARIOS_REPOSITORY_PARSERS") === undefined
+        ? head.stdout.toString().trim()
+        : REPOSITORY_BUILD;
     expect([built.commit, built.glue, built.docsGlue]).toEqual([
-      head.stdout.toString().trim(),
+      stamp,
       "writeHandlerError(w, r, err)",
       "SeedRendering and ReplacementRendering",
     ]);
   }, PARSER_BUILD)
 );
+
+// Catches: the test's own build of the tests' parser (repositoryParser where the run names no
+// build) made from another module than this repository's packages/envoy, or at or named as another
+// commit than this repository's HEAD, so it answers as another commit's parser. The build stands
+// in for go's: it notes the module and the commit it is handed, and writes a program that names
+// that commit, the glues' forms and the declarations, as `dispatch-blocks built` does, which the
+// kept build opens. The control on the real build is the row above, where the test builds it.
+test("the checkout's own build of the tests' parser is of packages/envoy at this repository's commit, and names it", () => {
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+  const asked: [string, string][] = [];
+  const parser = checkoutParser(fresh(), (module, commit, binary) => {
+    asked.push([module, commit]);
+    const names = { commit, glue: built.glue, docsGlue: built.docsGlue, declares: built.declares };
+    writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(names)}'\n`, { mode: 0o755 });
+  });
+  expect(asked).toEqual([[ENVOY_MODULE, head.stdout.toString().trim()]]);
+  expect(parser.commit).toBe(head.stdout.toString().trim());
+});
 
 // Catches: a glue's form chosen by anything but the declaration of writeHandlerError the module's
 // api package holds, so a module that declares it without the request gets the call with the
@@ -2010,6 +2041,143 @@ test("the block-id glue selects buildable forms and refuses another declaration"
   const mismatched = probe(blockIdModule("map"), struct.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("node.ID undefined");
+});
+
+/** The import path of the CRDT library Dispatch writes its documents with, whose types the
+ *  fork-copy glue's forms name. */
+const CRDT = "github.com/reearth/ygo/crdt";
+
+/** The pmdoc package's declarations the fork-copy glue reads, beside the Update every package
+ *  declares, as a commit declares each, each naming itself and the trees it is given in its error:
+ *  none; UpdateHolding as Dispatch declares it; and UpdateHolding of another signature, which no
+ *  form calls. */
+const FORK_COPY_DECLARATIONS = {
+  undeclared: [],
+  declared: [
+    'func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error { return errors.New("UpdateHolding " + want.Type + " " + held.Type) }',
+  ],
+  other: [
+    'func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error { return errors.New("UpdateHolding " + want.Type) }',
+  ],
+} as const;
+
+/** A planted module whose pmdoc package declares Update and the declarations `form` names
+ *  (FORK_COPY_DECLARATIONS), beside a stand-in of the CRDT library that its go.mod puts in the
+ *  library's place, so its probe builds with no download, and a Probe that copies the tree "live"
+ *  through the fork-copy glue's form. */
+function forkCopyModule(form: keyof typeof FORK_COPY_DECLARATIONS): string {
+  return plantedModule({
+    "go.mod": [
+      ...GO_MOD,
+      "",
+      "require github.com/reearth/ygo v0.0.0",
+      "",
+      "replace github.com/reearth/ygo => ./ygo",
+    ],
+    "ygo/go.mod": ["module github.com/reearth/ygo", "", GO_MOD[2]],
+    "ygo/crdt/crdt.go": [
+      "package crdt",
+      "",
+      "type Transaction struct{}",
+      "type YXmlFragment struct{}",
+    ],
+    "internal/dispatch/pmdoc/update.go": [
+      "package pmdoc",
+      "",
+      `import (\n\t"errors"\n\n\t"${CRDT}"\n)`,
+      "",
+      'func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error { return errors.New("Update " + want.Type) }',
+      ...FORK_COPY_DECLARATIONS[form],
+    ],
+    "internal/dispatch/pmdoc/probe.go": [
+      "package pmdoc",
+      "",
+      `import "${CRDT}"`,
+      "",
+      "func Probe() string {",
+      '\treturn text(SkillScenariosForkCopy(&crdt.Transaction{}, &crdt.YXmlFragment{}, &Node{Type: "live"}))',
+      "}",
+      "",
+      ...ERROR_TEXT_HELPER,
+    ],
+  });
+}
+
+// Both forms copy the held tree with the write their package declares: the declaring form with
+// UpdateHolding, judged against that tree itself, the other with Update. Another signature of
+// UpdateHolding is refused, and the declaring form cannot build without UpdateHolding.
+test("the fork-copy glue selects buildable forms and refuses another signature", () => {
+  const commit = "5".repeat(40);
+  const { declared, undeclared } = FORK_COPY_GLUE.forms;
+  expect(forkCopyGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  const holding = forkCopyModule("declared");
+  const updating = forkCopyModule("undeclared");
+  expect([holding, updating].map((module) => forkCopyGlue(module, commit))).toEqual([
+    declared.source,
+    undeclared.source,
+  ]);
+  const other = forkCopyModule("other");
+  expect(() => forkCopyGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its fork-copy glue matches what ${path.join(other, "internal", "dispatch", "pmdoc")} declares of UpdateHolding: ${FORK_COPY_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[FORK_COPY_GLUE.placed, source]], "pmdoc"));
+  for (const [module, answered] of [
+    [holding, "UpdateHolding live live"],
+    [updating, "Update live"],
+  ] as const) {
+    const called = probe(module, forkCopyGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
+  const mismatched = probe(forkCopyModule("undeclared"), declared.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: UpdateHolding");
+});
+
+// Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
+// refuses an element the held document stores and this build cannot write, here the task's issue,
+// so the anchor answers that refusal where Dispatch marks the quote. This build creates both size
+// and issue, so the parser installs its embedded schema as of the version below size's
+// creatable_since, the build before the raise, as Dispatch installs a store's schema
+// (pmdoc.Install). Negative control: the fork-copy glue's declaring form
+// (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live) in place of
+// UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which then reads
+// the anchor's refusal.
+test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
+  const schema = JSON.parse(built.embeddedSchema());
+  schema.version =
+    schema.types.find((type: { name: string }) => type.name === "plan_task").attributes.size
+      .creatable_since - 1;
+  const parser = built.under(caseBlockSchema(schema).staged);
+  const plan = (attributes: string) =>
+    `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;
+  // Until the raise that creates a size, a build writes one as a version-16 build does, its
+  // count followed by `m`, so a new document may hold one; it reads a task's issue and writes
+  // none, so a document holds one only as a later build stored it, which the held text keeps.
+  const held = ' size="90m" issue="dispatch://ACME-2"';
+  expect(isRefusal(parser.seed(plan("")))).toBe(false);
+  expect(isRefusal(parser.seed(plan(' size="90m"')))).toBe(false);
+  expect(isRefusal(parser.seed(plan(' issue="dispatch://ACME-2"')))).toBe(true);
+  const document = parser.blocks(plan(held));
+  if (isRefusal(document)) throw new Error(document.body.error);
+  expect(document.markdown).toContain(`{#task${held}}`);
+  const [task, body] = document.blocks;
+  expect([task?.type, body?.type]).toEqual(["plan_task", "paragraph"]);
+  expect(task?.attributes).toContainEqual({ name: "size", value: 90, kind: "minutes" });
+  expect(task?.attributes).toContainEqual({
+    name: "issue",
+    value: "dispatch://ACME-2",
+    kind: "issue",
+  });
+  // Dispatch's anchor names the innermost block that holds the quote (readAnchored,
+  // pmdoc.BlockIDForRange): the paragraph of the task's text.
+  expect(
+    parser.anchor(document, "open asks", undefined, "cmt-size", {
+      kind: "session",
+      id: "ses-owner",
+    })
+  ).toEqual({ quote: "open asks", block_id: body?.id });
 });
 
 /** The docs package's declarations the coverage glue reads, as a commit declares each: an

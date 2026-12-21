@@ -412,7 +412,7 @@ SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
@@ -4374,9 +4374,24 @@ run_replay_logged() { go_on "replay $1" run_replay "$@"; }
 # ---- collect --------------------------------------------------------------------------------------
 
 # zstd_compress: stdin to stdout as zstd (level 19), through the zstandard wheel at a pinned
-# version; the worker image carries no zstd command.
+# version; the worker image carries no zstd command. uv fetches the wheel into its cache first, in a
+# call of its own on no standard input, and the compression then runs from that cache with
+# --offline, so no fetch reads the stream and one that fails leaves it unread. uv bounds only each
+# request it sends (four tries of its 30 s timeout: about 125 s against an index that accepts and
+# never answers), so the fetch is bounded at ZSTD_FETCH_SECONDS in all: a fetch into an empty cache
+# takes about 2 s, and the bound leaves room for a slow index and for one of uv's own retries.
+ZSTD_WHEEL=zstandard==0.23.0
+ZSTD_FETCH_SECONDS=60
 zstd_compress() {
-  uv run -q --with zstandard==0.23.0 --no-project python3 -c \
+  local rc=0 why
+  timeout "$ZSTD_FETCH_SECONDS" uv run -q --with "$ZSTD_WHEEL" --no-project python3 -c 'import zstandard' </dev/null || rc=$?
+  if ((rc != 0)); then
+    why="uv exited $rc (its words above)"
+    ((rc != 124)) || why="it did not end within $ZSTD_FETCH_SECONDS s"
+    note "fetching $ZSTD_WHEEL into uv's cache failed: $why"
+    return 1
+  fi
+  uv run -q --offline --with "$ZSTD_WHEEL" --no-project python3 -c \
     'import sys, zstandard; zstandard.ZstdCompressor(level=19, threads=-1).copy_stream(sys.stdin.buffer, sys.stdout.buffer)'
 }
 

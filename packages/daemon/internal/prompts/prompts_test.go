@@ -19,7 +19,7 @@ type composition struct {
 }
 
 // everyComposition covers both architects, each phase worker, each sub-owner, and both
-// controller launches so their byte ceilings measure the actual assembled text.
+// controller launches.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {
@@ -127,7 +127,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	if _, err := New(stateDir); err != nil {
 		t.Fatalf("second New: %v", err)
 	}
-	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != rolePart(t, "merger.md") {
+	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != string(forReview([]byte(rolePart(t, "merger.md")), ReviewApprove)) {
 		t.Errorf("merger.md after the second New = %q, %v; want the running daemon's part", got, err)
 	}
 	if info, err := os.Stat(snapshot("tester.md")); err != nil || !info.ModTime().Equal(written) {
@@ -157,7 +157,7 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 			}
 			text := string(section)
 			if !strings.Contains(text, "## Workflow\n") || !strings.Contains(text, "## Working with Legion\n") ||
-				!strings.HasSuffix(rolePart(t, file), text) {
+				!strings.HasSuffix(string(forReview([]byte(rolePart(t, file)), ReviewApprove)), text) {
 				t.Errorf("rebuilt %s keeps %q, want its workflow and Legion mechanics", role, section)
 			}
 			if got, want := strings.Contains(text, "## Principles\n"), role != claim.RolePlanner; got != want {

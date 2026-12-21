@@ -3,8 +3,8 @@
 // browser suite seeds its pending requests with.
 //
 // It stays separate from internal/cipher/ciphertest so command consumers need not link the
-// broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's ci-filters job
-// refuses commands that link testcontainers (.github/scripts/testcontainers_links.py).
+// broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's test-arm64 job
+// refuses commands that link testcontainers (//.github/scripts:testcontainers_links).
 package podclient
 
 import (
@@ -179,7 +179,7 @@ func (b Pods) AskWithReason(p Pod, secretName, reason string) RequestReply {
 	if err != nil {
 		b.T.Fatalf("sign %s's request for %s: %v", p.RuntimeID, secretName, err)
 	}
-	status, answer := b.signed(p, http.MethodPost, "/v1/requests", map[string]any{"request": request, "session_id": nil})
+	status, answer := b.Signed(p, http.MethodPost, "/v1/requests", map[string]any{"request": request, "session_id": nil})
 	if status != http.StatusOK {
 		b.T.Fatalf("%s's POST /v1/requests for %s = %d %s, want 200", p.RuntimeID, secretName, status, answer)
 	}
@@ -188,11 +188,57 @@ func (b Pods) AskWithReason(p Pod, secretName, reason string) RequestReply {
 	return reply
 }
 
+// Request is one POST /v1/requests a pod sends (Send): the agent secrets its signed request
+// object names, the lifetime it signs (nil for none, which takes the broker's default), the one
+// location it signs as its target ("" for none), the body's github_app field, an earlier client's
+// narrowing (nil for none), and, for a successor request, Replaces, the id of the grant it
+// replaces ("" for an ordinary request).
+type Request struct {
+	Names           []string
+	LifetimeSeconds *int
+	Target          string
+	GitHubApp       json.RawMessage
+	Replaces        string
+}
+
+// Body is the POST /v1/requests body p sends for req: a request object p signs for the broker at
+// Base, naming why it asks, and req's github_app field and replaces where it names them.
+func (b Pods) Body(p Pod, req Request) map[string]any {
+	b.T.Helper()
+	var locations []string
+	if req.Target != "" {
+		locations = []string{req.Target}
+	}
+	details := make([]record.AuthorizationDetail, 0, len(req.Names))
+	for _, name := range req.Names {
+		details = append(details, record.AuthorizationDetail{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations})
+	}
+	request, err := record.Sign(p.Key, b.Base, details, p.RuntimeID+" needs its secrets", "", req.LifetimeSeconds, time.Now())
+	if err != nil {
+		b.T.Fatalf("sign %s's request for %v: %v", p.RuntimeID, req.Names, err)
+	}
+	body := map[string]any{"request": request, "session_id": nil}
+	if req.GitHubApp != nil {
+		body["github_app"] = req.GitHubApp
+	}
+	if req.Replaces != "" {
+		body["replaces"] = req.Replaces
+	}
+	return body
+}
+
+// Send has p send req and answers the broker's status and answer as they came, a refusal's
+// among them, so a caller reads what the broker answered whatever it was.
+func (b Pods) Send(p Pod, req Request) (int, []byte) {
+	b.T.Helper()
+	return b.Signed(p, http.MethodPost, "/v1/requests", b.Body(p, req))
+}
+
 // State reads request id's state as p, the pod that made it.
 func (b Pods) State(p Pod, id string) RequestReply {
 	b.T.Helper()
 	path := "/v1/requests/" + id
-	status, answer := b.signed(p, http.MethodGet, path, nil)
+	status, answer := b.Signed(p, http.MethodGet, path, nil)
 	if status != http.StatusOK {
 		b.T.Fatalf("%s's GET %s = %d %s, want 200", p.RuntimeID, path, status, answer)
 	}
@@ -205,7 +251,7 @@ func (b Pods) State(p Pod, id string) RequestReply {
 func (b Pods) Cancel(p Pod, id string) {
 	b.T.Helper()
 	path := "/v1/requests/" + id + "/cancel"
-	if status, answer := b.signed(p, http.MethodPost, path, nil); status != http.StatusOK {
+	if status, answer := b.Signed(p, http.MethodPost, path, nil); status != http.StatusOK {
 		b.T.Fatalf("%s's POST %s = %d %s, want 200", p.RuntimeID, path, status, answer)
 	}
 }
@@ -213,7 +259,7 @@ func (b Pods) Cancel(p Pod, id string) {
 // Values has p read the values of its grant grantID.
 func (b Pods) Values(p Pod, grantID string) map[string]string {
 	b.T.Helper()
-	status, answer := b.signed(p, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
+	status, answer := b.Signed(p, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
 	if status != http.StatusOK {
 		b.T.Fatalf("%s's grant values = %d %s, want 200", p.RuntimeID, status, answer)
 	}
@@ -234,8 +280,9 @@ func (b Pods) newKey() *ecdsa.PrivateKey {
 	return key
 }
 
-// signed sends body to path with p's proof of its enrollment.
-func (b Pods) signed(p Pod, method, path string, body any) (int, []byte) {
+// Signed sends body to path with p's proof of its enrollment and answers the status and the
+// answer as they came.
+func (b Pods) Signed(p Pod, method, path string, body any) (int, []byte) {
 	b.T.Helper()
 	proofHeader, err := proof.Sign(p.Key, p.EnrollmentID, method, b.Base+path, time.Now())
 	if err != nil {

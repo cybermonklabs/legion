@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // RegisterRequest is the first call an agent makes: the Oh My Pi plugin reads the boot token off
@@ -121,10 +123,9 @@ const (
 )
 
 // TurnCodeCyberPolicy is the one class of a refused turn the daemon reads off its report
-// (TurnOutcomeRequest.Code): OpenAI refused the session's content for cyber policy, or Oh My Pi
-// held a request after such a refusal. It is Oh My Pi's own word for the class, the `code` its
-// prompt_result carries for the same refusal.
-const TurnCodeCyberPolicy = "cyber_policy"
+// (TurnOutcomeRequest.Code): OpenAI refused the session's content for cyber policy. It is Oh My
+// Pi's own word for the class, the `code` its prompt_result carries for the same refusal.
+const TurnCodeCyberPolicy = fault.CyberPolicy
 
 // TurnOutcomeCaller is one of the two identities a turn outcome is reported under, and the type
 // of whichever one its body named (TurnOutcomeRequest.Caller). They are two types rather than
@@ -230,9 +231,9 @@ func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
 // (dispatch://INFRA-4508), so only one kind of report does: that of a turn that ran no prompt of
 // the daemon's (TurnOutcomeRequest.Unprompted) and that the provider refused with a status that
 // cannot clear, a 4xx other than 401, 403, 408 and 429, and that the producer did not class as
-// OpenAI's cyber-policy refusal (TurnOutcomeRequest.Code). It fails the claim at once and holds
-// the issue for its architect, as such a prompt's result does. A refusal with that class fails
-// nothing, whatever its status; a daemon before this one failed the claim for it under cause
+// OpenAI's cyber-policy refusal (TurnOutcomeRequest.Code). It fails the claim at once, as such
+// a prompt's result does; the workflow decides how to handle the failure. A refusal with that class
+// fails nothing, whatever its status; a daemon before this one failed the claim for it under cause
 // cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
 // run to the launch failure limit. This is where the rule is stated, with its TypeScript mirror
 // (LegionTurnOutcomeResponse in packages/contracts/src/legion-api.ts); every other reader of
@@ -309,6 +310,9 @@ type Refusal struct {
 }
 
 func (r Refusal) Error() string { return r.Message }
+
+// RetiredClaimCode identifies a report refused because its claim has retired.
+const RetiredClaimCode = "CLAIM_RETIRED"
 
 var (
 	// InvalidBootToken: the token on the pane is unknown, already spent on another session, or

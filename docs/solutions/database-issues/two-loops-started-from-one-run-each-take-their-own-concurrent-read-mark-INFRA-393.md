@@ -17,11 +17,11 @@ related_issues:
 
 # Two loops started from one Run each take their own concurrent-read mark, and a test drives both through Run
 
-- A context marked with `store.WithTransactionTracking` stands for **one** caller. The Dispatch
+- A context marked with `poolguard.WithTransactionTracking` stands for **one** caller. The Dispatch
   pool refuses that caller a second connection while it holds one (`store/pool.go`), and two
   goroutines that share the mark count as one caller holding one connection.
 - So when a `Run` starts two long-lived loops (a periodic pass beside a scan or poll loop), give
-  each loop its own mark in `Run`: `store.ForConcurrentRead(ctx)` once per loop
+  each loop its own mark in `Run`: `poolguard.ForConcurrentRead(ctx)` once per loop
   (`embedqueue/queue.go`, `Run`). `packages/envoy/AGENTS.md`'s `ForConcurrentRead` paragraph
   says this for reads side by side within one request. It holds just as much for background loops,
   where the failure shows only under load.

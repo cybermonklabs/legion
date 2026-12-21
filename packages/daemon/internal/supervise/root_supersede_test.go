@@ -96,6 +96,7 @@ func heldUnconfirmed(h *harness, task RequestDeliver) {
 // dispatch://INFRA-2614, sent a re-admitted architect the generation-1 task that told it the tree
 // was open at generation 1 and that no message was coming, while the tree's children ran.
 func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) {
+	t.Parallel()
 	for _, held := range holdings {
 		for _, c := range []struct {
 			name       string
@@ -152,6 +153,7 @@ func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) 
 // be confirmed by it and retired unsent at its end. So the newer entry's task is refused, as any
 // task behind an untaken one is, and the row that carries it is retried.
 func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateReady)
 	old, newer := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2)
@@ -188,6 +190,7 @@ func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *test
 // says why the pod came back, which no entry's task says, so no entry's task takes its place
 // (Delivery.SupersededBy). In each the older task is the one the agent is sent once it comes up.
 func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T) {
+	t.Parallel()
 	for _, held := range holdings {
 		for _, c := range []struct {
 			name       string
@@ -255,6 +258,7 @@ func unheardRootTask(t *testing.T, task RequestDeliver) *harness {
 // start that carries no task, and one whose task is of no entry, supersede nothing, so the held
 // task is sent at the start as before.
 func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
+	t.Parallel()
 	held, newer, noEntry := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2), startTask(rootToken, 15, 2, 0)
 	for _, c := range []struct {
 		name string
@@ -301,6 +305,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 // delivered and is the next prompt after the wake's. Retired in the wake's place instead, the
 // wake's sentence was never taken by a turn.
 func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testing.T) {
+	t.Parallel()
 	for _, held := range holdings {
 		t.Run(held.name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
@@ -333,6 +338,7 @@ func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testin
 // start's own task is refused behind it and its row retried, and it is delivered once the wake's
 // turn is over.
 func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
+	t.Parallel()
 	wake := wakeTask(3, 2)
 	for _, c := range []struct {
 		name string

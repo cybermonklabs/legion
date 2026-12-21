@@ -1,50 +1,149 @@
 #!/usr/bin/env bash
-# The fill of the shared Bazel repository cache that each job of .github/workflows/ci.yaml restores
+# The fill of the shared Bazel repository cache that the jobs of .github/workflows/ci.yaml restore
 # through .github/actions/setup-bazel: on a push to main, .github/workflows/ci-caches.yaml fills one
-# repository cache per OS and architecture (bazel-repository). Merge groups and pull requests
-# restore it and save nothing. Builds and test results are the remote cache's
-# (.github/ci-notes/ci-caches.md#the-remote-cache): this fill executes no build action and no test.
+# repository cache per OS and architecture (its bazel-repository job). Merge groups and pull
+# requests restore it and save nothing. Builds and test results are the remote cache's
+# (.github/ci-notes/ci-caches.md#the-remote-cache): this fill runs no test and executes no build action.
+#
+# What it fills comes from the build graph and from ci.yaml alone: no catalog of configurations is
+# read.
 #
 #   platforms
 #       Prints, as one JSON array, one {os, arch, runner} entry per distinct (OS, architecture) on
-#       which any job restores the shared repository cache: each sub-job that sets Bazel up with
-#       its cache restore enabled (configured populations read from .github/ci/configurations.json
-#       with their unchanged executor setup/cache shapes), and ci.yaml's `changes` job. Each entry
-#       carries the OS and the architecture that runner gives the restore's key (runner.os,
-#       runner.arch): Linux, and ARM64 for a label ending in -arm, X64 otherwise; ci-caches.yaml
-#       checks its runner agrees before it fills. A label of another shape stops it. Used as the
-#       matrix of ci-caches.yaml's bazel-repository job.
+#       which a job restores the shared repository cache: a job of ci.yaml, or of a workflow ci.yaml
+#       calls (`uses: ./.github/workflows/...`, followed through every call), that has a
+#       ./.github/actions/setup-bazel step whose `restore-cache` is not 'false'. Each runner label
+#       gives the OS and the architecture the restore's key reads (runner.os, runner.arch): Linux,
+#       and ARM64 for a label ending in -arm, X64 otherwise; a label of another shape, an expression
+#       among them, stops it. Of the labels on one platform the first in sort order is printed.
+#       Used as the matrix of ci-caches.yaml's bazel-repository job.
 #
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
-#       --config=ci --keep_going --nobuild //...` (covering changes, lint's graph queries and every
-#       non-manual target under the default configuration) and `--nobuild` for every distinct
-#       --config=<x> set used by jobs on that platform (over the union of their units' patterns,
-#       covering manual targets and tag-gated dependencies), executing zero build actions. Any
+#       --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //...` (every
+#       non-manual target, under the default configuration), then, on the platform ci.yaml's
+#       targets job runs on, `bazel mod graph --output=json`, the module graph that job's bazel-diff
+#       reads, whose module archives no --nobuild analysis fetches, then `--nobuild` over that
+#       platform's class population, which covers the manual targets the legs run. The population is
+#       `tests(//...)` except the tests a held tag marks (targets.py's HELD_TAGS, ci-inner and
+#       ci-service-inner: a wrapper's or a service runner's inner test, which only the test that
+#       holds it runs), cut by the class tags to the classes whose test job runs on that platform:
+#       test-arm64 runs the arm64 class (no `x86_64` or `browser` tag), test-x86_64 the x86_64 class
+#       (`x86_64` and not `browser`), and
+#       test-browser the browser class (`browser`), each on its job's runner. A platform whose jobs
+#       include no test job gets the //... analysis alone. No build action is executed. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
 #       only repository cache entries read or written by this run (newer than the moment this verb
 #       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
+#       Explicit targets incompatible with the platform are skipped; other analysis errors fail the fill.
 #       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
 #
 # BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
 set -euo pipefail
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 bazel=${BAZEL:-bazel}
+
+# jobs_of <verb> [<os> <arch>]: reads ci.yaml's jobs. `platforms` prints the platforms' JSON;
+# `classes` prints, one a line, the classes whose test job runs on <os>/<arch>, and fails when no
+# job restores the repository cache there; `selector` prints true where ci.yaml's targets job,
+# whose bazel-diff reads the module graph, restores it on <os>/<arch>, and false elsewhere.
+jobs_of() {
+  python3 - "$@" <<'PY'
+import json
+import re
+import sys
+
+import yaml
+
+ROOT = ".github/workflows/ci.yaml"
+SETUP = "./.github/actions/setup-bazel"
+RUNNER = re.compile(r"^ubuntu-[0-9.]+(-arm)?$")
+CLASSES = {"test-arm64": "arm64", "test-x86_64": "x86_64", "test-browser": "browser"}
+
+
+def fail(message):
+    sys.stderr.write(f"::error::cache-fill: {message}\n")
+    sys.exit(1)
+
+
+def platform_of(runner, label):
+    if not isinstance(runner, str) or not RUNNER.match(runner):
+        fail(
+            f"{label} runs Bazel on {runner}, a runner label whose OS and architecture "
+            "bazel/cache-fill.sh does not know"
+        )
+    return ("Linux", "ARM64" if runner.endswith("-arm") else "X64")
+
+
+def restores(step):
+    if not isinstance(step, dict) or step.get("uses") != SETUP:
+        return False
+    return str((step.get("with") or {}).get("restore-cache", "true")).lower() != "false"
+
+
+def jobs(path, prefix, seen):
+    """(label, job id, runner) of every job of path, and of every workflow it calls, that restores
+    the repository cache."""
+    with open(path) as handle:
+        document = yaml.safe_load(handle) or {}
+    for name, job in (document.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        label = f"{prefix}{name}"
+        uses = job.get("uses")
+        if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
+            called = uses[2:].split("@")[0]
+            if called not in seen:
+                yield from jobs(called, f"{label}/", seen | {called})
+            continue
+        if any(restores(step) for step in job.get("steps") or []):
+            yield label, name, job.get("runs-on")
+
+
+found = [(label, name, runner, platform_of(runner, label)) for label, name, runner in jobs(ROOT, "", {ROOT})]
+if sys.argv[1] == "platforms":
+    first = {}
+    for _, _, runner, platform in found:
+        if platform not in first or runner < first[platform]:
+            first[platform] = runner
+    print(json.dumps([{"os": os, "arch": arch, "runner": first[(os, arch)]} for os, arch in sorted(first)], separators=(",", ":")))
+elif sys.argv[1] == "selector":
+    want = (sys.argv[2], sys.argv[3])
+    print("true" if any(label == "targets" and platform == want for label, _, _, platform in found) else "false")
+else:
+    want = (sys.argv[2], sys.argv[3])
+    here = [(label, name) for label, name, _, platform in found if platform == want]
+    if not here:
+        fail(f"no job restores Bazel caches on {want[0]}/{want[1]}, so there is nothing to fill")
+    for name in sorted({CLASSES[name] for label, name in here if label == name and name in CLASSES}):
+        print(name)
+PY
+}
+
+# held_tags: one a line, the tags of the tests only the test that holds them runs, which the
+# targets job's queries leave out: targets.py's HELD_TAGS, read from that file so the fill's
+# population and the legs' cannot drift apart.
+held_tags() {
+  python3 - <<'PY'
+import ast
+import sys
+
+PATH = ".github/scripts/ci-targets/targets.py"
+with open(PATH) as handle:
+    module = ast.parse(handle.read(), PATH)
+for node in module.body:
+    if isinstance(node, ast.Assign) and [getattr(target, "id", None) for target in node.targets] == ["HELD_TAGS"]:
+        print("\n".join(ast.literal_eval(node.value)))
+        sys.exit(0)
+sys.stderr.write(f"::error::cache-fill: {PATH} assigns no HELD_TAGS\n")
+sys.exit(1)
+PY
+}
 
 case "${1:-}" in
   platforms)
     [ "$#" -eq 1 ] || { echo "usage: bazel/cache-fill.sh platforms" >&2; exit 2; }
-    first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
-    python3 "$script_dir/bazel_patterns.py" inventory | jq -c --arg first "$first" '
-      [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache) | {job: $job, runner: .runs_on}]
-      + [{job: "changes", runner: $first}]
-      | map(if (.runner | test("^ubuntu-[0-9.]+(-arm)?$")) then
-              {os: "Linux", arch: (if (.runner | endswith("-arm")) then "ARM64" else "X64" end), runner: .runner}
-            else error("\(.job) runs Bazel on \(.runner), a runner label whose OS and architecture bazel/cache-fill.sh does not know")
-            end)
-      | group_by([.os, .arch])
-      | map(sort_by(.runner)[0])'
+    jobs_of platforms
     ;;
   repository)
     [ "$#" -eq 3 ] || { echo "usage: bazel/cache-fill.sh repository <os> <arch>" >&2; exit 2; }
@@ -57,98 +156,66 @@ case "${1:-}" in
     mkdir -p "$REPOSITORY_CACHE"
     # The moment the fill starts: every entry older than it after the fetches is one they never read.
     touch "$work/stamp"
+    # The classes whose test job runs here; a platform no job restores on fails by name.
+    found=$(jobs_of classes "$os" "$arch") || exit 1
+    mapfile -t classes < <(sed '/^$/d' <<< "$found")
     failed=0
     # fetch_batch <name> <bazel build argument...>: one --nobuild analysis, counted when it fails.
     fetch_batch() {
       local name=$1
       shift
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*"
-      if ! "$bazel" build --config=ci --keep_going --nobuild "$@"; then
+      if ! "$bazel" build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets "$@"; then
         echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed"
         failed=1
       fi
       echo "::endgroup::"
     }
-    first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
-    python3 "$script_dir/bazel_patterns.py" inventory > "$work/units.json"
-    python3 - "$work/units.json" "$first" "$os" "$arch" "$work/fetches.jsonl" <<'PY'
-import json
-import re
-import sys
-from collections import defaultdict
-
-units_path, first_runner, want_os, want_arch, out_path = sys.argv[1:6]
-runner_re = re.compile(r"^ubuntu-[0-9.]+(-arm)?$")
-
-def platform_of(runner, label):
-    if not runner_re.match(runner):
-        sys.stderr.write(
-            f"::error::cache-fill: {label} runs Bazel on {runner}, a runner label whose OS and architecture bazel/cache-fill.sh does not know\n"
-        )
-        sys.exit(1)
-    return ("Linux", "ARM64" if runner.endswith("-arm") else "X64")
-
-units_by_job = json.load(open(units_path))
-has_changes = platform_of(first_runner, "changes") == (want_os, want_arch)
-groups = defaultdict(list)
-seen = set()
-for job, jmap in sorted(units_by_job.items()):
-    for unit, entry in sorted(jmap.items()):
-        patterns = list(entry["patterns"])
-        for run in entry["runs"]:
-            if not run["setup_bazel"] or not run["restore_cache"]:
-                continue
-            if platform_of(run["runs_on"], job) != (want_os, want_arch):
-                continue
-            if not run["steps"]:
-                key = ((), tuple(patterns))
-                if key not in seen:
-                    seen.add(key)
-                    groups[()].append((f"{job}/{unit}", patterns))
-            else:
-                for step in run["steps"]:
-                    configs = tuple(sorted(f for f in step["flags"] if f.startswith("--config=")))
-                    key = (configs, tuple(patterns))
-                    if key not in seen:
-                        seen.add(key)
-                        groups[configs].append((f"{job}/{unit}", patterns))
-
-if not has_changes and not groups:
-    sys.stderr.write(
-        f"::error::cache-fill: no job restores Bazel caches on {want_os}/{want_arch}, so there is nothing to fill\n"
-    )
-    sys.exit(1)
-
-batches = []
-for configs, items in sorted(groups.items()):
-    base_name = ",".join(c.removeprefix("--config=") for c in configs) or "default"
-    neg = [(u, p) for u, p in items if any(x.startswith("-") for x in p)]
-    pos = [(u, p) for u, p in items if not any(x.startswith("-") for x in p)]
-    pos_pats = list(dict.fromkeys(x for _, p in pos for x in p))
-    lead, rest = neg[:1], neg[1:]
-    lead_pats = [x for _, p in lead for x in p] + pos_pats
-    idx = 0
-    if lead or pos:
-        idx += 1
-        batches.append({"name": base_name, "configs": list(configs), "patterns": lead_pats})
-    for _, p in rest:
-        idx += 1
-        batches.append({"name": f"{base_name}#{idx}", "configs": list(configs), "patterns": p})
-
-with open(out_path, "w") as out:
-    for batch in batches:
-        out.write(json.dumps(batch) + "\n")
-PY
     fetch_batch graph //...
-    mapfile -t lines < "$work/fetches.jsonl"
-    n=0
-    for line in "${lines[@]}"; do
-      [ -n "$line" ] || continue
-      n=$((n + 1))
-      jq -r '.patterns[]' <<<"$line" > "$work/patterns-$n.txt"
-      mapfile -t configs < <(jq -r '.configs[]' <<<"$line")
-      fetch_batch "$(jq -r .name <<<"$line")" "${configs[@]}" --target_pattern_file="$work/patterns-$n.txt"
-    done
+    # The module graph bazel-diff reads in the `targets` job (`bazel mod graph --output=json`), on
+    # the platform that job runs on alone: it fetches module archives the analysis above never
+    # needs, such as rules_jvm_external's, so without them in the cache every pull request's
+    # selection downloads them from GitHub and fails while GitHub's release downloads do.
+    if [ "$(jobs_of selector "$os" "$arch")" = true ]; then
+      echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json"
+      if ! "$bazel" mod graph --output=json > /dev/null; then
+        echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed"
+        failed=1
+      fi
+      echo "::endgroup::"
+    fi
+    if [ "${#classes[@]}" -gt 0 ]; then
+      # The class queries of the `targets` job: the tests a leg can run, less the held tests only
+      # the tests that hold them run, cut to each class this platform's test jobs run.
+      held=""
+      tags=$(held_tags)
+      for tag in $tags; do held="$held except attr(tags, \"\\b$tag\\b\", //...)"; done
+      parts=()
+      for class in "${classes[@]}"; do
+        case $class in
+          arm64) parts+=('($t except attr(tags, "\bx86_64\b", $t) except attr(tags, "\bbrowser\b", $t))') ;;
+          x86_64) parts+=('(attr(tags, "\bx86_64\b", $t) except attr(tags, "\bbrowser\b", $t))') ;;
+          browser) parts+=('attr(tags, "\bbrowser\b", $t)') ;;
+        esac
+      done
+      union=${parts[0]}
+      for part in "${parts[@]:1}"; do union="$union + $part"; done
+      expression="let t = tests(//...)$held in $union"
+      name="classes ${classes[*]}"
+      echo "::group::cache-fill: repository ($os/$arch): $name: bazel query $expression"
+      if "$bazel" query --output=label "$expression" > "$work/population.txt"; then
+        echo "::endgroup::"
+        if [ -s "$work/population.txt" ]; then
+          fetch_batch "$name ($(wc -l < "$work/population.txt" | tr -d ' ') tests)" --target_pattern_file="$work/population.txt"
+        else
+          echo "cache-fill: repository ($os/$arch): $name: the population holds no test"
+        fi
+      else
+        echo "::endgroup::"
+        echo "::error::cache-fill: repository ($os/$arch): $name: bazel query $expression failed"
+        failed=1
+      fi
+    fi
     if [ "$failed" != 0 ]; then
       exit 1
     fi

@@ -14,7 +14,7 @@ import (
 // each configured rename's new name (`repository_renames`' `to`) over its old one (`from`) on every
 // stored column that holds a repository name, once GitHub shows the repository's transfer, at its
 // boot and at the end of an issue's pod (internal/daemon's renamePass).
-// PutIssue never moves a
+// PutStanding never moves a
 // recorded issue's repository, and the one writer that moves an issue onto another repository,
 // CorrectIssueRepository, records a correction: the repository the issue left and its moment,
 // which its next task names. A rename is no such move, since a pair's two names are one
@@ -65,12 +65,15 @@ const (
 	RenameTableMergeSnapshot    RenameTable = "merge_snapshot"
 	RenameTablePullRequestLinks RenameTable = "pull_request_links"
 	RenameTableOutbox           RenameTable = "outbox"
+	// RenameTableReviewAssignments is the pull request an architect assigned the issue's reviewer
+	// (ReviewAssignment), whose repository is the issue's.
+	RenameTableReviewAssignments RenameTable = "review_assignments"
 )
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox}
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments}
 
 // renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
 // (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
@@ -125,6 +128,8 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
 			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
 			and ($3::text[] is null or o.issue = any($3))`},
+		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
+			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -187,7 +192,8 @@ type RenameCollision struct {
 // RenameIssueRepository writes to over from, compared without case, on each column of issue's
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
 // requests, the pull requests a new generation of it cleared, its production check, its
-// repository note and its merge snapshot, with the repository of the merge its next change follows.
+// repository note and its merge snapshot, with the repository of the merge its next change follows,
+// its pull request links, its outbox rows that name a pull request and its review assignment.
 // It runs in the caller's transaction, so the rows of one
 // issue are written together or not at all, and a write of rows that name to already changes
 // nothing.
@@ -262,6 +268,14 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
+	// Each run names its pull request by its repository and number (Run.PullRequest), so the name a
+	// run keeps follows the row it names onto the new name. A run naming a row the clear above
+	// deleted, whose number another issue holds on the new name, keeps the old name: the new one
+	// names that other issue's pull request.
+	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3 where s.issue = $1 and lower(s.pr_repo) = lower($2)
+		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.pr_number)`, issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests the runs of %s name: %w", to, from, issue, err)
+	}
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (
 			delete from cleared_pull_requests where issue = $1 and lower(repo) = lower($2)
@@ -290,6 +304,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
 			where issue = $1 and kind in (` + string(renamedPayloadKinds) + `) and lower(payload->>'repo') = lower($2)`},
+		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 	} {
 		tag, err := tx.Exec(ctx, write.sql, issue, from, to)
 		if err != nil {

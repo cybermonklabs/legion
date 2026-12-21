@@ -32,7 +32,7 @@
 # the symlink puts at the fixture root.
 #
 # Run from anywhere: .github/scripts/check-readers-place.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_readers_place_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

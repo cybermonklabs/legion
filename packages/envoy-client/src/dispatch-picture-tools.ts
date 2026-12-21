@@ -15,7 +15,7 @@ import type {
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
-import { bodyWasCut, carriedItem, wholeCarriedBody } from "./delivery";
+import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
 import {
   type AsOfRead,
@@ -276,7 +276,7 @@ export async function eventTextsWhole(
   // Several events of one page can name the same comment or message, and every read of it
   // answers the same current body, so one read serves them all. The map is written before the
   // first await, so callbacks running together share the read rather than each starting one.
-  const reads = new Map<string, Promise<string | undefined>>();
+  const reads = new Map<string, Promise<WholeBody | undefined>>();
   const whole = await Promise.all(
     events.map(async (event) => {
       const item = bodyWasCut(event.payload) ? carriedItem(event) : undefined;
@@ -287,8 +287,10 @@ export async function eventTextsWhole(
         body = wholeCarriedBody(client, item, undefined, read);
         reads.set(key, body);
       }
-      const text = await body;
-      return text === undefined ? eventTexts(event) : [{ text, at: event.created_at }];
+      const stored = await body;
+      return stored === undefined
+        ? eventTexts(event)
+        : [{ text: stored.body, at: event.created_at }];
     })
   );
   return whole.flat();

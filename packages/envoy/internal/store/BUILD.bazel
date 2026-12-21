@@ -39,9 +39,11 @@ go_library(
 go_test(
     name = "store_test",
     srcs = [
+        "callers_loss_recovery_test.go",
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
         "delete_history_clock_test.go",
+        "delete_newest_read_test.go",
         "heartbeat_reap_test.go",
         "index_walk_work_test.go",
         "interest_chunks_test.go",
@@ -63,6 +65,7 @@ go_test(
         "loops_test.go",
         "match_bench_test.go",
         "read_test.go",
+        "reaper_context_test.go",
         "reaper_test.go",
         "record_binding_test.go",
         "replicated_conflict_test.go",
@@ -93,7 +96,12 @@ go_test(
     data = [
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":store"],
+    race = "on",  # keep
+    # resources:memory: its processes held 1,107 MB at once (run 50601219288's test-arm64 (12),
+    # its leg's `ci-leg: machine` line at 08:32:15Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

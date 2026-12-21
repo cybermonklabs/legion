@@ -90,13 +90,16 @@ const pairScale = 0.0025
 // wrote there. It is small enough to keep each such test short, and large enough that every table,
 // graph arm, size band and anchor shape of the census at 0.01 still holds rows where a test asserts
 // them (assertSeedKeepsItsShapes), and that the seed writes the issues and the recorded mentions a
-// test counts.
+// test counts, including the task progress counts.
 const oldSchemaScale = 0.001
 
 // dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
-// the head's: their trigger functions, whose triggers go with them, and their three tables. A test
-// process has no checkout of that release to migrate from.
+// the head's: their trigger functions, whose triggers go with them, and their three tables. First
+// it drops search_items_bm25_config, the one function of 20261213152844 left on top of them, so
+// the schema holds none of that either. A test process has no checkout of that release to
+// migrate from.
 const dropBeforeSearchTable = `
+	drop function search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
@@ -128,6 +131,25 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
 		assertNoOwedWork(t, first, staleExcerptCounts)
+	})
+	t.Run("every seeded issue's task count is stamped with its latest version and this build's rule", func(t *testing.T) {
+		if !firstRun.taskProgressRules {
+			t.Fatal("the run found no issue_task_progress_rules in the schema the head migrated")
+		}
+		var issues, drifted, stamped int
+		if err := first.Pool.QueryRow(context.Background(), `
+			select (select count(*) from issues),
+			       (select count(*) from issues i where `+docs.TaskProgressDrift+`),
+			       (select count(*) from issue_task_progress_rules where rule = $1)
+		`, docs.TaskProgressRule).Scan(&issues, &drifted, &stamped); err != nil {
+			t.Fatalf("count the seeded issues' task count drift: %v", err)
+		}
+		// A server's reconciliation would count each drifted issue again, rewriting the rows a
+		// measurement reads.
+		if drifted != 0 || stamped != issues {
+			t.Errorf("%d of %d seeded issues' task counts are drift and %d are stamped by %q, want none drift and every one stamped",
+				drifted, issues, stamped, docs.TaskProgressRule)
+		}
 	})
 	t.Run("the search table holds one row of every searchable item", func(t *testing.T) {
 		assertSearchTableHoldsEveryItem(t, first)
@@ -477,7 +499,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
-		t.Fatalf("drop what 20261201082431 and 20261201082432 made: %v", err)
+		t.Fatalf("drop what 20261201082431, 20261201082432 and 20261213152844 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var issues int
@@ -538,6 +560,48 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			}
 			if len(built) != 0 {
 				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
+			}
+		})
+	}
+}
+
+// TestSeedThatMigratesRetiresTheRetiredIndexes holds Seed with Migrate true to dropping the indexes
+// this release retires (store.RetireIndexes), as a server does once it serves: migration 0072
+// builds embeddings_cosine on an empty database. storetest's template has already dropped it, so
+// each row builds it again first, as that migration built it, and Seed then runs over a migrated
+// database that holds no row. With Migrate true the graph is gone after the seed and the HNSW
+// indexes of embeddings are the three per-kind graphs alone; with Migrate false, the control, which
+// --no-migrate leaves to its caller, the graph stands, so a reading that could not see it fails.
+func TestSeedThatMigratesRetiresTheRetiredIndexes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		migrate bool
+		want    []string
+	}{
+		{"migrating", true, []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+		{"control: not migrating", false, []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			for _, statement := range store.RetiredIndexRebuildsForTest() {
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("rebuild %q: %v", statement, err)
+				}
+			}
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Migrate: row.migrate, Out: io.Discard}); err != nil {
+				t.Fatalf("Seed: %v", err)
+			}
+			var graphs []string
+			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+				from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+				where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&graphs); err != nil {
+				t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+			}
+			if !slices.Equal(graphs, row.want) {
+				t.Fatalf("after the seed the HNSW indexes of embeddings are %q; want %q", graphs, row.want)
 			}
 		})
 	}
@@ -634,6 +698,53 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	// record did not reach.
 	if behind != 0 {
 		t.Errorf("%d documents holding a mention have no reference_excerpt_freshness row at their latest version, want 0", behind)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
+}
+
+// TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable seeds a database whose schema has no
+// issue_task_progress_rules, the schema of a release before 20261209152803, which the measurement
+// protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table once
+// (seedRun.taskProgressRules), finds none, and records each primary document's count with the
+// statement of the releases before it (recordTaskProgressBeforeRules): the count the server's
+// reader takes of the document's latest version, written to the three count columns alone at that
+// version, so a server of that release counts no seeded issue again; and the run ends owing
+// nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that
+// migration made from a database migrated to the head, since a test process has no checkout of
+// that release to migrate from: the one table, which no trigger, view or function names.
+//
+// Negative control: with writeDocument recording through docs.RecordTaskProgressMarkdown whatever
+// the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
+func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop table issue_task_progress_rules`); err != nil {
+		t.Fatalf("drop what 20261209152803 made: %v", err)
+	}
+	runs := seedAtOnce(t, oldSchemaScale, database)
+	if runs[0].taskProgressRules {
+		t.Fatal("the run found issue_task_progress_rules in a schema that holds none")
+	}
+	// The drift of that release: a count that does not name its spec's latest version, which a
+	// server of that release would count again (its docs.TaskProgressDrift, the version test
+	// alone, since that schema holds no stamp).
+	var issues, behind int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from issues),
+		       (select count(*) from issues i
+		         where i.tasks_version is distinct from (
+		           select coalesce(max(v.number), 0)
+		           from artifacts a join artifact_versions v on v.artifact_id = a.id
+		           where a.issue_key = i.key and a.is_primary))
+	`).Scan(&issues, &behind); err != nil {
+		t.Fatalf("count the seeded issues and the counts behind their spec's latest version: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the task progress rules table")
+	}
+	if behind != 0 {
+		t.Errorf("%d of %d seeded issues hold no count of their spec's latest version, want 0", behind, issues)
 	}
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }
@@ -1699,15 +1810,16 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
-// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
-// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
-// over the relations out of a finding of a lens: 29 arms. Seven arms answer only the rows of their
-// table that name no node, and the seed names the node of every row it writes to those tables
-// (writeAsks for the asks and their followers): the four over comments, document blocks and block
-// references (armEmptyHere) answer nothing here, and the asks arms of anchored_to and owned_by and
-// the ask_followers arm of followed_by answer the rows leaveAsksUnmarked clears, as a process of
-// the release before wrote them.
+// 20261126050007_graph_edges_store_class_last keeps that list, with 20261125163553's tests on the
+// asks and ask_followers arms, 20261120122700's filter of the tuple arm and 20261126050002's class
+// `store` in it, and adds 20261126050002's arm over the relations out of a finding of a lens: 29
+// arms. 20261218043224_graph_edges_block_ref_probe_by_source, the last migration to restate
+// graph_edges, keeps those 29 and changes one probe of the tuple arm. Seven arms answer only the
+// rows of their table that name no node, and the seed names the node of every row it writes to
+// those tables (writeAsks for the asks and their followers): the four over comments, document
+// blocks and block references (armEmptyHere) answer nothing here, and the asks arms of
+// anchored_to and owned_by and the ask_followers arm of followed_by answer the rows
+// leaveAsksUnmarked clears, as a process of the release before wrote them.
 const graphArmCount = 29
 
 var (
@@ -1746,7 +1858,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261218043224, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}

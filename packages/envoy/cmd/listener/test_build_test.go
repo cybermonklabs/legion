@@ -54,6 +54,34 @@ func shortBudgetListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, " -X main.sendRequestBudgetBuild=350ms")
 }
 
+// heldBoundsListenerBinary builds the listener with promptListenerBuildFlags and with
+// storeRequestWaitBuild and sendRequestBudgetBuild at processStoreRequestWait, for rows whose
+// control needs a route answered however late a loaded runner's server answers it: no route
+// budget, store wait or bound a route scales with its budget (the known-session record's 1 s
+// write among them, knownRecordWriteBound) ends a call such a row needs at its production value.
+// A refusal that does not wait on the server, such as a missing bucket's, still answers at once.
+// Tests must not decide their verdict by any of their values.
+func heldBoundsListenerBinary(t testing.TB) string {
+	t.Helper()
+	wait := processStoreRequestWait.String()
+	return listenerTestBinary(t, " -X main.storeRequestWaitBuild="+wait+" -X main.sendRequestBudgetBuild="+wait)
+}
+
+// heldRequestWaitListenerBinary builds the listener with promptListenerBuildFlags and with
+// sendRequestBudgetBuild at processStoreRequestWait, whose scaled request wait
+// (listenerRequestWaitOptions) every bus client takes: a JetStream request the server does not
+// answer, a durable bind's lookup among them, waits past every guard that runs the rows, rather
+// than ending at the bus's 10 s. It leaves storeRequestWaitBuild unset, so a bound the bus arms
+// itself keeps its production value, and one the server answers late still ends at its bound
+// before a shutdown's drain finds it in flight; a bucket call whose context names no deadline
+// waits that scaled request wait, since it is the jetstream handle's default too
+// (bus.WithJetStreamDefaultTimeout). Tests must not decide their verdict by any of its
+// values.
+func heldRequestWaitListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.sendRequestBudgetBuild="+processStoreRequestWait.String())
+}
+
 // heldWindowsListenerBinary builds the listener with promptListenerBuildFlags and with
 // laneForwardTimeoutBuild, claimReadTimeoutBuild and sendRequestBudgetBuild at 1000h, far longer
 // than any test binary runs and far inside what a time.Duration can hold, for
@@ -62,4 +90,11 @@ func shortBudgetListenerBinary(t testing.TB) string {
 func heldWindowsListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h")
+}
+
+// fastHealthHeldWindowsListenerBinary retains the held route windows while making the monitor
+// tick promptly; the test judges the probe results, not the duration between them.
+func fastHealthHeldWindowsListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h -X main.selfHealthIntervalBuild=250ms")
 }

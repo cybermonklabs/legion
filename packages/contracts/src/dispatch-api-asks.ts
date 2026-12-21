@@ -330,8 +330,9 @@ export const askScopeFields = {
  *  the event log, and one written during a rollout or an image rollback - carries no mark, so a
  *  missing `restored` does not prove an event is a new answer. `quiet` is true on an
  *  `ask.resolved` that records a change of an already closed ask's resolution that no one is told
- *  of: on a closed issue, a document's delete rewrites each ask the close withdrew to
- *  `document_deleted`, and its restore rewrites each such ask back to `withdrawn`. The ask stays
+ *  of: on a closed issue, an earlier build's delete of a document rewrote each ask the close
+ *  withdrew to `document_deleted`, and that build's restore rewrote each such ask back to
+ *  `withdrawn`; this Dispatch writes neither. The ask stays
  *  closed, and the event is there so a read at a past time reads the resolution the live read
  *  does: it carries `notify: false`, and reaches no route, claimant, author or follower. Absent on
  *  every other `ask.resolved` and on every other `ask.*` event but `ask.edited`, whose own `quiet`
@@ -400,8 +401,11 @@ export const WrittenAskEditEventPayloadSchema = z
      *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
      *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
      *  answer on the session's own conversation (`question_message`, absent where none was sent).
-     *  `previous` holds the original wording; the edit is Dispatch's own. Absent on every other
-     *  edit. This key replaces the read-only `rewrite` of the ask row, which no payload carries. */
+     *  `previous` holds the wording the edit replaced; the edit is Dispatch's own. On a refine, the
+     *  edit that writes a rewrite that read the agent's answer over the run's first rewrite,
+     *  `original` holds the wording before that first rewrite, the agent's own. Absent on every
+     *  other edit. This key replaces the read-only `rewrite` of the ask row, which no payload
+     *  carries. */
     rewrite: z
       .strictObject({
         by: z.enum(TEXT_REWRITE_BY),
@@ -409,6 +413,7 @@ export const WrittenAskEditEventPayloadSchema = z
         reason: z.string(),
         agent_answer: z.boolean().optional(),
         question_message: z.string().optional(),
+        original: TextWordingSchema.optional(),
       })
       .optional(),
   })

@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // ancestorAccepting writes LEGION-100's record at accepting, whose status is needs_review, with
@@ -25,8 +27,8 @@ import (
 func ancestorAccepting(t *testing.T, pool *pgxpool.Pool, shown string) {
 	t.Helper()
 	ancestor := issueRecord(t, pool, basisAncestor)
-	ancestor.Phase, ancestor.Status, ancestor.DispatchStatus, ancestor.LastDispatchSeq = phase.Accepting, "needs_review", shown, 12
-	seedIssue(t, pool, *ancestor)
+	ancestor.Status, ancestor.DispatchStatus, ancestor.LastDispatchSeq = "needs_review", shown, 12
+	seedAt(t, pool, *ancestor, phase.Accepting)
 }
 
 // ancestorStatusWrites is each status write of LEGION-100 still queued.
@@ -222,7 +224,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 			})
 		}}
 
-		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
 			if err := intake.SerializeFacts(ctx, tx); err != nil {
 				return err
 			}

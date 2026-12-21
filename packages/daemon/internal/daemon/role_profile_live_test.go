@@ -85,6 +85,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -113,6 +114,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The variables the scripts hand the driver beyond the live proofs' own (LEGION_E2E_NATS_URL,
@@ -261,12 +263,10 @@ type roleProfileRun struct {
 	dispatchTokenFile string
 	expect            *roleProfileExpectations
 
-	// Under tmux: the Oh My Pi and the `legion` panes run, the run's Oh My Pi home and profile,
-	// Claude Code and what a Claude Code pane needs, and the tmux socket directory.
 	omp, legion, home, profile            string
 	claude, bun, claudePlugins, claudeKey string
 	claudeModel                           string
-	tmuxDir                               string
+	tmuxDir, hostTmux                     string
 	// paneTmp is the TMPDIR every pane is told: a directory short enough for the unix socket a
 	// Claude Code pane's `legion claude-bridge` binds below it (legion-claude-<n>/inbox.sock),
 	// which the run's own work directory, deep under the test's temporary directory, is not.
@@ -362,6 +362,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
+		testbuild.ProvisionFixtureBuckets(t, r.natsURL)
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -385,6 +386,13 @@ func roleProfileEnv(t *testing.T, name string) string {
 		t.Fatalf("%s is unset; the proof's script sets it (scripts/e2e/README.md, the role-profile proofs)", name)
 	}
 	return value
+}
+
+// kindBrokerFromEnv is the broker the kind proof's script started (lib/kind-broker.sh):
+// LEGION_E2E_BROKER_URL and LEGION_E2E_BROKER_TOKEN_FILE.
+func kindBrokerFromEnv(t *testing.T) kindBroker {
+	t.Helper()
+	return kindBroker{URL: roleProfileEnv(t, "LEGION_E2E_BROKER_URL"), TokenFile: roleProfileEnv(t, "LEGION_E2E_BROKER_TOKEN_FILE")}
 }
 
 // secretFile writes body into a 0600 file of the run's own named name, and answers its path.
@@ -432,6 +440,7 @@ func (r *roleProfileRun) startNATS() string {
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
+	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	return "nats://" + address
 }
 
@@ -589,6 +598,11 @@ func (r *roleProfileRun) prepareTmux() {
 		t.Fatal(err)
 	}
 	r.tmuxDir = shortTempDir(t)
+	program, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.hostTmux = tmuxOnlyDir(t, program)
 	r.paneTmp = testtmp.Dir(t, "legion-claude-4294967295/inbox.sock")
 	r.expect.readClaude(t, r.claudePlugins)
 	fmt.Printf("   Oh My Pi %s with this checkout's plugins in profile %s; Claude Code %s, its plugins %s, model %s\n",
@@ -946,6 +960,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		f.Kubernetes = &roleProfileKubernetes{
 			Image: r.image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, RouteConfigMap: roleProfileRouteConfigMap,
 			LeakCheckRepository: setting.Repository.String(), LeakCheckDigest: setting.ManifestSHA256,
+			Broker: kindBrokerFromEnv(t),
 		}
 	}
 	path := writeRoleProfileConfig(t, f)
@@ -995,14 +1010,11 @@ func (r *roleProfileRun) bindAll() string {
 	return "0.0.0.0"
 }
 
-// daemonEnviron is the daemon's own environment under tmux, which every pane inherits less the
-// names Legion owns (tmux.PaneEnvironment): the run's Oh My Pi home and profile, the tmux socket
-// directory, and what boot resolves Oh My Pi and Claude Code from. Its PATH leads with this
-// daemon's launcher directory, as every tmux deployment's must.
+// The daemon's launcher directory must precede host tools so panes use its boot-resolved tools.
 func (l *roleProfileLeg) daemonEnviron() []string {
 	r := l.run
 	environ := []string{
-		"PATH=" + workerbin.Path(os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
+		"PATH=" + workerbin.Path(r.hostTmux+string(os.PathListSeparator)+os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
 		"TMPDIR=" + r.paneTmp, "XDG_STATE_HOME=" + filepath.Join(r.work, "xdg-state"), "TERM=xterm-256color",
 		liveOmpPathEnv + "=" + r.omp, "LEGION_CLAUDE_PATH=" + r.claude, "LEGION_BUN_PATH=" + r.bun,
 		claudePluginDirEnv + "=" + l.claudePlugins,
@@ -1015,8 +1027,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 	return environ
 }
 
-// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon.go) builds, from the same
-// options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
+// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon_tmux.go) builds, from the
+// same options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
 // `legion` this checkout's rather than this test binary. It hands no gh bundle source: the panes
 // of this proof push nothing, as a daemon with no GitHub Apps hands none.
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
@@ -1077,15 +1089,8 @@ func (l *roleProfileLeg) claudeSettings() {
 	}
 }
 
-// seed records the leg's tree as the daemon's start path leaves it, in one transaction whose
-// commit runs its hooks (seedTransact): the root in planning holding its slot, with its spec's
-// gate approved (as Dispatch shows it too), its architect started as a queued root's promotion
-// starts one and its planner as a mid-phase member's; each worker's child in its own phase on an
-// open pull request at the repository's head, which the stand-in GitHub answers for a reviewer's
-// child alone (pulls), holding a slot, its worker started the same way; and the sub-architect's
-// child in planning, whose architect's claim a previous daemon began launching, which this boot
-// relaunches (role_prompt_rule_live_test.go seeds one alike). No role prompt file is written below
-// the state directory, so every launch runs the composed prompts.
+// Phase copies alone give the production start path no stored task or run identity.
+// Seed the same plan and run rows as a phase transition before starting each role.
 func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	r := l.run
 	t := r.t
@@ -1100,7 +1105,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		}
 	}
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger(), workflowtest.Core)
 	proof := &liveProof{t: t, cfg: l.cfg, board: l.board, st: r.st, records: records, project: l.ptoken}
 	number := int(time.Now().Unix() % 100000)
 	issue := func(key string, at phase.Phase, rank string) record.Issue {
@@ -1119,7 +1124,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	approved := 1
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rootIssue := issue(root, phase.Planning, "A")
-		if err := records.PutIssue(ctx, tx, rootIssue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, rootIssue, rootIssue.Phase); err != nil {
 			return err
 		}
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
@@ -1131,7 +1136,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		if err := startRoles(ctx, tx, records, engine, rootIssue, []claim.Role{claim.RoleArchitect, claim.RolePlanner}); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, issue(sub, phase.Planning, "B")); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, issue(sub, phase.Planning, "B"), phase.Planning); err != nil {
 			return err
 		}
 		if err := proof.admit(ctx, tx, sub); err != nil {
@@ -1142,8 +1147,8 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 				continue
 			}
 			key := l.issue(role.issue)
-			member := issue(key, role.phase, string(rune('A'+role.issue)))
-			if err := records.PutIssue(ctx, tx, member); err != nil {
+			member, err := seedIssueAt(ctx, tx, records, issue(key, role.phase, string(rune('A'+role.issue))), role.phase)
+			if err != nil {
 				return err
 			}
 			number++
@@ -1394,7 +1399,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {
@@ -3027,8 +3032,8 @@ func (c *roleProfileClaim) sent(text string) string {
 // working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
-func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository)
+func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner)
 	if err == nil && lease.Identity.Email == "" {
 		lease.Identity.Email = "1+" + lease.Identity.Name + "@users.noreply.github.com"
 	}

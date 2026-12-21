@@ -111,7 +111,7 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
-	return &listenerDeps{client: client, registry: registry, sessions: sessions}, now
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions}), now
 }
 
 // register writes sessionID's registration as its plugin's heartbeat does, and answers the
@@ -381,7 +381,7 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 		t.Fatalf("session_max_age = %s, want the %s the bucket was opened with", got, time.Hour)
 	}
 
-	js, err := d.client.Conn.JetStream()
+	js, err := d.client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

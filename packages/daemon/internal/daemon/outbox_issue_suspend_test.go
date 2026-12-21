@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -83,20 +84,21 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sup := newSupervisor(runtimeCtx, nil, "legion", t.TempDir(), quietLogger())
+		sup := newSupervisor(runtimeCtx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps.Runtime = rt
 		t.Cleanup(sup.stop)
 		return sup, stopRuntime
 	}
 	sup, stopRuntime := newSupervisorRuntime()
 	clock := time.Now()
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	// newRunner is the outbox over the given supervisor: the restart below builds a second one
 	// over the restarted runtime, since the outbox carries locks a copy must not.
 	newRunner := func(sup *supervisor) *outbox {
 		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
 			handlers: []intake.Handler{engine}, log: quietLogger(), now: func() time.Time { return clock },
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 		}
 	}
 	runner := newRunner(sup)
@@ -414,7 +416,7 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	t.Run("a close deletes a kept volume's Sandbox", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
 		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour}, quietLogger())
+			Linger: time.Hour}, quietLogger(), workflowtest.Core)
 		rig.runner.handlers = []intake.Handler{engine}
 		// A person parks the root: the close stops its role and queues the issue's suspension.
 		if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
@@ -434,8 +436,8 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 }
 
 // issueLaunchSpecs builds a launch the Sandbox runtime accepts for any workflow claim: a role prompt
-// on disk and the issue's repository; the machine fills in the claim, its generation, its boot token
-// and the session it resumes.
+// on disk and the issue's repository; the machine fills in the claim, its generation, its boot
+// token, the session it resumes and whether its role commits in its phase.
 type issueLaunchSpecs struct{ prompt string }
 
 func (s issueLaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
@@ -541,6 +543,9 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	// again: a new Sandbox whose workspace-init expects no volume, resuming the planner's own
 	// recorded session. The controller acknowledges suspension but creates no pod, so the
 	// launch ends at its wait for a pod. The assertions read what it asked of the API.
+	// The child closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets its todo take today's re-entry.
+	confirmOutboxNeverMerged(t, pool, done.Key)
 	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
@@ -690,7 +695,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	if err := os.WriteFile(prompt, []byte("You are the role.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sup := newSupervisor(runtimeCtx, st, "legion", t.TempDir(), logger)
+	sup := newSupervisor(runtimeCtx, st, "legion", "LEGION", t.TempDir(), logger)
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: issueLaunchSpecs{prompt: prompt}, Clock: stillClock{}, Log: logger,
 		Limits:         supervise.Limits{LaunchFailures: 1, PromptFailures: 2, PromptRetires: 2},
@@ -726,12 +731,13 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	base := time.Now()
 	clock := base
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, logger)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, logger, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", logger)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st, tokens: outboxTokens{},
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: children[0].Key, Status: "todo"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine, admission}, log: logger, now: func() time.Time { return clock },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	rig := &fenceRig{ctx: ctx, pool: pool, st: st, api: api, engine: engine, admission: admission, logs: logs,
 		root: root, rootSandbox: rootSandbox, architect: architect, children: children, base: base}
@@ -1049,7 +1055,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		}
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 		engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger())
+			Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 		admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 		trees := outboxTreeStore(t, pool, root.Key)
 		runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
@@ -1062,6 +1068,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
 				},
 			},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 		}
 		run := func(what string) {
 			t.Helper()
@@ -1164,8 +1171,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		taskless := map[claim.Role]bool{}
 		var owed *record.SuperviseRequest
 		for _, row := range startRequestsOf(t, pool, member.Key) {
-			if row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-				t.Fatalf("the re-admission queued %+v for the member, want every start to serve its own run and the phase it stands in", row)
+			wantPhase := phase.Phase("")
+			if row.Role == claim.RoleImplementer {
+				wantPhase = carried.Phase
+			}
+			if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
+				t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
 			}
 			if row.Role != claim.RoleImplementer {
 				taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask
@@ -1271,7 +1282,7 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	row := checkStart(t, root, 1)
 	if err := runner.execute(ctx, row); err != nil {

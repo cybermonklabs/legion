@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A closed issue's document settles as an open one's does (settleRoomWithin), whatever armed its
@@ -258,15 +259,13 @@ func (f closedSettlementFixture) waitFor(t *testing.T, description string, condi
 }
 
 // requireEnds is requireEnds, failing with the document's settlement state (settlementState). It
-// reads roomWait once: read again for the failure text, it fails the test itself once the test
-// binary's deadline is what bounds the wait, and the state is not reported.
+// reads the socket's end as true or false (testwait.Received) rather than through
+// testwait.Receive, whose give-up fails the test itself, so the state is read and reported when
+// the wait gives up.
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	wait := roomWait(t)
-	select {
-	case <-peer.Ended:
-	case <-time.After(wait):
-		t.Fatalf("%s: the browser's socket was still open after %v\n%s", what, wait, f.settlementState())
+	if _, ended := testwait.Received(t, peer.Ended); !ended {
+		t.Fatalf("%s: the browser's socket was still open by the test's deadline\n%s", what, f.settlementState())
 	}
 }
 
@@ -352,7 +351,7 @@ func settleAnAppendInsideTheCloseMargin(t *testing.T) {
 	recorded := make(chan struct{})
 	go func() {
 		defer close(recorded)
-		f.service.issueOpenChanged(store.WithTransactionTracking(context.Background()), "CORE-1")
+		f.service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "CORE-1")
 	}()
 	f.waitFor(t, "the close to be recorded on the room's record", func() bool {
 		return recordReadsClosed(f.service, f.artifactID)

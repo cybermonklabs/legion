@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/alonetest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -34,11 +37,12 @@ func newGitHubConditionalRig(t *testing.T, options Options) *rig {
 }
 
 // conditionalRead reuses the rig's request builder, including its context bound, and accepts
-// multiple values for a field. It waits for the body-copy goroutine to finish its call line
-// before another request can depend on the completed cache store.
+// multiple values for a field. It waits for the call line that names its answer's id, which the
+// proxy writes once the body copy, and so the cache store, has finished, before another request
+// can depend on that store. It waits for that line, not for one more line than before: a call cut
+// part way writes its line as its handler aborts, which can be after a later request has started.
 func conditionalRead(t *testing.T, r *rig, client *http.Client, method, target string, header http.Header) (*http.Response, string) {
 	t.Helper()
-	wantCalls := len(r.logs.calls()) + 1
 	request, err := newRequest(testwait.Context(t), method, target, "")
 	if err != nil {
 		t.Fatal(err)
@@ -50,16 +54,23 @@ func conditionalRead(t *testing.T, r *rig, client *http.Client, method, target s
 	if _, ok := request.Header["Authorization"]; !ok {
 		request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
 	}
-	answer, err := client.Do(request)
+	got, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := bodyOf(t, answer)
-	if answer.Header.Get(forwardedHeader) != "true" {
-		t.Fatalf("request was not forwarded: status %d, body %q", answer.StatusCode, body)
+	body := bodyOf(t, got)
+	if got.Header.Get(forwardedHeader) != "true" {
+		t.Fatalf("request was not forwarded: status %d, body %q", got.StatusCode, body)
 	}
-	r.logs.callsAtLeast(t, wantCalls)
-	return answer, body
+	id := got.Header.Get(answer.Header)
+	if id == "" {
+		t.Fatalf("the answer carries no %s: status %d, body %q", answer.Header, got.StatusCode, body)
+	}
+	testwait.Until(t, "the proxy to write the call line of answer "+id, func() ([]logLine, bool) {
+		lines := linesNaming(r.logs.calls(), id)
+		return lines, len(lines) > 0
+	})
+	return got, body
 }
 
 func conditionalGet(t *testing.T, r *rig, client *http.Client, path string, header http.Header) (*http.Response, string) {
@@ -700,7 +711,6 @@ func TestGitHubConditionalStoreStreamsPastBound(t *testing.T) {
 	if tail := bodyOf(t, answer); tail != "tail" {
 		t.Fatalf("stream tail = %q", tail)
 	}
-	r.logs.callsAtLeast(t, 1)
 	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"after-stream"`}}, "complete"))
 	conditionalGet(t, r, client, "/stream", nil)
 	conditionalValidator(t, r, "", "")
@@ -729,8 +739,7 @@ func TestGitHubConditionalStorePartialBody(t *testing.T) {
 		}
 	}
 	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"complete"`}}, "complete"))
-	// An interrupted copy has no normal call line, so do not use conditionalRead's log wait.
-	r.get(client, "https://"+conditionalHost+"/partial", "Authorization", "Bearer "+workerPlaceholder)
+	conditionalGet(t, r, client, "/partial", nil)
 	conditionalValidator(t, r, "", "")
 }
 
@@ -1086,6 +1095,9 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 			started, releasePinned := make(chan struct{}), make(chan struct{})
 			defer close(releasePinned)
 			const candidates = 33
+			// Every connection of this row stays open in the client's idle pool, whose default
+			// holds two: one for the validation and one for each candidate (hangUps below).
+			client.Transport.(*http.Transport).MaxIdleConnsPerHost = candidates + 1
 			finish := make([]chan struct{}, candidates)
 			for i := range finish {
 				finish[i] = make(chan struct{})
@@ -1154,9 +1166,20 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				return r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
 			}
 			answers := make([]*http.Response, candidates)
+			// hangUps is each candidate connection the client closed rather than kept: a client
+			// closes the connection of an answer it has read to its end when its idle pool is full.
+			// The proxy ends a call once the service's stream has ended, which can be after the
+			// client has read the answer's last byte, and a close that reaches the proxy before
+			// then cuts the call, which then stores no candidate.
+			hangUps := make(chan error, candidates)
+			trace := &httptrace.ClientTrace{PutIdleConn: func(err error) {
+				if err != nil {
+					hangUps <- err
+				}
+			}}
 			charge := 0
 			for i := range candidates {
-				request, err := newRequest(testwait.Context(t), http.MethodGet, "https://"+conditionalHost+"/candidate/"+strconv.Itoa(i), "", "Authorization", "Bearer "+workerPlaceholder)
+				request, err := newRequest(httptrace.WithClientTrace(testwait.Context(t), trace), http.MethodGet, "https://"+conditionalHost+"/candidate/"+strconv.Itoa(i), "", "Authorization", "Bearer "+workerPlaceholder)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1220,6 +1243,13 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				answers[i].Body.Close()
 				if err != nil || n != int64(len(tail)) {
 					t.Fatalf("candidate %d tail was not streamed: %d %v", i, n, err)
+				}
+				// The client reports a connection it closes before its read returns the end of
+				// the answer.
+				select {
+				case err := <-hangUps:
+					t.Fatalf("candidate %d: the client closed a candidate's connection rather than keep it: %v", i, err)
+				default:
 				}
 				wantCache := "none"
 				if i < accepted {
@@ -1467,20 +1497,37 @@ func TestGitHubConditionalKeyEncodingRevalidation(t *testing.T) {
 	}
 }
 
+// heldMemoryAloneEnv marks the run of TestGitHubConditionalStoreHeldMemory alone (alonetest).
+const heldMemoryAloneEnv = "ENVOY_TEST_GITHUB_CACHE_HELD_MEMORY_ALONE"
+
 // One 64 MiB bound covers every entry's body, stored headers, request digests,
 // Vary digests and fixed overhead. The heap retained by entries must not exceed
 // their charge. Each row stores entries until the first eviction or its count,
 // then measures the heap released when the cache lets them go. Callers choose
 // how many header fields a request carries, so neither many fields nor many
 // small entries may exceed the charge.
+//
+// The heap is the whole process's, and the rows before this one leave memory the
+// process can still reach: an earlier rig's cache, which a collection between the
+// two reads below can free, and which would read as the cache's. So the test runs
+// the test binary again, for this test alone (alonetest), and the measurements are
+// that run's; it fails unless that run reports one for each row.
 func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
-	for _, row := range []struct {
+	rows := []struct {
 		name         string
 		fields, most int
 	}{
 		{name: "answers with an ETag and an empty body", fields: 0, most: 1 << 20},
 		{name: "requests with 449 header fields", fields: 449, most: 2000},
-	} {
+	}
+	if !alonetest.Child(heldMemoryAloneEnv) {
+		// The run alone is of this run's protocol only: the rows read no protocol, and the
+		// run counts one measurement for each row.
+		t.Setenv("AIRLOCK_PROXY_TEST_PROTOCOL", suiteProtocol)
+		alonetest.Run(t, heldMemoryAloneEnv, len(rows))
+		return
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			request := http.Header{
 				"Authorization":        {"token " + workerValue},
@@ -1534,7 +1581,9 @@ func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&empty)
 			held := int64(full.HeapAlloc) - int64(empty.HeapAlloc)
-			// One MiB of slack covers what the rest of the test binary frees between the two reads.
+			alonetest.Measured(t, "%d entries hold %d bytes of heap; the cache charged %d", count, held, charged)
+			// One MiB of slack covers what the runtime and the testing package free between
+			// the two reads of the run alone.
 			if held > int64(charged)+1<<20 {
 				t.Fatalf("the cache's %d entries hold %d bytes (%.1f MiB) of heap while it charged %d bytes (%.1f MiB) against its 64 MiB bound",
 					count, held, float64(held)/(1<<20), charged, float64(charged)/(1<<20))

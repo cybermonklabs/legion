@@ -128,8 +128,10 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		// fail its handshake with GitHub rather than reach it.
 		testGhChildEnv + "=" + strings.Join([]string{"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + t.TempDir(), "GIT_SSL_CAINFO=" + proxy.caFile}, "\n"),
 	}
-	// This binary's deadline, which bounds what each `legion gh` here waits for (boundByTheDeadline).
-	base = append(base, testDeadlineEnviron()...)
+	// What a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what each
+	// `legion gh` here waits for (boundByTheDeadline), and an exit with no sleep of the race
+	// detector's.
+	base = append(base, legionCopyEnviron()...)
 	runIn := func(dir string, env []string, name string, args ...string) (int, string) {
 		cmd := exec.Command(name, args...)
 		cmd.Env, cmd.Dir = append(append([]string{}, base...), env...), dir

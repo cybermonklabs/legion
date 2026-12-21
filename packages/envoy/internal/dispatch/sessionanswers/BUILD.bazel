@@ -1,10 +1,17 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
+# configuration gives: sessionanswers_test skips it and sessionanswers_measurements_test, tagged
+# manual, runs it by hand, so no CI run reports its skip as a pass.
+# keep
+MEASUREMENTS = ["TestStatementTimings"]
 
 go_library(
     name = "sessionanswers",
     srcs = [
         "commands.go",
         "latency.go",
+        "pause.go",
         "sessionanswers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
@@ -27,16 +34,20 @@ go_test(
         "latency_test.go",
         "main_query_test.go",
         "parallel_rule_test.go",
+        "pause_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(MEASUREMENTS),
+    ],  # keep
     data = [
         "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
     ],
     embed = [":sessionanswers"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asof",
@@ -45,8 +56,25 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "sessionanswers_measurements_test",
+    of = "sessionanswers_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
+    tags = [
+        "ci-excluded",
+        "manual",
     ],
 )

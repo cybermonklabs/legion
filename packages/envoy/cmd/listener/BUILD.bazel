@@ -1,17 +1,39 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
+
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+# gazelle:build_tags serverchange
+
+# These go list tests are compiled only by listener_source_guards_test.
+# gazelle:exclude edge_link_guard_test.go
+# gazelle:exclude inbox_prefix_test.go
+
+# The listener's test of the event store (event_store_route_test.go): the listener on the NATS
+# server of an event store whose ClickHouse, NATS server and reader each run in a container of the
+# test's own. It needs Docker, so event_store_containers_test runs it.
+# keep
+EVENT_STORE = [
+    "TestOneRecordThroughTheListener",
+]
 
 go_library(
     name = "listener_lib",
     srcs = [
+        "absence_census.go",
         "api.go",
         "apiauth.go",
         "body_limit.go",
         "brokerauth.go",
+        "ci_lane.go",
         "ci_verify.go",
         "claim_wiring.go",
+        "clickhouse_durable.go",
         "confirmed.go",
         "connection_probe.go",
+        "consumer_hold.go",
         "consumer_naming.go",
         "delivery.go",
         "durable.go",
@@ -26,6 +48,7 @@ go_library(
         "legion_handoff.go",
         "listener_durable_names.go",
         "main.go",
+        "merge_state.go",
         "missing_buckets.go",
         "nats_start.go",
         "production_check_counters.go",
@@ -66,7 +89,9 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/census",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -82,19 +107,23 @@ go_library(
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
+        "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -110,10 +139,210 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "listener_test_plain",
+    basename = "listener",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+# These binaries are the exact builds requested by cmdtest in the sandboxed listener tests.
+_PROMPT_DEFS = [
+    ("main.promptReconnectBuild", "1"),
+    ("main.durableBindIntervalBuild", "100ms"),
+    ("main.discoveryRetrySpacingBuild", "10ms"),
+    ("main.discoveryRetryFirstBuild", "20ms"),
+    ("main.ciSummaryTickBuild", "10ms"),
+]
+
+_LISTENER_DEFS = {
+    "default": [],
+    "prompt": _PROMPT_DEFS,
+    "silent_cut": _PROMPT_DEFS + [("main.silentCutPingIntervalBuild", "250ms")],
+    "short_grant": _PROMPT_DEFS + [("main.copiedBucketNoGrantBackoffBuild", "100ms")],
+    "short_budget": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "350ms")],
+    "held_windows": _PROMPT_DEFS + [
+        ("main.laneForwardTimeoutBuild", "1000h"),
+        ("main.claimReadTimeoutBuild", "1000h"),
+        ("main.sendRequestBudgetBuild", "1000h"),
+    ],
+    "fast_health_held_windows": _PROMPT_DEFS + [
+        ("main.laneForwardTimeoutBuild", "1000h"),
+        ("main.claimReadTimeoutBuild", "1000h"),
+        ("main.sendRequestBudgetBuild", "1000h"),
+        ("main.selfHealthIntervalBuild", "250ms"),
+    ],
+    "alone": [
+        ("main.publishAckWaitBuild", "1h0m0s"),
+        ("main.consumerAckWaitBuild", "2h0m0s"),
+        ("main.storeRequestWaitBuild", "2h0m0s"),
+        ("main.sendRequestBudgetBuild", "2h0m0s"),
+    ],
+    "store_wait": [("main.storeRequestWaitBuild", "2h0m0s")],
+    "held_bounds": _PROMPT_DEFS + [
+        ("main.storeRequestWaitBuild", "2h0m0s"),
+        ("main.sendRequestBudgetBuild", "2h0m0s"),
+    ],
+    "held_request_wait": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "2h0m0s")],
+}
+
+# keep
+go_binary(
+    name = "listener_test_default",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+go_binary(
+    name = "listener_test_prompt",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["prompt"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_silent_cut",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_short_grant",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["short_grant"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_short_budget",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["short_budget"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_windows",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_windows"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_fast_health_held_windows",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["fast_health_held_windows"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_alone",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["alone"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_store_wait",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_bounds",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_bounds"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_request_wait",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
+)
+
+_LISTENER_BINARIES = [
+    {
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
+        ] if defs else [],
+        "path": "$(rlocationpath :listener_test_%s)" % name,
+    }
+    for name, defs in _LISTENER_DEFS.items()
+]
+
+# ENVOY_TEST_BINARIES (internal/cmdtest): each build of the listener its tests ask for.
+_ENVOY_TEST_BINARIES = json.encode({
+    "command": "envoy-listener",
+    "binaries": _LISTENER_BINARIES,
+})
+
+# listener_test's data, which event_store_containers_test takes too, beside the store image
+# helper: a part given data takes none of its base's (go_test_part).
+_LISTENER_TEST_DATA = glob(["testdata/**"]) + [
+    ":listener_test_default",
+    ":listener_test_alone",
+    ":listener_test_fast_health_held_windows",
+    ":listener_test_held_bounds",
+    ":listener_test_held_request_wait",
+    ":listener_test_held_windows",
+    ":listener_test_prompt",
+    ":listener_test_short_budget",
+    ":listener_test_short_grant",
+    ":listener_test_silent_cut",
+    ":listener_test_store_wait",
+    "//packages/contracts:fixtures/dispatch-frame-property.json",
+    "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
+    "//packages/contracts:fixtures/envoy-session-no-interests.json",
+    "//packages/envoy/infra/gcp:clusteredhub_listener.go",
+    "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
+    "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
+    # event_store_route_test.go's cases of the event store.
+    "//packages/envoy/internal/dispatch/telemetry:testdata",
+    "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
+    # the callers of bus.WithCredentialWait.
+    "//packages/envoy:tree",
+]
+
 go_test(
     name = "listener_test",
     timeout = "eternal",  # keep
     srcs = [
+        "absence_census_live_test.go",
+        "absence_census_test.go",
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
         "api_pods_test.go",
@@ -121,7 +350,6 @@ go_test(
         "apiauth_credentials_test.go",
         "apiauth_issuer_unavailable_test.go",
         "apiauth_jws_json_test.go",
-        "apiauth_list_separator_test.go",
         "apiauth_process_test.go",
         "apiauth_silent_issuer_test.go",
         "apiauth_test.go",
@@ -131,19 +359,28 @@ go_test(
         "brokerauth_rig_test.go",
         "brokerauth_test.go",
         "bucket_age_warn_test.go",
+        "caller_loss_test.go",
         "caller_record_test.go",
+        "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
+        "ci_lane_start_test.go",
+        "ci_lane_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "clean_stop_conditions_test.go",
+        "clickhouse_durable_test.go",
         "conditional_role_claim_test.go",
         "confirmed_keep_unconfirmed_test.go",
         "confirmed_test.go",
+        "consumer_hold_test.go",
         "consumer_naming_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
+        "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
+        "delegation_rig_test.go",
+        "delegation_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
         "delivery_unplaceable_test.go",
@@ -188,10 +425,12 @@ go_test(
         "edge_roles_test.go",
         "edge_server_written_test.go",
         "edge_withheld_log_test.go",
+        "event_store_route_test.go",
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
         "filtered_queries_property_test.go",
         "finished_role_handoff_test.go",
+        "first_message_keep_test.go",
         "followed_topic_wake_test.go",
         "followed_wake_inventory_test.go",
         "forced_order_dedupe_window_test.go",
@@ -200,6 +439,7 @@ go_test(
         "forced_order_test.go",
         "frame_fields_test.go",
         "full_stream_answer_test.go",
+        "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
         "healthz_jetstream_stall_test.go",
         "healthz_readyz_gate_test.go",
@@ -208,19 +448,19 @@ go_test(
         "heartbeat_wiring_test.go",
         "heartbeat_writes_test.go",
         "held_answer_test.go",
-        "inbox_prefix_test.go",
+        "host_stream_test.go",
         "infra_stop_budget_test.go",
         "interest_key_refused_list_test.go",
         "interest_read_routes_test.go",
         "interest_read_socket_error_test.go",
         "interest_record_size_test.go",
         "interest_record_unreadable_answer_test.go",
-        "interest_record_unreadable_test.go",
         "interest_record_unreadable_write_test.go",
         "interest_subject_list_test.go",
         "interest_subject_query_test.go",
         "issuer_health_test.go",
         "jetstream_twins_test.go",
+        "kept_role_unsent_test.go",
         "key_taken_header_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
@@ -236,11 +476,22 @@ go_test(
         "listener_durable_naming_test.go",
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
+        "lock_held_loss_test.go",
         "lookup_refusal_fields_test.go",
+        "lost_reply_cursor_test.go",
+        "lost_reply_keep_test.go",
+        "lost_reply_lists_test.go",
+        "lost_reply_relay_test.go",
+        "lost_reply_settle_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
+        "merge_state_move_test.go",
+        "merge_state_readiness_review_test.go",
+        "merge_state_rename_test.go",
+        "merge_state_start_test.go",
+        "merge_state_test.go",
         "missing_bucket_writes_test.go",
         "missing_buckets_healthz_test.go",
         "missing_buckets_known_grant_test.go",
@@ -273,6 +524,7 @@ go_test(
         "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
+        "q1_held_reconnect_test.go",
         "reap_copy_behind_test.go",
         "reaper_bench_test.go",
         "recipients_bench_test.go",
@@ -290,10 +542,14 @@ go_test(
         "reconnect_unsubscribe_test.go",
         "reconnect_writes_test.go",
         "refilling_test.go",
+        "register_stores_moved_test.go",
         "registration_budget_test.go",
         "registration_known_record_test.go",
+        "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
+        "relay_detach_wait_test.go",
+        "relay_restart_closed_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
@@ -302,6 +558,8 @@ go_test(
         "relay_socket_test.go",
         "release_keeps_subscriptions_test.go",
         "released_handoff_test.go",
+        "relock_free_lock_test.go",
+        "relock_handle_moved_test.go",
         "rename_fanout_test.go",
         "repeat_answer_test.go",
         "replicated_conflict_test.go",
@@ -318,6 +576,7 @@ go_test(
         "role_claim_renewal_test.go",
         "role_claim_repair_test.go",
         "role_claim_retry_test.go",
+        "role_claim_stamp_test.go",
         "role_claim_sweep_route_test.go",
         "role_claim_unreadable_test.go",
         "role_frame_test.go",
@@ -329,6 +588,7 @@ go_test(
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
         "role_keep_frames_test.go",
+        "role_keep_handover_report_test.go",
         "role_keep_handover_test.go",
         "role_keep_handover_warn_test.go",
         "role_keep_hour_test.go",
@@ -382,6 +642,8 @@ go_test(
         "role_window_unchanged_test.go",
         "roles_from_claims_test.go",
         "roll_window_topic_test.go",
+        "self_health_bind_shutdown_test.go",
+        "self_health_replaced_test.go",
         "self_health_role_lane_order_test.go",
         "self_health_role_lane_test.go",
         "send_maybe_stored_test.go",
@@ -419,6 +681,7 @@ go_test(
         "session_relay_lapsed_record_test.go",
         "session_relay_passed_test.go",
         "session_relay_reconnect_test.go",
+        "session_relay_refusal_measure_test.go",
         "session_relay_refusal_states_test.go",
         "session_relay_reply_session_test.go",
         "session_relay_restart_test.go",
@@ -427,14 +690,15 @@ go_test(
         "session_relay_test.go",
         "session_relay_token_test.go",
         "session_relay_too_large_test.go",
+        "session_relock_test.go",
         "session_resume_past_end_test.go",
         "session_resume_test.go",
         "session_standin_test.go",
         "session_state_test.go",
+        "session_stop_hang_up_test.go",
         "session_successors_test.go",
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
-        "setup_nats_test.go",
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",
@@ -465,7 +729,6 @@ go_test(
         "unsubscribe_filter_loss_test.go",
         "wake_copies_test.go",
         "wake_dual_publication_test.go",
-        "wake_fixture_test.go",
         "wake_key_test.go",
         "wake_test.go",
         "wake_without_project_test.go",
@@ -474,39 +737,40 @@ go_test(
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
     ],
-    # The race legs' second group, and every test no group names (test_groups.bzl).
+    # The race targets' last group and every test no group names (test_groups.bzl), less
+    # EVENT_STORE, which event_store_containers_test runs; the other groups are
+    # listener_group1_test's to listener_group4_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0]),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
-        "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
-        "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
-        "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
-        "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
-        "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
-        # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-        # the callers of bus.WithCredentialWait.
-        "//packages/envoy:tree",  # keep
-    ],
+    data = _LISTENER_TEST_DATA,  # keep
+    deadline = 1800,  # keep
     embed = [":listener_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    # Its inner keeps no args, so the groups (go_test_part's shared) run this one race binary with
+    # their own args, compiled and linked once.
+    shared_inner = True,  # keep
+    # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
+    # Bazel reserves that much of the runner's memory while it runs.
+    tags = ["resources:memory:5000"],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
@@ -530,11 +794,15 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
+        "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
@@ -544,6 +812,7 @@ go_test(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
@@ -562,7 +831,6 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//handler/rfc9449",
@@ -577,7 +845,41 @@ go_test(
     ],
 )
 
-# The race legs' first group of the package's tests (test_groups.bzl); listener_test runs the rest.
+# The tests of listener_test's //go:build natslive files, in its build with that tag. They test
+# the deployed NATS image through the host Docker daemon, so they run outside the sandbox and start
+# no server of listener_test's: they read the job's Postgres, and cmdtest builds the listener with
+# the host go (no ENVOY_TEST_BINARIES).
+# keep
+go_tagged_test(
+    name = "listener_natslive_test",
+    of = "listener_test",
+    deadline = 600,
+    env = {},
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    services = [],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The tests of listener_test's //go:build serverchange files, in its build with that tag. They
+# start their NATS servers in the process, take the listener from ENVOY_TEST_BINARIES and read no
+# database, so they run in the sandbox and start none of listener_test's servers. The empty tags
+# keep listener_test's race-build memory reservation off this plain build.
+# keep
+go_tagged_test(
+    name = "listener_serverchange_test",
+    of = "listener_test",
+    deadline = 900,
+    services = [],
+    tag = "serverchange",
+    tags = [],
+)
+
+# The first four race groups (test_groups.bzl), each running listener_test's race binary (shared);
+# listener_test runs the last group and every test no group names, apart from the go list guards.
 # keep
 go_test_part(
     name = "listener_group1_test",
@@ -585,5 +887,116 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
+    ],
+    deadline = 1800,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_group2_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[1]),
+    ],
+    deadline = 1800,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_group3_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[2]),
+    ],
+    deadline = 1800,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_group4_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[3]),
+    ],
+    deadline = 1800,
+    shared = True,
+)
+
+# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
+# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
+# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER
+# names), and the listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of
+# listener_test's, and listener_test's declared binaries and data, with the helper.
+# keep
+go_test_part(
+    name = "event_store_containers_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_STORE),
+    ],
+    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
+    deadline = 1800,
+    env = {
+        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_redpanda_connect",
+    ],
+    services = [],
+    tags = ["requires-docker"],
+)
+
+# These guards read the listener's dependency graph with go list -deps, which they run with the
+# declared go and module proxy in the tree of the files declared here (source_tree,
+# testcheckout): the listener's sources (guards_go_srcs) and the workspace and module files (the go
+# tool's //:go_work). A file it does not declare is not in the tree, so it runs in the sandbox and
+# Bazel can reuse its result. They run apart from listener_test, under race as main's race unit ran
+# them (#9561).
+# keep
+go_test(
+    name = "listener_source_guards_test",
+    srcs = [
+        "edge_link_guard_test.go",
+        "inbox_prefix_test.go",
+    ],
+    data = [":guards_go_srcs"],
+    embed = [":listener_lib"],
+    race = "on",
+    tools = [
+        "go",
+        "source_tree",
+    ],
+    deps = ["//packages/envoy/testcheckout"],
+)
+
+# The listener's sources and those of every package of this repository it imports, which
+# listener_source_guards_test's go list -deps reads (bazel/go:srcs.bzl).
+# keep
+go_srcs(
+    name = "guards_go_srcs",
+    deps = [":listener"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/legion-daemon-writes.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agenthistory:__pkg__",
     ],
 )

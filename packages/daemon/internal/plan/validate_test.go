@@ -83,6 +83,47 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	}
 }
 
+func TestAPlanCannotMakeTheTesterAnImplementationRole(t *testing.T) {
+	p := oneTask("a", "implementer tester")
+	p.Roles = []PlanRole{{Name: "tester", Type: TypeImplementation}}
+	if got := Refusals(p, builtin); len(got) == 0 {
+		t.Fatal("a plan redefining the tester as an implementation role was taken")
+	}
+	if got := Refusals(oneTask("a", "implementer"), builtin); len(got) != 0 {
+		t.Fatalf("a plan with the implementer's step was refused: %+v", got)
+	}
+}
+
+// No plan step is the architect's: Validate refuses a step whose role word is architect, a name
+// Legion holds (LegionNames), whether the plan's role blocks leave it undefined or define it. The
+// record's SQL map of a role to the phase it runs as reads a plan step's role word beside a run's
+// role (its stepRolePhasesSQL), and there architect, the role of the owner's acceptance run, runs as
+// accepting, where RunsAs answers step; so a plan step of the architect would stand at another phase
+// in SQL than in Go. The control is the owner's acceptance itself, `acceptance:owner`, whose run is
+// the architect's and which Validate takes. Its controls are Validate taking architect as a defined
+// step role, which fails the first case, and roleReasons dropping IsLegionName, which fails the
+// second.
+func TestValidateRefusesAStepWhoseRoleIsTheArchitect(t *testing.T) {
+	t.Parallel()
+	if !IsLegionName(string(claim.RoleArchitect)) {
+		t.Fatalf("IsLegionName(%s) = false, want it among Legion's names: the case's premise", claim.RoleArchitect)
+	}
+	undefined := oneTask("a", "implementer architect")
+	if got, want := Validate(undefined, builtin), []Refusal{{Task: "a",
+		Reason: "step 2 of task a names the role architect, which neither the deployment nor the plan defines."}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Validate(implementer architect) = %+v, want %+v", got, want)
+	}
+	defined := oneTask("a", "implementer architect")
+	defined.Roles = []PlanRole{{Name: string(claim.RoleArchitect), Type: TypeTesting}}
+	want := "the plan defines the role architect, which the deployment or Legion defines already; a role of a plan takes a name of its own."
+	if got := Validate(defined, builtin); !slices.ContainsFunc(got, func(r Refusal) bool { return r.Reason == want }) {
+		t.Errorf("Validate(implementer architect, with a role block of architect) = %+v, want the refusal %q", got, want)
+	}
+	if got := Validate(oneTask("a", "implementer acceptance:owner"), builtin); len(got) != 0 {
+		t.Errorf("Validate(implementer acceptance:owner) = %+v, want none: the owner's acceptance is a step of Legion's own role", got)
+	}
+}
+
 // A role the plan defines is never named as a second or later agent of another role
 // (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, and its own such agent
 // is never named as a role of the deployment: an agent of each role would hold one claim. Each
@@ -157,6 +198,46 @@ func TestValidateRefusesAPlanWithNoTask(t *testing.T) {
 	}
 }
 
+// Legion takes a plan of several tasks whose needs lead to one task that no task needs: the plan
+// of two tasks where b needs a, and the plan of tasks a to e, where c needs b, d needs a and c,
+// and e needs d, are each answered no reason by either check (Refusals). Every other plan of
+// several tasks is refused for its own cause, by its own reason: two tasks that no task needs for
+// the single-sink reason, beside the reason of their two merges (Merging), and a cycle, a task
+// that needs itself and a need that names no task each by Validate's reason alone, since each of
+// those plans holds one task that no task needs.
+//
+// The fault it catches is a plan of several tasks, or a task that needs another, refused as not
+// carried out yet (its control: the Supported of the release before, which refuses the plan of
+// two tasks where b needs a for its two tasks and for b's need of a, and adds both reasons to each
+// refusal below).
+func TestAPlanOfSeveralTasksIsTaken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		plan Plan
+		want []Refusal
+	}{
+		{name: "two tasks, b needing a", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b", needWord("a")))},
+		{name: "the plan of tasks a to e", plan: planOfTasksAToE(t)},
+		{name: "two tasks that no task needs", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b")), want: []Refusal{
+			{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
+			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
+		}},
+		{name: "a cycle", plan: planOf(t, 1, taskNeeding("a", needWord("b")), taskNeeding("b", needWord("a")), taskNeeding("c", needWord("b"))),
+			want: []Refusal{{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}}},
+		{name: "a task that needs itself", plan: planOf(t, 1, taskNeeding("a", needWord("a")), taskNeeding("b", needWord("a"))),
+			want: []Refusal{{Task: "a", Reason: "task a needs itself: a needs a."}}},
+		{name: "a need that names no task", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b", needWord("a"), "x")),
+			want: []Refusal{{Task: "b", Reason: "task b needs x, which names no task of this plan."}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Refusals(tc.plan, builtin); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Refusals(%s) =\n%+v\nwant\n%+v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 // Legion accepts either value on a one-task plan. The task still merges as the plan's sink.
 func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
 	t.Parallel()
@@ -185,26 +266,20 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		plan Plan
 		want []Refusal
 	}{
-		{name: "more than one task", plan: Plan{Tasks: []Task{
+		{name: "more than one task that no task needs", plan: Plan{Tasks: []Task{
 			{ID: "a", Steps: implementer}, {ID: "b", Steps: implementer}, {ID: "c"},
 		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 3 tasks (a, b, c), and this release runs one task for each issue." + yet},
 			{Task: "", Reason: "the plan has 3 tasks that no task needs (a, b, c), and this release allows only one such task." + yet},
 			{Task: "", Reason: "the plan has 3 tasks that merge (a, b, c), and this release merges one task of an issue." + yet},
 		}},
 		// c is needed by a reference to its block in the plan's own document (planDocument): a
-		// reference into another document or issue names no task of this plan (resolveNeeds).
-		{name: "needs", plan: planOf(t, 1, taskNeeding("a", "b", "dispatch://ACME-1/artifact/plan-md#b-c"), taskNeeding("b"), taskNeeding("c")),
-			want: []Refusal{
-				{Task: "", Reason: "the plan has 3 tasks (a, b, c), and this release runs one task for each issue." + yet},
-				{Task: "a", Reason: "task a needs b, c." + yet},
-			}},
+		// reference into another document or issue names no task of this plan (resolveNeeds). a
+		// alone is needed by no task, so the plan is taken.
+		{name: "needs that lead to one task", plan: planOf(t, 1, taskNeeding("a", "b", "dispatch://ACME-1/artifact/plan-md#b-c"), taskNeeding("b"), taskNeeding("c"))},
 		{name: "a step that reads a pull request before the implementer", plan: oneTask("a", "reviewer implementer"),
 			want: []Refusal{{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet}}},
-		{name: "a task with no implementer", plan: oneTask("a", "tester reviewer"), want: []Refusal{
-			{Task: "a", Reason: "task a has no step implementer." + yet},
-			{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none." + yet},
-			{Task: "a", Reason: "step 2 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
+		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer"), want: []Refusal{
+			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
 		}},
 		{name: "a role two times in a task", plan: oneTask("a", "implementer reviewer reviewer"),
 			want: []Refusal{{Task: "a", Reason: "task a names the role reviewer at steps 2 and 3." + yet}}},
@@ -218,19 +293,14 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			{ID: "a", Merges: true, Steps: implementer},
 			{ID: "b", Needs: []string{"a"}, Steps: implementer},
 		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue." + yet},
 			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-			{Task: "b", Reason: "task b needs a." + yet},
 		}},
 		{name: "two tasks need the same merging task", plan: Plan{Tasks: []Task{
 			{ID: "a", Merges: true, Steps: implementer},
 			{ID: "c", Needs: []string{"a"}, Steps: implementer},
 			{ID: "b", Needs: []string{"a", "c"}, Steps: implementer},
 		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 3 tasks (a, c, b), and this release runs one task for each issue." + yet},
 			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-			{Task: "c", Reason: "task c needs a." + yet},
-			{Task: "b", Reason: "task b needs a, c." + yet},
 		}},
 		{name: "owner", plan: withTask(Task{ID: "f", Owner: "architect"}),
 			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
@@ -259,7 +329,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	twoTasks.Tasks = append(twoTasks.Tasks, Task{ID: "b", Steps: implementer})
 	got := append(Supported(twoTasks, builtin), Validate(twoTasks, builtin)...)
 	want := []Refusal{
-		{Task: "", Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue." + yet},
 		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
 		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
 		{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."},
@@ -269,7 +338,7 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	}
 }
 
-// Keys other than owner name one agent across their steps. The owner key remains acceptance's.
+// Keys identify agents across roles. Only the owner's acceptance uses the key owner.
 func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
 	t.Parallel()
 	if got := Supported(oneTask("t", "implementer:a tester:a reviewer"), builtin); len(got) != 0 {
@@ -278,8 +347,11 @@ func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
 	if got := Supported(oneTask("t", "implementer:owner reviewer"), builtin); len(got) != 1 || got[0].Reason != "step 1 of task t names the key owner."+yet {
 		t.Fatalf("Supported = %v, want the key owner refused", got)
 	}
-	if got := Supported(oneTask("t", "implementer:a acceptance:a"), builtin); len(got) != 1 || got[0].Reason != "step 2 of task t names the key a."+yet {
-		t.Fatalf("Supported = %v, want the key a on acceptance refused", got)
+	wantAcceptance := []Refusal{
+		{Task: "t", Reason: "step 2 of task t names the key a." + yet},
+	}
+	if got := Supported(oneTask("t", "implementer:a acceptance:a"), builtin); !reflect.DeepEqual(got, wantAcceptance) {
+		t.Fatalf("Supported =\n%+v\nwant\n%+v", got, wantAcceptance)
 	}
 }
 
@@ -539,10 +611,10 @@ func TestValidateRefusesOneAgentOnRolesOfTwoModels(t *testing.T) {
 }
 
 // Legion does not carry out an element, so Validate refuses an element that names what only a task
-// carries out, `steps`, `owner` or `merges`, and a task that needs an element. It refuses a task
+// carries out, `steps`, `owner`, `merges` or `issue`, and a task that needs an element. It refuses a task
 // block whose Parent names an id that no typed block of the version holds. Each reason names the
 // block and the cause, and none says "yet": no release carries any of them out. An element that
-// names none of the three is taken, and so is a part that needs a part of its own task, a sibling.
+// names none of those attributes is taken, and so is a part that needs a part of its own task, a sibling.
 //
 // The faults are an element with steps taken, whose steps Legion never runs though the block
 // names them, and a task that waits for an element, which never ends. The controls: Places with
@@ -561,7 +633,7 @@ func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
 	a := block("a", "", "steps", "implementer")
 	element := func(id, names string) string {
 		return "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
-			"Legion does not carry out an element, so an element names no steps, owner or merges, and " + id + " names " + names + "."
+			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names " + names + "."
 	}
 	for _, tc := range []struct {
 		name   string
@@ -572,17 +644,17 @@ func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
 			want: []Refusal{{Task: "e1", Reason: element("e1", "steps")}}},
 		{name: "an element under an element that names owner", blocks: []Block{a, block("e1", "a"), block("e2", "e1", "owner", "architect")},
 			want: []Refusal{{Task: "e2", Reason: "task block e2 is an element of task a: it stands under e1, an element of a. " +
-				"Legion does not carry out an element, so an element names no steps, owner or merges, and e2 names owner."}}},
+				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and e2 names owner."}}},
 		{name: "an element that names merges", blocks: []Block{a, block("e1", "a", "merges", "false")},
 			want: []Refusal{{Task: "e1", Reason: element("e1", "merges")}}},
-		{name: "an element that names all three", blocks: []Block{a, block("e1", "a", "steps", "tester", "owner", "architect", "merges", "true")},
+		{name: "an element that names steps, owner and merges", blocks: []Block{a, block("e1", "a", "steps", "tester", "owner", "architect", "merges", "true")},
 			want: []Refusal{{Task: "e1", Reason: element("e1", "steps, owner and merges")}}},
 		{name: "a task that needs an element", blocks: []Block{a, block("e1", "a"), block("h", "", "steps", "implementer", "needs", needWord("a")+" "+needWord("e1"))},
 			want: []Refusal{{Task: "h", Reason: "task h needs " + needWord("e1") + ", which is an element of task a. Legion does not carry out an element, so a task cannot need one."}}},
 		{name: "a parent that names an id the version does not hold", blocks: []Block{a, block("b", "gone", "steps", "implementer", "needs", needWord("a"))},
 			want: []Refusal{{Task: "b", Reason: "task block b names gone as its parent, which no typed block of version 1 of the plan holds. " +
 				"Name a typed block of this version in parent, or leave parent out."}}},
-		{name: "an element that names none of the three", blocks: []Block{a, block("e1", "a", "needs", needWord("a"))}},
+		{name: "an element that names no task-only attribute", blocks: []Block{a, block("e1", "a", "needs", needWord("a"))}},
 		{name: "a part that needs a sibling part", blocks: []Block{block("f", "", "owner", "architect"), block("f1", "f", "steps", "implementer"),
 			block("f2", "f", "steps", "implementer", "needs", needWord("f1"))}},
 	} {
@@ -613,10 +685,46 @@ func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 	}
 }
 
-// The tester, the reviewer and the owner's acceptance read the pull request the implementer opens
-// (hasOpenOrMergedPR, the one guard of a move on), so this release refuses a step of one of those
-// roles with no implementer step before it, by its role and with its word as the plan writes it.
-// The planner reads no pull request, so it stands anywhere.
+// A key can run steps of different roles. The stored run records the role separately from its claim.
+func TestSupportedTakesAKeyOnTwoRoles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		steps string
+	}{
+		{
+			name:  "implementer and tester share a key",
+			steps: "implementer:a tester:a reviewer",
+		},
+		{
+			name:  "tester and reviewer share a key",
+			steps: "implementer tester:b reviewer:b",
+		},
+		{
+			name:  "two keys on two roles, in first-step order",
+			steps: "planner:p implementer:k tester:p reviewer:k",
+		},
+		{
+			name:  "a key on one step",
+			steps: "implementer:a tester reviewer",
+		},
+		{
+			name:  "acceptance:owner",
+			steps: "implementer tester reviewer acceptance:owner",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Supported(oneTask("a", tc.steps), builtin); len(got) != 0 {
+				t.Fatalf("Supported(%q) = %+v, want no refusal", tc.steps, got)
+			}
+		})
+	}
+}
+
+// In a task with an implementer, the tester, the reviewer and the owner's acceptance read the pull
+// request the implementer opens (hasOpenOrMergedPR, the one guard of a move on), so this release
+// refuses a step of one of those roles before its task's implementer step, by its role and with its
+// word as the plan writes it. The planner reads no pull request, so it stands anywhere.
 func TestAStepThatReadsAPullRequestNeedsAnImplementerBeforeIt(t *testing.T) {
 	for _, tc := range []struct{ steps, reason string }{
 		{"tester implementer", "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none."},
@@ -632,13 +740,77 @@ func TestAStepThatReadsAPullRequestNeedsAnImplementerBeforeIt(t *testing.T) {
 	if r := Supported(oneTask("a", "implementer planner"), builtin); len(r) != 0 {
 		t.Fatalf("Supported(implementer planner) = %+v, want none", r)
 	}
-	// The plan `tester` alone has two causes, in the order Supported builds them, and both stand.
+	// The plan `tester` alone needs no task, so it has the one cause of a task with no implementer
+	// that attests nothing, and its tester's step has no implementer to stand after.
 	want := []Refusal{
-		{Task: "a", Reason: "task a has no step implementer." + yet},
-		{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none." + yet},
+		{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
 	}
 	if r := Supported(oneTask("a", "tester"), builtin); !reflect.DeepEqual(r, want) {
 		t.Fatalf("Supported(tester) =\n%+v\nwant\n%+v", r, want)
+	}
+}
+
+// stepsNeeding is a `plan_task` block id with the steps steps, whose `needs` names each task of
+// needs by a reference to its block (needWord), and no `needs` when there are none.
+func stepsNeeding(id, steps string, needs ...string) Block {
+	words := make([]string, len(needs))
+	for i, need := range needs {
+		words[i] = needWord(need)
+	}
+	block := taskNeeding(id, words...)
+	block.Attributes["steps"] = steps
+	return block
+}
+
+// A step of testing or review attests the implementation steps
+// of its task, and in a task that has none, each task that its task needs. So a task that needs
+// other tasks may have no step implementer: its tester, reviewer or acceptance reads the pull
+// request Legion opens for it. The spec's example plan is taken (tasks a and b `implementer
+// reviewer`, c needing b and d needing a and c, both `implementer:cd reviewer:r`, and e needing d,
+// `tester` alone), and so is a task of `reviewer acceptance:owner` that needs another. A task that
+// needs no task and has no implementer attests nothing: it is refused with that one reason,
+// whatever its steps. A task that needs another and has no implementer, but whose step of a role
+// of the deployment has the type implementation, is refused too: Legion opens a task's pull
+// request only where it has no step of that type (record.StoredPlan.Implements), and its owner
+// does the retro only there (record.OwnersRetro). A step that reads a pull request before its own
+// task's implementer is still refused, in a task that needs another as in one that needs none.
+//
+// The faults it catches are the example plan refused for task e, which has no implementer (its
+// control, today's rule of refusing every task with no implementer: stepReasons's
+// `case len(t.Needs) == 0:` read as `case true:`, under which the example plan is refused with
+// "task e has no step implementer and needs no task, so its steps have no work to read."), and a
+// task whose only step of the type implementation is a deployment role's taken (its control:
+// stepReasons's `case implementsAt > 0:` read as `case false:`, under which `coder tester` needing
+// a is taken).
+func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		plan Plan
+		want []Refusal
+	}{
+		{name: "the spec's example plan", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "implementer reviewer"),
+			stepsNeeding("c", "implementer:cd reviewer:r", "b"), stepsNeeding("d", "implementer:cd reviewer:r", "a", "c"),
+			stepsNeeding("e", "tester", "d"))},
+		{name: "a review and the owner's acceptance of the task it needs", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
+			stepsNeeding("b", "reviewer acceptance:owner", "a"))},
+		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer acceptance:owner"), want: []Refusal{
+			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
+		}},
+		{name: "a review before the implementer of a task that needs another", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
+			stepsNeeding("b", "reviewer implementer", "a")), want: []Refusal{
+			{Task: "b", Reason: "step 1 of task b names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
+		}},
+		{name: "a step of the deployment of the type implementation in a task that needs another", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
+			stepsNeeding("b", "coder tester", "a")), want: []Refusal{
+			{Task: "b", Reason: "task b has no step implementer and names coder at step 1, a step of the type implementation: a task with no step implementer has no step of that type in this release." + yet},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Refusals(tc.plan, withRole("coder", TypeImplementation)); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Refusals(%s) =\n%+v\nwant\n%+v", tc.name, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -729,8 +901,8 @@ func TestAStepThatReadsAPullRequestNamesARoleOfTheDeploymentThatNeedsNone(t *tes
 // A role runs at most one step of a task: a role of the deployment named at two steps is refused
 // as Legion's own roles are, so neither an owner's plan (api's register_plan) nor a project's
 // default steps (config's checkDefaultSteps), the two writers of a task's steps, can name one. The
-// daemon reads the role of the step a task stands at as the step (record.Issue.HoldsQueued, the
-// phases row of a role), which holds only while this does. The control: the same deployment's
+// daemon reads the role of the step a task stands at from that step's run (record.Issue.RunWorkerAt),
+// which names one step only while this holds. The control: the same deployment's
 // plan that names the role once, beside another role of the deployment, is taken.
 func TestARoleOfTheDeploymentAtTwoStepsIsRefused(t *testing.T) {
 	d := withRole("checker", TypeTesting)
@@ -784,9 +956,9 @@ func counting(count int) []shown { return []shown{{count: count}} }
 // whatever else the plan has, and the reasons named keep the order the checks find them in, the
 // dropped ones left out. Each case holds the task and the word or step each reason names, and each
 // count, in order; none holds a sentence. The fault is a refusal that names every cause, or one
-// bound for the whole refusal, under which the plan of a ring of 22 tasks names 19 of its needs
-// and counts its cycle. The control is reasons.add with its bound taken out, under which each case
-// past the bound names every cause.
+// bound for the whole refusal, under which the plan of a ring of 22 tasks, each needing a word that
+// names no task, names 20 of those words and counts its cycle among the rest. The control is
+// reasons.add with its bound taken out, under which each case past the bound names every cause.
 func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	steps := func(words ...[]string) Plan { return oneTask("a", strings.Join(slices.Concat(words...), " ")) }
@@ -807,31 +979,29 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		return words
 	}
 	implementer := []string{"implementer"}
-	// ringOf is count tasks t01 to t<count>, each needing the next and the last needing t01, with
-	// the reasons of the first MostReasons needs, which this release does not carry out yet; the
-	// one set of tasks that need each other follows them.
-	ringOf := func(count int) (ring []Block, needs []shown) {
+	// ringOf is count tasks t01 to t<count>, each needing the next, the last needing t01, and each
+	// needing x<its id>, a word that names no task, with the reasons of the first MostReasons such
+	// words; the one set of tasks that need each other follows them.
+	ringOf := func(count int) (ring []Block, unresolved []shown) {
 		for i := 1; i <= count; i++ {
 			id, next := fmt.Sprintf("t%02d", i), fmt.Sprintf("t%02d", i%count+1)
-			ring = append(ring, taskNeeding(id, next))
+			ring = append(ring, taskNeeding(id, next, "x"+id))
 			if i <= MostReasons {
-				needs = append(needs, shown{task: id, item: next})
+				unresolved = append(unresolved, shown{task: id, item: "needs x" + id + ","})
 			}
 		}
-		return ring, needs
+		return ring, unresolved
 	}
-	ring, ringNeeds := ringOf(22)
-	ring21, ring21Needs := ringOf(21)
-	// selves is 21 tasks s01 to s21, each needing itself: 21 sets of one task. Of its first 20 tasks,
-	// the reason of the need holds `task s01 needs s01.` and the reason of the set `needs itself:
-	// s01 needs s01`, which the other does not hold, so a swap of the two groups fails.
+	ring, ringWords := ringOf(22)
+	ring21, ring21Words := ringOf(21)
+	// selves is 21 tasks s01 to s21, each needing itself: 21 sets of one task, each named by the
+	// reason of its set, `needs itself: s01 needs s01`.
 	var selves []Block
-	var selfNeeds, selfSets []shown
+	var selfSets []shown
 	for i := 1; i <= 21; i++ {
 		id := fmt.Sprintf("s%02d", i)
 		selves = append(selves, taskNeeding(id, id))
 		if i <= MostReasons {
-			selfNeeds = append(selfNeeds, shown{task: id, item: "task " + id + " needs " + id + "."})
 			selfSets = append(selfSets, shown{task: id, item: "needs itself: " + id + " needs " + id})
 		}
 	}
@@ -882,15 +1052,15 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		// The ring's chain of 22 needs is named by its first MostReasons - 1, a count of the two
 		// left out, and the need that closes it.
 		{name: "a cycle is named after more than MostReasons reasons of another kind", plan: planOf(t, 1, ring...),
-			want: slices.Concat(naming("", "(t01, t02, "), ringNeeds, counting(2), naming("t01", "t19 needs t20, 2 more needs, t22 needs t01."))},
+			want: slices.Concat(ringWords, counting(2), naming("t01", "t19 needs t20, 2 more needs, t22 needs t01."))},
 		// A chain that leaves one need out counts it as one need, not "1 more needs": 21 tasks give
 		// 19 named needs, the one left out, and the need that closes the ring.
 		{name: "a cycle of 21 tasks counts the one need it leaves out", plan: planOf(t, 1, ring21...),
-			want: slices.Concat(naming("", "(t01, t02, "), ring21Needs, counting(1), naming("t01", "t19 needs t20, 1 more need, t21 needs t01."))},
+			want: slices.Concat(ring21Words, counting(1), naming("t01", "t19 needs t20, 1 more need, t21 needs t01."))},
 		{name: "21 sets of tasks that need each other: 20 named, 1 counted", plan: planOf(t, 1, selves...),
-			want: slices.Concat(naming("", "(s01, s02, "), selfNeeds, counting(1), selfSets, counting(1))},
+			want: slices.Concat(selfSets, counting(1))},
 		{name: "the reasons named keep the checks' order, the dropped ones left out", plan: mixed,
-			want: slices.Concat(naming("", "(a, b)", "(a, b)", "tasks that merge (a, b)"), naming("a", numbered("x", MostReasons)...),
+			want: slices.Concat(naming("", "(a, b)", "tasks that merge (a, b)"), naming("a", numbered("x", MostReasons)...),
 				counting(8), naming("a", "r00001", "r00002"), naming("b", "r00003"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

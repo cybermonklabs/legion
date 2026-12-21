@@ -87,6 +87,10 @@ const (
 	knownBucketRetryMax   = 5 * time.Minute
 )
 
+// repairAttemptTimeout bounds one background repair's hold of repairMu, independently of the
+// store's lifetime. A lookup, create or watcher move that outlasts it is left for a later attempt.
+const repairAttemptTimeout = 30 * time.Second
+
 // KnownSession is one record of the envoy_known_sessions bucket, keyed by session id: a session
 // that registered within KnownSessionRetention, whether it is registered now or not. Its Topics
 // are the topics the session's interest row stores (store.Interest.Topics), and its session
@@ -137,9 +141,9 @@ type knownSessionsOpts struct {
 	replicas int
 	log      *slog.Logger
 	now      func() time.Time
-	// clock arms the background repair's waits and the sweep and marker-pass ticks
-	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake
-	// (WithKnownSessionTimers).
+	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
+	// marker-pass ticks (repairUntilStopped, retryRepair, sweepUntilStopped): the wall clock unless
+	// a test sets a fake (WithKnownSessionTimers).
 	clock envoyclock.Clock
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
@@ -164,6 +168,11 @@ type knownSessionsOpts struct {
 	// bucketWrap wraps the bucket's handle (WithKnownSessionBucketWrap), nil unless a test sets
 	// it.
 	bucketWrap func(bus.KeyValue) bus.KeyValue
+	// censusView keeps the census's rows (WithKnownSessionCensusView).
+	censusView bool
+	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
+	// deployment sets it.
+	repairs func(error)
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -192,9 +201,10 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 }
 
 // WithKnownSessionTimers sets the clock the store's timers run on: the background repair's waits
-// (repairUntilStopped) and the sweep's hourly and marker-pass ticks (sweepUntilStopped), the wall
-// clock unless a test sets a fake it moves itself rather than wait an hour. It changes no record's
-// time, which the store's clock stamps (WithKnownSessionClock). The listener passes none.
+// and each of its attempts' deadlines (repairUntilStopped, retryRepair), and the sweep's hourly and
+// marker-pass ticks (sweepUntilStopped), the wall clock unless a test sets a fake it moves itself
+// rather than wait an hour. It changes no record's time, which the store's clock stamps
+// (WithKnownSessionClock). The listener passes none.
 func WithKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.clock = c }
 }
@@ -244,6 +254,24 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 // listener passes none.
 func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
+}
+
+// WithKnownSessionCensusView keeps the absence census's rows (CensusKeyPrefix) in a view of their
+// own, for a listener whose census is enabled. Without it the watcher drops every census key at
+// its prefix and holds nothing of it: Dispatch, a host listener and a listener with the census
+// off pay no memory for the census.
+func WithKnownSessionCensusView(enabled bool) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.censusView = enabled }
+}
+
+// WithKnownSessionRepairs has report called at the end of each attempt of the store's background
+// repair (repairUntilStopped), with that attempt's error, nil for one that succeeded. A failed
+// attempt logs nothing: its next attempt waits on the store's clock, so a test that moves that
+// clock itself learns here that the attempt it waits on ended without the bucket, and fails at
+// once naming the error rather than waiting for a retry its clock will never reach. report runs on
+// the repair's goroutine and must not block. No deployment sets it.
+func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repairs = report }
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
@@ -305,8 +333,9 @@ func WithKnownSessionServeWait(d time.Duration) KnownSessionsOption {
 // on a nil receiver, so callers do not need a nil check.
 type KnownSessions struct {
 	now func() time.Time
-	// clock arms the background repair's waits and the sweep and marker-pass ticks; nil, as in a
-	// store built from a struct literal, is the wall clock (repairUntilStopped, sweepUntilStopped).
+	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
+	// marker-pass ticks; nil, as in a store built from a struct literal, is the wall clock
+	// (repairUntilStopped, retryRepair, sweepUntilStopped).
 	clock envoyclock.Clock
 	log   *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
@@ -333,6 +362,7 @@ type KnownSessions struct {
 	// listener or a test passed it.
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue
+	repairs    func(error)
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -358,6 +388,12 @@ type KnownSessions struct {
 	// TestKnownSessionsMemoryForAHundredThousandRecords holds. A value is never modified once
 	// decoded, so a write may carry it as it stands.
 	unknown map[string]map[string]json.RawMessage
+	// census is the copy of the absence census's rows (CensusKeyPrefix), which the watcher's
+	// decode sends here instead of to records, so no known-session read and no sweep sees them.
+	census kvwatch.Copy[CensusRow]
+	// censusView says census keys go to census; without it they are dropped
+	// (WithKnownSessionCensusView).
+	censusView bool
 	// markerPurgeFailed is set once a marker pass that failed has been logged, so a NATS user
 	// without STREAM.PURGE on the bucket says so once per process rather than every pass, and
 	// cleared by a pass that purged.
@@ -389,9 +425,8 @@ type KnownSessions struct {
 	// and only while none runs (armRepair), and only the goroutine itself retires it, in the same
 	// hold as the attempt that found nothing left to repair. It is a ctxlock.Mutex so that a
 	// reconnect hook's run waits for it only while the run lasts (LockContext): the retry holds it
-	// through an attempt whose request takes no context, and on a connection that dropped with that
-	// request unanswered the attempt waits out the request's own bound, which would hold every other
-	// hook of the run behind it (TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt).
+	// through an attempt bounded by repairAttemptTimeout, and waiting out that attempt would hold
+	// every other hook of the run behind it (TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt).
 	repairMu  ctxlock.Mutex
 	repairing bool
 	// moveFailed is set by a move to a recovered connection that failed and cleared by the next
@@ -410,6 +445,23 @@ type KnownSessions struct {
 	// whichever of StopWatch and EndWatch comes first.
 	stopped  chan struct{}
 	stopOnce sync.Once
+	// registrationWriteFault, when set, runs before each registration's compare-and-swap write of
+	// its record is sent (writeWithin), with the context that write is sent under, and an error it
+	// returns fails that write unsent. It is unset outside tests (SetRegistrationWriteFault).
+	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string) error]
+}
+
+// SetRegistrationWriteFault makes each registration's write of its record
+// (RecordRegistrationWithin, RecordRegistrationAgainWithin) call fault first, with the context the
+// write is sent under and the session's id, and fail, unsent, with the error it returns; nil
+// removes it. It is a seam for tests, which stall a write past its bound or fail it as the bucket
+// would; nothing else sets it.
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string) error) {
+	if fault == nil {
+		s.registrationWriteFault.Store(nil)
+		return
+	}
+	s.registrationWriteFault.Store(&fault)
 }
 
 // newKnownSessions is a store with no bucket open yet: no watcher, an empty copy and index, and
@@ -428,6 +480,8 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		censusView:   opts.censusView,
+		repairs:      opts.repairs,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -442,6 +496,11 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)
+		},
+	})
+	s.census = kvwatch.NewCopy(kvwatch.Rows[CensusRow]{
+		Decode: func(entry kvwatch.Entry) (CensusRow, bool, error) {
+			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
 	return s
@@ -478,7 +537,9 @@ func (s *KnownSessions) startWatch(kv bus.KeyValue) {
 		return
 	default:
 	}
-	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log)}, s.watchOptions...)
+	// The watcher's Rewatch opens the bucket again with the serve wait the open gave it, on the
+	// legacy handle (WithRequestWait) and on the jetstream one (bus.KeyValue.DefaultWait).
+	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log), kvwatch.WithRequestWait(s.serveWait)}, s.watchOptions...)
 	s.watcher = kvwatch.New("known session store", kv, knownCache{s}, options...)
 	s.watcher.Start()
 }
@@ -551,6 +612,9 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 		}
 		timer.Stop()
 		result, err := s.retryRepair()
+		if s.repairs != nil {
+			s.repairs(err)
+		}
 		switch {
 		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff), errors.Is(err, nats.ErrPermissionViolation):
 			s.openMu.RLock()
@@ -576,13 +640,16 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 // retryRepair is the background retry's attempt (attemptRepair), which retires the retry when it
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
-// another caller's lands between them either. The attempt runs until the store stops
-// (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue).
+// another caller's lands between them either. The attempt ends repairAttemptTimeout after it
+// began, on the store's clock, or when the store stops (untilStopped), so a stalled bucket lookup,
+// create or watcher move releases repairMu without waiting for the store's lifetime to end.
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
+	ctx, cancelAttempt := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real()).WithTimeout(ctx, repairAttemptTimeout)
+	defer cancelAttempt()
 	result, err := s.attemptRepair(ctx)
 	if err == nil && result == repairNothing {
 		s.repairing = false
@@ -1003,6 +1070,11 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	kv, epoch := watcher.Handle()
 	if admission != nil {
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, value []byte) (uint64, error) {
+			if fault := s.registrationWriteFault.Load(); fault != nil {
+				if err := (*fault)(ctx, record.SessionID); err != nil {
+					return 0, err
+				}
+			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
 		}, nil)
 		if err != nil {
@@ -1338,11 +1410,11 @@ func (s *KnownSessions) pass(ctx context.Context) {
 
 // sweep drops every record that has aged out of KnownSessionRetention, giving back the strings and
 // topic lists it held, the keys of it this build does not name, and the index nodes its topics
-// alone kept. The bucket's TTL removes such a record with no record of the removal a watcher
-// delivers, so nothing else would ever drop it. The copy keeps the key's revision in its fence
-// (kvwatch.Copy.Remove) until a completed read finds the bucket no longer holds the key. It writes
-// nothing to the bucket: the touches that follow it in the pass are the sweep's only record writes
-// (touchDue).
+// alone kept, and every census row as old. The bucket's TTL removes such a record or row with no
+// record of the removal a watcher delivers, so nothing else would ever drop it. The copy keeps the
+// key's revision in its fence (kvwatch.Copy.Remove) until a completed read finds the bucket no
+// longer holds the key. It writes nothing to the bucket: the touches that follow it in the pass are
+// the sweep's only record writes (touchDue).
 func (s *KnownSessions) sweep() {
 	cutoff := s.cutoff()
 	s.mu.Lock()
@@ -1352,6 +1424,11 @@ func (s *KnownSessions) sweep() {
 			s.records.Remove(key)
 			s.topics.Remove(key)
 			delete(s.unknown, key)
+		}
+	}
+	for key, row := range s.census.All() {
+		if row.Written.UnixMilli() < cutoff {
+			s.census.Remove(key)
 		}
 	}
 }

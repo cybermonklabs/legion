@@ -1,8 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useRef, useState } from "react";
-
+import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
@@ -22,8 +21,14 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { useDraftUpload } from "../artifacts/ArtifactUpload";
+import {
+  MentionField,
+  type MentionFieldHandle,
+  sharedDraftKey,
+} from "../conversation/MentionField";
+import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -31,6 +36,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
@@ -39,7 +45,6 @@ import {
   useFieldTextarea,
   useQuoteIntake,
   useQuotePlacement,
-  withQuote,
 } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
@@ -63,11 +68,19 @@ import {
   useSendFormRef,
 } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
-import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
+import {
+  clearReplyDraft,
+  setReplyDraft,
+  useReplyDraft,
+  useReplyDraftSelected,
+} from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
-function AskReply({
+/** One reply of the thread, drawn again only when its own props change: the card around an open
+ *  ask holds the answer the reader is typing and draws again at each keystroke, which must not draw
+ *  every reply of its thread again. */
+const AskReply = memo(function AskReply({
   comment,
   current = false,
   markRef,
@@ -92,6 +105,7 @@ function AskReply({
     >
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={postDeletion(comment)}
           markdown={comment.body}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
@@ -116,7 +130,7 @@ function AskReply({
       </p>
     </li>
   );
-}
+});
 
 /** One press of a reply: the ask it is of (`AskPress`), the text it posts, and its question as
  *  the label names it (`questionWords`). The text is frozen with the press, a mention the reader
@@ -183,11 +197,16 @@ export function takesReply(ask: Pick<Ask, "state">): boolean {
  * written while the ask was open was written in a host that replies while the ask is open
  * (`repliesWhileOpen`): it is a reply in progress, which that host's box holds and sends, not a
  * send that failed, so this is `""` for it, and any composer picks it up once the ask settles.
+ *
+ * It reads that text alone (`useReplyDraftSelected`), so the thread that calls it re-renders when
+ * the text changes, never at a keystroke in its own composer, which would draw every reply the
+ * thread shows again.
  */
 export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
   const settled = takesReply(ask);
-  const [draft] = useReplyDraft(ask.id, settled);
-  return settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text;
+  return useReplyDraftSelected(ask.id, (draft) =>
+    settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text
+  );
 }
 
 /** What the unsent reply's box says, on today's pages and inside `NoTooltips` alike. */
@@ -342,17 +361,23 @@ export function AskReplyComposer({
   const tooltips = useTooltips();
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
+  const fieldHandle = useRef<MentionFieldHandle | null>(null);
   // The uploads behind the reply, held by the composer rather than by the box it writes in, as
   // the ask card holds its answer's (`AskCard.tsx`): the send is this composer's, so what holds
   // the send is too. A file's text joins the draft of the ask it was pasted or dropped under,
   // which its press carries (`useDraftUpload`): a host may draw this composer for another ask
   // before it lands.
   const upload = useDraftUpload(
-    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) =>
-      setReplyDraft(askId, (current) => ({
-        text: appendToDraft(current.text, text),
-        writtenSettled: pastedSettled,
-      }))
+    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) => {
+      // The box takes the text as a native edit only while it shows the upload's draft.
+      const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
+      appendUploadText(field, draft.text, text, () =>
+        setReplyDraft(askId, (current) => ({
+          text: appendToDraft(current.text, text),
+          writtenSettled: pastedSettled,
+        }))
+      );
+    }
   );
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
@@ -363,8 +388,8 @@ export function AskReplyComposer({
   // A Quote reply's words go at the end of the draft, and the cursor waits on the empty line
   // under them once the field holds them (`useQuotePlacement`): one handed over while this box
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
-  // mounts.
-  const fieldHandle = useRef<MentionFieldHandle | null>(null);
+  // mounts. The draft records them as any write of it does, with whether the ask was settled
+  // (`useReplyDraft`).
   const placeQuote = useQuotePlacement(
     useFieldTextarea(fieldHandle),
     draft.text,
@@ -372,18 +397,14 @@ export function AskReplyComposer({
     takeQuoteFocus
   );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
-  useQuoteIntake(quoteName, (blocks) => {
-    setDraft((current) => {
-      const quoted = withQuote(current, blocks);
-      if (quoted === null) return current;
-      placeQuote(quoted);
-      return quoted.text;
-    });
-  });
+  useQuoteIntake(quoteName, (blocks) => placeQuote(blocks, setDraft));
   // What a reply's landing clears and reads again, inside an Inbox and outside it: its draft, and
   // the ask's thread.
   const landReply = (press: ReplyPress) => {
-    clearReplyDraft(press.ask.id, press.text);
+    // A reply's landing empties its draft in whichever box shows it: a write of the whole draft.
+    if (clearReplyDraft(press.ask.id, press.text)) {
+      resetTextareaHistory(sharedDraftKey({ askId: press.ask.id, store: "reply" }), "");
+    }
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
   };
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
@@ -403,7 +424,9 @@ export function AskReplyComposer({
     // A reply a reload kept lands from its Retry here: the draft it was sent from goes, as a
     // press's own landing lets it go, and the thread shows the reply.
     onKeptSuccess: (comment) => {
-      if (comment !== null) clearReplyDraft(ask.id, comment.body);
+      if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
+        resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
+      }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,
@@ -414,7 +437,7 @@ export function AskReplyComposer({
     subject: (press) => replySubject(press.ask.id),
     onPress: (press) => {
       if (!press.inboxSend) return;
-      inboxHost?.onAskSendStart(press);
+      inboxHost?.onAskSendStart(press, false);
     },
     onError: (_error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
@@ -470,7 +493,7 @@ export function AskReplyComposer({
       ask,
       inboxSend: inInbox,
       questionWords: question.line(),
-      text: draft.text.trim(),
+      text: draft.text,
     });
   };
 
@@ -513,6 +536,7 @@ export function AskReplyComposer({
             labelClassName={
               tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
             }
+            sharedDraft={{ askId: ask.id, store: "reply" }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />
         )}

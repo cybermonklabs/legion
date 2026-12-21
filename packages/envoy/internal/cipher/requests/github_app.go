@@ -48,11 +48,13 @@ const GitHubAppFieldAnsweredMessage = "broker: answered the github_app field of 
 
 // GitHubAppNarrowing is a github_app field as a released client sends it: the one account whose
 // installation it asks for, lowercased, the repositories of that account it names, sorted and each
-// once (nil for every repository the installation reaches), and whether it asks to read alone.
+// once (nil for every repository the installation reaches), and whether it asks to read alone. It
+// encodes as the field's own JSON, which is how a request.created detail names it
+// (newRequest.auditDetail).
 type GitHubAppNarrowing struct {
-	Owner        string
-	Repositories []string
-	ReadOnly     bool
+	Owner        string   `json:"owner"`
+	Repositories []string `json:"repositories"`
+	ReadOnly     bool     `json:"read_only"`
 }
 
 // target is the narrowing as a request's target, the form a profile's scope is cut by.
@@ -75,11 +77,7 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 	if m.GitHubAppFieldOff {
 		return GitHubAppNarrowing{}, ErrGitHubAppFieldRefused
 	}
-	var sent struct {
-		Owner        string   `json:"owner"`
-		Repositories []string `json:"repositories"`
-		ReadOnly     bool     `json:"read_only"`
-	}
+	var sent GitHubAppNarrowing
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&sent); err != nil {
@@ -110,12 +108,13 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 // names a profile of another name than its source is refused ErrGitHubAppFieldRefused before
 // anything is written. A request the profile would put to a person or the judge is refused the
 // same way, since the record a person decides holds the signed object, which names neither the
-// profile nor the target.
-func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing) (Request, error) {
+// profile nor the target. With replaces, it is a successor request of that grant
+// (CreateReplacing).
+func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing, replaces string) (Request, error) {
 	if m.GitHubAppFieldOff {
 		return Request{}, ErrGitHubAppFieldRefused
 	}
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, &narrowing)
+	return m.create(ctx, enrollmentID, compactRequest, sessionID, &narrowing, replaces)
 }
 
 // checkNarrowedObject refuses a request object a github_app field cannot narrow: one naming other
@@ -143,7 +142,7 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 	if owner != "" && requester.Operator != "" && owner == record.CanonicalLogin(requester.Operator) {
 		return true
 	}
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldRequesters, ",", " ")) {
+	for _, entry := range m.GitHubAppFieldRequesters {
 		if requester.Service != "" && entry == requester.Service ||
 			requester.Operator != "" && record.CanonicalLogin(entry) == record.CanonicalLogin(requester.Operator) {
 			return true
@@ -159,23 +158,18 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 // token past the proxy, so the Apps that may leave it are named one by one rather than taken
 // from the requester list, which bounds who asks and not which App.
 func (m *Machine) gitHubAppFieldSecret(name string) bool {
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldSecrets, ",", " ")) {
-		if entry == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.GitHubAppFieldSecrets, name)
 }
 
 // gitHubAppServable reports whether served, a name of the policy snapshot set, is one the old
-// body may be served as: a github-app profile of source, outside the airlock's reach of a
-// private project's channels (policy.ReasonProjectChannelsNeedAirlock holds such a name to the
-// proxy, which this answer hands the token past). gitHubAppCandidates is its one caller, and
-// Create's choice and every release read it through checkGitHubAppField, so no route serves
-// what another refuses.
+// body may be served as: a profile of source, a github-app or github-app-kms secret
+// (policy.ActsAsGitHubApp), outside the airlock's reach of a private project's channels
+// (policy.ReasonProjectChannelsNeedAirlock holds such a name to the proxy, which this answer hands
+// the token past). gitHubAppCandidates is its one caller, and Create's choice and every release read
+// it through checkGitHubAppField, so no route serves what another refuses.
 func gitHubAppServable(served policy.Secret, source string) bool {
 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
-		served.Type() == policy.TypeGitHubApp && served.ProjectChannels == ""
+		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == ""
 }
 
 // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,
@@ -218,12 +212,7 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 	return candidates, nil
 }
 
-// gitHubAppProfile is the name a request for the stored secret name carrying narrowing is served
-// as: of the profiles the one gate answers (checkGitHubAppField), in the profiles file's order
-// with name's own entry first, one the policy grants requester at once and whose scope holds
-// narrowing's target. Where none is, and where the gate refuses, the request is refused
-// (ErrGitHubAppFieldRefused): there is no wider path. A name served as a profile of another
-// source is refused too: a released client names the stored secret.
+// gitHubAppProfile selects the highest-permission profile granted for the requested target.
 func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
 		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
@@ -238,25 +227,20 @@ func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *
 	}
 	best, bestWrites, bestAll := "", -1, -1
 	for _, candidate := range candidates {
-		served := set.Secrets[candidate]
 		if e, err := m.evaluate(set, []string{candidate}, requester, reason); err != nil || e.state != "granted" {
 			continue
 		}
-		scope, err := gitHubScope(candidate, narrowedServed(served, narrowing), narrowing.target())
-		if err != nil {
+		served := narrowedServed(set.Secrets[candidate], narrowing)
+		if _, err := gitHubScope(candidate, served, narrowing.target()); err != nil {
 			continue
 		}
 		writes, all := 0, 0
-		for _, level := range scope.Permissions {
+		for _, level := range served.Profile.GitHub.Permissions {
 			if githubname.LevelRank(level) > githubname.LevelRank("read") {
 				writes++
 			}
 			all += githubname.LevelRank(level)
 		}
-		// The score is the count of permissions above read, then the sum of every permission's
-		// level (githubname.LevelRank). Only a strictly higher score replaces the best so far,
-		// and the stored secret's own name is read first, so it wins a tie before every profile
-		// of it and each profile before the ones after it in the file.
 		if writes > bestWrites || writes == bestWrites && all > bestAll {
 			best, bestWrites, bestAll = candidate, writes, all
 		}

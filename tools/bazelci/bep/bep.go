@@ -6,9 +6,10 @@
 // (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
 // in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, the "command
 // options" of the StructuredCommandLine labelled canonical, TargetConfigured, TargetCompleted (or
-// its Aborted payload), each TestResult whole (its full BuildEventId.TestResultId and every
-// testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
-// the event's line in the stream, from 0.
+// its Aborted payload) with its failure detail and the failed actions it names as its root causes,
+// each ActionExecuted (Bazel posts one for each failed action), each TestResult whole (its full
+// BuildEventId.TestResultId and every testActionOutput reference), TestSummary and BuildFinished,
+// each with the ordinal of its event: the event's line in the stream, from 0.
 package bep
 
 import (
@@ -46,6 +47,9 @@ type Stream struct {
 	TestResults   []TestResult
 	TestSummaries []TestSummary
 	Finished      *Finished
+	// Actions are the ActionExecuted events, in the stream's order: each failed action's, and
+	// every action's under --build_event_publish_all_actions.
+	Actions []Action
 	// AnnouncedTargets and AnnouncedTests are the native child ids, including events that
 	// have not arrived. A prefix reader must not mistake an absent child for a success.
 	AnnouncedTargets []TargetID
@@ -56,6 +60,8 @@ type Stream struct {
 	ActionsStart *time.Duration
 	// LastMessage says the stream holds the event Bazel marks as its last.
 	LastMessage bool
+	// actionAt is the index in Actions of the first ActionExecuted of each action.
+	actionAt map[ActionID]int
 }
 
 // Started is BuildStarted.
@@ -102,7 +108,42 @@ type TargetID struct {
 	Aspect        string
 }
 
-// Completed is TargetCompleted: Success, or Aborted when the target did not complete.
+// FailureDetail is failure_details.FailureDetail (Bazel 8.9.0's src/main/protobuf/failure_details.proto):
+// its message, for people, and its category, the one field of its category oneof the event sets,
+// by its proto3 JSON name (spawn, remoteExecution, execution, ...), with that category's code, the
+// name of its enum value. Code is empty where the category gives none: proto3 JSON leaves out an
+// enum's zero value, each category's own UNKNOWN code.
+type FailureDetail struct {
+	Message  string
+	Category string
+	Code     string
+}
+
+// ActionID is BuildEventId.ActionCompletedId: an action by its primary output, its owner's label
+// and the id of its configuration.
+type ActionID struct {
+	PrimaryOutput string
+	Label         string
+	Configuration string
+}
+
+// Action is ActionExecuted: an action that ran, its exit code, its stderr reference and why it
+// failed. Bazel 8.9.0 writes a failed action's stderr to bazel-out/_tmp/actions of the output base,
+// which the next command of that output base empties.
+type Action struct {
+	Event         int
+	ID            ActionID
+	Success       bool
+	Type          string
+	ExitCode      int32
+	Stderr        *File
+	FailureDetail *FailureDetail
+}
+
+// Completed is TargetCompleted: Success, or Aborted when the target did not complete. A failed
+// target carries Bazel's failure detail and the failed actions its event announces as its root
+// causes, which may be a dependency's, and Stderr, the stderr reference of the first of them, in
+// the order announced, whose ActionExecuted the stream holds with one.
 type Completed struct {
 	Event         int
 	Label         string
@@ -111,6 +152,9 @@ type Completed struct {
 	Success       bool
 	Aborted       *Aborted
 	HasPayload    bool
+	FailureDetail *FailureDetail
+	RootCauses    []ActionID
+	Stderr        *File
 }
 
 // TestSummary is TestSummary.
@@ -169,10 +213,11 @@ type TestResult struct {
 	CachedLocally bool
 	ExecutionInfo ExecutionInfo
 	// Start and Duration are the attempt's testAttemptStart and testAttemptDuration, or their
-	// testAttemptStartMillisEpoch and testAttemptDurationMillis forms where the event has only
-	// those; zero where it has neither.
-	Start    time.Time
-	Duration time.Duration
+	// millisecond forms where the event has only those; zero where it has neither.
+	// HasDuration distinguishes an explicit zero duration from a missing duration.
+	Start       time.Time
+	Duration    time.Duration
+	HasDuration bool
 	// Outputs are the testActionOutput references, in the event's order.
 	Outputs  []File
 	Warnings []string
@@ -300,6 +345,63 @@ func (c *configurationJSON) id() string {
 	return c.ID
 }
 
+type actionIDJSON struct {
+	PrimaryOutput string             `json:"primaryOutput"`
+	Label         string             `json:"label"`
+	Configuration *configurationJSON `json:"configuration"`
+}
+
+func (a *actionIDJSON) id() ActionID {
+	return ActionID{PrimaryOutput: a.PrimaryOutput, Label: a.Label, Configuration: a.Configuration.id()}
+}
+
+// failureDetailJSON reads a FailureDetail: its message, and its category, the object's one other
+// member, whose code names the category's enum value (a number where Bazel's JSON printer knew no
+// name for it).
+type failureDetailJSON FailureDetail
+
+func (d *failureDetailJSON) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	*d = failureDetailJSON{}
+	for name, value := range members {
+		if name == "message" {
+			if err := json.Unmarshal(value, &d.Message); err != nil {
+				return fmt.Errorf("failureDetail message: %w", err)
+			}
+			continue
+		}
+		if d.Category != "" {
+			return fmt.Errorf("a failureDetail with two categories, %s and %s", d.Category, name)
+		}
+		var category struct {
+			Code json.RawMessage `json:"code"`
+		}
+		if err := json.Unmarshal(value, &category); err != nil {
+			return fmt.Errorf("failureDetail %s: %w", name, err)
+		}
+		d.Category = name
+		if len(category.Code) > 0 && json.Unmarshal(category.Code, &d.Code) != nil {
+			var number json.Number
+			if err := json.Unmarshal(category.Code, &number); err != nil {
+				return fmt.Errorf("failureDetail %s code %s is no enum name or number", name, category.Code)
+			}
+			d.Code = number.String()
+		}
+	}
+	return nil
+}
+
+func (d *failureDetailJSON) detail() *FailureDetail {
+	if d == nil {
+		return nil
+	}
+	detail := FailureDetail(*d)
+	return &detail
+}
+
 type eventIDJSON struct {
 	Started                 *struct{} `json:"started"`
 	UnstructuredCommandLine *struct{} `json:"unstructuredCommandLine"`
@@ -307,6 +409,7 @@ type eventIDJSON struct {
 		Label  string `json:"label"`
 		Aspect string `json:"aspect"`
 	} `json:"targetConfigured"`
+	ActionCompleted *actionIDJSON `json:"actionCompleted"`
 	TargetCompleted *struct {
 		Label         string             `json:"label"`
 		Configuration *configurationJSON `json:"configuration"`
@@ -357,20 +460,28 @@ type eventJSON struct {
 		Tag        []string `json:"tag"`
 	} `json:"configured"`
 	Completed *struct {
-		Success bool `json:"success"`
+		Success       bool               `json:"success"`
+		FailureDetail *failureDetailJSON `json:"failureDetail"`
 	} `json:"completed"`
+	Action *struct {
+		Success       bool               `json:"success"`
+		Type          string             `json:"type"`
+		ExitCode      int32              `json:"exitCode"`
+		Stderr        *File              `json:"stderr"`
+		FailureDetail *failureDetailJSON `json:"failureDetail"`
+	} `json:"action"`
 	Aborted *struct {
 		Reason      string `json:"reason"`
 		Description string `json:"description"`
 	} `json:"aborted"`
 	TestResult *struct {
-		Status                      string    `json:"status"`
-		StatusDetails               string    `json:"statusDetails"`
-		CachedLocally               bool      `json:"cachedLocally"`
-		TestAttemptStart            string    `json:"testAttemptStart"`
-		TestAttemptDuration         string    `json:"testAttemptDuration"`
-		TestAttemptStartMillisEpoch int64Text `json:"testAttemptStartMillisEpoch"`
-		TestAttemptDurationMillis   int64Text `json:"testAttemptDurationMillis"`
+		Status                      string     `json:"status"`
+		StatusDetails               string     `json:"statusDetails"`
+		CachedLocally               bool       `json:"cachedLocally"`
+		TestAttemptStart            string     `json:"testAttemptStart"`
+		TestAttemptDuration         string     `json:"testAttemptDuration"`
+		TestAttemptStartMillisEpoch int64Text  `json:"testAttemptStartMillisEpoch"`
+		TestAttemptDurationMillis   *int64Text `json:"testAttemptDurationMillis"`
 		ExecutionInfo               *struct {
 			TimeoutSeconds int32  `json:"timeoutSeconds"`
 			Strategy       string `json:"strategy"`
@@ -516,11 +627,34 @@ func (s *Stream) event(line []byte) error {
 			c.TargetKind, c.TestSize, c.Tags = e.Configured.TargetKind, e.Configured.TestSize, e.Configured.Tag
 		}
 		s.Configured = append(s.Configured, c)
+	case id.ActionCompleted != nil:
+		a := Action{Event: n, ID: id.ActionCompleted.id()}
+		if p := e.Action; p != nil {
+			a.Success, a.Type, a.ExitCode, a.Stderr, a.FailureDetail = p.Success, p.Type, p.ExitCode, p.Stderr, p.FailureDetail.detail()
+		}
+		if _, seen := s.actionAt[a.ID]; !seen {
+			if s.actionAt == nil {
+				s.actionAt = map[ActionID]int{}
+			}
+			s.actionAt[a.ID] = len(s.Actions)
+		}
+		s.Actions = append(s.Actions, a)
+		for i := range s.Completed {
+			if slices.Contains(s.Completed[i].RootCauses, a.ID) {
+				s.Completed[i].Stderr = s.rootCauseStderr(s.Completed[i].RootCauses)
+			}
+		}
 	case id.TargetCompleted != nil:
 		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect, HasPayload: e.Completed != nil, Aborted: aborted}
 		if e.Completed != nil {
-			c.Success = e.Completed.Success
+			c.Success, c.FailureDetail = e.Completed.Success, e.Completed.FailureDetail.detail()
 		}
+		for _, child := range e.Children {
+			if a := child.ActionCompleted; a != nil {
+				c.RootCauses = append(c.RootCauses, a.id())
+			}
+		}
+		c.Stderr = s.rootCauseStderr(c.RootCauses)
 		s.Completed = append(s.Completed, c)
 	case id.TestResult != nil:
 		tid := id.TestResult
@@ -531,7 +665,12 @@ func (s *Stream) event(line []byte) error {
 			}
 			r.StatusDetails, r.CachedLocally, r.Outputs, r.Warnings = p.StatusDetails, p.CachedLocally, p.TestActionOutput, p.Warning
 			var err error
-			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), int64(p.TestAttemptDurationMillis)); err != nil {
+			var durationMillis int64
+			if p.TestAttemptDurationMillis != nil {
+				durationMillis = int64(*p.TestAttemptDurationMillis)
+			}
+			r.HasDuration = p.TestAttemptDuration != "" || p.TestAttemptDurationMillis != nil
+			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), durationMillis); err != nil {
 				return fmt.Errorf("TestResult %+v: %w", r.ID, err)
 			}
 			if x := p.ExecutionInfo; x != nil {
@@ -582,6 +721,17 @@ func (s *Stream) event(line []byte) error {
 	}
 	if e.LastMessage {
 		s.LastMessage = true
+	}
+	return nil
+}
+
+// rootCauseStderr is the stderr reference of the first of causes, in order, whose ActionExecuted
+// the stream holds with one; nil where none.
+func (s *Stream) rootCauseStderr(causes []ActionID) *File {
+	for _, cause := range causes {
+		if i, ok := s.actionAt[cause]; ok && s.Actions[i].Stderr != nil {
+			return s.Actions[i].Stderr
+		}
 	}
 	return nil
 }

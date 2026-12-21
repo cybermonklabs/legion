@@ -131,7 +131,7 @@ type WakePace struct {
 	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its
 	// place before its turn gives that turn to the wake behind it. nil is the pacing off — every
 	// launch runs as it is raised — which is this package's convention for a collaborator a
-	// deployment does not have, as Secrets and PhaseHolds are: the daemon builds one pacer over
+	// deployment does not have, as Secrets and StepStands are: the daemon builds one pacer over
 	// the one limiter all its lanes draw from and hands it here, and this package reads no
 	// configuration (openSupervision in internal/daemon).
 	Pacer *wakepace.Pacer
@@ -518,14 +518,14 @@ func gatePaces(deps *Deps, controller bool) bool {
 }
 
 // PacedLaunch is whether the wake gate would hold a launch of c that no request exempts, under
-// deps: no project pause holds c's launches (pauseHolding) and the gate paces it (gatePaces). It is
+// deps: no project pause holds c's launches (PauseHolding) and the gate paces it (gatePaces). It is
 // the gate's own rule, read by the one caller that takes places itself, the boot that relaunches
 // the launches the previous daemon left waiting (RequestSpawn.Place, internal/daemon's
 // launchUnfinished), so that caller takes a place for exactly the launches the gate would have
 // taken one for.
 func PacedLaunch(deps *Deps, c *Claim) bool {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
-	if _, held := pauseHolding(deps.Paused, controller); held {
+	if _, held := PauseHolding(deps.Paused, controller); held {
 		return false
 	}
 	return gatePaces(deps, controller)

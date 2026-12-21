@@ -166,14 +166,14 @@
             },
             "pluginContract": 46,
             "updateState": "none",
+            "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
               "kind": "plugin-refresh",
               "dueAt": "2126-09-22T09:17:56Z"
             }
           },
           "handoffCommit": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
-          "pass": 1,
-          "rounds": 1
+          "pass": 1
         }
       },
       "pullRequest": {
@@ -354,7 +354,6 @@
             "launchProfile": "rebuilt"
           },
           "pass": 3,
-          "rounds": 2,
           "backwardMoves": {
             "reviewing-implementing": 1,
             "testing-implementing": 1
@@ -390,8 +389,7 @@
             "id": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
             "version": 1
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "pullRequest": {
@@ -456,6 +454,34 @@
           "mode": "random",
           "drawnAt": "2126-09-21T18:42:11Z"
         }
+      ],
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-208",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "claim": "legion-legion-legion-208-implementer",
+          "phaseEntry": 4,
+          "givenEntry": 4,
+          "phaseEntryRole": "implementer",
+          "pullRequest": {
+            "repo": "acme/widgets",
+            "number": 1247,
+            "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+            "state": "open",
+            "mergeState": "blocked",
+            "reviewDecision": "changes_requested"
+          },
+          "counts": {
+            "pass": 3
+          }
+        }
       ]
     },
     "LEGION-209": {
@@ -475,6 +501,7 @@
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
       "memoryDrawnAt": "2126-09-20T11:04:05Z",
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T09:17:12Z",
       "quietHours": 0.013333333333333334,
       "assignments": [
@@ -534,8 +561,7 @@
             "pendingCause": "died",
             "leakCheckCause": "the shared public leak check could not be installed: GitHub answered the read of example-org/deployment at leak-check-v3 with HTTP 404: Not Found"
           },
-          "pass": 1,
-          "rounds": 1
+          "pass": 1
         }
       },
       "designGate": {
@@ -572,6 +598,24 @@
           "variant": "",
           "mode": ""
         }
+      ],
+      "tasks": [
+        {
+          "id": "default",
+          "state": "held",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-210",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "claim": "legion-legion-legion-210-implementer",
+          "holdReason": "escalated",
+          "counts": {
+            "pass": 1
+          }
+        }
       ]
     },
     "LEGION-211": {
@@ -601,8 +645,7 @@
               "lastSendError": "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"
             }
           },
-          "pass": 0,
-          "rounds": 1
+          "pass": 0
         }
       },
       "designGate": {
@@ -639,7 +682,27 @@
       "phaseEntry": 2,
       "givenEntry": 1,
       "treeMovedAt": "2126-09-21T09:18:00Z",
-      "quietHours": 24
+      "quietHours": 24,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-211",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "claim": "legion-legion-legion-211-implementer",
+          "phaseEntry": 2,
+          "givenEntry": 1,
+          "phaseEntryRole": "implementer",
+          "counts": {
+            "pass": 0
+          }
+        }
+      ]
     },
     "LEGION-212": {
       "key": "LEGION-212",
@@ -661,8 +724,7 @@
             "pluginContract": 0,
             "updateState": "none"
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "designGate": {
@@ -747,7 +809,8 @@
       "why": {
         "state": "unlisted",
         "reason": "It is the root of its own tree and its record says the legion label is off, so nothing hands it to the daemon."
-      }
+      },
+      "phaseEntryRole": "architect"
     },
     "LEGION-215": {
       "key": "LEGION-215",
@@ -777,6 +840,7 @@
         "state": "unlisted",
         "reason": "Its Dispatch chain reaches live work above it: LEGION-208. It stands as that tree's unreleased work."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T07:45:00Z",
       "quietHours": 1.55
     },
@@ -817,6 +881,7 @@
         "state": "waiting",
         "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank. It waits on LEGION-210, which is not done."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8
     },
@@ -857,8 +922,7 @@
             "updateState": "none"
           },
           "handoffCommit": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-          "pass": 1,
-          "rounds": 0
+          "pass": 1
         },
         "reviewer": {
           "claim": {
@@ -879,8 +943,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
-          "pass": 1,
-          "rounds": 0
+          "pass": 1
         }
       },
       "pullRequest": {
@@ -897,6 +960,7 @@
           "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
           "state": "open",
           "reviewDecision": "approved",
+          "task": "default",
           "linked": false
         }
       ],
@@ -932,7 +996,39 @@
       "phaseEntry": 1,
       "givenEntry": 1,
       "treeMovedAt": "2126-09-22T09:07:21Z",
-      "quietHours": 0.1775
+      "quietHours": 0.1775,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "reviewing",
+          "branch": "legion/LEGION-218",
+          "position": 4,
+          "role": "reviewer",
+          "agent": "reviewer",
+          "claim": "legion-legion-legion-218-reviewer",
+          "phaseEntry": 1,
+          "givenEntry": 1,
+          "phaseEntryRole": "reviewer",
+          "pullRequest": {
+            "repo": "acme/widgets",
+            "number": 1251,
+            "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+            "state": "open",
+            "reviewDecision": "approved"
+          },
+          "mergeWait": {
+            "waitsOn": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+            "headUpdatedAt": "2126-09-22T08:58:40Z",
+            "checkRuns": 0
+          },
+          "counts": {
+            "pass": 1
+          }
+        }
+      ]
     },
     "LEGION-219": {
       "key": "LEGION-219",
@@ -972,7 +1068,6 @@
           },
           "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2,
-          "rounds": 1,
           "backwardMoves": {
             "reviewing-implementing": 1
           }
@@ -996,8 +1091,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
-          "pass": 2,
-          "rounds": 1
+          "pass": 2
         }
       },
       "pullRequest": {
@@ -1016,6 +1110,7 @@
           "state": "open",
           "mergeState": "behind",
           "reviewDecision": "approved",
+          "task": "default",
           "linked": false
         }
       ],
@@ -1064,7 +1159,44 @@
         "firstAt": "2126-09-21T22:04:00Z",
         "at": "2126-09-22T09:17:00Z",
         "detail": "async-job"
-      }
+      },
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "reviewing",
+          "branch": "legion/LEGION-219",
+          "position": 4,
+          "role": "reviewer",
+          "agent": "reviewer",
+          "claim": "legion-legion-legion-219-reviewer",
+          "phaseEntry": 2,
+          "givenEntry": 2,
+          "phaseEntryRole": "reviewer",
+          "pullRequest": {
+            "repo": "zeta/tools",
+            "number": 642,
+            "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+            "state": "open",
+            "mergeState": "behind",
+            "reviewDecision": "approved"
+          },
+          "mergeWait": {
+            "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+            "mergeState": "behind",
+            "stateReadAt": "2126-09-22T09:16:12Z",
+            "headUpdatedAt": "2126-09-20T14:05:33Z",
+            "checkRuns": 2,
+            "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+            "toldState": "behind"
+          },
+          "counts": {
+            "pass": 2
+          }
+        }
+      ]
     },
     "LEGION-220": {
       "key": "LEGION-220",
@@ -1112,8 +1244,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "slot": {
@@ -1153,6 +1284,26 @@
         {
           "role": "checker",
           "token": "legion-legion-legion-220-checker"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-220",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "claim": "legion-legion-legion-220-implementer",
+          "phaseEntry": 1,
+          "givenEntry": 1,
+          "phaseEntryRole": "implementer",
+          "counts": {
+            "pass": 0
+          }
         }
       ]
     },
@@ -1196,6 +1347,24 @@
           "role": "checker",
           "token": "legion-legion-legion-240-checker"
         }
+      ],
+      "tasks": [
+        {
+          "id": "a",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "step",
+          "branch": "legion/LEGION-240",
+          "position": 2,
+          "role": "checker",
+          "claim": "legion-legion-legion-240-checker",
+          "phaseEntry": 1,
+          "phaseEntryRole": "checker",
+          "counts": {
+            "pass": 0
+          }
+        }
       ]
     },
     "LEGION-241": {
@@ -1230,8 +1399,7 @@
               }
             }
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "designGate": {
@@ -1258,17 +1426,34 @@
         "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T08:12:47Z",
-      "quietHours": 1.0869444444444445
+      "quietHours": 1.0869444444444445,
+      "tasks": [
+        {
+          "id": "a",
+          "state": "held",
+          "needs": [],
+          "kind": "step",
+          "phase": "step",
+          "branch": "legion/LEGION-241",
+          "position": 2,
+          "role": "checker",
+          "claim": "legion-legion-legion-241-checker",
+          "holdReason": "escalated",
+          "counts": {
+            "pass": 0
+          }
+        }
+      ]
     }
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [
     {
-      "id": 3,
+      "id": 4,
       "kind": "supervise",
       "issue": "LEGION-208",
       "waitedSeconds": 150,
-      "waitsOn": 2
+      "waitsOn": 3
     }
   ],
   "strandedClaims": [
@@ -1729,10 +1914,10 @@
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
-    "review_round_cap": 4,
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

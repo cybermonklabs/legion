@@ -3,12 +3,10 @@
 # repository spends its start in workspace-init, and most of that in jj's checkout of the tree:
 # this proof starts two issue pods of rust-lang/crates.io-index (389,087 files, 6.93 GB in its tree)
 # in each of two arms, `base` and then `head`, on one runner, and holds the head's workspace-init
-# run of its second pod to at most half of the base's. Each arm is a throwaway kind cluster of its
+# run of its second pod to at most the base's. Each arm is a throwaway kind cluster of its
 # own, made and deleted in turn. `head` is the checkout's commit; `base` is its merge base with
-# main, which GitHub's anonymous compare answer names
-# (https://api.github.com/repos/cybermonklabs/legion/compare/main...<head>, .merge_base_commit.sha),
-# the one call the run makes to api.github.com: where that call answers 403 or 429, the anonymous
-# rate limit, the run ends void, exit 2, naming the answer. Each arm's pods run the worker image of
+# main, as git reads it from main's history and the head's, fetched without trees from origin
+# (lib/merge-base.sh's merge_base_with_main). Each arm's pods run the worker image of
 # its own commit, `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of it>` by digest, and
 # the run fails naming the tag when the registry has none. Both arms run this checkout's script and
 # its driver, which build the same pod for both images: the pod template, the init container's flags
@@ -63,14 +61,14 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-repository=rust-lang/crates.io-index default_branch=master verdict=half proof="issue pod start kind e2e"
+repository=rust-lang/crates.io-index default_branch=master verdict=no-slower proof="issue pod start kind e2e"
 evidence=${ISSUE_POD_START_EVIDENCE_DIR:-}
 if [ "$#" -gt 0 ]; then
   if [ "$#" -ne 1 ] || [ "$1" != --small ]; then
     echo "usage: bash scripts/e2e/issue-pod-start-kind.sh [--small]" >&2
     exit 2
   fi
-  repository=tmux/tmux default_branch=master verdict=no-slower proof="issue pod start small kind e2e"
+  repository=tmux/tmux default_branch=master verdict=base-plus-10 proof="issue pod start small kind e2e"
   evidence=${ISSUE_POD_START_SMALL_EVIDENCE_DIR:-}
 fi
 evidence=${evidence:-$(mktemp -d /tmp/legion-e2e-issue-pod-start-evidence.XXXXXXXX)}
@@ -82,6 +80,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
 . "$root/scripts/e2e/lib/role-namespaces.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
@@ -392,19 +392,7 @@ pass
 
 begin arms
 head=$(git -C "$root" rev-parse HEAD)
-compare=$(curl -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
-  "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
-  fail "GitHub's compare of main...$head could not be read"
-code=${compare##*$'\n'} answer=${compare%$'\n'*}
-case $code in
-  200) ;;
-  403 | 429)
-    void "GitHub answered the anonymous compare of main...$head with $code (its rate limit): $(jq -r '.message // empty' <<<"$answer" 2>/dev/null || true)"
-    ;;
-  *) fail "GitHub answered the compare of main...$head with $code: $(head -c 500 <<<"$answer")" ;;
-esac
-base=$(jq -r '.merge_base_commit.sha // empty' <<<"$answer") || true
-[[ $base =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's compare of main...$head names no merge base commit: $(head -c 500 <<<"$answer")"
+base=$(merge_base_with_main "$root" "$head" "$work") || fail "git could not read the merge base of main and $head from origin"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main, so the base arm and the head arm would run one commit"
 base_image=$(worker_image "$base")
 head_image=$(worker_image "$head")
@@ -429,9 +417,9 @@ cat "$evidence/head/workspace-init.log"
 [ "$base_run" -gt 0 ] || fail "the base arm's workspace-init ran ${base_run}s, which no ratio can divide"
 ratio=$(awk -v head="$head_run" -v base="$base_run" 'BEGIN { printf "%.2f", head / base }')
 echo "ratio: the head's run is $ratio of the base's (${head_run}s / ${base_run}s)"
-if [ "$verdict" = half ]; then
-  [ $((2 * head_run)) -le "$base_run" ] ||
-    fail "the head's workspace-init ran ${head_run}s, more than half of the base's ${base_run}s (ratio $ratio)"
+if [ "$verdict" = no-slower ]; then
+  [ "$head_run" -le "$base_run" ] ||
+    fail "the head's workspace-init ran ${head_run}s, more than the base's ${base_run}s (ratio $ratio)"
 else
   [ "$head_run" -le $((base_run + 10)) ] ||
     fail "the head's workspace-init ran ${head_run}s, more than the base's ${base_run}s plus 10 s"

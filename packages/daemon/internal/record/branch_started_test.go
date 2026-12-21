@@ -9,13 +9,13 @@ import (
 
 // issues.branch_started_generation is the newest generation of an issue whose start of the
 // working copy at the issue's branch has run (Issue.BranchStartedGeneration), and
-// MarkBranchStarted is its one writer: it raises the mark and never lowers it, and PutIssue names
+// MarkBranchStarted is its one writer: it raises the mark and never lowers it, and PutStanding names
 // the column in neither its insert nor its update, as it does claim_left. Every site that records
 // the issue writes a copy it read before its own fact, and the start runs on the claim's own lane,
 // so a copy read before the mark would write the mark away, and the next start of the generation
 // would start the working copy at the branch again. A key with no record writes nothing and is no
 // error.
-func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
+func TestMarkBranchStartedRaisesTheMarkAndPutStandingKeepsIt(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -32,11 +32,11 @@ func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
 	first.Generation = 3
 	first.BranchStartedGeneration = 2
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, first))
+		must(t, writeIssue(ctx, tx, records, first))
 	})
 	stale := read()
 	if stale.BranchStartedGeneration != 0 {
-		t.Fatalf("the record PutIssue first wrote carries the branch start of generation %d, want 0: its insert names no branch_started_generation",
+		t.Fatalf("the record PutStanding first wrote carries the branch start of generation %d, want 0: its insert names no branch_started_generation",
 			stale.BranchStartedGeneration)
 	}
 
@@ -55,23 +55,23 @@ func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
 
 	stale.Title = "Persist every workflow fact, renamed"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, *stale))
+		must(t, writeIssue(ctx, tx, records, *stale))
 	})
 	got := read()
 	if got.Title != stale.Title {
-		t.Fatalf("PutIssue of the copy read before the mark wrote title %q, want %q", got.Title, stale.Title)
+		t.Fatalf("PutStanding of the copy read before the mark wrote title %q, want %q", got.Title, stale.Title)
 	}
 	if got.BranchStartedGeneration != 3 {
-		t.Fatalf("PutIssue of a copy read before MarkBranchStarted left the branch start of generation %d, want the mark's 3", got.BranchStartedGeneration)
+		t.Fatalf("PutStanding of a copy read before MarkBranchStarted left the branch start of generation %d, want the mark's 3", got.BranchStartedGeneration)
 	}
 
 	carrying := *got
 	carrying.BranchStartedGeneration = 1
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, carrying))
+		must(t, writeIssue(ctx, tx, records, carrying))
 	})
 	if got := read().BranchStartedGeneration; got != 3 {
-		t.Fatalf("PutIssue of a copy carrying the branch start of generation 1 left %d, want the mark's 3", got)
+		t.Fatalf("PutStanding of a copy carrying the branch start of generation 1 left %d, want the mark's 3", got)
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {

@@ -1,3 +1,18 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test-arm64: the zsh packages' fetch. A stand-in origin on 127.0.0.1 serves ports.ubuntu.com
+# and Launchpad; a case reads this repository's own packages.txt.
+harness_test(
+    name = "install_test",
+    src = "install.test.sh",
+    data = [
+        "install.sh",
+        "packages.txt",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

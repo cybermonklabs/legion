@@ -1,0 +1,529 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+const layoutOlderImage = "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632"
+const layoutPodCaptureRoot = "/legion/scratch/claude-plugin-layout"
+const layoutLogLimit = 32 << 20
+const layoutStallTimer = "7200000"
+
+var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS"}
+
+type layoutLaunchCapture struct {
+	Name              string                `json:"name"`
+	Claim             claim.Token           `json:"claim"`
+	Role              claim.Role            `json:"role"`
+	Generation        uint64                `json:"generation"`
+	Session           string                `json:"session"`
+	ConfiguredImage   string                `json:"configuredImage"`
+	Pod               layoutPodCapture      `json:"pod"`
+	TaskMarker        string                `json:"taskMarker"`
+	DeliveredAt       time.Time             `json:"deliveredAt"`
+	MarkerRequests    int                   `json:"markerRequests"`
+	LastTurnStart     *time.Time            `json:"lastTurnStart"`
+	LastTurnEnd       *time.Time            `json:"lastTurnEnd"`
+	ClaimState        string                `json:"claimState"`
+	API               []layoutAPIAnswer     `json:"api"`
+	Activity          layoutActivityCapture `json:"activity"`
+	PodLogBeforeBytes int64                 `json:"podLogBeforeBytes,omitempty"`
+	PodLogBeforeHash  string                `json:"podLogBeforeSHA256,omitempty"`
+	CapturedAt        time.Time             `json:"capturedAt"`
+	Complete          bool                  `json:"complete"`
+}
+
+type layoutPodCapture struct {
+	Name         string    `json:"name"`
+	UID          string    `json:"uid"`
+	Created      time.Time `json:"created"`
+	Phase        string    `json:"phase"`
+	RuntimeClass string    `json:"runtimeClass"`
+	Image        string    `json:"image"`
+	ImageID      string    `json:"imageID"`
+	Restarts     int32     `json:"restarts"`
+}
+
+// ReadAt distinguishes a successful absent snapshot from an activity read that never ran.
+type layoutActivityCapture struct {
+	ReadAt time.Time            `json:"readAt"`
+	Found  bool                 `json:"found"`
+	Report layoutActivityReport `json:"report"`
+}
+
+type layoutActivityReport struct {
+	At         time.Time
+	Background bool
+	Kinds      []string
+}
+
+// Activity has no generation on its wire; the live recorder associates its registration secret
+// in memory and persists only the resulting generation, never the secret or its hash.
+type layoutAPIAnswer struct {
+	At                time.Time   `json:"at"`
+	Route             string      `json:"route"`
+	Method            string      `json:"method"`
+	Status            int         `json:"status"`
+	Claim             claim.Token `json:"claim,omitempty"`
+	Session           string      `json:"session,omitempty"`
+	Generation        uint64      `json:"generation,omitempty"`
+	RequestGeneration uint64      `json:"requestGeneration,omitempty"`
+	GenerationSource  string      `json:"generationSource,omitempty"`
+	PluginContract    int         `json:"pluginContract,omitempty"`
+	Unparsed          bool        `json:"unparsed,omitempty"`
+}
+
+type layoutWrapperCapture struct {
+	Generation      string            `json:"generation"`
+	Session         string            `json:"session"`
+	Env             map[string]string `json:"env"`
+	RealClaude      string            `json:"realClaude"`
+	RealClaudeBytes int64             `json:"realClaudeBytes"`
+	RealClaudeMode  uint32            `json:"realClaudeMode"`
+	AddedArgv       []string          `json:"addedArgv"`
+	DebugLog        string            `json:"debugLog"`
+	DebugBoundary   string            `json:"debugBoundary"`
+	StartedAt       time.Time         `json:"startedAt"`
+}
+
+type layoutImageIdentity struct {
+	ID          string   `json:"id"`
+	RepoDigests []string `json:"repoDigests"`
+}
+
+type layoutEvidenceVerdict struct {
+	Name     string   `json:"name"`
+	Pass     bool     `json:"pass"`
+	Problems []string `json:"problems,omitempty"`
+}
+
+// The reader consumes the directory shape of a capture artifact.
+// It reads every file to EOF before judging a good prefix, including stream and close errors.
+func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunchCapture) layoutEvidenceVerdict {
+	v := layoutEvidenceVerdict{Name: name}
+	add := func(field string, err error) {
+		if err != nil {
+			v.Problems = append(v.Problems, field+": "+err.Error())
+		}
+	}
+	dir := path.Join("launches", name)
+	var c layoutLaunchCapture
+	var m layoutWrapperCapture
+	var identity layoutImageIdentity
+	raw := make(map[string][]byte)
+	for _, file := range []string{"capture.json", "metadata.json", "argv.nul", "debug.log", "pod.log"} {
+		body, err := layoutEvidenceRead(files, path.Join(dir, file))
+		if err == nil {
+			switch file {
+			case "capture.json":
+				err = json.Unmarshal(body, &c)
+			case "metadata.json":
+				err = json.Unmarshal(body, &m)
+			default:
+				raw[file] = body
+			}
+		}
+		add("read/"+file, err)
+	}
+	arm := "older"
+	if name == "C-new-head" || name == "D-deployment-head" {
+		arm = "head"
+	}
+	imageFile := "images/" + arm + "/cri-identity.json"
+	body, err := layoutEvidenceRead(files, imageFile)
+	if err == nil {
+		err = json.Unmarshal(body, &identity)
+	}
+	add("read/"+imageFile, err)
+	if len(v.Problems) != 0 {
+		return v
+	}
+
+	require := func(field string, ok bool, detail string) {
+		if !ok {
+			add(field, errors.New(detail))
+		}
+	}
+	var role claim.Role
+	switch name {
+	case "A-new-older", "A-resumed-older", "C-new-head":
+		role = "implementer"
+	case "B-deployment-older", "D-deployment-head":
+		role = "checker"
+	}
+	require("launch", role != "" && c.Role == role && c.Claim == claim.Token(c.Pod.Name+"-"+string(role)) &&
+		c.Name == name && c.Complete && c.Claim != "" && c.Generation > 0 && c.Session != "" &&
+		!c.CapturedAt.IsZero() && !c.DeliveredAt.IsZero() && c.CapturedAt.After(c.DeliveredAt) &&
+		strings.HasPrefix(c.TaskMarker, "claude-layout-"+name+"-") && len(c.TaskMarker) > len("claude-layout-"+name+"-") &&
+		c.MarkerRequests > 0 && c.ClaimState == "idle", "incomplete launch, marker, claim, role, generation or session association")
+	require("image/pod", layoutEvidencePod(c, name, headImage, first, identity), "image identity, configured image or new/kept pod/session/generation association differs")
+	require("metadata", layoutEvidenceMetadata(c, m, role), "wrapper role/generation/session, executable, explicit debug boundary, epoch or effective stall values differ")
+	add("argv/layout", layoutEvidenceArgv(raw["argv.nul"], c))
+
+	typedTurn := c.LastTurnStart != nil && c.LastTurnEnd != nil &&
+		!c.LastTurnStart.IsZero() && !c.LastTurnEnd.IsZero() &&
+		!c.LastTurnStart.Before(c.DeliveredAt) && !c.LastTurnEnd.Before(*c.LastTurnStart) &&
+		!c.LastTurnEnd.After(c.CapturedAt)
+	require("turn/typed", typedTurn, "marker has no fresh completed typed turn")
+	pod := raw["pod.log"]
+	prefixOK := c.PodLogBeforeBytes == 0 && c.PodLogBeforeHash == ""
+	if name == "A-resumed-older" {
+		prefixOK = c.PodLogBeforeBytes > 0 && c.PodLogBeforeBytes < int64(len(pod))
+		if prefixOK {
+			prefix := pod[:c.PodLogBeforeBytes]
+			prefixOK = prefix[len(prefix)-1] == '\n' && fmt.Sprintf("%x", sha256.Sum256(prefix)) == c.PodLogBeforeHash
+			pod = pod[c.PodLogBeforeBytes:]
+		}
+	}
+	require("turn/prefix", prefixOK, "pre-resume cumulative log byte boundary or SHA-256 differs")
+	turn, turnErr := layoutEvidenceTurn(pod, c, m, first, role)
+	add("turn/raw", turnErr)
+	epoch, load, stop := layoutEvidenceHooks(raw["debug.log"], c, m, turn)
+	add("hooks/epoch", epoch)
+	add("hooks/load", load)
+	add("hooks/Stop", stop)
+
+	var registered, ready bool
+	var registrationAt time.Time
+	for _, answer := range c.API {
+		if layoutEvidenceAPI(answer, c, m) && answer.Route == "/legion/v1/claims/register" && answer.Status == 200 &&
+			answer.GenerationSource == "registration-response" && answer.RequestGeneration == 0 && answer.PluginContract > 0 &&
+			!answer.At.After(c.DeliveredAt) {
+			registered, registrationAt = true, answer.At
+		}
+	}
+	for _, answer := range c.API {
+		if layoutEvidenceAPI(answer, c, m) && answer.Route == "/legion/v1/claims/ready" && answer.Status == 204 &&
+			answer.GenerationSource == "request" && answer.RequestGeneration == c.Generation &&
+			!answer.At.Before(registrationAt) && !answer.At.After(c.DeliveredAt) {
+			ready = true
+		}
+	}
+	require("ready", registered && ready, "no associated registration 200 and request-generation ready 204 before marker delivery")
+	activityRead := !c.Activity.ReadAt.IsZero() && !c.Activity.ReadAt.Before(c.DeliveredAt) && !c.Activity.ReadAt.After(c.CapturedAt) &&
+		(c.LastTurnEnd == nil || !c.Activity.ReadAt.Before(*c.LastTurnEnd))
+	require("activity/read", activityRead, "activity snapshot read time is unknown or outside the completed capture")
+	activityAPI := false
+	for _, answer := range c.API {
+		if layoutEvidenceAPI(answer, c, m) && answer.Route == "/legion/v1/claims/activity" && answer.Status == 204 &&
+			answer.GenerationSource == "registration-secret" && answer.RequestGeneration == 0 && typedTurn &&
+			!answer.At.Before(*c.LastTurnStart) && !answer.At.After(*c.LastTurnEnd) {
+			activityAPI = true
+		}
+	}
+	require("activity/API", activityAPI, "no marker-turn activity 204 fenced to this claim/session/registration generation")
+	stored := c.Activity.Found && typedTurn && !c.Activity.Report.At.IsZero() &&
+		!c.Activity.Report.At.Before(*c.LastTurnStart) && !c.Activity.Report.At.After(*c.LastTurnEnd)
+	require("activity/store", stored, "no stored activity report for the captured generation's marker turn")
+	v.Pass = len(v.Problems) == 0
+	return v
+}
+
+func layoutEvidenceRead(files fs.FS, name string) ([]byte, error) {
+	file, err := files.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	body, readErr := io.ReadAll(io.LimitReader(file, layoutLogLimit+1))
+	err = errors.Join(readErr, file.Close())
+	if len(body) > layoutLogLimit {
+		err = errors.Join(err, fmt.Errorf("input exceeds %d bytes", layoutLogLimit))
+	}
+	return body, err
+}
+
+func layoutImageDigest(image string) string {
+	if _, digest, ok := strings.Cut(image, "@"); ok {
+		return digest
+	}
+	if _, digest, ok := strings.Cut(image, "://"); ok {
+		return digest
+	}
+	return image
+}
+
+func layoutEvidenceDigest(image string) bool {
+	digest := layoutImageDigest(image)
+	if !strings.HasPrefix(digest, "sha256:") || len(digest) != len("sha256:")+64 {
+		return false
+	}
+	for _, c := range strings.TrimPrefix(digest, "sha256:") {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func layoutEvidencePod(c layoutLaunchCapture, name, headImage string, first *layoutLaunchCapture, identity layoutImageIdentity) bool {
+	image, configured := layoutOlderImage, headImage
+	if name == "A-new-older" || name == "B-deployment-older" {
+		configured = layoutOlderImage
+	}
+	if name == "C-new-head" || name == "D-deployment-head" {
+		image = headImage
+	}
+	p := c.Pod
+	if !layoutEvidenceDigest(headImage) || headImage == layoutOlderImage || c.ConfiguredImage != configured ||
+		p.Name == "" || p.UID == "" || p.Created.IsZero() || p.Created.After(c.DeliveredAt) ||
+		p.Phase != "Running" || p.RuntimeClass != "gvisor" || p.Restarts != 0 || p.Image != image || !layoutEvidenceDigest(p.ImageID) {
+		return false
+	}
+	named, matches := false, layoutImageDigest(p.ImageID) == layoutImageDigest(identity.ID)
+	for _, candidate := range identity.RepoDigests {
+		named = named || candidate == image
+		matches = matches || layoutImageDigest(p.ImageID) == layoutImageDigest(candidate)
+	}
+	if !named || !matches {
+		return false
+	}
+	switch name {
+	case "A-new-older":
+		return first == nil
+	case "A-resumed-older":
+		return first != nil && c.Claim == first.Claim && c.Session == first.Session && c.Generation > first.Generation &&
+			p.Name == first.Pod.Name && p.UID == first.Pod.UID && p.Created.Equal(first.Pod.Created) &&
+			layoutImageDigest(p.ImageID) == layoutImageDigest(first.Pod.ImageID) && c.DeliveredAt.After(first.CapturedAt)
+	case "B-deployment-older", "C-new-head", "D-deployment-head":
+		return first != nil && c.Claim != first.Claim && c.Session != first.Session && p.Name != first.Pod.Name && p.UID != first.Pod.UID
+	}
+	return false
+}
+
+// layoutClaudeGenDir is the directory a role's generation installs Claude Code into in a capture's
+// pod (claudeCodeGenDir, internal/runtime/sandbox).
+func layoutClaudeGenDir(role claim.Role, generation uint64) string {
+	return "/legion/scratch/state/" + string(role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10)
+}
+
+// The wrapper wraps the binary of the per-platform package of the pod's machine: linux-x64 on an
+// x86_64 node, linux-arm64 on an aarch64 one.
+func layoutEvidenceMetadata(c layoutLaunchCapture, m layoutWrapperCapture, role claim.Role) bool {
+	generation := strconv.FormatUint(c.Generation, 10)
+	debug := layoutPodCaptureRoot + "/" + string(role) + "/g" + generation + "/debug.log"
+	state := "/legion/scratch/state/" + string(role)
+	packages := layoutClaudeGenDir(role, c.Generation) + "/node_modules/@anthropic-ai/"
+	realClaude := m.RealClaude == packages+"claude-code-linux-x64/claude.real" || m.RealClaude == packages+"claude-code-linux-arm64/claude.real"
+	if m.Generation != generation || m.Session != c.Session || m.Env["LEGION_GENERATION"] != generation ||
+		m.Env["LEGION_CLAUDE_SESSION_ID"] != c.Session || m.Env["LEGION_ROLE"] != string(role) ||
+		m.Env["XDG_STATE_HOME"] != state || m.Env["CLAUDE_CONFIG_DIR"] != state+"/claude" ||
+		!realClaude || m.RealClaudeBytes <= 0 ||
+		m.RealClaudeMode&0170000 != 0100000 || m.RealClaudeMode&0111 == 0 ||
+		m.DebugLog != debug || m.DebugBoundary != "generation-local-explicit-file" ||
+		!slices.Equal(m.AddedArgv, []string{"--debug", "--debug-file", debug}) ||
+		m.StartedAt.IsZero() || m.StartedAt.Before(c.Pod.Created) || m.StartedAt.After(c.DeliveredAt) {
+		return false
+	}
+	for _, variable := range layoutStallTimers {
+		if m.Env[variable] != layoutStallTimer {
+			return false
+		}
+	}
+	return true
+}
+
+func layoutEvidenceArgv(body []byte, c layoutLaunchCapture) error {
+	if len(body) == 0 || body[len(body)-1] != 0 {
+		return errors.New("argv is empty or lacks its final NUL")
+	}
+	words := strings.Split(string(body[:len(body)-1]), "\x00")
+	var plugins []string
+	sessionFlags, mcpFlags, promptFlags := 0, 0, 0
+	generation := strconv.FormatUint(c.Generation, 10)
+	for i := 0; i < len(words); i++ {
+		word := words[i]
+		if word == "" {
+			return errors.New("argv contains an empty word")
+		}
+		if strings.HasPrefix(word, "--plugin-dir=") {
+			return errors.New("plugin flag is not a complete NUL-delimited flag/value pair")
+		}
+		switch word {
+		case "--plugin-dir", "--session-id", "--resume", "--mcp-config", "--append-system-prompt-file",
+			"--input-format", "--output-format", "--thinking-display", "--permission-mode", "--model":
+			if i+1 == len(words) || words[i+1] == "" || strings.HasPrefix(words[i+1], "-") {
+				return fmt.Errorf("incomplete %s flag", word)
+			}
+			i++
+			value := words[i]
+			switch word {
+			case "--plugin-dir":
+				plugins = append(plugins, value)
+			case "--session-id", "--resume":
+				sessionFlags++
+				if value != c.Session || (word == "--resume") != (c.Name == "A-resumed-older") {
+					return errors.New("argv session or resume flag differs")
+				}
+			case "--mcp-config":
+				mcpFlags++
+				if value != "/var/run/legion/private/g"+generation+"/claude-mcp.json" {
+					return errors.New("argv MCP generation differs")
+				}
+			case "--append-system-prompt-file":
+				promptFlags++
+				if value != "/var/run/legion/private/g"+generation+"/system-prompt.md" {
+					return errors.New("argv prompt generation differs")
+				}
+			}
+		case "-p", "--verbose", "--replay-user-messages", "--strict-mcp-config":
+		default:
+			return fmt.Errorf("unrecognized or unpaired argv word %q", word)
+		}
+	}
+	expected := []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion"}
+	if c.Name == "C-new-head" {
+		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion",
+			"/opt/legion/claude-envoy/legion/roles/implementer/superpowers", "/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering"}
+	} else if c.Name == "D-deployment-head" {
+		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion"}
+	}
+	if !slices.Equal(plugins, expected) || sessionFlags != 1 || mcpFlags != 1 || promptFlags != 1 {
+		return fmt.Errorf("plugin directories %q, want exactly %q in order; session/MCP/prompt counts %d/%d/%d", plugins, expected, sessionFlags, mcpFlags, promptFlags)
+	}
+	return nil
+}
+
+type layoutEvidenceTurnSpan struct{ start, end time.Time }
+
+func layoutEvidenceTimed(line string) (time.Time, string, error) {
+	stamp, text, ok := strings.Cut(line, " ")
+	if !ok {
+		return time.Time{}, "", errors.New("line has no timestamp separator")
+	}
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	return at, text, err
+}
+
+// The bridge's line names the path it started: the generation's `claude` link to the binary the
+// wrapper wraps (claudeCodeBinary, internal/runtime/sandbox), or that binary itself; either starts
+// this generation's wrapped binary.
+func layoutEvidenceTurn(body []byte, c layoutLaunchCapture, m layoutWrapperCapture, first *layoutLaunchCapture, role claim.Role) (layoutEvidenceTurnSpan, error) {
+	var turn layoutEvidenceTurnSpan
+	var start time.Time
+	bridge, completed := false, 0
+	bridgePrefix := string(role) + ": [claude-bridge] started "
+	link, wrapped := layoutClaudeGenDir(role, c.Generation)+"/claude", strings.TrimSuffix(m.RealClaude, ".real")
+	startEvent, endEvent := string(role)+": agent_start", string(role)+": agent_end"
+	startSuffix, endSuffix := " "+startEvent, " "+endEvent
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.Contains(line, bridgePrefix) && !strings.HasSuffix(line, startSuffix) && !strings.HasSuffix(line, endSuffix) {
+			continue
+		}
+		at, text, err := layoutEvidenceTimed(line)
+		if err != nil {
+			return turn, fmt.Errorf("pod event timestamp: %w", err)
+		}
+		if strings.HasPrefix(text, bridgePrefix) {
+			binary, rest, ok := strings.Cut(strings.TrimPrefix(text, bridgePrefix), " (pid ")
+			_, session, sessionOK := strings.Cut(rest, ") for session ")
+			if ok && sessionOK && (binary == link || binary == wrapped) && session == c.Session &&
+				!at.Before(c.Pod.Created) && !at.After(m.StartedAt) &&
+				(c.Name != "A-resumed-older" || first != nil && at.After(first.CapturedAt)) {
+				bridge = true
+			}
+			continue
+		}
+		if at.Before(c.DeliveredAt) || at.After(c.CapturedAt) {
+			continue
+		}
+		if text == startEvent {
+			if !start.IsZero() {
+				return turn, errors.New("nested fresh agent_start without agent_end")
+			}
+			start = at
+		} else if text == endEvent && !start.IsZero() {
+			if at.Before(start) {
+				return turn, errors.New("agent_end precedes agent_start")
+			}
+			if c.LastTurnStart != nil && c.LastTurnEnd != nil && !start.After(*c.LastTurnEnd) && !at.Before(*c.LastTurnStart) {
+				turn = layoutEvidenceTurnSpan{start, at}
+				completed++
+			}
+			start = time.Time{}
+		}
+	}
+	// Pod and daemon timestamps describe opposite sides of a stream, so their intervals must
+	// overlap, not match to a guessed millisecond tolerance.
+	if !bridge || completed != 1 || !start.IsZero() {
+		return turn, errors.New("no unique fresh completed roles-container turn with this generation's bridge/session")
+	}
+	return turn, nil
+}
+
+func layoutEvidenceHooks(body []byte, c layoutLaunchCapture, m layoutWrapperCapture, turn layoutEvidenceTurnSpan) (error, error, error) {
+	var epochErr error
+	loads, expectedLoads := 0, 0
+	plugin := "/opt/legion/claude-envoy/legion"
+	if c.Name == "C-new-head" || c.Name == "D-deployment-head" {
+		plugin += "/roles/implementer/legion"
+	}
+	expected := "[DEBUG] Read hooks.json for plugin legion (enabled=true): " + plugin + "/hooks/hooks.json"
+	var pending time.Time
+	stopped := false
+	fresh := func(at time.Time) bool {
+		return c.LastTurnStart != nil && c.LastTurnEnd != nil && !turn.start.IsZero() && !turn.end.IsZero() &&
+			!at.Before(c.DeliveredAt) && !at.Before(*c.LastTurnStart) && !at.After(*c.LastTurnEnd) &&
+			!at.Before(turn.start) && !at.After(turn.end)
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		relevant := strings.Contains(line, "Read hooks.json for plugin legion ") ||
+			strings.Contains(line, "Hooks: mcp_tool calling ") || strings.Contains(line, `"Hook `) || strings.Contains(line, "Hooks: Stop [")
+		if !relevant {
+			continue
+		}
+		at, text, err := layoutEvidenceTimed(line)
+		if err != nil || at.Before(m.StartedAt) || at.After(c.CapturedAt) {
+			epochErr = errors.New("debug timestamp is malformed or outside this generation's wrapper epoch")
+		}
+		if strings.Contains(line, "Read hooks.json for plugin legion ") {
+			loads++
+			if err == nil && text == expected && !at.After(c.DeliveredAt) {
+				expectedLoads++
+			}
+		}
+		if strings.HasPrefix(text, "[DEBUG] Hooks: mcp_tool calling ") {
+			pending = time.Time{}
+			// The captured image's Stop input has four fields; UserPromptSubmit has two.
+			// An Envoy shell Stop result must never complete a UserPromptSubmit call.
+			if text == "[DEBUG] Hooks: mcp_tool calling legion/legion_phase_hook with 4 arg(s)" && err == nil && fresh(at) {
+				pending = at
+			}
+		} else if strings.HasPrefix(text, "[DEBUG] \"Hook ") {
+			var result string
+			if json.Unmarshal([]byte(strings.TrimPrefix(text, "[DEBUG] ")), &result) == nil &&
+				result == "Hook Stop (Stop) success:\n{}" && !pending.IsZero() && !at.Before(pending) && fresh(at) {
+				stopped = true
+			}
+			pending = time.Time{}
+		} else if strings.HasPrefix(text, "[DEBUG] Hooks: Stop [") {
+			pending = time.Time{}
+		}
+	}
+	var loadErr, stopErr error
+	if loads != 1 || expectedLoads != 1 {
+		loadErr = fmt.Errorf("Legion hooks.json loads=%d, exact expected path loads=%d; want one %s/hooks/hooks.json", loads, expectedLoads, plugin)
+	}
+	if !stopped {
+		stopErr = errors.New("no four-argument Legion phase-hook Stop call and its successful result in the marker turn")
+	}
+	return epochErr, loadErr, stopErr
+}
+
+func layoutEvidenceAPI(a layoutAPIAnswer, c layoutLaunchCapture, m layoutWrapperCapture) bool {
+	return !a.Unparsed && a.Method == "POST" && a.Claim == c.Claim && a.Session == c.Session &&
+		a.Generation == c.Generation && !a.At.IsZero() && !a.At.Before(m.StartedAt) && !a.At.After(c.CapturedAt)
+}

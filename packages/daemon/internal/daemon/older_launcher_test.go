@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -205,13 +207,13 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	records := record.NewStore()
 	workflowLog := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(workflowLog, nil))
-	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log, workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 
-	r := &olderLauncherRig{t: t, ctx: store.ForConcurrentWorker(ctx), pool: pool, st: st, rt: rt, clock: clock, token: token,
+	r := &olderLauncherRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), pool: pool, st: st, rt: rt, clock: clock, token: token,
 		specs:       &builtSpecs{specs: specs{stateDir: t.TempDir(), project: olderLauncherProject, prompts: composer, appOwners: noAppOwners}},
 		workflowLog: workflowLog, notices: &outboxPublisher{}, dispatch: &outboxDispatch{}}
-	sup := newSupervisor(ctx, st, olderLauncherProject, t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, olderLauncherProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: r.specs, Clock: clock, Log: quietLogger(),
 		ClaimActivity:      st.ClaimActivity,
@@ -219,7 +221,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: true,
-		Worker:             store.ForConcurrentWorker,
+		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		SessionLost: func(c supervise.Claim, cause supervise.SessionLoss, detail string) {
 			r.mu.Lock()
 			r.told = append(r.told, cause)
@@ -231,7 +233,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	r.boot(sup)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		project: olderLauncherProject, stateDir: t.TempDir(), tokens: outboxTokens{}, notices: r.notices, dispatch: r.dispatch,
-		handlers: []intake.Handler{engine}, now: time.Now, trees: st}
+		handlers: []intake.Handler{engine}, now: time.Now, trees: st, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return r
 }
 
@@ -258,7 +260,7 @@ func (r *olderLauncherRig) restart() {
 	r.t.Helper()
 	r.machine.Wait()
 	r.sup.stop()
-	sup := newSupervisor(context.Background(), r.st, olderLauncherProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(context.Background(), r.st, olderLauncherProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
 	r.t.Cleanup(sup.stop)
 	r.boot(sup)
@@ -283,7 +285,7 @@ func (r *olderLauncherRig) stopInTheFreshSpawn(ev supervise.Event) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	ctx, stop := context.WithCancel(store.ForConcurrentWorker(r.ctx))
+	ctx, stop := context.WithCancel(pg.Worker(r.ctx, pg.ClassSupervise))
 	defer stop()
 	decided := make(chan error, 1)
 	go func() { decided <- r.machine.Handle(ctx, ev) }()

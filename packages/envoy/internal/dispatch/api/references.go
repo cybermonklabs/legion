@@ -99,13 +99,12 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	who := actor.Recorded()
 	query, ref, unknownKinds, err := parseReferencesQuery(r, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, ok := s.readReferences(w, r, who, query, ref, unknownKinds, human)
+	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, human)
 	if !ok {
 		return
 	}
@@ -115,14 +114,28 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // readReferences is the read of one node's edges both versions of the references route make once
 // each has read its own query into query, ref and unknownKinds (parseReferencesQuery, and
 // listReferencesV2's): the node, every edge of it the query names, and the excerpts of the
-// mentions a document wrote, as getReferences describes them, each as who may see it. It writes a
-// refusal itself and answers false, so each route writes only what it answers.
+// mentions a document wrote, as getReferences describes them, each as caller's recorded actor may
+// see it. A document, or a block of one, of a project caller does not read now (hiddenDocumentRefs)
+// is answered before anything of it is read, as a document no row holds is answered
+// (missingReferencedDocument). caller's projects are read once for the request, and only where it
+// needs them (withRequestViewer). It writes a refusal itself and answers false, so each route writes
+// only what it answers.
 func (s *server) readReferences(
-	w http.ResponseWriter, r *http.Request, who model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
-	var err error
+	r = requestWithViewer(r, caller)
+	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
+	if hidden != nil {
+		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
+		return graphReferencesRead{}, false
+	}
+	who := caller.Recorded()
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
 			return graphReferencesRead{}, false
 		}
@@ -208,25 +221,28 @@ func (s *server) readReferences(
 		}
 		query.Through = &safe
 	}
-	edges := []model.GraphEdge{}
+	trees := wantsDisplayTrees(r)
+	edges := []refs.Edge{}
+	var listed graphEdgeList
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query)
+		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
 		}
-		edges = read
+		listed, edges = read, read.edges
 	}
 	// The node's own text and the text its pin recorded go through the request's reader; each
-	// edge's excerpt is a cut, read where it stands (graphEdgeReads). The node's text and its
-	// pin's are read with the prefix of the block's containers taken off (readGraphPrefixes), and
-	// each text of a document's block with the footnotes it calls that its document defines
-	// outside it (readGraphFootnotes). The prefixes are read first, from the block index and the
-	// graph store's parent tuples, and that read reads no document. The read of the footnotes then
-	// reads each document the request reads, within the request's bound of documents, and sets the
-	// prefix of an ambiguous or an unplaced text from the parse of its document, which it reads for
-	// the text's notes too.
-	trees := wantsDisplayTrees(r)
+	// edge's excerpt is a cut, read where it stands (graphEdgeReads), without each task-form
+	// comment its cut or the whole text it was cut from shows to be a task's empty paragraph,
+	// which is decided here, once the list read's transaction is over (graphExcerptsHidden). The
+	// node's text and its pin's are read with the prefix of the block's containers taken off
+	// (readGraphPrefixes), and each text of a document's block with the footnotes it calls that its
+	// document defines outside it (readGraphFootnotes). The prefixes are read first, from the block
+	// index and the graph store's parent tuples, and that read reads no document. The read of the
+	// footnotes then reads each document the request reads, within the request's bound of
+	// documents, and sets the prefix of an ambiguous or an unplaced text from the parse of its
+	// document, which it reads for the text's notes too.
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -234,10 +250,26 @@ func (s *server) readReferences(
 	}
 	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: graphEdgeReads(edges, trees, footnotes.excerpts), UnknownKinds: unknownKinds}
+	answer := graphReferencesRead{
+		Node:         graphNodeRead{GraphNode: node},
+		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
+		UnknownKinds: unknownKinds,
+	}
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+// missingReferencedDocument is what readReferences answers ref, a reference to a document or to a
+// block of one, where no document stands at its address: the 404 of a document read by its
+// backlinks, which names the node's kind, and the 404 of a document read by its links and of a
+// block's document, which names the document (blockReferenceNode).
+func missingReferencedDocument(query refs.Query, ref text.Ref) error {
+	address, _ := documentAddressOf(ref)
+	if ref.Kind == "artifact" && query.Direction == "in" {
+		return errorf(apicode.NotFound, "no %s at %s", query.Kind, address)
+	}
+	return errorf(apicode.NotFound, "no document at %s", address)
 }
 
 // graphNodeText is the key readGraphFootnotes reads the queried node's own text under, in the one
@@ -301,7 +333,7 @@ type graphFootnotes struct {
 // request answers the same trees. A request that leaves a document unread logs one line with the
 // count of them, and of the ambiguous and the unplaced texts they hold, once the pin's call is
 // done, or once the first call is done where it reads no pin (footnoteDocuments.warnUnread).
-func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []model.GraphEdge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
 	var footnotes graphFootnotes
 	if !trees {
 		return footnotes
@@ -476,8 +508,10 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 
 // wholeReference is ref with its item id, or its block id, written whole where the request
 // wrote it short: the one item of the owner the reference names that carries the prefix, among
-// the items who may see. ok is false once it has written the answer itself, the 409 of a prefix
-// two items or more carry.
+// the items who may see, of the projects of the caller r carries, read once the reference writes a
+// short id (requestViewer, refs.Viewer.Projects), and of the direct messages a person at a browser
+// (human) reads (refs.Viewer.Human). ok is false once it has written the answer itself, the 409 of
+// a prefix two items or more carry.
 //
 // Which owner, and so which set the prefix names one of, is read from the reference by the one
 // rule the index-time resolver reads it by (refs.PrefixScope): an ask's, a comment's or a
@@ -487,13 +521,20 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // a comment or a message, whose blocks are numbered (`b2`) and are no id a prefix shortens. A
 // prefix nothing carries is left as written too, and the read answers the 404 it always did for
 // a node it has no edge of.
-func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, viewer refs.Viewer) (text.Ref, bool) {
+func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
 		return ref, true
 	}
-	// A prefix nothing carries is "" and no error, which this route leaves as written.
+	projects, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return ref, false
+	}
+	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
+	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
+	// only an item of a project the caller does not read carries, which is then answered alike.
 	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
@@ -594,6 +635,9 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			canonicalID = parsed.String()
 		}
 	}
+	// The caller's projects are read once for the request, by the tag check or the read,
+	// whichever needs them first (withRequestViewer).
+	r = requestWithViewer(r, actor)
 	// aad binds a whole-id read's tags, the one it checks and the one it seals: nil for a read by a
 	// prefix, or where the seal has no key.
 	var aad []byte
@@ -614,7 +658,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, tagState, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
+	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
 	if !ok {
 		return
 	}
@@ -640,21 +684,34 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // no statement of its own. Only a reader who may see the document is refused: the refusal names
 // it and says who deleted it and when, so a reader who may not see it is answered as for any
 // document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
-// with no question. It writes a refusal itself and answers false.
-func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	answer, _, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
+// with no question. A document of a project caller does not read now (viewerReads) is answered as
+// one no row holds too: read by its id, a map with no question and no validator, and read through a
+// source of another kind, the 404 of a source on no document. caller is the request's credential as
+// optionalActor resolves it, whose recorded actor the map is read for and whose projects are read
+// once for the request (withRequestViewer). It writes a refusal itself and answers false.
+func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
+	answer, _, ok := s.readQuestionMapWithTag(w, requestWithViewer(r, caller), caller, kind, id, human)
 	return answer, ok
 }
 
 // readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
-// nil for a read by an id prefix and for a map that carries no tag.
-func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
+// nil for a read by an id prefix and for a map that carries no tag. The projects of the caller r
+// carries (requestViewer) decide the short id and the map's document both.
+func (s *server) readQuestionMapWithTag(
+	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
+) (referenceQuestions, *questionMapTagState, bool) {
 	ctx := r.Context()
+	who := caller.Recorded()
 	isPrefix := mentions.IsIDPrefix(id)
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		projects, err := s.requestViewer(ctx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
 			return referenceQuestions{}, nil, false
@@ -667,6 +724,19 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
+	}
+	if mapMeta.ProjectKey != "" {
+		projects, err := s.requestViewer(ctx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		if !viewerReads(projects, mapMeta.ProjectKey) {
+			mapMeta = refs.QuestionMapMeta{}
+			if kind != "artifact" {
+				scope.Document = ""
+			}
+		}
 	}
 	if scope.Document == "" {
 		s.writeHandlerError(w, r, errorf(apicode.NotFound,
@@ -826,6 +896,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // any, from the record the index holds of the version it pins: a pin at the owed version itself,
 // which the index has not recorded, is its 404 of a version with no record of its blocks until an
 // index pass records that version.
+//
+// It reads the document first (documentAtAddress), before it reads a block's text or its pin, so
+// a document the caller (who) may not see, or that no row stands for at its address, answers its
+// 404 ahead of every pinned-block answer above.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -1313,31 +1387,41 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	return query, ref, unknownKinds, nil
 }
 
-// inReferencesListRead is getReferences's list: query's edges (refs.Edges), with, on an inbound
-// read, the excerpts stored on the document mentions among them (documentMentionExcerpts), all
-// read in a read transaction of its own whose first statement sets jit off (inJITOffRead).
+// inReferencesListRead is getReferences's list: query's edges, each with what its excerpt was cut
+// from (refs.Edges), with, on an inbound read, the excerpts stored on the document mentions
+// among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
+// document blocks whose stored cuts may need one to draw their task-form comments
+// (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
+// jit off (inJITOffRead). Nothing of the read is parsed inside it: the excerpts' comments are
+// decided once it is over (graphExcerptsHidden).
 //
 // JIT is off because compiling the read's statement over graph_edges (readEdgeRows) costs more
 // than running it: with JIT on, which compiled 451 functions for each call, it took 136.5 ms a
 // call, and with JIT off 21.6 to 27.8 ms (the root's c-read-cost). Production's
 // database is Cloud SQL, which runs no JIT, so the setting makes the read on a deployment with its
-// own Postgres what it is in production. No statement of this read carries a tag, so the setting
-// carries none either. The read has no budget: referencesClosureBound is the closure's alone.
-// TestTheReferencesListReadRunsWithJITOff holds the route's read to it on a session that starts at
-// jit = on.
-func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query) ([]model.GraphEdge, error) {
-	edges := []model.GraphEdge{}
+// own Postgres what it is in production. Its statement over graph_edges opens with `select` and
+// then refs.EdgesTag; the setting carries no tag. The read has no budget: referencesClosureBound is
+// the closure's alone, and the statement of whole texts, the read's last, runs under a
+// statement_timeout of its own (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff
+// holds the route's read to it on a session that starts at jit = on.
+func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
+	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
 		if query.Direction == "in" {
-			return documentMentionExcerpts(ctx, tx, who, query, edges)
+			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+				return err
+			}
 		}
-		return nil
+		if trees {
+			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
+		}
+		return err
 	})
-	return edges, err
+	return list, err
 }
 
 // documentMentionExcerpts replaces the excerpt of every mention written by a document with the
@@ -1348,8 +1432,11 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 // only after it records a non-null excerpt_version. During the deploy that ships migration 0092, a
 // stale excerpt whose version is still set is served until the reconciliation marks it owed
 // (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
-// not see is none.
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
+// not see is none. Each excerpt it replaces is cut from a text the read does not hold, so it
+// replaces the edge's source with none in the same call (refs.Edge.ReplaceExcerpt): the stored cut
+// carries no proof of the text it was cut from, which an earlier build's reconciliation could cut
+// from live text no version held (this build cuts one only from the text of the version it stamps).
+func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {
 		return err
@@ -1360,7 +1447,7 @@ func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Act
 			continue
 		}
 		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.Excerpt = &excerpt
+			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
 		}
 	}
 	return nil

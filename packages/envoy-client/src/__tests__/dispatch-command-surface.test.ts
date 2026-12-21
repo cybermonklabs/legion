@@ -30,6 +30,7 @@ import {
   lensBody,
   lensesBody,
   messageBody,
+  needsChangeBody,
   nodeStateBody,
   OTHER_UUID,
   planReviewBody,
@@ -138,8 +139,8 @@ function projectDocumentBody(project = "DSP", name = "guide.md") {
 
 /** The fake Dispatch: one fixed answer per route every command here reaches. `body` is what the
  *  request carried, which the one route that answers with the caller's own text reads, and
- *  `query` the request's query, which tells a list asked `include_deleted=true` from a default
- *  one. */
+ *  `query` the request's query, which `GET /api/v1/issues` reads and which tells a list asked
+ *  `include_deleted=true` from a default one. */
 function answerFor(
   method: string,
   pathname: string,
@@ -161,7 +162,23 @@ function answerFor(
     case "POST /api/v1/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v1/issues":
-      return response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 });
+      return query.has("limit")
+        ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
+        : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "POST /api/v1/delivery-rank":
+      return response({
+        order: [
+          {
+            issue: "CORE-1",
+            inherits: false,
+            rank_chain: [],
+            rank_inputs: [],
+            done_boundary: [],
+          },
+        ],
+        stack_lending: [],
+        read_at: AT,
+      });
     case "GET /api/v1/projects":
       return response([{ key: "DSP", name: "Dispatch", created_at: AT }]);
     case "POST /api/v1/projects":
@@ -180,6 +197,8 @@ function answerFor(
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case "GET /api/v2/merge-bot/staging":
+      return response({ stagings: [] });
     // An arbitrary rendering response, not a valid empty comparison day from the server.
     case "GET /api/v2/merge-bot/shadow":
       return response({
@@ -252,6 +271,13 @@ function answerFor(
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
+    if (rest === "" && method === "PATCH") {
+      const sent: { needs_add?: string[]; needs_remove?: string[] } =
+        typeof body === "string" ? JSON.parse(body) : {};
+      if (sent.needs_add !== undefined || sent.needs_remove !== undefined) {
+        return response(needsChangeBody(segments[3] ?? ISSUE, sent));
+      }
+    }
     if (rest === "" && (method === "GET" || method === "PATCH")) {
       return response(issueBody(segments[3]));
     }
@@ -434,13 +460,6 @@ function answerFor(
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
-    if (rest === "delivery-rank") {
-      return response({
-        project: segments[3],
-        unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
-        read_at: AT,
-      });
-    }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest === "architecture-sources/sync" && method === "POST")
       return response([architectureSource()]);
@@ -535,6 +554,8 @@ function recordRequest(url: string, init: RequestInit | undefined): RecordedRequ
 const writeCommands = [
   "dispatch_issue",
   "dispatch_issue_update",
+  "dispatch_issue_blocker_add",
+  "dispatch_issue_blocker_remove",
   "dispatch_claim",
   "dispatch_project",
   "dispatch_project_update",
@@ -1016,11 +1037,7 @@ describe("the Dispatch command surface", () => {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
     }
     runs.sort(compare);
-    const record = {
-      commands: dispatchToolSpecs.length,
-      refusals: refusals.length,
-      runs,
-    };
+    const record = { runs };
     const text = `${JSON.stringify(record, null, 2)}\n`;
     if (UPDATE) {
       writeFileSync(GOLDEN, text);
@@ -1031,7 +1048,6 @@ describe("the Dispatch command surface", () => {
 
   test("drives every command the contract names", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
-      commands: number;
       runs: RecordedRun[];
     };
     const driven = golden.runs
@@ -1039,17 +1055,13 @@ describe("the Dispatch command surface", () => {
       .map((run) => run.tool)
       .sort();
     expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
-    expect(golden.commands).toBe(dispatchToolSpecs.length);
   });
 
-  test("holds one refusal run for each refusal a command can give", () => {
+  test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
-      refusals: number;
       runs: RecordedRun[];
     };
     const refused = golden.runs.filter((run) => run.call.startsWith("refusal: "));
-    expect(refused).toHaveLength(refusals.length);
-    expect(golden.refusals).toBe(refusals.length);
     // Every refusal run is refused before any request leaves the process, with one problem: the
     // one its case names, never a schema problem beside it.
     for (const run of refused) {

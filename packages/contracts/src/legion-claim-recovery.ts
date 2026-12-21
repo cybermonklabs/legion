@@ -68,6 +68,14 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * (409 `CLAIM_NOT_OF_ROLE`). Leave it out for the step's worker: a daemon below that entry
  * refuses the member as unknown.
  *
+ * `planTask` (the claim-by-plan-task contract entry, 20261204104720) names the task of the
+ * issue's plan whose step of `role` the request reaches. Two or more open runs of that role
+ * require `planTask` or `claim` (409 `TASK_REQUIRED`); without either, the request reaches the
+ * one open run's claim, or the role's own claim where none is open. A `planTask` on an issue with
+ * no registered plan, one that is no task of the plan, or one whose task has no step of the role,
+ * is refused 409 `PLAN_TASK_NOT_OF_ROLE`, even with `claim`, whatever the plan's count of tasks.
+ * Leave the field out for a daemon below that entry.
+ *
  * For the step's worker, compaction and fresh session check under the claim's lock that the
  * claim still works the step. A fresh session that cancels a start in flight checks at the
  * cancel, before taking the lock. If the step already moved, the daemon returns 409.
@@ -132,6 +140,7 @@ export const LegionClaimRequest = z.strictObject({
   issue: nonEmptyString,
   role: legionStepRole,
   claim: nonEmptyString.optional(),
+  planTask: nonEmptyString.optional(),
 });
 
 /** `api.FreshSessionResponse`, what became of a fresh session. It is empty wherever the claim

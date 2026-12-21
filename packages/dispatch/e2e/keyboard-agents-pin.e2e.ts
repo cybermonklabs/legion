@@ -83,7 +83,7 @@ async function roveToSilent(page: Page): Promise<Locator> {
 
 /** Back on the row itself - a click on its directory, beside its controls, which is how a
  *  reader leaves a written composer without its Discard prompt - and pinned from the keyboard.
- *  Shift+P toggles, so each caller starts from an unpinned row (`e2e/seed.ts` clears the pins
+ *  Shift+P toggles, so each caller starts from an unpinned row (`e2e/reset.ts` clears the pins
  *  between rows) and this waits for the pin it made. */
 async function pinFromRow(row: Locator, title: string): Promise<void> {
   await row.locator("[data-agent-dir]").click();
@@ -335,8 +335,7 @@ test.describe("agents page pins", () => {
   // A pin made while the row's message is in the air moves the row with the send still out. The
   // composer that made the send is the one the reader sees, so it answers for it: held until the
   // server does, then empty.
-  // @pr: A write on the wire: a pin that moves the row mid-send leaves the send with the composer that made it, which empties when it lands.
-  test("a pin mid-send keeps the send's own composer, which empties when it lands @pr", async ({
+  test("a pin mid-send keeps the send's own composer, which empties when it lands", async ({
     browser,
   }) => {
     await seedWithFold();

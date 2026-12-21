@@ -296,10 +296,15 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 }
 
 // storeInterleavedLaneCopy writes a fixture directly so an automatic handover cannot settle a
-// lane before the test installs its claim or starts its sweep.
+// lane before the test installs its claim or starts its sweep. A copy with a keep time is
+// Dispatch's, a role publish under source dispatch whose end Dispatch is told of
+// (bus.KeptCopyDispatchKept); one with none is the listener's.
 func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor, label string) bus.StoredMessage {
 	t.Helper()
 	item := listenerCopy(role, "", label)
+	if keepFor != "" {
+		item.Source = "dispatch"
+	}
 	msg := natsgo.NewMsg(subject)
 	msg.Data = mustJSON(t, item)
 	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, role))
@@ -323,13 +328,28 @@ type laneLookupResult struct {
 	err   error
 }
 
-func startLaneLookup(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan laneLookupResult {
+// startLaneLookup runs the discovery of role's lanes as a handover makes it, under a guard of
+// role's own and a context marked as made under it (bus.WithLockHeld).
+func startLaneLookup(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan laneLookupResult {
+	t.Helper()
+	guard := heldKeptRoleGuard(t, newRoleKeepGuards(), role)
 	done := make(chan laneLookupResult, 1)
 	go func() {
-		lanes, err := keptRoleLanes(ctx, cfg, role)
+		lanes, err := keptRoleLanes(bus.WithLockHeld(ctx), cfg, role, guard)
 		done <- laneLookupResult{lanes, err}
 	}()
 	return done
+}
+
+// heldKeptRoleGuard takes role's guard in guards as drainKeptRole does, for a row that calls a part
+// of the handover directly, which runs under a guard its caller holds.
+func heldKeptRoleGuard(t *testing.T, guards *roleKeepGuards, role string) *keptRoleGuard {
+	t.Helper()
+	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return guards.hold(ctx, role) }}
+	if !guard.retake(testwait.Context(t)) {
+		t.Fatalf("take role %s's guard", role)
+	}
+	return guard
 }
 
 func laneLookupClient(t *testing.T) (*listenerRelay, *bus.Client, *bus.Client) {
@@ -360,7 +380,7 @@ func TestAKeptLaneLookupLostWithItsConnectionIsSentAgain(t *testing.T) {
 	var logs logtest.Buffer
 	cfg := listenerDeliveryHandlerConfig{client: client, clock: clocktest.New(time.Now()), logger: logging.NewWithWriter("test", &logs)}
 	relay.arm(bus.KeptRoleForSubjects(role), 1)
-	done := startLaneLookup(testwait.Context(t), cfg, role)
+	done := startLaneLookup(t, testwait.Context(t), cfg, role)
 	testwait.Receive(t, "the lookup to reach the relay", relay.swallowed)
 	relay.drop()
 	result := testwait.Receive(t, "the lookup to finish after reconnect", done)
@@ -386,7 +406,7 @@ func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
 	trigger := bus.KeptRoleForSubjects(role)
 	relay.pause(trigger, 2, cancel)
 	cfg := listenerDeliveryHandlerConfig{client: client, clock: clocktest.New(time.Now())}
-	result := testwait.Receive(t, "the failed lookup to return", startLaneLookup(ctx, cfg, role))
+	result := testwait.Receive(t, "the failed lookup to return", startLaneLookup(t, ctx, cfg, role))
 	relay.mu.Lock()
 	attempts := 0
 	for _, link := range relay.links {
@@ -457,7 +477,7 @@ func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 	defer cancel()
 	ctx, stop := clock.WithShownDeadline(parent)
 	defer stop()
-	done := startLaneLookup(ctx, cfg, role)
+	done := startLaneLookup(t, ctx, cfg, role)
 	testwait.Receive(t, "the first lookup to reach the relay", relay.swallowed)
 	checkDeadline()
 	for lost := range 2 {

@@ -110,13 +110,29 @@ function renderChildren() {
   );
 }
 
+/** Lets the map's chunk finish loading inside act. The tab draws the map above the list through a
+ *  lazy boundary (`ChildrenTab`'s `IssueMap`), so the first row in the file to draw it starts
+ *  loading the chunk, and a row that reads only the list can end before the chunk has loaded.
+ *  React reports a suspended chunk that finishes loading outside act (`pingSuspendedRoot`),
+ *  whether or not the tab is still mounted: an "update outside act" with no component, after the
+ *  row's body. */
+async function loadMapChunk(): Promise<void> {
+  await act(async () => {
+    // The chunk the lazy boundary loads. A static import would load it before the rows begin,
+    // where the web-cold lane (`hold-lazy-loads.ts`) cannot hold it back.
+    await import("../issue-map/IssueMap");
+  });
+}
+
 test("ChildrenTab shows each child's subtree progress, activity, and PR link", async () => {
   // The GitHub App cannot read the repository: GitHubLink must still render the link itself.
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
-    new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "no installation" })
+    new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
   );
   const view = renderChildren();
   try {
+    // Read as the tab first draws: when this row is the first in the file to draw it, the map's
+    // chunk is still loading, and the list must not wait for it.
     screen.getByText("1/2 done");
     screen.getByText("0/1 done");
 
@@ -132,6 +148,7 @@ test("ChildrenTab shows each child's subtree progress, activity, and PR link", a
     const branch = screen.getByRole("link", { name: "CORE-2 · Branch" }) as HTMLAnchorElement;
     expect(branch.getAttribute("href")).toBe("/issues/CORE-2");
   } finally {
+    await loadMapChunk();
     view.unmount();
     githubRest.mockRestore();
   }
@@ -162,7 +179,7 @@ test("the map of the tree stands above the list of children, and is read for the
     outside: [],
   });
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
-    new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "no installation" })
+    new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
   );
   const view = renderChildren();
   try {

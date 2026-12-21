@@ -97,11 +97,10 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 }
 
 // After a restart, a start row of a retired role retries its claim through the machine the boot's
-// read restored (outbox.go's start of a claim it supervises), resuming the claim's kept session,
-// not a fresh admission: over the fixture's history of 10,000 retired claims of other issues and
-// trees, the store the restart reads with traces each statement, and from the end of the restore
-// to the retry no statement reads every claim of the project and every statement of claims is a
-// line of the inventory.
+// read restored (outbox.go's supervise start of a claim it supervises), resuming the claim's kept
+// session, not a fresh admission: over the fixture's history of 10,000 retired claims of other
+// issues and trees, the store the restart reads with traces each statement, and from the end of the
+// restore to the retry the trace sees no call to a known project-wide claims read.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -144,6 +143,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: claim.RoleImplementer, Generation: issue.Generation, Phase: issue.Phase, Task: "Implement it.", NeedsSlot: true}, time.Now()))

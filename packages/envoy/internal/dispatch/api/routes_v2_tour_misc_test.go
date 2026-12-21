@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,15 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.project(t), tour.project(t)
+				lower := seedLegionIssue(t, tour.database, first, 1, "Issue lower on the board", "b", nil, "")
+				higher := seedLegionIssue(t, tour.database, second, 1, "Issue higher on the board", "a", nil, "")
+				return tourRequest{Body: deliveryRankOrderRequest{Issues: []string{lower, higher}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},
@@ -277,11 +287,53 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			// A head of the repository the toured issue's project defaults to, which the tour's CI
+			// reader stamps (stampedCIStamps).
+			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, "acme/widgets")
+				return tourRequest{Query: url.Values{
+					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
+					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				endedCIPass(t, tour.database, uuid.NewString(), time.Minute, "complete")
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
 			},
+		},
+		{
+			// The broker token of an account entry that names no person and no project, one of the
+			// two credentials the route answers, reads a page holding a merged head's repository.
+			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				seedExec(t, tour.database, "a merged head of the tour", `
+					insert into pull_request_heads (repo, number, head_sha, state)
+					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged')
+					on conflict do nothing
+				`)
+				caller := newBrokerCaller(t)
+				token := "a-tour-token-for-a-service-" + uuid.NewString()
+				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
+			},
+		},
+		{
+			// The service-account token of the reader the tour's server lists reads the repositories
+			// of a project of its own.
+			Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t)},
+					As:   tourBearer(tour.serviceTokens.mintAs(t, projectRepositoryReader)),
+				}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 	}
 }
@@ -356,7 +408,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 	}); err != nil {
 		t.Fatalf("record a deploy run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []delivery.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
 		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
 	}}, true); err != nil {

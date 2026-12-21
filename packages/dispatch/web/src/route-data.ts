@@ -49,8 +49,17 @@ export const ROUTES = [
   {
     id: "answers",
     paths: ["/answers"],
-    module: "features/answers/AnswersPage.tsx",
-    component: "AnswersPage",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: "/?show=done",
+    screen: "inbox",
+  },
+  {
+    id: "unsent-edits",
+    paths: ["/unsent-edits", "/unsent-edits/:artifactId"],
+    module: "features/kept-edits/KeptEditsPage.tsx",
+    component: "KeptEditsPage",
     load: "lazy",
   },
   {

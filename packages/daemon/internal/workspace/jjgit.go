@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,15 +38,23 @@ func OutputLines(out string) []string {
 // searches upward from the directory it runs in for the closest .jj and reads that repository's
 // configuration before it applies -R, so a command left standing wherever the caller's process
 // stands would read a repository nobody named (docs/testing.md). stdin is fed to the command, and
-// nil is an empty standard input. started is when the caller's budget began, which a timeout's
-// report names. A failure's report ends with a note on each stale git lock it names
-// (StaleGitLockNote). The command timed out only when the budget ended it: once the command has
-// exited on its own, procgroup.WaitDelay can hold the wait open past the budget for a child still
-// holding the command's pipes, and the command's own exit is then its answer. A command that
-// never started because an earlier one on the same budget spent it timed out too, while a command
-// the caller stopped by cancelling its context, rather than the budget ending it, reports the
-// signal its stop sent (procgroup.Err), not a timeout.
+// nil is an empty standard input. started is when the caller's budget began: a timeout's report
+// names how long ago that was and how much of it the command ran, since the commands of one
+// request share its budget and those before the command may have spent most of it. A failure's
+// report ends with a note on each stale git lock it names (StaleGitLockNote). The command timed
+// out only when the budget ended it: once the command has exited on its own, procgroup.WaitDelay
+// can hold the wait open past the budget for a child still holding the command's pipes, and the
+// command's own exit is then its answer. A command that never started because an earlier one on
+// the same budget spent it timed out too, while a command the caller stopped by cancelling its
+// context, rather than the budget ending it, reports the signal its stop sent (procgroup.Err), not
+// a timeout.
 func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Duration, started time.Time, env []string, dir string, stdin []byte, args []string) (string, error) {
+	return runCommandOn(ctx, start, time.Now, budget, started, env, dir, stdin, args)
+}
+
+// runCommandOn is RunCommand whose stop's grace reads the time from graceNow
+// (procgroup.ConfigureOn).
+func runCommandOn(ctx context.Context, start procgroup.Starter, graceNow func() time.Time, budget time.Duration, started time.Time, env []string, dir string, stdin []byte, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = env
 	cmd.Dir = dir
@@ -61,8 +67,9 @@ func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Durati
 	// stopped: SIGTERM to the command's own process group, a grace for a git that handles it to
 	// remove the lock files it holds, then SIGKILL to the group, and procgroup.WaitDelay as the
 	// bound on the wait for a child that still holds the pipes once the command itself has gone
-	// (procgroup.Configure, which also answers whether that stop is what ended the command).
-	killed := procgroup.Configure(cmd)
+	// (procgroup.ConfigureOn, which also answers whether that stop is what ended the command).
+	killed := procgroup.ConfigureOn(cmd, graceNow)
+	began := time.Now()
 	// A start that failed leaves cmd.Process nil (procgroup.Run), so a budget already spent before
 	// the start still reads as a timeout below.
 	err := procgroup.Run(cmd, start)
@@ -87,8 +94,8 @@ func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Durati
 		return "", fmt.Errorf("run %s: %w", command, procgroup.Said(runErr, report))
 	}
 	if timedOut {
-		message := fmt.Sprintf("Command timed out after %s s (ran %.1f s): %s",
-			strconv.FormatFloat(budget.Seconds(), 'f', -1, 64), time.Since(started).Seconds(), command)
+		message := fmt.Sprintf("Command timed out after %s s (%.1f s since its budget began, %.1f s of them in this command): %s",
+			strconv.FormatFloat(budget.Seconds(), 'f', -1, 64), time.Since(started).Seconds(), time.Since(began).Seconds(), command)
 		if report != "" {
 			message += "\n" + report
 		}
@@ -97,18 +104,66 @@ func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Durati
 	return "", fmt.Errorf("Command failed (exit %d): %s\n%s", cmd.ProcessState.ExitCode(), command, report)
 }
 
-// gitLockReports are the ways a git or jj failure names the lock file it could not take: jj's git
-// backend (gitoxide), and git's own lockfile API, which every git jj runs reports through. Both
-// print the path between single quotes without escaping it, so a path may hold a quote of its own:
-// each pattern takes the path up to the first quote that the message's fixed text follows, never
-// up to the first quote alone. `.` stops at the end of the line, so an opening cut off at a line's
-// end takes nothing from the next line. That is a trade: `'([^']+)'`, which these replace, matched
-// a newline, so a lock whose path holds a newline got its note then and gets none now; a quote in a
-// path is far likelier than a newline, and only the advisory line is lost. pi-shared's
-// git-lock.ts reads the same paths.
-var gitLockReports = []*regexp.Regexp{
-	regexp.MustCompile(`The lockfile at '(.+?)' might need manual deletion`),
-	regexp.MustCompile(`Unable to create '(.+?)': File exists`),
+type lockReport struct {
+	opening, closing string
+}
+
+// gitLockReports are the fixed text around lock paths in jj's git backend (gitoxide) and git's
+// lockfile API.
+var gitLockReports = []lockReport{
+	{"The lockfile at '", "' might need manual deletion"},
+	{"Unable to create '", "': File exists"},
+}
+
+// lockPathLimit is Linux's PATH_MAX, including the terminating NUL byte.
+// Linux rejects a path of this many bytes or more with ENAMETOOLONG.
+const lockPathLimit = 4096
+
+// lockPaths scans the whole output for report's captures, in order.
+// Paths are unescaped and may contain quotes, line breaks, or the opening text.
+// Each capture ends at the first closing at least one byte after its opening.
+// Stop when no closing remains, rather than scanning the same tail for each nested opening.
+// packages/pi-shared/src/git-lock.ts uses the same algorithm.
+func lockPaths(output string, report lockReport) []string {
+	var paths []string
+	for from := 0; ; {
+		start := strings.Index(output[from:], report.opening)
+		if start < 0 {
+			break
+		}
+		captureStart := from + start + len(report.opening)
+		if captureStart == len(output) {
+			break
+		}
+		end := strings.Index(output[captureStart+1:], report.closing)
+		if end < 0 {
+			break
+		}
+		end += captureStart + 1
+		paths = append(paths, output[captureStart:end])
+		from = end + len(report.closing)
+	}
+	return paths
+}
+
+// lockCandidates returns the capture, then each suffix after a nested opening, from left to right.
+// Trying the capture first preserves paths that hold the opening.
+// A suffix after a nested opening handles a cut-off opening before another report.
+// Candidates must be non-empty and shorter than lockPathLimit before slicing, hashing, or Lstat.
+// For capture length L, candidate bytes total at most about L * (4095 / (2 * len(opening)) + 1).
+func lockCandidates(capture, opening string) []string {
+	var candidates []string
+	for pos := 0; pos < len(capture); {
+		if len(capture)-pos < lockPathLimit {
+			candidates = append(candidates, capture[pos:])
+		}
+		idx := strings.Index(capture[pos:], opening)
+		if idx < 0 {
+			break
+		}
+		pos += idx + len(opening)
+	}
+	return candidates
 }
 
 // staleGitLockNoteFile is the note's wording, held in a data file beside this one rather than in
@@ -133,7 +188,7 @@ var staleGitLockNoteFile string
 // that order: the data file without the newline that ends its only line.
 var staleGitLockNoteText = strings.TrimSuffix(staleGitLockNoteFile, "\n")
 
-// StaleGitLockNote is one line for each git lock file output names that is still on disk: its
+// StaleGitLockNote is a note for each git lock file output names that is still on disk: its
 // path, how long ago it was last written, and what becomes of it. A git or jj interrupted
 // mid-write leaves its lock, and every later write of what it locks fails on it. In an issue pod
 // the launcher of the roles container removes such a lock once no process of the container holds
@@ -146,20 +201,22 @@ var staleGitLockNoteText = strings.TrimSuffix(staleGitLockNoteFile, "\n")
 // (packages/pi-shared/src/git-lock.ts) words the same note for its own jj calls. Empty when
 // output names no lock, or each one it names is already gone.
 func StaleGitLockNote(output string, now time.Time) string {
-	var locks, notes []string
+	seen := make(map[string]struct{})
+	var notes []string
 	for _, report := range gitLockReports {
-		for _, match := range report.FindAllStringSubmatch(output, -1) {
-			if !slices.Contains(locks, match[1]) {
-				locks = append(locks, match[1])
+		for _, capture := range lockPaths(output, report) {
+			for _, candidate := range lockCandidates(capture, report.opening) {
+				if _, noted := seen[candidate]; noted {
+					break
+				}
+				info, err := os.Lstat(candidate)
+				if err == nil {
+					seen[candidate] = struct{}{}
+					notes = append(notes, fmt.Sprintf(staleGitLockNoteText, candidate, now.Sub(info.ModTime()).Round(time.Second)))
+					break
+				}
 			}
 		}
-	}
-	for _, lock := range locks {
-		info, err := os.Lstat(lock)
-		if err != nil {
-			continue
-		}
-		notes = append(notes, fmt.Sprintf(staleGitLockNoteText, lock, now.Sub(info.ModTime()).Round(time.Second)))
 	}
 	return strings.Join(notes, "\n")
 }

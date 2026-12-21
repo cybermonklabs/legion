@@ -743,10 +743,10 @@ type issueCheckResults struct {
 // issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
 // (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
 // check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (ciHeadsOf), of the check's repository alone
+// heads an open or a merged pull request of the issue (issueCIHeads), of the check's repository alone
 // where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
 // named commit only where that commit is the head. Where no pull request is open and Dispatch
-// cannot order the merged ones, ciHeadsOf returns before it joins the named commit's heads, so
+// cannot order the merged ones, issueCIHeads returns before it joins the named commit's heads, so
 // Dispatch reads no check run at any head or at the named commit, and every check CI proves of
 // those rows answers unread for the case read_failed. The check's `ci` is the read at the first
 // head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read
@@ -777,7 +777,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -793,19 +793,22 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. trees is the
-// request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn);
-// the caller resolves it. At a cut it reads the checks of the Verification document's version
-// then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing,
-// and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+// An issue with no Verification document answers no check and a nil reader. snapshot is the merge
+// bot gate's evidence of the pull request at at, from which the read answers each check CI proves
+// and lists no check run (deriveCIResults); nil for every other read, which lists them. The count
+// it answers is the number of heads the read selected for its checks CI proves, 0 where it has
+// none. trees is the request's own reader of the checks' trees, nil for a caller that asked for
+// none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
+// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
+// compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, nil
+		return body, nil, 0, nil
 	}
 	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
@@ -815,15 +818,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -841,20 +844,21 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
+	ciHeads := 0
 	if !atCut {
 		if s.deps.GitHub != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, err
+				return issueCheckResults{}, nil, 0, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
-		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
+		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
-			return issueCheckResults{}, nil, err
+			return issueCheckResults{}, nil, 0, err
 		}
-		reader.headCI = headCI
+		reader.headCI, ciHeads = headCI, heads
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row.
@@ -871,7 +875,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		}
 	}
 	body.Checks = checks
-	return body, reader, nil
+	return body, reader, ciHeads, nil
 }
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts
@@ -1044,7 +1048,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the four rules of such a check, the three of
+// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.
@@ -1167,7 +1171,7 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
+// (holdsLink), a private host (privateHost), a host of this Dispatch's own, or an
 // issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
 // `…` in its place. No line is stored: each is written when the record, its dry run or the results
 // read answers it, by the projects Dispatch holds then.
@@ -1225,23 +1229,19 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-// privateHost and tailnetHost are the two host rules of .github/scripts/check-private-names.sh,
-// read in any case as that script reads them: a host below `.internal.`, and a Tailscale MagicDNS
-// host, a DNS label then `.ts.net` with no ASCII letter or digit after it. privateHost also takes
-// a host that ends in `.internal` with no ASCII letter or digit after it (a full stop, a
-// parenthesis or a hyphen included). Both read case-insensitively, so the Kelvin sign U+212A and
-// the long s U+017F, which fold to `k` and `s`, count as letters after a host too, while `é` does
-// not. privateHost's trailing `.internal` is what the script refuses only in a pull request's own
-// text (check-pr-text.sh turns it on there), where it still lets metadata.google.internal and
-// host.docker.internal pass: over the whole repository it reads no such ending, since those names
-// are well known and not private there. The line is pasted into public text with no reader in
-// between, so it is stricter than either on purpose. The line drops every word holding one,
-// written without a scheme too, the two well-known names and the script's reserved example hosts
-// with them, since no line needs such a host.
-var (
-	privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
-	tailnetHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)`)
-)
+// privateHost is the host rule of .github/scripts/check-private-names.sh, read in any case as that
+// script reads it: a host below `.internal.`. It also takes a host that ends in `.internal` with no
+// ASCII letter or digit after it (a full stop, a parenthesis or a hyphen included). It reads
+// case-insensitively, so the Kelvin sign U+212A and the long s U+017F, which fold to `k` and `s`,
+// count as letters after a host too, while `é` does not. Its trailing `.internal` is what the
+// script refuses only in a pull request's own text (check-pr-text.sh turns it on there), where it
+// still lets metadata.google.internal and host.docker.internal pass: over the whole repository it
+// reads no such ending, since those names are well known and not private there. The line is pasted
+// into public text with no reader in between, so it is stricter than either on purpose. The line
+// drops every word holding one, written without a scheme too, the two well-known names and the
+// script's reserved example hosts with them, since no line needs such a host. A Tailscale MagicDNS
+// host is no private host: the line keeps it.
+var privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
 
 // readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
@@ -1258,7 +1258,8 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 
 // lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
 // holds an issue key where one of those keys stands in it, in any case, at the word's start or
-// after a character that is neither a letter nor a digit, followed by `-` and a number that ends
+// after a character that is neither a letter nor a digit, followed by `-` and its number
+// (text.IssueNumberShape: from 1 up, with no leading zero), that ends
 // there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
 // that a digit follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and
 // `legion-acme-acme-12-tester` hold ACME-12, and the lower case is caught because branch names and
@@ -1276,7 +1277,7 @@ func lineWordsFor(keys []string, origins text.Origins) lineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-[0-9]+(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
@@ -1290,7 +1291,7 @@ func (w lineWords) drops(word string) bool {
 // holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
 // issue key of a project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || privateHost.MatchString(word) || tailnetHost.MatchString(word) ||
+	return holdsLink(word) || privateHost.MatchString(word) ||
 		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
 }
 

@@ -1014,7 +1014,7 @@ func TestSendHandler_AcceptsHumanSource(t *testing.T) {
 // (sessionDelivery.deleteConsumer), as it does on a listener whose session-consumer connection
 // never opened.
 func deregisterHandler(sessions *session.SessionRegistry) http.HandlerFunc {
-	return deleteSessionHandler(&listenerDeps{sessions: sessions}, logging.New("test"))
+	return deleteSessionHandler(holdRouteBounds(&listenerDeps{sessions: sessions}), logging.New("test"))
 }
 
 // A deregistration that names no client instance deletes the registration whoever wrote it, and
@@ -1112,7 +1112,7 @@ func TestDeleteSessionHandler_KeepsARegistrationWrittenAfterTheStopsMoment(t *te
 	t.Parallel()
 	const sessionID = "ses_relaunched_under_the_stop"
 	registrations := clocktest.New(time.Now())
-	_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionClock(registrations.Now))
+	_, sessions := setupSessionsTestAt(t, testnats.URL(t), registrations, nil, nil)
 	putSessionForInstance(t, sessions, sessionID, "")
 	dead, err := sessions.Get(sessionID)
 	if err != nil {
@@ -1342,7 +1342,7 @@ func TestRoleSetHandler_Validation(t *testing.T) {
 func TestRoleSetHandler_SetsRole(t *testing.T) {
 	t.Parallel()
 	registrations := clocktest.New(time.Now())
-	registry, sessions := setupSessionsTest(t, nil, nil, session.WithSessionClock(registrations.Now))
+	registry, sessions := setupSessionsTestAt(t, testnats.URL(t), registrations, nil, nil)
 	state := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	handler := roleSetHandler(state, "test-machine", logging.New("test"))
 	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
@@ -1722,36 +1722,43 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 }
 
 // setupSessionsTest opens, over a client of the test's own, the interest registry and the session
-// registry, with options on the session registry, waits for both caches, and seeds each of
-// interests as a stored interest row and each of live as a live session entry. The session
-// registry runs on a fake clock standing at the moment it opened (clocktest.New), so no session it
-// holds lapses while the row runs, however slow the machine is; options come after that clock, so
-// a row that moves the registry's clock (to order two registrations of one session without waiting
-// out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
-// Both registries take the time left to the shared give-up (untilGiveUp), so no call a row needs
-// answered ends at 10 s, and so do the JetStream requests of the bus client they are opened on,
-// whose own bounds are held too (heldClient); a session.WithSessionRequestWait in options still
-// wins.
-func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+// registry, waits for both caches, and seeds each of interests as a stored interest row and each
+// of live as a live session entry. Both registries run on one fake clock standing at the moment
+// they opened (clocktest.New), as a listener runs both on the wall clock: no session the session
+// registry holds lapses while the row runs, however slow the machine is, and a role claim the
+// routes stamp with a registration time from the session registry is judged by the interest
+// registry on that same clock (store.Registry.ClaimRenewedWithin), so a claim the routes write
+// never ages with the row's wall time. A row that moves the clock (to order two registrations of
+// one session without waiting out the millisecond the registry stamps them at, say) opens the rig
+// on a clock of its own (setupSessionsTestAt); the rig takes no option that could give either
+// registry another. Both registries take the time left to the shared give-up (untilGiveUp), so no
+// call a row needs answered ends at 10 s, and so do the JetStream requests of the bus client they
+// are opened on, whose own bounds are held too (heldClient).
+func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	return setupSessionsTestOn(t, testnats.URL(t), interests, live, options...)
+	return setupSessionsTestAt(t, testnats.URL(t), clocktest.New(time.Now()), interests, live)
 }
 
 // setupSessionsTestOn is setupSessionsTest on the server uri names, for a row with a server of its
 // own, rather than on the package's shared one (testnats.URL).
-func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	return setupSessionsTestAt(t, uri, clocktest.New(time.Now()), interests, live)
+}
+
+// setupSessionsTestAt is setupSessionsTestOn with both registries on clock, which the row moves.
+func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClientOn(t, uri)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionRequestWait(untilGiveUp(t)),
-		session.WithSessionClock(clocktest.New(time.Now()).Now),
-	}, options...)...)
+		session.WithSessionClock(clock.Now))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1912,10 +1919,12 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	}
 	waitForRegistry(t, registry)
 	waitForSessions(t, sessions)
-	// The two waits above end once each copy has completed its first read of its bucket, not once
-	// it holds the row written above while that read ran: such a write can still be removed by the
-	// read's end until the watcher delivers its record (kvwatch.Copy.BeginRead names those gaps).
-	// The list is read once both copies hold their row.
+	// The two waits above end once each copy's first read of its bucket has ended (kvwatch's
+	// readEnded), which here is its completion. A read completes only once its watcher has
+	// delivered the newest record the bucket held when the read's scan ended
+	// (kvwatch.Watcher.completeRead), so a row written before that end is in the copy by then, and
+	// one written after it reaches the copy with the watcher's next delivery. The list is read once
+	// both copies hold their row.
 	testwait.Until(t, "the session copy to hold ses_titled and the interest copy its row", func() (string, bool) {
 		entry, sessionErr := sessions.Get("ses_titled")
 		interest, cached := registry.Cached("ses_titled")
@@ -2255,7 +2264,7 @@ func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
 
 func TestDurableConsumerRestart(t *testing.T) {
 	t.Parallel()
-	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("failed to connect publisher bus: %v", err)
 	}
@@ -2286,7 +2295,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 		_ = msg.Ack()
 	}
 
-	_, err = startListenerSubscription(firstListener, consumer, handler)
+	_, err = startListenerSubscription(t.Context(), firstListener, consumer, handler)
 	if err != nil {
 		t.Fatalf("first subscribe failed: %v", err)
 	}
@@ -2360,7 +2369,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, secondListener) })
 
-	resub, err := startListenerSubscription(secondListener, consumer, handler)
+	resub, err := startListenerSubscription(t.Context(), secondListener, consumer, handler)
 	if err != nil {
 		t.Fatalf("second subscribe failed: %v", err)
 	}
@@ -2397,7 +2406,7 @@ func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 	_ = client.JS().DeleteConsumer(bus.Stream, consumer)
 	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
 
-	sub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err != nil {
 		t.Fatalf("subscribe failed: %v", err)
 	}
@@ -2414,7 +2423,7 @@ func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 
 	// The consumer must be rebindable after the unsubscribe, resuming rather
 	// than recreating.
-	resub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	resub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err != nil {
 		t.Fatalf("rebind after unsubscribe failed: %v", err)
 	}
@@ -2461,7 +2470,7 @@ func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
 				t.Fatalf("add a durable with a %v the policy forbids: %v", tc.settings, err)
 			}
 
-			sub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			if err == nil {
 				_ = sub.Unsubscribe()
 				t.Fatalf("the listener bound a durable whose %v the policy forbids", tc.settings)
@@ -2549,7 +2558,7 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 		deliveries.Add(1)
 		_ = msg.Ack()
 	}
-	if _, err := startListenerSubscription(client, consumer, handler); err != nil {
+	if _, err := startListenerSubscription(t.Context(), client, consumer, handler); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	subscriptions := client.Conn.NumSubscriptions()
@@ -2592,7 +2601,7 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	consumer := "listener-not-stolen"
 	_ = first.JS().DeleteConsumer(bus.Stream, consumer)
 
-	firstSub, err := startListenerSubscription(first, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	firstSub, err := startListenerSubscription(t.Context(), first, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err != nil {
 		t.Fatalf("first subscribe failed: %v", err)
 	}
@@ -2607,7 +2616,7 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, second) })
 
-	_, err = startListenerSubscription(second, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	_, err = startListenerSubscription(t.Context(), second, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err == nil {
 		t.Fatal("second listener bound a consumer that was already push-bound")
 	}
@@ -2635,7 +2644,7 @@ func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *nat
 		t.Fatalf("connect the old task: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, old) })
-	holder, err := startListenerSubscription(old, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	holder, err := startListenerSubscription(t.Context(), old, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err != nil {
 		t.Fatalf("bind the durable as the old task: %v", err)
 	}
@@ -3019,7 +3028,7 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	if _, err := client.SubscribeCore(contracts.RoleTopicPrefix+">", func(*natsgo.Msg) {}, "envoy-listener-"+machineID); err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
-	if _, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }); err == nil {
+	if _, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }); err == nil {
 		t.Fatal("bound a durable the old task holds")
 	}
 	if _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
@@ -3043,7 +3052,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -3090,7 +3099,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 		return fmt.Sprintf("push_bound=%t", info.PushBound), !info.PushBound
 	})
 	durableReceived := make(chan struct{}, 1)
-	durableSub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) {
+	durableSub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) {
 		durableReceived <- struct{}{}
 		_ = msg.Ack()
 	})
@@ -3120,11 +3129,14 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	if err := client.Conn.Flush(); err != nil {
 		t.Fatalf("flush migrated listener subscriptions: %v", err)
 	}
-	if _, err := client.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable")); err != nil {
+	// The two setup publishes go out on a publisher of the test's own (connectPublisher): client is
+	// the one the listener's subscriptions run on.
+	publisher := connectPublisher(t, uri)
+	if _, err := publisher.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable"), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("publish durable migration message: %v", err)
 	}
 	testwait.Receive(t, "the migrated durable listener to receive a non-role message", durableReceived)
-	if err := client.Publish(contracts.Envelope{
+	if err := publisher.Publish(contracts.Envelope{
 		EventID:        "evt-listener-migration-role",
 		Source:         "agent",
 		SourceEventID:  "source-listener-migration-role",
@@ -3607,7 +3619,7 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 			} else {
 				consumer := "listener-no-holder-" + id.New()
-				sub, err = startListenerSubscription(harness.client, consumer, handler)
+				sub, err = startListenerSubscription(t.Context(), harness.client, consumer, handler)
 			}
 			if err != nil {
 				t.Fatalf("start listener subscription: %v", err)
@@ -4013,11 +4025,13 @@ type listenerDeliveryHarness struct {
 	registry *store.Registry
 	sessions *session.SessionRegistry
 	// sessionClock is the clock sessions stamps each registration with and judges each session's
-	// state by (session.WithSessionClock): a fake that stands at the moment the harness was built
-	// until a row moves it, so no session reads unresponsive or gone because the machine was slow.
+	// state by (session.WithSessionClock), and the clock registry stamps and judges by
+	// (store.WithClock): a fake that stands at the moment the harness was built until a row moves
+	// it, so no session reads unresponsive or gone because the machine was slow, and a role claim
+	// the routes stamp with a session's registration time is judged on the clock that stamped it.
 	// A row stamps a record it writes into the session bucket from it, and moves it to age a
-	// session. A caller of newListenerDeliveryHarnessOn whose sessionOptions name a clock of their
-	// own runs sessions on that clock instead, and this one then stamps and judges nothing.
+	// session. A caller of newListenerDeliveryHarnessAt that names a clock of its own runs both
+	// registries on that clock instead, and this one then stamps and judges nothing.
 	sessionClock *clocktest.Fake
 	metrics      *metrics.Registry
 	handler      natsgo.MsgHandler
@@ -4036,15 +4050,19 @@ func newListenerDeliveryHarness(t *testing.T) listenerDeliveryHarness {
 
 // newListenerDeliveryHarnessOn is newListenerDeliveryHarness over client, a listener's connection
 // to a server the test chose (one whose grant it sets, say), with sessionOptions on the session
-// registry it opens after the harness's own clock (sessionClock), so an option of the caller's wins:
-// a test that must cross a session window passes its own windows (session.WithSessionLiveWindow),
-// and one that drives the registration time itself its own clock (session.WithSessionClock). Its
-// interest registry, and its session registry by default, take the time left to the shared give-up
-// (untilGiveUp), so no call a row needs answered ends at 10 s, while any
-// session.WithSessionRequestWait in sessionOptions still wins.
+// registry it opens after the harness's own, so an option of the caller's wins: a test that must
+// cross a session window passes its own windows (session.WithSessionLiveWindow). A test that drives
+// the registration time itself opens the harness on its own clock (newListenerDeliveryHarnessAt)
+// rather than through session.WithSessionClock, which would leave the interest registry on
+// another. The one exception is a session clock that answers its reads in turn, which the interest
+// registry must not consume: such a row writes its claims through the interest registry itself,
+// so they are stamped and judged on that registry's one clock. Its interest registry, and its
+// session registry by default, take the time left to the shared give-up (untilGiveUp), so no call
+// a row needs answered ends at 10 s, while any session.WithSessionRequestWait in sessionOptions
+// still wins.
 func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
-	return newListenerDeliveryHarnessWith(t, client, nil, sessionOptions...)
+	return newListenerDeliveryHarnessAt(t, client, nil, nil, sessionOptions...)
 }
 
 // newListenerDeliveryHarnessWith is newListenerDeliveryHarnessOn with stores on the Open of its
@@ -4053,9 +4071,21 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 // the routes make reads and arms its tries' deadline on the clock that armed the route's budget.
 func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
+	return newListenerDeliveryHarnessAt(t, client, nil, stores, sessionOptions...)
+}
+
+// newListenerDeliveryHarnessAt is newListenerDeliveryHarnessWith with both registries on now, a
+// clock the row moves itself, and on the harness's own sessionClock where now is nil. A row whose
+// stores give the interest registry a clock of its own (store.WithClock) keeps that clock for it.
+func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	sessionClock := clocktest.New(time.Now())
+	if now == nil {
+		now = sessionClock.Now
+	}
 	// The stores below create the buckets they find missing, on a fixture's connection.
 	bustest.Fixture(client.Conn)
-	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
+	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(now)}, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -4063,11 +4093,10 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 	// first read completes, the role claim view refuses RolesHeldBy and the session routes answer
 	// their refilling 503 (waitForRegistry, waitForSessions).
 	waitForRegistry(t, registry)
-	sessionClock := clocktest.New(time.Now())
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
 		session.WithSessionReplicas(1),
 		session.WithSessionRequestWait(untilGiveUp(t)),
-		session.WithSessionClock(sessionClock.Now),
+		session.WithSessionClock(now),
 	}, sessionOptions...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
@@ -4127,7 +4156,10 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		// Whether the test's NATS user holds the session consumers' calls, asked of the server
 		// at each call: the harness opens no session delivery, whose answer main.go wires. A rig
 		// that opens one sets its answer instead (crashRig).
-		consumerGrant: answeredBy(func(ctx context.Context) bool { return client.ProbeConsumerCalls(ctx) == nil }),
+		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
+			err := client.ProbeConsumerCalls(ctx)
+			return err == nil, err
+		}),
 	}
 	// The role lane's forwards run on the role forwarder, as main.go wires them: it is the one
 	// path those messages take. It is wired last, from the configuration above, so a test that
@@ -5190,6 +5222,184 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 	})
 }
 
+// TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing is the shutdown that cancels the monitor
+// during a tick's work: during the tick's own probe, during a rebuild that the cancel cuts short
+// with no error, or during the probe right after a rebuild. A rebuild can return no error after
+// the cancel because its durable check reads a read the cancel cut as success (durableProbe).
+// What the monitor reads once the shutdown has begun is not the listener's health: the shutdown
+// cuts the reads, which run under the monitor's context, and goes on to stop the caches' watchers
+// and drain the connection once its wait for the monitor runs out. So the monitor returns without
+// probing again, logging the result, counting it or terminating, as it does for a rebuild the
+// shutdown cut with an error. The threshold is one, so a counted failure would terminate; each
+// row allows only the start line and the lines the monitor wrote before the cancel, and names the
+// probes it runs.
+func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
+	t.Parallel()
+	stuck := errors.New("interest watcher stopped")
+	for _, row := range []struct {
+		name string
+		// probe is the monitor's probe, given the shutdown and its own 1-based number.
+		probe func(cancel func(), call int32) error
+		// rebuild is the monitor's rebuild, given the shutdown; nil for none.
+		rebuild func(cancel func()) func() error
+		probes  int32
+		allowed []string
+	}{
+		{
+			name: "the tick's probe",
+			probe: func(cancel func(), _ int32) error {
+				cancel()
+				return stuck
+			},
+			rebuild: func(func()) func() error { return nil },
+			probes:  1,
+			allowed: []string{"self-health monitor started"},
+		},
+		{
+			name:  "a rebuild the shutdown cut short with no error",
+			probe: func(func(), int32) error { return stuck },
+			rebuild: func(cancel func()) func() error {
+				return func() error { cancel(); return nil }
+			},
+			probes:  1,
+			allowed: []string{"self-health monitor started", "self-health probe failed"},
+		},
+		{
+			name: "the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
+		},
+		{
+			// A cut durable check reads as success (durableProbe), so a probe the shutdown cut can
+			// answer healthy too: no recovery is logged for it.
+			name: "a healthy answer of the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+					return nil
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var logs logtest.Buffer
+				var calls, terminates atomic.Int32
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+						func() error { return row.probe(cancel, calls.Add(1)) },
+						func(error) bool { return true },
+						func() bool { return true },
+						row.rebuild(cancel),
+						func() { terminates.Add(1) },
+						monitorTestInterval,
+						1,
+					)
+				}()
+				testwait.Receive(t, "the monitor to return after the shutdown cut its probe", done)
+				if got := calls.Load(); got != row.probes {
+					t.Fatalf("probes = %d, want %d: the monitor probed after the shutdown began", got, row.probes)
+				}
+				if got := terminates.Load(); got != 0 {
+					t.Fatalf("terminate calls = %d, want 0: a shutdown is not a failure to restart from", got)
+				}
+				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+					if line == "" {
+						continue
+					}
+					var record struct {
+						Msg string `json:"msg"`
+					}
+					if err := json.Unmarshal([]byte(line), &record); err != nil {
+						t.Fatalf("log line %q is not JSON: %v", line, err)
+					}
+					if !slices.Contains(row.allowed, record.Msg) {
+						t.Fatalf("the shutdown-cut probe logged %q: an ordered shutdown logs no failed probe", line)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestRunSelfHealthMonitor_TakesNoTickOnceStopped: the monitor takes no tick once the shutdown has
+// cancelled it, so a stopping listener probes nothing more, and neither logs a failed probe nor
+// terminates for one. A tick's work that outlasts the interval leaves the next tick due at once
+// (clock.Ticker's Next), and select chooses at random between that tick and the stop. In each
+// trial the first probe fails terminally and the connected check after it holds until the
+// bubble's clock has passed the next tick and the test has cancelled the monitor; the threshold is
+// two, so a second probe would terminate.
+//
+// Control: take the tick without reading the monitor's context, and about half of the trials
+// probe again after the stop.
+func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const trials = 64
+		stuck := errors.New("durable consumer not found")
+		probedAfterStop, terminatedAfterStop := 0, 0
+		for range trials {
+			ctx, cancel := context.WithCancel(context.Background())
+			var probes, checks, terminates atomic.Int32
+			held, release := make(chan struct{}), make(chan struct{})
+			connected := func() bool {
+				if checks.Add(1) == 1 {
+					close(held)
+					<-release
+				}
+				return true
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", io.Discard),
+					func() error { probes.Add(1); return stuck },
+					func(error) bool { return true },
+					connected,
+					nil,
+					func() { terminates.Add(1) },
+					monitorTestInterval,
+					2,
+				)
+			}()
+			testwait.Receive(t, "the connected check after the first probe", held)
+			time.Sleep(2 * monitorTestInterval)
+			cancel()
+			close(release)
+			testwait.Receive(t, "the stopped monitor to return", done)
+			if probes.Load() > 1 {
+				probedAfterStop++
+			}
+			if terminates.Load() > 0 {
+				terminatedAfterStop++
+			}
+		}
+		if probedAfterStop > 0 || terminatedAfterStop > 0 {
+			t.Errorf("of %d monitors stopped while their next tick was due, %d probed again after the stop and %d terminated", trials, probedAfterStop, terminatedAfterStop)
+		}
+	})
+}
+
 // TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator deletes envoy_roles under a
 // monitor that runs as the listener's does: its probe reads the copied buckets first
 // (checkCopiedBuckets) into the tracker the caches share (listenerCaches), so the role claim cache,
@@ -5208,7 +5418,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 		t.Fatalf("open interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -5647,7 +5857,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 
 	bind := func(consumer string) {
 		t.Helper()
-		sub, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+		sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 		if err != nil {
 			t.Fatalf("startListenerSubscription(%s): %v", consumer, err)
 		}
@@ -5656,7 +5866,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 		// bind right after an unsubscribe can find the old subscription still bound. PushBound true
 		// before the unsubscribe and then false after it proves the loop read both. The reads go on
 		// observer, so no request joins the ones settle counts on client.
-		js, err := observer.JetStream()
+		js, err := observer.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream on the observer: %v", err)
 		}

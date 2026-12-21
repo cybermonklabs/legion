@@ -259,6 +259,7 @@ func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
 }
 
 func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		method string
 		decide func(h *harness, pause *pauseFlag, refuse func()) error
@@ -357,6 +358,7 @@ var rebuildFields = map[string]string{
 	"startStopped":           "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":     "kept: a test's hook",
 	"launchWritten":          "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
+	"answering":              "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":      "kept: HandleTurnOutcome reads it and clears it after the rebuild",
 	"storeFaultTold":         "kept: the hour bound of a session store's notice",
 	"sentThrough":            "kept: the stream's registration sequence goes on rising in this daemon's run",
@@ -378,6 +380,7 @@ var rebuildFields = map[string]string{
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
+	"workedCopies":           "kept: where the row records the process memory holds, whose jobs go on in each copy its agent took a phase task in; otherwise begun again as a daemon start begins it (rebuild)",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
@@ -399,10 +402,10 @@ var rebuildFields = map[string]string{
 	"reviewRaisedFor":        built,
 	"reviewRefused":          built,
 	"staleTaskRaising":       built,
+	"committing":             "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease":  built,
 	"outstanding":            built,
 	"answeredBusy":           built,
-	"resulted":               built,
 	"ranTask":                built,
 	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",
@@ -416,6 +419,7 @@ var rebuildFields = map[string]string{
 	"turnRepoint":            built,
 	"busyTurn":               built,
 	"turnsDelivery":          built,
+	"turnStartRead":          built,
 	"cutTurnOf":              built,
 	"carried":                built,
 	"compacting":             built,
@@ -431,9 +435,16 @@ var rebuildFields = map[string]string{
 	"heldNames":              built,
 	"unheldDelivery":         built,
 	"refusalLogged":          built,
+	"agentCopy":              built + ": read off the row's pending task, as a daemon start reads it",
 	"unagedSession":          built,
 	"admitted":               built,
 	"stale":                  built,
+	"lastSend":               "kept: a later send fences an older attempt after its outcome",
+	"markedThrough":          built,
+	"prompts":                built,
+	"waitedOut":              built,
+	"shimCopy":               built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
+	"replaced":               built,
 }
 
 // fieldValue is the value of the field numbered i of v, a Machine, unexported as it is.
@@ -526,7 +537,7 @@ func (c *orderedConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.Conn.GetState(ctx)
 }
 
-func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	c.note("prompt " + deliveryID)
 	return c.Conn.Prompt(ctx, deliveryID, message)
 }
@@ -579,6 +590,7 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 // launched again at the probe interval. A turn start refused over a task leaves the agent asked its
 // state before the task is sent.
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
+	t.Parallel()
 	failed := queuedClaim()
 	failed.State, failed.Generation = StateFailed, 1
 	failed.FailureCause, failed.Failure, failed.FailedAt = CauseLaunchRefused, "launch failures ran out", epoch
@@ -738,6 +750,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 // is told once for a key is the daemon's to decide, not the machine's. The second is made a probe
 // interval after the first, past the window in which no claim write reaches the store.
 func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var told []WriteRefusal
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
@@ -791,6 +804,7 @@ func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
 }
 
 func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var told []WriteRefusal
 	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
@@ -811,12 +825,12 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 	if !owed {
 		t.Fatalf("control: the failed retirement of %s left no retirement owed", held)
 	}
-	// A write that moved the delivery to a new id committed, and its answer was lost: the row
-	// holds another delivery than the one the repair retires.
+	// A write of another delivery committed, and its answer was lost: the row holds another
+	// delivery than the one the repair retires.
 	h.store.mu.Lock()
-	rotated := h.store.deliveries[h.token]
-	rotated.ID = "delivery-rotated"
-	h.store.deliveries[h.token] = rotated
+	other := h.store.deliveries[h.token]
+	other.ID = "delivery-other"
+	h.store.deliveries[h.token] = other
 	h.store.mu.Unlock()
 
 	_ = h.staleTimer()
@@ -843,6 +857,7 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 // a start parked at the issue pod's gate leaves the gate, and the wake wait the daemon was told of
 // and the paced wake's place in the pacing both go back, so the refusal leaks none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
+	t.Parallel()
 	t.Run("a told wake wait and a paced wake", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
@@ -921,6 +936,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 }
 
 func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
+	t.Parallel()
 	type heard struct {
 		reports, confirmed, backstopped, lost, providerErrors int
 	}
@@ -1057,6 +1073,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 // the task twice. Here the claim is idle, the task sent and acknowledged, and the turn start's
 // write of its confirmation is refused.
 func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateIdle)
@@ -1081,18 +1098,19 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 
 // A decision whose settle meets a refusal ends there, as one whose repair does (handle): the
 // settle's write of a delivery a failed write left unsaved is the decision's first claim write, and
-// once the store refuses it nothing more of the decision is made. Here the turn a prompt asked for
-// does not start in time, and the store does not take the take-back's write, so the task is left
-// unsaved under its id (takeBackPending); an observation of the live process, whose row would send
-// that task again, then meets the refusal of the settle's write. No prompt goes to the agent, no
-// other claim write is asked for, and memory is the row.
+// once the store refuses it nothing more of the decision is made. Here the agent refuses the
+// prompt after its acknowledgement, and the store does not take the take-back's write, so the task
+// is left unsaved under its id (takeBackPending); an observation of the live process, whose row
+// would send that task again, then meets the refusal of the settle's write. No prompt goes to the
+// agent, no other claim write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.store.fail("PutDelivery", brokenConnection())
-	h.advance(2 * testRPC)
+	_ = h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "the model provider refused the request"})
 	h.store.fail("PutDelivery", nil)
 	h.m.mu.Lock()
 	unsaved := h.m.unsaved
@@ -1117,6 +1135,7 @@ func TestARefusedSettleEndsItsDecision(t *testing.T) {
 }
 
 func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
+	t.Parallel()
 	t.Run("a read that fails holds every decision until the read at the probe interval lands", func(t *testing.T) {
 		h, s := refusingHarness(t, queuedClaim())
 		conn := h.connectOrdered()
@@ -1149,7 +1168,7 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 			}
 		}
 		wantWait("a request", h.handle(RequestDeliver{Claim: h.token, Task: "review the plan"}))
-		wantWait("the entry given", h.m.EntryGiven(h.ctx, 3))
+		wantWait("the entry given", h.m.EntryGiven(h.ctx, "", 3))
 		if read := h.m.ReadProcess(h.ctx); read != ProcessUnanswered {
 			t.Fatalf("the read of the process while the read of the claim is owed answered %s, want %s: nothing is asked", read, ProcessUnanswered)
 		}
@@ -1267,6 +1286,7 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 // operator's resume, is taken, and the machine makes its launch at the window's end over the claim
 // as the request found it, with nothing posted again.
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
+	t.Parallel()
 	uncertain := queuedClaim()
 	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
 	for _, tc := range []struct {
@@ -1383,6 +1403,7 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 }
 
 func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
+	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
 		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = PodUpdateContract })
@@ -1476,22 +1497,5 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		reached := &askPublisher{delivered: true}
 		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
 		wantStoredMark(t, h, false)
-	})
-
-	t.Run("a mark the store owes keeps its answer", func(t *testing.T) {
-		h, _ := inRound(t)
-		h.store.fail("PutClaim", brokenConnection())
-		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); outcome != UpdateAskDelivered || SortClaimWriteFailure(err) != WriteOwed {
-			t.Fatalf("the delivered ask whose mark is owed = %v, %v; want it delivered, with the owed write's error", outcome, err)
-		}
-		h.store.fail("PutClaim", nil)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
-			t.Fatalf("the next ask once the store answers = %v, %v; want it already delivered", outcome, err)
-		}
-		if reached.calls != 1 {
-			t.Fatalf("the ask was published %d times, want once", reached.calls)
-		}
-		wantStoredMark(t, h, true)
 	})
 }

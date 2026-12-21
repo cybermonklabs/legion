@@ -2,22 +2,27 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -394,12 +399,12 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 		t.Fatalf("store a head row under GitHub's spelling of the repository: %v", err)
 	}
 
-	stored, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, HeadAnswers{})
+	stored, _, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, "", HeadAnswers{})
 	if err != nil || !stored {
 		t.Fatalf("HeadStoredAt(acme/widgets) = %v, %v; want true: the row is that repository's, spelt as GitHub spells it",
 			stored, err)
 	}
-	elsewhere, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha, HeadAnswers{})
+	elsewhere, _, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha, "", HeadAnswers{})
 	if err != nil || elsewhere {
 		t.Fatalf("HeadStoredAt(acme/gadgets) = %v, %v; want false: another repository's commit is not this one's",
 			elsewhere, err)
@@ -463,6 +468,166 @@ func TestALinkNamesAPullRequestOnlyOfARepositoryGitHubCanName(t *testing.T) {
 	}
 	if !maps.Equal(named, want) {
 		t.Fatalf("the links of %s name the pull requests %v, want %v alone", issue, named, want)
+	}
+}
+
+// A link's scheme and host are case-insensitive, but its path must be the pull request's own
+// path. The results read must find the stored head through the real linked-pulls SQL parser.
+func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cases := []struct {
+		name, url string
+		number    int
+		want      bool
+	}{
+		{"lowercase", "https://github.com/linkcase/repo/pull/101", 101, true},
+		{"capital host", "https://GitHub.com/LinkCase/Repo/pull/102", 102, true},
+		{"capital scheme", "HTTPS://github.com/LinkCase/Repo/pull/103", 103, true},
+		{"mixed scheme and host", "HtTpS://GiThUb.CoM/LinkCase/Repo/pull/104", 104, true},
+		{"path case", "https://github.com/linkcase/repo/PULL/105", 105, false},
+		{"lookalike host", "https://github.com.evil.example/linkcase/repo/pull/106", 106, false},
+		{"wrong scheme", "http://github.com/linkcase/repo/pull/107", 107, false},
+		{"port", "https://github.com:443/linkcase/repo/pull/108", 108, false},
+		{"extra path", "https://github.com/linkcase/repo/pull/109/files", 109, false},
+		{"query", "https://github.com/linkcase/repo/pull/110?x=1", 110, false},
+		{"dot repository", "https://github.com/linkcase/../pull/111", 111, false},
+		{"leading zero", "https://github.com/linkcase/repo/pull/0112", 112, false},
+	}
+	a := NewAttributor()
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := seedHeadIssue(t, ctx, pool, 200+i)
+			if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, issue); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, tc.url); err != nil {
+				t.Fatal(err)
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: "LinkCase/Repo", Number: tc.number, HeadSHA: sha, HeadRef: "work", BaseRef: "main",
+				State: "open", AttributionSource: string(sourceNone),
+				URL: fmt.Sprintf("https://github.com/LinkCase/Repo/pull/%d", tc.number),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pulls, err := a.LinkedPullRequests(ctx, pool, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want {
+				if len(pulls) != 1 || pulls[0] != (LinkedPullRequest{Repo: "linkcase/repo", Number: tc.number}) {
+					t.Errorf("LinkedPullRequests(%q) = %+v, want linkcase/repo#%d", tc.url, pulls, tc.number)
+				}
+			} else if len(pulls) != 0 {
+				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
+			}
+			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want {
+				if len(heads) != 1 || heads[0].Repo != "LinkCase/Repo" || heads[0].Number != tc.number || heads[0].HeadSHA != sha {
+					t.Errorf("HeadsAttributedTo(%q) = %+v, want LinkCase/Repo#%d at %s", tc.url, heads, tc.number, sha)
+				}
+			} else if len(heads) != 0 {
+				t.Errorf("HeadsAttributedTo(%q) = %+v, want none", tc.url, heads)
+			}
+			found, err := a.HeadAttributedTo(ctx, pool, issue, sha)
+			if err != nil || found != tc.want {
+				t.Errorf("HeadAttributedTo(%q) = %v, %v; want %v", tc.url, found, err, tc.want)
+			}
+		})
+	}
+}
+
+// Two repositories can have the same pull request number, commit and observation times.
+// A stale attribution of the linked row must still be deduplicated across the two arms.
+func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 319)
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const number = 719
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, "https://github.com/acme/gadgets/pull/719"); err != nil {
+		t.Fatal(err)
+	}
+	for _, head := range []PullRequestHead{
+		{Repo: "acme/widgets", Number: number, HeadSHA: sha, HeadRef: "whole", BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true},
+		{Repo: "acme/gadgets", Number: number, HeadSHA: sha, HeadRef: "part", BaseRef: "main", State: "open", AttributionSource: string(sourceNone)},
+	} {
+		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertHeads := func() {
+		t.Helper()
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(map[string]string)
+		for _, head := range heads {
+			got[head.Repo] = head.LinkedRepo
+		}
+		want := map[string]string{"acme/widgets": "", "acme/gadgets": "acme/gadgets"}
+		if len(heads) != 2 || !maps.Equal(got, want) {
+			t.Fatalf("heads = %+v; want both repositories, with only gadgets marked linked", heads)
+		}
+		if heads[0].Repo != "acme/gadgets" || heads[1].Repo != "acme/widgets" {
+			t.Fatalf("heads = %+v; want tied repositories in ascending order", heads)
+		}
+	}
+	assertHeads()
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'acme/gadgets' and number = $2`, issue, number); err != nil {
+		t.Fatal(err)
+	}
+	assertHeads()
+	// More tied repositories make the outer sort exercise a tie rather than inherit the inner
+	// DISTINCT ON sort's order by chance.
+	for i := range 48 {
+		repo := fmt.Sprintf("acme/repo%02d", i)
+		url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
+			t.Fatal(err)
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: sha, HeadRef: "part", BaseRef: "main", State: "open",
+			AttributionSource: string(sourceNone), URL: url,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		otherNumber := 800 + i
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: otherNumber, HeadSHA: sha, HeadRef: "whole", BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", otherNumber),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(heads) != 98 {
+		t.Fatalf("got %d heads, want 98", len(heads))
+	}
+	var previous string
+	for _, head := range heads {
+		if head.Number != number {
+			continue
+		}
+		if previous >= head.Repo {
+			t.Fatalf("tied heads out of repository order: %s, %s", previous, head.Repo)
+		}
+		previous = head.Repo
 	}
 }
 
@@ -687,17 +852,17 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 		t.Fatalf("mint a token: %v", err)
 	}
 
-	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "6666666666666666666666666666666666666666")
+	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "widgets", "6666666666666666666666666666666666666666")
 	if err != nil {
 		t.Fatalf("fetch the pull requests of a commit: %v", err)
 	}
 	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" {
 		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main", pulls)
 	}
-	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
+	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
 		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none and no error", none, err)
 	}
-	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("the pull requests of a commit of an unreadable repository = %v, want ErrRepositoryUnreadable", err)
 	}
 
@@ -719,6 +884,98 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 	}
 	if _, err := client.CommitOnBranch(ctx, token, "acme", "hidden", "main", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("CommitOnBranch on an unreadable repository = %v, want ErrRepositoryUnreadable", err)
+	}
+}
+
+// The pull requests of a commit are every page GitHub's Link names, not its first page alone.
+func TestCommitPullsReadEveryPageTheLinkNames(t *testing.T) {
+	t.Parallel()
+	const sha = "6666666666666666666666666666666666666666"
+	fake := newFakeGitHub(t)
+	var pages atomic.Int32
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		number := 3
+		switch pages.Add(1) {
+		case 1:
+			githubtest.LinkNextPage(w, r, 2)
+		case 2:
+			if page := r.URL.Query().Get("page"); page != "2" {
+				t.Errorf("the second request asks page %q, want the page the Link names, 2", page)
+			}
+			number = 4
+		default:
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		mustEncode(t, w, []any{map[string]any{
+			"number": number, "title": "A change", "body": "b", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"state": "open", "updated_at": "2026-02-02T00:00:00Z",
+			"head": map[string]any{"ref": "topic", "sha": sha}, "base": map[string]any{"ref": "main"},
+		}})
+	})
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", sha)
+	if err != nil || len(pulls) != 2 || pulls[0].Number != 3 || pulls[1].Number != 4 || pages.Load() != 2 {
+		t.Fatalf("the pull requests of a commit = %+v after %d pages, %v; want #3 and #4 from 2 pages", pulls, pages.Load(), err)
+	}
+}
+
+// A commit that many pull requests hold lists them as whole objects, 30 to a page, and such a page
+// passes the 1 MiB bound of a single GitHub read: here each of the 30 carries a body of 40,000
+// bytes. The read answers every one of them.
+func TestCommitPullsReadAPageLargerThanOneMebibyte(t *testing.T) {
+	t.Parallel()
+	const sha = "6666666666666666666666666666666666666666"
+	padding := strings.Repeat("b", 40_000)
+	listed := make([]any, 30)
+	for index := range listed {
+		number := index + 1
+		listed[index] = map[string]any{
+			"number": number, "title": "A change", "body": padding, "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"state": "open", "updated_at": "2026-02-02T00:00:00Z",
+			"head": map[string]any{"ref": fmt.Sprintf("topic-%d", number), "sha": sha}, "base": map[string]any{"ref": "main"},
+		}
+	}
+	page, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) <= 1<<20 {
+		t.Fatalf("the page is %d bytes, want more than 1 MiB", len(page))
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := w.Write(page); err != nil {
+			t.Errorf("write the page: %v", err)
+		}
+	})
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", sha)
+	if err != nil {
+		t.Fatalf("the pull requests of a commit whose page is %d bytes: %v; want all 30", len(page), err)
+	}
+	if len(pulls) != 30 {
+		t.Fatalf("the pull requests of a commit = %d, want 30", len(pulls))
+	}
+	for index, pull := range pulls {
+		if pull.Number != index+1 || pull.Body != padding {
+			t.Fatalf("pull request %d of the page is #%d with a %d-byte body, want #%d with the 40000-byte body", index, pull.Number, len(pull.Body), index+1)
+		}
+	}
+}
+
+// A page past githubapp.CommitPullRequestsResponseLimit answers no pull request, only the bound's
+// error, so the results read takes the commit as a failed read, never as a commit no pull request
+// holds.
+func TestCommitPullsPagePastItsBoundIsAFailedRead(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"number":1,"body":"`+strings.Repeat("b", githubapp.CommitPullRequestsResponseLimit)+`"}]`)
+	})
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "6666666666666666666666666666666666666666")
+	var tooLarge *githubapp.ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != githubapp.CommitPullRequestsResponseLimit || len(pulls) != 0 {
+		t.Fatalf("the pull requests of a commit whose page passes the bound = %d, %v; want none and a *ResponseTooLargeError at %d bytes",
+			len(pulls), err, githubapp.CommitPullRequestsResponseLimit)
 	}
 }
 
@@ -1482,6 +1739,248 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	})
 }
 
+// previousReleaseHeadWrite is the head write of the release before 20261206090013 in the shape
+// that matters here: that release serves beside this one while a release rolls, and its upsert
+// names head_sha in its `do update set`, as every writer of the row names each column it knows,
+// and never names ci_record_expires_at, which it does not know. $1 is the repository, $2 the
+// pull request's number, $3 the head and $4 the event's time.
+const previousReleaseHeadWrite = `
+	insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
+	values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $4)
+	on conflict (repo, number) do update set
+		(head_sha, head_ref, base_ref, state, event_at, checked_at) =
+		(excluded.head_sha, excluded.head_ref, excluded.base_ref, excluded.state, excluded.event_at, excluded.checked_at)
+	where excluded.event_at >= stored.event_at`
+
+// A write that moves a pull request's head to another commit clears the time the CI record of its
+// head expires (ci_record_expires_at), since that time is of the commit the row no longer holds;
+// a write that keeps the head keeps it, a read of the same head and a same-second copy of the head
+// the row's push replaced alike, which keeps the row's head (upsertHeadReplaced). The trigger
+// pull_request_heads_ci_record_expiry clears it, so a write of the release before this one, which
+// names no ci_record_expires_at (previousReleaseHeadWrite), clears it over a push too and keeps it
+// over the same head. It fails where the write leaves the time as it was over a push: where Go's
+// own write cleared it alone, the previous release's push left the time of the head it replaced.
+func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 560
+	expiresAt := formerHeadsAt(3600)
+	stamp := func(step string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update pull_request_heads set ci_record_expires_at = $3 where repo = $1 and number = $2`,
+			deliveryRepo, number, expiresAt); err != nil {
+			t.Fatalf("%s: stamp the expiry of #%d: %v", step, number, err)
+		}
+	}
+	write := func(step, commit, before string, at time.Time, fromEvent bool) {
+		t.Helper()
+		head := foldHead(deliveryRepo, number, commit)
+		head.EventAt, head.FromEvent, head.Before = &at, fromEvent, before
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("%s: write #%d: %v", step, number, err)
+		}
+	}
+	previous := func(step, commit string, at time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, previousReleaseHeadWrite, deliveryRepo, number, commit, at); err != nil {
+			t.Fatalf("%s: write #%d as the previous release does: %v", step, number, err)
+		}
+	}
+	expect := func(step, head string, want *time.Time) {
+		t.Helper()
+		var stored string
+		var got *time.Time
+		if err := pool.QueryRow(ctx, `select head_sha, ci_record_expires_at from pull_request_heads where repo = $1 and number = $2`,
+			deliveryRepo, number).Scan(&stored, &got); err != nil {
+			t.Fatalf("%s: read #%d: %v", step, number, err)
+		}
+		if stored != head || !sameMoment(got, want) {
+			t.Fatalf("%s: #%d holds %.7s expiring %v, want %.7s expiring %v", step, number, stored, got, head, want)
+		}
+	}
+
+	write("open at H1", formerH1, "", formerHeadsAt(0), true)
+	stamp("open at H1")
+	write("a read of H1", formerH1, "", formerHeadsAt(10), false)
+	expect("a read of the same head", formerH1, &expiresAt)
+	write("push H1 to H2", formerH2, formerH1, formerHeadsAt(20), true)
+	expect("a push to H2", formerH2, nil)
+	stamp("at H2")
+	write("a same-second copy of H1", formerH1, "", formerHeadsAt(20), true)
+	expect("a same-second copy of the head the push replaced", formerH2, &expiresAt)
+	write("push H2 to H3", formerH3, formerH2, formerHeadsAt(30), true)
+	expect("a push to H3", formerH3, nil)
+	stamp("at H3")
+	previous("the previous release's write of H3", formerH3, formerHeadsAt(40))
+	expect("the previous release's write of the same head", formerH3, &expiresAt)
+	previous("the previous release's push of H3 to H0", formerH0, formerHeadsAt(50))
+	expect("the previous release's push to H0", formerH0, nil)
+}
+
+// collidingSpellings stores pull request number of gadgetsRepo open at formerH1, its event at at,
+// under gadgetsRepo and under Acme/Gadgets, two spellings that differ in letter case alone, as a
+// writer that keyed each row by the name it was given stored them, and answers them as a write of
+// the pull request takes them: surviving, the row the write lands on (storedHeadSpelling), and
+// dropped, the other, which the write drops once it lands (rekeyAndDropHead).
+func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
+	t.Helper()
+	spellings := []string{gadgetsRepo, "Acme/Gadgets"}
+	for _, repo := range spellings {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4)
+		`, repo, number, formerH1, at); err != nil {
+			t.Fatalf("store %s#%d: %v", repo, number, err)
+		}
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the spelling #%d is written under: %v", number, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	surviving, err = storedHeadSpelling(ctx, tx, gadgetsRepo, number)
+	if err != nil {
+		t.Fatalf("read the spelling #%d is written under: %v", number, err)
+	}
+	dropped = spellings[0]
+	if surviving == dropped {
+		dropped = spellings[1]
+	}
+	return surviving, dropped
+}
+
+// A rekey keeps the later cutoff of the two rows (check_states_rekey_former_heads): where the
+// dropped row was reopened at T2 and the surviving row holds no bound, and where the surviving row
+// holds the reopen and the dropped row none, the surviving row holds opened_at T2 once a write
+// under the dropped row's spelling drops it (rekeyAndDropHead), a delayed push stamped
+// before T2 adds no former head, and a push after T2 adds one. A former head the dropped row kept
+// under its own bounds, from before T2, is dropped where the surviving row holds the reopen. It
+// fails at main, where no row bounds a lifetime and a push records no former head.
+func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
+	t.Parallel()
+	t0, t1, t2, refreshed, t3 := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(25), formerHeadsAt(30)
+	for _, row := range []struct {
+		name                           string
+		droppedOpened, survivingOpened *time.Time
+		droppedFormer                  []string
+	}{
+		{"the reopen on the dropped row", &t2, nil, nil},
+		{"the reopen on the surviving row", nil, &t2, []string{formerH0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 540
+			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+			for repo, opened := range map[string]*time.Time{dropped: row.droppedOpened, surviving: row.survivingOpened} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set opened_at = $3 where repo = $1 and number = $2`, repo, number, opened); err != nil {
+					t.Fatalf("reopen %s#%d: %v", repo, number, err)
+				}
+			}
+			for _, former := range row.droppedFormer {
+				if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+					dropped, number, former, t1); err != nil {
+					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
+				}
+			}
+			read := foldHead(dropped, number, formerH1)
+			read.EventAt = &refreshed
+			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
+				t.Fatalf("write #%d under %s: %v", number, dropped, err)
+			}
+			lifetime := lifetimeOf(t, ctx, pool, surviving, number)
+			if lifetime.repo != surviving || !sameMoment(lifetime.openedAt, &t2) {
+				t.Fatalf("#%d after the rekey = %+v, want one row under %s reopened at %s", number, lifetime, surviving, t2.Format(time.TimeOnly))
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want none: each is from before the reopen", number, got)
+			}
+			delayed := foldHead(surviving, number, formerH1)
+			delayed.EventAt, delayed.FromEvent, delayed.Before = &t1, true, formerH0
+			if err := UpsertPullRequestHead(ctx, pool, nil, delayed); err != nil {
+				t.Fatalf("deliver the delayed push of #%d: %v", number, err)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after a push from before the reopen, want none", number, got)
+			}
+			after := foldHead(surviving, number, formerH2)
+			after.EventAt, after.FromEvent, after.Before = &t3, true, formerH1
+			if err := UpsertPullRequestHead(ctx, pool, nil, after); err != nil {
+				t.Fatalf("deliver the push of #%d after the reopen: %v", number, err)
+			}
+			if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{formerAt(formerH1, t3)}; !slices.Equal(got, want) {
+				t.Fatalf("#%d keeps the former heads %v after a push after the reopen, want %v", number, got, want)
+			}
+		})
+	}
+}
+
+// A former head with no event time, which a push that carried none records while its pull request
+// has never closed or reopened, survives a rekey where neither row holds a bound of the lifetime,
+// under the exact key of the row that survives, which the former heads' foreign key requires, and
+// is dropped where either row holds one (check_states_rekey_former_heads): with a bound, no push
+// with no time can be told to be of the current lifetime. It fails at main, where the dropped
+// row's delete takes every former head with it.
+func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
+	t.Parallel()
+	t0, bound, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
+	for _, row := range []struct {
+		name                           string
+		droppedClosed, survivingClosed *time.Time
+		want                           []string
+	}{
+		{"neither row holds a bound", nil, nil, []string{formerH0 + "@-"}},
+		{"the dropped row was closed", &bound, nil, nil},
+		{"the surviving row was closed", nil, &bound, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 541
+			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
+				dropped, number, formerH0); err != nil {
+				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
+			}
+			for repo, closed := range map[string]*time.Time{dropped: row.droppedClosed, surviving: row.survivingClosed} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at = $3 where repo = $1 and number = $2`, repo, number, closed); err != nil {
+					t.Fatalf("bound %s#%d: %v", repo, number, err)
+				}
+			}
+			read := foldHead(dropped, number, formerH1)
+			read.EventAt = &refreshed
+			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
+				t.Fatalf("write #%d under %s: %v", number, dropped, err)
+			}
+			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+				t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); !slices.Equal(got, row.want) {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want %v", number, got, row.want)
+			}
+			if got := formerHeadsKeyedUnder(t, ctx, pool, number); len(row.want) > 0 && !slices.Equal(got, []string{surviving + "@" + formerH0}) {
+				t.Fatalf("the former heads of #%d after the rekey are %v, want %.7s under %s, the exact key of the row that stays", number, got, formerH0, surviving)
+			}
+		})
+	}
+}
+
+// formerHeadsKeyedUnder is every former head of pull request number in any repository, as
+// repo@sha in order: the exact key each is stored under.
+func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select repo || '@' || head_sha from pull_request_former_heads where number = $1 order by repo, head_sha`, number)
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	return heads
+}
+
 // No statement of the attribution names that table:
 // an issue resolves to its project's default through projects.default_repo. So with the table
 // gone, a head refresh, a read through a commit's pull requests (what a results read asks of
@@ -1510,7 +2009,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	})
 	client := fake.newTestClient()
 	now := time.Now()
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, 524, now); err != nil {
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, 524, now); err != nil {
 		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
 	}
 	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {
@@ -1527,11 +2026,11 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
 		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: &AttributionInputs{TitleKeys: []string{issue}},
+		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
 	}); err != nil {
 		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
 	}
-	if _, err := attributor.AttributePullRequests(ctx, pool, 100); err != nil {
+	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute the stored pull requests: %v", err)
 	}
 	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {
@@ -1586,8 +2085,8 @@ func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) 
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "", landedCommit, later, nil); answer != BranchCarries {
 		t.Fatalf("a stored yes while the repository is unreadable = %v, want %v", answer, BranchCarries)
 	}
-	if _, canRead := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); canRead {
-		t.Fatal("DefaultBranchOf while the App cannot read the repository = true, want false")
+	if _, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); read != RepositoryUnseen {
+		t.Fatalf("DefaultBranchOf while the App cannot read the repository = %v, want %v", read, RepositoryUnseen)
 	}
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "", unaskedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("a commit with no stored answer while the repository is unreadable = %v, want %v", answer, BranchUnknown)
@@ -1597,6 +2096,79 @@ func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) 
 	// stored answer about, so it is unknown rather than answered from another repository's.
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/hidden", "", landedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("a commit of a repository no read ever named a branch for = %v, want %v", answer, BranchUnknown)
+	}
+}
+
+// A read of the repository that fails for a reason other than the App not seeing it, here a 500,
+// is an answer of its own (RepositoryReadFailed) rather than the App's refusal, and it holds no
+// later read off GitHub. The steps of the read that met it believe it: a walk of the default
+// branch makes no second read of the repository and no compare read, and answers unknown
+// (readCommitOnBranch). The next read's own read of the repository asks GitHub again however
+// fresh the failure is, a read-only read's as a writer's (DefaultBranchOf, ReadDefaultBranchOf),
+// and answers the branch once GitHub does.
+func TestARepositoryReadThatFailedHoldsOnlyTheStepsOfItsOwnRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	var failing atomic.Bool
+	var repoReads, compares atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		repoReads.Add(1)
+		if failing.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Internal Server Error"}`)
+			return
+		}
+		mustEncode(t, w, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+	})
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		compares.Add(1)
+		mustEncode(t, w, map[string]any{"status": "diverged"})
+	})
+	client := fake.newTestClient()
+	branches := &Branches{}
+	asked := time.Now()
+	if branch, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", asked); branch != "main" || read != RepositoryReadable {
+		t.Fatalf("the first read of the repository = %q, %v; want main, %v", branch, read, RepositoryReadable)
+	}
+
+	// The name goes stale, and GitHub fails the next read of the repository.
+	failing.Store(true)
+	later := asked.Add(BranchCommitStaleAfter)
+	if branch, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); branch != "main" || read != RepositoryReadFailed {
+		t.Fatalf("the read GitHub answers 500 = %q, %v; want main, the name it held, and %v", branch, read, RepositoryReadFailed)
+	}
+	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
+		t.Fatalf("a commit of the default branch after the failed read = %v, want %v", answer, BranchUnknown)
+	}
+	if reads, compared := repoReads.Load(), compares.Load(); reads != 2 || compared != 0 {
+		t.Fatalf("the walk after the failed read made %d reads of the repository in all and %d compare reads, want 2 and none: "+
+			"the steps of the read that met the failure believe it", reads, compared)
+	}
+
+	// A read-only read that begins while the failure is fresh asks the repository again, and its
+	// own steps believe what it found, as a writer's do.
+	var carry BranchCarry
+	if branch, read := branches.ReadDefaultBranchOf(ctx, client, &carry, "acme/widgets", later); branch != "main" || read != RepositoryReadFailed {
+		t.Fatalf("a read-only read's read of the repository = %q, %v; want main and %v", branch, read, RepositoryReadFailed)
+	}
+	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, &carry, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
+		t.Fatalf("the read-only read's walk after its failed read = %v, want %v", answer, BranchUnknown)
+	}
+	if reads, compared := repoReads.Load(), compares.Load(); reads != 3 || compared != 0 {
+		t.Fatalf("the read-only read made the reads of the repository %d in all and %d compare reads, want 3 and none", reads, compared)
+	}
+
+	// GitHub answers again, and the next read asks the repository again at the same moment.
+	failing.Store(false)
+	if branch, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); branch != "main" || read != RepositoryReadable {
+		t.Fatalf("the read after GitHub recovered = %q, %v; want main, %v", branch, read, RepositoryReadable)
+	}
+	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchDoesNotCarry {
+		t.Fatalf("a commit of the default branch once GitHub answers = %v, want %v", answer, BranchDoesNotCarry)
+	}
+	if reads, compared := repoReads.Load(), compares.Load(); reads != 4 || compared != 1 {
+		t.Fatalf("the read after GitHub recovered made the reads of the repository %d in all and %d compare reads, want 4 and one", reads, compared)
 	}
 }
 
@@ -2248,5 +2820,55 @@ func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 	}
 	if got := len(branches.compares); got != 0 {
 		t.Fatalf("entries after reading a pair whose answer is older than the span = %d, want none", got)
+	}
+}
+
+// storeAttributedHead stores repo's pull request number open at sha and credited to issue, with
+// plain SQL, its event and read times both at.
+func storeAttributedHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha, issue string, at time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5)`, repo, number, sha, issue, at); err != nil {
+		t.Fatalf("store %s#%d at %.7s: %v", repo, number, sha, err)
+	}
+}
+
+// TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead: an issue holds #70 of acme/widgets
+// and #70 of acme/gadgets, open at one head with equal read and event times. HeadsAttributedTo
+// answers two rows, one of each repository. Once the issue also links acme/gadgets#70, a repository
+// it does not resolve to, the linked arm reads that row too, and it is still answered once, as
+// the linked arm's. The settler's half, an event for each repository at that head, is api's test
+// of the same name. Without the repository in the read's `distinct on`, one of the two repositories
+// is no head of the issue.
+func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 801)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	shared := sha("7")
+	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
+	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
+	repos := func() []string {
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("read the heads of %s: %v", issue, err)
+		}
+		var named []string
+		for _, head := range heads {
+			named = append(named, head.Repo+"#"+strconv.Itoa(head.Number)+" linked:"+head.LinkedRepo)
+		}
+		slices.Sort(named)
+		return named
+	}
+	if got, want := repos(), []string{gadgetsRepo + "#70 linked:", deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
+		t.Fatalf("the heads of %s are %v, want %v: one of each repository", issue, got, want)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, "https://github.com/"+gadgetsRepo+"/pull/70"); err != nil {
+		t.Fatalf("link %s to %s#70: %v", issue, gadgetsRepo, err)
+	}
+	if got, want := repos(), []string{gadgetsRepo + "#70 linked:" + gadgetsRepo, deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
+		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
 	}
 }

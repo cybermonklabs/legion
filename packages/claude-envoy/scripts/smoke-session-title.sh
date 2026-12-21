@@ -50,16 +50,18 @@ fail() {
   exit 1
 }
 
-# nats-server is a `go install` away and lands in GOPATH's bin, which is often off PATH. The
-# listener refuses a nats-server below natsversion's floor, so install v2.15.1, the version
-# packages/envoy/go.mod pins.
+# GOPATH's bin, which is often off PATH, is searched for nats-server too. nats_build is the command
+# each failure about nats-server prints: it builds the version packages/envoy/go.mod pins into that
+# bin, in packages/envoy from its go.mod and go.sum. The listener refuses a nats-server below
+# natsversion's floor.
 if ! command -v nats-server >/dev/null 2>&1; then
   PATH="$(go env GOPATH 2>/dev/null)/bin:${PATH}"
   export PATH
 fi
+nats_build="GOWORK=off go -C \"${repo_root}/packages/envoy\" build -o \"\$(go env GOPATH)/bin/nats-server\" github.com/nats-io/nats-server/v2"
 for tool in bun curl jq go nats-server; do
   command -v "$tool" >/dev/null 2>&1 ||
-    fail "$tool is required (nats-server: go install github.com/nats-io/nats-server/v2@v2.15.1)"
+    fail "$tool is required (nats-server: ${nats_build})"
 done
 # Whether the listener takes this nats-server is natsversion's own rule, which natsfloor answers
 # (packages/envoy/natsversion/cmd/natsfloor), so this smoke holds no copy of it.
@@ -68,7 +70,7 @@ nats_version=$(nats-server --version 2>/dev/null | sed -n 's/^nats-server: \(v\{
 floor_verdict=$(go run -C "${repo_root}/packages/envoy" ./natsversion/cmd/natsfloor "$nats_version") ||
   fail "could not ask natsversion whether the listener takes nats-server ${nats_version}"
 [[ "$floor_verdict" == taken$'\t'* ]] ||
-  fail "$(command -v nats-server): ${floor_verdict##*$'\t'}: go install github.com/nats-io/nats-server/v2@v2.15.1"
+  fail "$(command -v nats-server): ${floor_verdict##*$'\t'}: ${nats_build}"
 
 workdir="$(mktemp -d /tmp/claude-session-title.XXXXXX)"
 readonly workdir

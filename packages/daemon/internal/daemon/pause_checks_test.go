@@ -6,6 +6,7 @@ package daemon
 // (`k1: …`), failing when a count it reads is 0.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -68,6 +69,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// F's pod was released earlier, with its backstop due twenty minutes after the pause.
 	r.seed(r.root(U, phase.Implementing), r.released(U, claim.RoleImplementer))
 	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: r.project, Issue: U, Role: claim.RoleImplementer,
+		Claim:   r.token(U, claim.RoleImplementer),
 		ArmedAt: now, DueAt: now.Add(20 * time.Minute)}); err != nil {
 		t.Fatalf("arm F's backstop: %v", err)
 	}
@@ -127,7 +129,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
 	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
-		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
+		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1, Report: `{"note":"the plan"}`})
 	r.board.show(Z, "todo")
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
@@ -370,13 +372,15 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
-	// No role is named stranded before ten minutes after the pacing let its launch out: read from
-	// every state the test takes, at each launch's turn and each half minute after the last.
+	// No role is named stranded before ten minutes after the pacing let its launch out: read at the
+	// resume and at each launch's turn from the daemon's own judgement of what nothing will wake
+	// (strandedClaims, which the state names), and each half minute after the last from the state,
+	// which is held to that judgement there (sameStrandedAsTheState).
 	reads := 0
-	notStranded := func(state api.State) {
+	notStranded := func(stranded []api.StrandedClaim) {
 		t.Helper()
 		now := r.clock.Now()
-		for _, c := range state.StrandedClaims {
+		for _, c := range stranded {
 			let := r.rt.launchesOf(r.token(c.Issue, c.Role))
 			if len(let) == 0 || !let[len(let)-1].at.After(resumedAt) || now.Sub(let[len(let)-1].at) < 10*time.Minute {
 				t.Fatalf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
@@ -385,6 +389,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 		reads++
 	}
+	notStranded(r.strandedClaims())
 	// Each launch runs at its own turn. A role with a held notice is brought up at its launch, so
 	// its session holds its role topic for the notice to be delivered to.
 	r.runPacing(before, launches, func(launch waveLaunch) {
@@ -394,7 +399,8 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 				r.envoy.hold(launch.claim)
 			}
 		}
-	}, notStranded)
+		notStranded(r.strandedClaims())
+	}, nil)
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
 		t.Fatalf("%d launches after the resume, want %d", len(made), launches)
@@ -473,11 +479,17 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
-	// On to twenty minutes after the resume, reading the state each half minute.
-	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
-		r.clock.advance(30 * time.Second)
-		time.Sleep(3 * pauseRigTick)
-		notStranded(r.state())
+	// On to twenty minutes after the resume, reading the state each half minute. The state the last
+	// turn left is read first, so the state is held to the judgement read at each turn at least
+	// once, even where the last launch leaves at the twenty minutes.
+	for first := true; first || r.clock.Now().Before(resumedAt.Add(20*time.Minute)); first = false {
+		if !first {
+			r.clock.advance(30 * time.Second)
+			time.Sleep(3 * pauseRigTick)
+		}
+		state := r.state()
+		notStranded(state.StrandedClaims)
+		r.sameStrandedAsTheState(state)
 	}
 	// No wake is warned stuck before ten minutes after the pacing let its launch out: the warning
 	// names the stuck clock it read and how long after it the warning came. Both are written to the
@@ -542,12 +554,20 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 
 // runPacing moves the test clock to the turn of each launch the wake pacing holds, earliest first,
 // until want launches have been made since launch number since, and hands each launch to made as
-// it is read and each state it reads to read. Each turn runs one launch, at its own moment: the
-// clock moves to the wake's due time and no further until that launch has reached the runtime.
+// it is read. Each turn runs one launch, at its own moment: the clock moves to the wake's due time
+// and no further until that launch has reached the runtime.
+//
+// A caller that checks the state at each turn passes read, which is handed each state the turn is
+// read from. A caller that checks nothing of it passes nil, and each turn is read from the wakes
+// the daemon's machines hold (pacedLaunches), the list the state route names its launches from,
+// without a read of the whole state through the API, a snapshot of every claim and issue.
+// The first turn of such a run is still read from the state too, and the two must name the same
+// wakes at the same moments, so the run fails if the memory it reads is not the state's.
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
 	r.t.Helper()
 	deadline := time.Now().Add(10 * time.Minute)
 	handled := 0
+	compared := read != nil
 	for {
 		launched := r.rt.launches()[since:]
 		for ; handled < len(launched); handled++ {
@@ -559,9 +579,18 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		if time.Now().After(deadline) {
 			r.t.Fatalf("%d of %d launches made in ten minutes of the wall clock", len(launched), want)
 		}
-		state := r.d.state()
-		read(state)
-		waiting := state.WakesWaiting
+		var waiting []api.WakeWaiting
+		if read != nil {
+			state := r.d.state()
+			read(state)
+			waiting = state.WakesWaiting
+		} else {
+			waiting = r.pacedLaunches()
+			if !compared {
+				r.sameWakesAsTheState(waiting)
+				compared = true
+			}
+		}
 		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 		if len(waiting) == 0 {
 			time.Sleep(100 * time.Millisecond)
@@ -572,6 +601,46 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		testwait.Eventually(r.t, fmt.Sprintf("the launch of %s at its turn, %s", waiting[0].Claim, waiting[0].DueAt), func() bool {
 			return len(r.rt.launches()) > before
 		})
+	}
+}
+
+// pacedLaunches is every launch the wake pacing holds, each at the moment the pacer names for it,
+// as the daemon's machines last published them: what the state route names in `wakesWaiting` of
+// the machines (the daemon's waitingWakes, through api.WakesWaitingOf and api.PacedWakes), read
+// from memory alone. It leaves out the paced catch-ups the state reads from the outbox's rows,
+// which wait in no machine.
+func (r *pauseDaemonRig) pacedLaunches() []api.WakeWaiting {
+	return api.PacedWakes(api.WakesWaitingOf((&supervision{supervisor: r.supervisor()}).waitingWakes(), nil))
+}
+
+// sameWakesAsTheState fails the test unless the state's `wakesWaiting`, read now, names the wakes
+// of waiting (pacedLaunches) and each at the same moment: a test that takes its turns from the
+// machines' wakes reads what the state would have named.
+func (r *pauseDaemonRig) sameWakesAsTheState(waiting []api.WakeWaiting) {
+	r.t.Helper()
+	state := r.d.state().WakesWaiting
+	byClaim := func(a, b api.WakeWaiting) int { return strings.Compare(string(a.Claim), string(b.Claim)) }
+	mine, theirs := slices.SortedStableFunc(slices.Values(waiting), byClaim), slices.SortedStableFunc(slices.Values(state), byClaim)
+	if !slices.EqualFunc(mine, theirs, func(a, b api.WakeWaiting) bool {
+		return a.Claim == b.Claim && a.Kind == b.Kind && a.DueAt.Equal(b.DueAt)
+	}) {
+		r.t.Fatalf("the machines hold the wakes %+v, the state names %+v: want the same wakes at the same moments", mine, theirs)
+	}
+}
+
+// sameStrandedAsTheState fails the test unless state names in `strandedClaims` the claims the
+// daemon's own judgement (strandedClaims), read now, names: a test that reads that judgement at
+// each turn reads what the state would have named. The caller reads state with the test clock
+// standing, so both readings judge the same moment.
+func (r *pauseDaemonRig) sameStrandedAsTheState(state api.State) {
+	r.t.Helper()
+	judged := r.strandedClaims()
+	byClaim := func(a, b api.StrandedClaim) int {
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), strings.Compare(string(a.Role), string(b.Role)))
+	}
+	mine, theirs := slices.SortedStableFunc(slices.Values(judged), byClaim), slices.SortedStableFunc(slices.Values(state.StrandedClaims), byClaim)
+	if !slices.Equal(mine, theirs) {
+		r.t.Fatalf("the daemon judges %+v stranded, the state names %+v: want the same claims", mine, theirs)
 	}
 }
 

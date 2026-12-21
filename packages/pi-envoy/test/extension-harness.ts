@@ -30,6 +30,7 @@ import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
   fromEndedRow,
@@ -156,7 +157,7 @@ const originalTmuxPane = process.env.TMUX_PANE;
 const originalDispatchSessionId = process.env.DISPATCH_SESSION_ID;
 const originalDispatchHost = process.env.DISPATCH_HOST;
 const originalDispatchStateDir = process.env.DISPATCH_STATE_DIR;
-// The state root a row points elsewhere, to see where the session's record goes: put back as HOME
+// The state root a row points elsewhere, to see where the session's ledger goes: put back as HOME
 // is.
 const originalXdgStateHome = process.env.XDG_STATE_HOME;
 // What picks the envoy.json the extension reads, and the credentials a Legion pane carries beside
@@ -170,13 +171,20 @@ const configVariables = [
   "ENVOY_TOKEN_FILE",
   "NATS_NKEY_SEED",
   "NATS_NKEY_SEED_FILE",
-  // A box's broker route and the Dispatch and NATS credential choices: a row that presents a
-  // broker token sets those it needs, and every other row runs with none, whatever the box
+  // A box's broker route, the sign-in a person made on it and the client that renews that
+  // sign-in, and the Dispatch and NATS credential choices: a row that presents a broker token or
+  // trades a person sets those it needs, and every other row runs with none, whatever the box
   // running the suite holds.
   "NATS_AUTH",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
   "AGENT_SECRETS_MACHINE_TOKEN_FILE",
+  "AGENT_SECRETS_SIGNIN_DIR",
+  "AGENT_SECRETS_PERSON",
+  "PERSON_SIGNIN_TRADE",
+  "AGENT_SECRETS_SIGNIN_ISSUER",
+  "AGENT_SECRETS_SIGNIN_CLIENT_ID",
+  "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE",
   "DISPATCH_TOKEN_BROKER",
   "DISPATCH_TOKEN_BROKER_READ",
   "DISPATCH_TOKEN_BROKER_AS_OF",
@@ -185,11 +193,11 @@ const originalConfigVariables = configVariables.map((name) => [name, process.env
 // What a row sets for itself and the code under test reads: Envoy's timings (the context frame's
 // interval, the resubscribe delay, the subscribe flush's bound, a shell command's limit, the place
 // cache's lifetime, the heartbeat, the pass deadline and the self-check's bound), each read when
-// an extension instance is created, AskGate's mode, its review's limit and the project its
-// decision records go to, and slack_post's Web API. A row aborted at Bun's own timeout never runs
-// its `finally`, so a row that sets one must not decide a later row's: `resetFileState` deletes
-// each before and after every row (the place cache's lifetime is set again by `setUpRow`), and
-// `useExtensionHarness` puts each back to the caller's value after every row and after the file.
+// an extension instance is created, and slack_post's Web API. A row aborted at Bun's own timeout
+// never runs its `finally`, so a row that sets one must not decide a later row's: `resetFileState`
+// deletes each before and after every row (the place cache's lifetime is set again by `setUpRow`),
+// and `useExtensionHarness` puts each back to the caller's value after every row and after the
+// file.
 const rowSetVariables = [
   "ENVOY_CONTEXT_FRAME_INTERVAL_MS",
   "ENVOY_RESUBSCRIBE_DELAY_MS",
@@ -199,13 +207,10 @@ const rowSetVariables = [
   "ENVOY_HEARTBEAT_MS",
   "ENVOY_PASS_DEADLINE_MS",
   "ENVOY_SELF_CHECK_TIMEOUT_MS",
-  "OMP_ASKGATE",
-  "OMP_ASKGATE_TIMEOUT_MS",
-  "OMP_ASKGATE_RECORD_PROJECT",
   "SLACK_POST_API_URL",
 ] as const;
-/** The envoy.json every test starts with: no Dispatch or Envoy section, and AskGate off. */
-export const ASKGATE_OFF = { askgate: { enabled: false } };
+/** The envoy.json every test starts with: no section, so only a test's variables name Dispatch or Envoy. */
+const EMPTY_ENVOY_JSON = "{}\n";
 export let configDirectory = "";
 
 // Hands the NATS stand-in (`natsStandInConnect`) to every instance of the Envoy entry either
@@ -266,6 +271,9 @@ function setUpRow(): void {
   delete process.env.DISPATCH_TOKEN;
   delete process.env.DISPATCH_TOKEN_FILE;
   delete process.env.ENVOY_MACHINE_ID;
+  // The machine label a session pod's launch names, which every registration would otherwise
+  // carry in a suite run inside such a pod; a row that tests the label sets it itself.
+  delete process.env.ENVOY_MACHINE_LABEL;
   delete process.env.LEGION_ROLE_PROFILE;
   // The role a session pod's launch names and the session it names it for, which every pass of
   // an instance created under them claims for that session: a suite run inside a session pod must
@@ -292,14 +300,12 @@ function setUpRow(): void {
   process.env.DISPATCH_STATE_DIR = mkdtempSync(join(tmpdir(), "envoy-dispatch-state-"));
   delete process.env.DISPATCH_SESSION_ID;
   // The extension picks its envoy.json when its module loads, and each test loads it fresh: a file
-  // that holds no Dispatch or Envoy section, so Dispatch and Envoy come from the variables the test
-  // sets and never from the caller's own envoy.json or Oh My Pi profile. It turns AskGate off: the
-  // gate loads Oh My Pi modules this workspace does not install, and its handlers would take the
-  // fixture's one slot per event (`createPi`). The tests in "AskGate" turn it back on.
+  // that holds no section, so Dispatch and Envoy come from the variables the test sets and never
+  // from the caller's own envoy.json or Oh My Pi profile.
   for (const name of configVariables) delete process.env[name];
   configDirectory = mkdtempSync(join(tmpdir(), "envoy-config-"));
   process.env.ENVOY_CONFIG_FILE = join(configDirectory, "envoy.json");
-  writeFileSync(process.env.ENVOY_CONFIG_FILE, `${JSON.stringify(ASKGATE_OFF)}\n`);
+  writeFileSync(process.env.ENVOY_CONFIG_FILE, EMPTY_ENVOY_JSON);
 }
 
 /**
@@ -488,7 +494,7 @@ export function useExtensionHarness(): void {
   // Names a row sets for itself and the code under test reads, and the one `setUpRow` sets for
   // every Bun process a row or the extension starts (`bunCacheOff`, which turns Bun's runtime
   // transpiler cache off). A row's names are the role profile (LEGION_ROLE_PROFILE),
-  // `rowSetVariables` (Envoy's timings and AskGate's and slack_post's settings), its identity
+  // `rowSetVariables` (Envoy's timings and slack_post's settings), its identity
   // (`machineID()` reports ENVOY_MACHINE_ID, else AGENTBOX_HOST) and the session role. This puts
   // each back to the caller's value after every row and after the file, so the next file in this
   // bun process reads what its caller set, never what a row here left. `setUpRow` gives each its
@@ -499,6 +505,7 @@ export function useExtensionHarness(): void {
     "LEGION_ROLE_PROFILE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
+    "ENVOY_MACHINE_LABEL",
     "AGENTBOX_HOST",
     "ENVOY_SESSION_ROLE",
     "ENVOY_SESSION_ROLE_SESSION",
@@ -533,10 +540,12 @@ export function createPi(
 /** Every callback the default `sessionContext()` timer ran, awaited after each test. */
 export const contextTimers: Promise<void>[] = [];
 
-/** A managed timer scheduled further out than this is left pending by the fake below, as the
- *  host's own clock leaves it in a test that lasts milliseconds: the heartbeat's extra call
- *  after a failed registration is 20–40 s out, and a test that wants it supplies a `setTimeout`
- *  of its own and runs the callback itself. */
+/** A managed timer due further out than this from the test's start is left pending by the
+ *  stand-in (`contextTimeout`), as the host's own clock leaves it in a test that lasts
+ *  milliseconds: the heartbeat's extra call after a failed registration is 20–40 s out, and a
+ *  test that wants it supplies a `setTimeout` of its own and runs the callback itself. A timer a
+ *  callback arms is due that callback's time plus its delay, so a poll that arms itself again
+ *  runs as often as this allows, not without end. */
 export const TIMER_HORIZON_MS = 1_000;
 
 // The session-manager surface `isSubagentSession` reads. No transcript path reads as a
@@ -557,10 +566,7 @@ export function sessionContext(
     hasUI,
     sessionManager: { ...topLevelSession, getSessionId: () => sessionID },
     setInterval: () => undefined,
-    setTimeout: (callback, delayMs) => {
-      if (delayMs > TIMER_HORIZON_MS) return;
-      contextTimers.push(Promise.resolve().then(callback));
-    },
+    setTimeout: contextTimeout(TIMER_HORIZON_MS, contextTimers),
     ui: {
       notify: () => undefined,
       onTerminalInput: () => () => undefined,

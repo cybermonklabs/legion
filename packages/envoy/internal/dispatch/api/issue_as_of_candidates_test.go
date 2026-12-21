@@ -1,6 +1,6 @@
 // issue_as_of_candidates_test.go holds the three statements of an issue's read at a cut that
 // build the state of their candidate issues alone (issueChildrenStatementAtCut,
-// issueRowStatementAtCut with issueProgressLateralAtCut, and issueBlocksStatementAtCut) to main's
+// issueRowWithProgressStatementAtCut with issueProgressLateralAtCut, and issueBlocksStatementAtCut) to main's
 // statements at the cut: they answer what main's answered, over a world whose children, links and
 // subtree change between the cuts (ao-same), and the shared blocks they read grow with their
 // candidates, not with the database (ao-bounded).
@@ -25,9 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// issueRowAtCutSelect is issueRowStatementAtCut's text with progress as the lateral that counts
-// the issue's children: issueRowSelect with the other arguments issueRowStatementAtCut passes it.
-// requireTheRowAtCutArguments holds those arguments to issueRowStatementAtCut's.
+// issueRowAtCutSelect is issueRowWithProgressStatementAtCut's text with progress as the lateral that
+// counts the issue's children: issueRowSelect with the other arguments
+// issueRowWithProgressStatementAtCut passes it. requireTheRowAtCutArguments holds those arguments to
+// issueRowWithProgressStatementAtCut's.
 func issueRowAtCutSelect(progress string) string {
 	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
@@ -42,13 +43,13 @@ func issueRowAtCutSelect(progress string) string {
 var mainIssueRowStatementAtCut = issueRowAtCutSelect(mainIssueProgressLateral)
 
 // requireTheRowAtCutArguments fails t unless issueRowAtCutSelect, given this change's children
-// count, is issueRowStatementAtCut letter for letter, so main's row statement at a cut differs from
+// count, is issueRowWithProgressStatementAtCut letter for letter, so main's row statement at a cut differs from
 // this change's in the children count alone.
 func requireTheRowAtCutArguments(t *testing.T) {
 	t.Helper()
-	if issueRowAtCutSelect(issueProgressLateralAtCut) != issueRowStatementAtCut {
-		t.Fatalf("issueRowAtCutSelect(issueProgressLateralAtCut) is not issueRowStatementAtCut: " +
-			"the arguments issueRowStatementAtCut passes issueRowSelect changed, so main's row statement at a cut is built from others")
+	if issueRowAtCutSelect(issueProgressLateralAtCut) != issueRowWithProgressStatementAtCut {
+		t.Fatalf("issueRowAtCutSelect(issueProgressLateralAtCut) is not issueRowWithProgressStatementAtCut: " +
+			"the arguments issueRowWithProgressStatementAtCut passes issueRowSelect changed, so main's row statement at a cut is built from others")
 	}
 }
 
@@ -78,7 +79,7 @@ func (f cutReadForm) at(t testing.TB, cut asof.Cut) cutReadForm {
 // mainIssueRowStatementAtCut. candidateCutReads are this change's.
 var (
 	mainCutReads      = cutReadForm{children: issueChildrenStatement, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement}
-	candidateCutReads = cutReadForm{children: issueChildrenStatementAtCut, row: issueRowStatementAtCut, blocks: issueBlocksStatementAtCut}
+	candidateCutReads = cutReadForm{children: issueChildrenStatementAtCut, row: issueRowWithProgressStatementAtCut, blocks: issueBlocksStatementAtCut}
 )
 
 // issueBlocksStatementAtCutKeepingLaterMatches is the wrong variant of ao-bounded:
@@ -578,9 +579,16 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	key := `'` + b.project + `-' || n`
 	series := fmt.Sprintf(` from generate_series(%d, %d) n`, b.first, b.first+b.count-1)
 	newest := b.states[len(b.states)-1]
-	statements := []bulkStatement{{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
+	// The two deferred insert triggers would recompute issue_resolved and priority_members at commit
+	// one issue a call, thousands of calls a bulk; each recompute runs once instead, last, over the
+	// keys the triggers would have passed it, and writes the rows they would have written.
+	statements := []bulkStatement{
+		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`, nil},
+		{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
-		b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}}}
+			b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`, nil},
+	}
 	for index, state := range b.states {
 		kind := "issue.updated"
 		if index == 0 {
@@ -593,7 +601,9 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	}
 	statements = append(statements, bulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
-		cross join lateral unnest(` + newest.blocked + `) target`, nil})
+		cross join lateral unnest(` + newest.blocked + `) target`, nil},
+		bulkStatement{`select issue_resolved_recompute(array(select ` + key + series + `), false),
+			priority_members_recompute(array(select ` + key + series + ` where ` + newest.parent + ` is not null), null, true)`, nil})
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("write %d issues of %s from %d: %v\n%s", b.count, b.project, b.first, err, statement.text)

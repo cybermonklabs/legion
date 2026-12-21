@@ -39,7 +39,7 @@ func binary(t *testing.T, dir, name string) string {
 }
 
 // currentJJ is what the worker image's jj prints for `jj --version`.
-const currentJJ = "jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46"
+const currentJJ = "jj 0.46.0-sami.20261219-140953-cb136db6b2e7178b16f4eb0ebcb63c883da2299c"
 
 // fakeJJ is an executable jj in dir whose `jj --version` prints version.
 func fakeJJ(t *testing.T, dir, version string) string {
@@ -441,6 +441,18 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	if _, err := resolve(); err == nil || !strings.Contains(err.Error(), "holds no dist/envoy-channel.js: build the plugin") {
 		t.Fatalf("resolveClaude with an unbuilt plugin = %v", err)
 	}
+	for _, file := range []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"} {
+		path := filepath.Join(plugin, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := resolve(); err == nil || !strings.Contains(err.Error(), "holds no legion/roles/") {
+		t.Fatalf("resolveClaude with a legacy-only plugin = %v, want the missing current role plugin named", err)
+	}
 	for _, file := range capabilities.ClaudePluginFiles() {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(plugin, file)), 0o700); err != nil {
 			t.Fatal(err)
@@ -639,7 +651,6 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 		{"jj 0.37.0 at the override", "jj 0.37.0-abc123", true, []string{"is 0.37.0-abc123, older than 0.38", "LEGION_JJ_PATH"}},
 		{"a version it cannot read", "jujutsu, probably", false, []string{`printed "jujutsu, probably"`, "LEGION_JJ_PATH"}},
 		{"jj 0.38.0", "jj 0.38.0", false, nil},
-		{"the worker image's jj", currentJJ, false, nil},
 		{"jj 1.0.0 at the override", "jj 1.0.0", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

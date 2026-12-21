@@ -132,6 +132,7 @@ func samples(t *testing.T) map[string][]Event {
 		"PromptRefused":        {PromptRefused{}},
 		"PodUpdateOpen":        {PodUpdateOpen{}},
 		"PodUpdateEnded":       {PodUpdateEnded{}},
+		"RoundHoldReleased":    {RoundHoldReleased{}},
 		"StalePlugin":          {StalePlugin{}},
 		"StaleTask":            {StaleTask{}},
 		"RecordedDeath":        {RecordedDeath{}},
@@ -177,6 +178,7 @@ func samples(t *testing.T) map[string][]Event {
 // A refused spawn can release and retire its own unlaunched claim, but cannot release a claim
 // with a locator or one that has left the queue.
 func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		state       ClaimState
@@ -224,6 +226,7 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 }
 
 func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
+	t.Parallel()
 	_, states, _ := sealed(t)
 	covered := map[key]bool{}
 	for name, events := range samples(t) {
@@ -261,6 +264,7 @@ func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 // later close can be aliased onto onStop in kindOf. A Timer is the one type that spreads over
 // several kinds, by its TimerKind, and each of those is one kind of one type.
 func TestNoTwoEventTypesShareAKind(t *testing.T) {
+	t.Parallel()
 	byKind := map[eventKind]string{}
 	for name, events := range samples(t) {
 		for _, ev := range events {
@@ -283,6 +287,7 @@ func TestNoTwoEventTypesShareAKind(t *testing.T) {
 // (sealed): a state added to the const block and left out of the list fails here, rather than
 // passing every walk of the list. Each state is in the list once.
 func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
+	t.Parallel()
 	_, declared, _ := sealed(t)
 	listed := States()
 	if got, want := slices.Sorted(slices.Values(listed)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
@@ -298,6 +303,7 @@ func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
 // of the list fails here, rather than passing every walk of the list. Each source is in the list
 // once.
 func TestSuspendSourcesIsEveryDeclaredSourceOnce(t *testing.T) {
+	t.Parallel()
 	declared := sealedSource(t).sources
 	if len(declared) == 0 {
 		t.Fatal("read no SuspendSource constant from the source")
@@ -397,6 +403,8 @@ func fenced(ev Event, c Claim) Event {
 		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
 	case PodUpdateEnded:
 		return PodUpdateEnded{Claim: c.Token}
+	case RoundHoldReleased:
+		return RoundHoldReleased{Claim: c.Token, Hold: PodReplacementHold{Incarnation: "an-incarnation", Operation: "an-operation", PodUID: "pod-uid"}}
 	case RequestSpawn:
 		return RequestSpawn{Claim: c.Token}
 	case RequestSpawnRetire:
@@ -439,6 +447,7 @@ func fenced(ev Event, c Claim) Event {
 // or the agent, nothing is written — and a request the state does not allow is refused, naming
 // the state, rather than answered as if it had happened.
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
+	t.Parallel()
 	_, states, _ := sealed(t)
 	for _, events := range samples(t) {
 		for _, sample := range events {
@@ -513,6 +522,7 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 // leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
 // which a reader tells that fault from the decision's own answer.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
+	// Not parallel: it changes table, a variable of the whole test binary.
 	h := newHarness(t)
 	k := key{StateQueued, kindOf(RequestSpawn{})}
 	saved := table[k]
@@ -529,6 +539,7 @@ func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 }
 
 func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	other := claim.Token("legion-LEGION-209-tester")
 	for _, ev := range []Event{

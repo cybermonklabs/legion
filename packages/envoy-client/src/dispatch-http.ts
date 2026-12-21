@@ -40,6 +40,9 @@ import type {
   CreateVersionInput,
   CredentialPendingResponse,
   DeliveryRankDecision,
+  DeliveryRankOrder,
+  DeliveryRankOrderRequest,
+  DeliveryRankOrderUnread,
   DeliveryRankRequest,
   DeliveryRankUnread,
   DeployInput,
@@ -121,6 +124,7 @@ import type {
 } from "@legion/contracts";
 import {
   answerNotKept,
+  CHECK_STATES_UNSETTLED,
   DEFAULT_ISSUE_READ_EVENTS,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
@@ -153,7 +157,7 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -166,8 +170,8 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { LoggableError, reachedNothing } from "./errors";
+import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
@@ -406,13 +410,14 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
  * final refusal, so it may or may not have taken effect.
  * A final refusal names exactly this request's key back and is an answer marked
  * `Idempotency-Replayed: ?1` (including a recovery replay), `422 KEY_REUSED`, or a fresh answer
- * with a 4xx Dispatch stores (not 401, 408 or 429) and no keyed-layer code (`answerEvent`).
- * Everything else — a 5xx, a 401, a 408 or 429, `409 KEY_IN_FLIGHT`, a broken body, a 2xx that is
- * no answer of Dispatch's, a page, a 3xx, a refusal before the key claim, an answer naming another
- * key or none, a credential failure, a transport failure after the request went out, a silence
- * cut, the deadline or the caller's stop — ends here. A write of `#send`'s (a PUT, a DELETE or
- * `sendRoute`'s write), which carries no key and is sent again only after an answer that says
- * nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
+ * Dispatch stores, a 4xx (not 401, 408 or 429) or `503 CHECK_STATES_UNSETTLED`, with no
+ * keyed-layer code (`answerEvent`, `isStoredKeyAnswer`).
+ * Everything else — any other 5xx, a 401, a 408 or 429, `409 KEY_IN_FLIGHT`, a broken body, a 2xx
+ * that is no answer of Dispatch's, a page, a 3xx, a refusal before the key claim, an answer naming
+ * another key or none, a credential failure, a transport failure after the request went out, a
+ * silence cut, the deadline or the caller's stop — ends here. A write of `#send`'s (a PUT, a
+ * DELETE or `sendRoute`'s write), which carries no key and is sent again only after an answer that
+ * says nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
  * here too where `#send` says it may have taken effect. Dispatch's own 5xx is the reason itself,
  * since Dispatch sends one when a write fails, which can be after the write committed. This is
  * deliberately no `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
@@ -886,6 +891,8 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
 }
 
 export interface ListIssuesOptions {
+  /** `rank` reads the one board order across every project in place of the status-first order. */
+  readonly order?: "rank";
   readonly project?: string;
   readonly status?: string;
   readonly parent?: string;
@@ -938,9 +945,9 @@ const ISSUE_EVENTS_PAGE_MAX = 200;
  *  a deadline the caller names remains that caller's budget (`DispatchWriteRetry`). */
 export const DISPATCH_TOOL_DEADLINE_MS = 60_000;
 
-/** The minute a delivery reply or an AskGate record gives its write, so an agent's turn or delivery
- *  queue never waits for Dispatch's whole run. A write still running at this named deadline says
- *  so, with its key. */
+/** The minute an in-process delivery reply gives its write, so an agent's turn or delivery queue
+ *  never waits for Dispatch's whole run. A write still running at this named deadline says so,
+ *  with its key. */
 export const DISPATCH_IN_PROCESS_DEADLINE_MS = DISPATCH_TOOL_DEADLINE_MS;
 
 /**
@@ -1462,13 +1469,22 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
   };
 }
 
-/** Whether `storedStatus` (the Envoy module's `internal/dispatch/api/request_keys.go:1473-1475`)
- *  keeps this answer under the key, which this mirrors: a 4xx that is neither a 401 nor an outage
- *  (`outage`: a 408 or a 429). An outage does reach it: `answerEvent` hands no text refusal to
+/** Whether `storedAnswer` (the Envoy module's `internal/dispatch/api/request_keys.go`) keeps an
+ *  answer of this status and code under the key, which this mirrors: a 4xx that is neither a 401
+ *  nor an outage (`outage`: a 408 or a 429), and `503 CHECK_STATES_UNSETTLED`, a test handoff's
+ *  wait that ran out, which it keeps on every route, as it keeps another 5xx only of a run that
+ *  keeps its failure, so a repeat under the key is answered it again rather than writing the
+ *  handoff after a later settle. An outage does reach it: `answerEvent` hands no text refusal to
  *  `retriesUnderKey`, whatever its status, and the keyed layer answers a text refusal with the
- *  key, as it answers every handler's answer to a keyed write. */
-function isStoredKeyStatus(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 401 && !outage(status);
+ *  key, as it answers every handler's answer to a keyed write. Such an answer of
+ *  Dispatch's own is its verdict, after which the write stored nothing, whether or not the write
+ *  carried a key: so `#send` throws it as the refusal it is, and `writeOutcomeUnknown` reads it as
+ *  a write whose outcome is known, `503 CHECK_STATES_UNSETTLED` among them. */
+function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
+  return (
+    (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
+    (status === 503 && code === CHECK_STATES_UNSETTLED)
+  );
 }
 
 /**
@@ -1494,10 +1510,10 @@ function isStoredKeyStatus(status: number): boolean {
  *   come after the handler committed (`storedStatus`, request_keys.go), so the write may have
  *   landed (`uncommitted-401`).
  * - Dispatch's 503 for a token it could not check yet (`tokenNotCheckedAnswer`) asks again later,
- *   as a 5xx, a 408 or a 429 does (`retriesUnderKey`), and `409 KEY_IN_FLIGHT` says an earlier
- *   attempt still runs. A refusal Dispatch marks as its refusal of a text for the text alone
- *   (`TEXT_REFUSAL_HEADER`) is its verdict on that text whatever its status, a 5xx among them:
- *   asking again gets the same answer, so it is never asked again.
+ *   as a 5xx other than `503 CHECK_STATES_UNSETTLED`, a 408 or a 429 does (`retriesUnderKey`), and
+ *   `409 KEY_IN_FLIGHT` says an earlier attempt still runs. A refusal Dispatch marks as its refusal
+ *   of a text for the text alone (`TEXT_REFUSAL_HEADER`) is its verdict on that text whatever its
+ *   status, a 5xx among them: asking again gets the same answer, so it is never asked again.
  * After those, a non-2xx is final (`judged`) only where it names exactly this request's key back,
  * as every answer of the keyed layer does, and:
  * - it carries `Idempotency-Replayed: ?1`, a stored replay or a recovery replay;
@@ -1505,8 +1521,9 @@ function isStoredKeyStatus(status: number): boolean {
  * - it is `422 KEY_REUSED`: every attempt of a call carries the call's one key (`#writeCall`) and
  *   the bytes encoded once for the call, so a key held under another digest
  *   (`writeRequestFields`, request_keys.go) proves no attempt of this write claimed it;
- * - it is a fresh answer with a 4xx `storedStatus` keeps and none of the keyed layer's own codes:
- *   a handler ran under the claim and its answer is the key's.
+ * - it is a fresh answer `storedAnswer` keeps (`isStoredKeyAnswer`: a 4xx `storedStatus` keeps,
+ *   or `503 CHECK_STATES_UNSETTLED`) and none of the keyed layer's own codes: a handler ran under
+ *   the claim and its answer is the key's.
  * Every other answer is `unjudged`. A layer before the claim and a build without the keyed layer
  * name no key back. Each rule holds only once every replica runs `b1c42d1d7d`: before it, an
  * attempt could land unkeyed. The key decides only how a final answer reads; every retry goes
@@ -1543,7 +1560,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   // another request's, is no verdict of it, whatever its headers or code say.
   if (!answer.echoed) return "unjudged";
   if (answer.replayed || answer.code === IDEMPOTENCY_KEY_COMMITTED) return "judged";
-  if (!isStoredKeyStatus(status)) return "unjudged";
+  if (!isStoredKeyAnswer(status, answer.code)) return "unjudged";
   if (answer.code === IDEMPOTENCY_KEY_REUSED) return "judged";
   // The fresh-handler clause: no keyed-layer code is a handler's stored answer. `KEY_COMMITTED`
   // and `KEY_REUSED` were read by their own clauses above.
@@ -1680,16 +1697,17 @@ const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispa
 
 /**
  * What asking again can do once a gateway answered a request with `status`, `writes` saying
- * whether the request is a write. A GET, `#json`'s read-only POST and a keyed POST whose route
- * stores nothing (`rowStores` of its `WriteCall.row`) are reads. A status that cannot clear
- * answers the same request the same way. One that can (`gatewayClears`) may clear for a read,
- * and for a 2xx, which reaches here only for a read, a PUT or a DELETE, none of which writes
- * twice: a keyed write's 2xx is the write table's, and `#route` gives every 2xx's body that is
- * not Dispatch's JSON back as it came, or refuses one that holds a credential it presented
- * (`DispatchCredentialEchoError`), so the 2xx of `sendRoute`'s write never reaches here. A write
- * answered so may already have taken effect only when the request may have reached Dispatch
- * (`mayHaveReachedServer`: after a gateway's 5xx or 408, not its 429), where a blind retry could
- * apply it twice; otherwise it did not, and a retry may succeed as for a read.
+ * whether the request is a write. A GET, the read-only POSTs of `UNKEYED_REQUESTS` (`deliveryRank`
+ * and `deliveryRankAcross`) and a keyed POST whose route stores nothing (`rowStores` of its
+ * `WriteCall.row`) are reads. A status that cannot clear answers the same request the same way.
+ * One that can (`gatewayClears`) may clear for a read, and for a 2xx, which reaches here only for
+ * a read, a PUT or a DELETE, none of which writes twice: a keyed write's 2xx is the write table's,
+ * and `#route` gives every 2xx's body that is not Dispatch's JSON back as it came, or refuses one
+ * that holds a credential it presented (`DispatchCredentialEchoError`), so the 2xx of
+ * `sendRoute`'s write never reaches here. A write answered so may already have taken effect only
+ * when the request may have reached Dispatch (`mayHaveReachedServer`: after a gateway's 5xx or
+ * 408, not its 429), where a blind retry could apply it twice; otherwise it did not, and a retry
+ * may succeed as for a read.
  */
 function gatewayAdvice(writes: boolean, status: number): string {
   if (!gatewayClears(status)) {
@@ -1709,9 +1727,27 @@ function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
 }
 
-/** Methods sent with no key: a GET, a read-only POST declared `NoRequestKey`, or a PUT/DELETE
- *  write. Other POSTs and PATCHes use `WriteMethod`. */
-type ReadMethod = "GET" | "POST" | "PUT" | "DELETE";
+/** An unkeyed request's HTTP method and whether its failure needs write-outcome handling. */
+interface UnkeyedRequest {
+  readonly method: "GET" | DispatchApiMethod;
+  readonly writes: boolean;
+}
+
+/** Classify unkeyed requests at entry. Both named rank POSTs are reads; a caller-written
+ *  POST or PATCH (`sendRoute`) is a write regardless of its path. */
+const UNKEYED_REQUESTS = {
+  GET: { method: "GET", writes: false },
+  POST: { method: "POST", writes: true },
+  PUT: { method: "PUT", writes: true },
+  PATCH: { method: "PATCH", writes: true },
+  DELETE: { method: "DELETE", writes: true },
+  deliveryRankAcross: { method: "POST", writes: false },
+  deliveryRank: { method: "POST", writes: false },
+} as const satisfies Readonly<Record<string, UnkeyedRequest>>;
+
+/** The entries `#json` sends: a GET, the read-only POSTs, or a PUT/DELETE write. Other POSTs
+ *  and PATCHes use `WriteMethod`. */
+type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, WriteMethod>;
 
 /** The methods of a write under a key (`WriteCall`), whose 2xx is read into its row. */
 type WriteMethod = "POST" | "PATCH";
@@ -1931,17 +1967,24 @@ export function tokenNotChecked(error: unknown): error is DispatchServiceError {
  * whether it did: a `DispatchWriteUnsettledError`; a transport failure after an attempt that may
  * have reached Dispatch; a gateway's answer that may have come after the request reached Dispatch
  * (`mayHaveReachedDispatch`); or Dispatch's own 5xx, which can come after it committed, but for
- * its answer that it judged no token. A refusal Dispatch decided, a gateway's answer that never
- * reached it, a refusal Cipher's proxy wrote before anything of the write left it
- * (`DispatchProxyRefusalError`, which a write throws only while no attempt may have reached
- * Dispatch, its 5xx among them), and a failure before any request of the write went out (its
- * credential, a refused connection) stored nothing.
+ * its answer that it judged no token (`tokenNotChecked`) and for a 5xx its keyed layer keeps as the
+ * key's verdict (`isStoredKeyAnswer`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded
+ * nothing). A refusal Dispatch decided, a gateway's answer that never reached it, a refusal
+ * Cipher's proxy wrote before anything of the write left it (`DispatchProxyRefusalError`, which a
+ * write throws only while no attempt may have reached Dispatch, its 5xx among them), and a failure
+ * before any request of the write went out (its credential, a refused connection) stored nothing.
  */
 export function writeOutcomeUnknown(error: unknown): boolean {
   if (error instanceof DispatchWriteUnsettledError) return true;
   if (error instanceof DispatchGatewayError) return error.mayHaveReachedDispatch;
   if (error instanceof DispatchProxyRefusalError) return false;
-  if (error instanceof DispatchServiceError) return error.status >= 500 && !tokenNotChecked(error);
+  if (error instanceof DispatchServiceError) {
+    return (
+      error.status >= 500 &&
+      !(error.fromDispatch && isStoredKeyAnswer(error.status, error.code)) &&
+      !tokenNotChecked(error)
+    );
+  }
   return false;
 }
 
@@ -1964,8 +2007,7 @@ export interface DispatchClientOptions {
    *  named deadline ends every request, including a write Dispatch is still running, which ends
    *  with `DispatchWriteUnsettledError.running` set. The default deadline extends once to the first
    *  such write's run window; later requests share that fixed deadline, never renew it.
-   *  Delivery replies and AskGate records name `DISPATCH_IN_PROCESS_DEADLINE_MS`; accept clients
-   *  name their own 10 s.
+   *  Delivery replies name `DISPATCH_IN_PROCESS_DEADLINE_MS`; accept clients name their own 10 s.
    *  A credential gets this budget less the request's reserve (`#credentialSignal`). */
   readonly deadlineMs?: number | undefined;
   readonly writeRetry?: DispatchWriteRetry | undefined;
@@ -1982,6 +2024,12 @@ export interface DispatchClientOptions {
   /** Told once when a write waits for a run Dispatch may still be making of it. */
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
 }
+
+/** The members of `PATCH /api/v1/issues/{key}` that add and remove blocked-by links of the issue,
+ *  each a list of issue keys Dispatch merges into the links the issue holds when the write commits
+ *  (`dispatch issue blocker add` and `dispatch issue blocker remove`). A Dispatch older than them
+ *  ignores both, and its answer then carries no `needs_change` (`WRITE_ROWS.updateIssue`). */
+export type IssueNeedsMember = "needs_add" | "needs_remove";
 
 /**
  * JSON HTTP client for Dispatch's native-tool API. Reads, PUTs, DELETEs and `sendRoute`'s write
@@ -2056,13 +2104,17 @@ export class DispatchClient {
           // (`redirect`, write-outcome.ts).
           return await fetchImpl(input, { ...init, redirect: "manual" });
         } catch (error) {
-          // Bun's and undici's fetch reject a request that reached no server with a TypeError; a
-          // deadline or a caller's stop is a DOMException, which passes on unchanged. The error
-          // keeps whether the failure reached nothing at all (`reachedNothing`), which the write
-          // loop reads before the runtime's error is dropped.
+          // A request that got no answer is rejected with the runtime's own error (`fetchFailed`:
+          // a TypeError from Bun 1.4 and undici, a plain Error with a code from Bun 1.3); a deadline
+          // or a caller's stop is a DOMException, which passes on unchanged. The error keeps
+          // whether the failure reached nothing at all (`reachedNothing`), which the write loop
+          // reads before the runtime's error is dropped.
           const tunnel = tunnelRefusal(error);
           if (tunnel !== undefined) throw tunnel;
-          if (error instanceof TypeError) {
+          // A request its own signal stopped rejects with the signal's reason, whatever that is
+          // (a code a caller chose among them), and passes on unchanged: it is no fetch failure.
+          if (init?.signal?.aborted === true) throw error;
+          if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
               reachedNothing(error),
@@ -2252,8 +2304,8 @@ export class DispatchClient {
   /**
    * `POST /api/v1/projects/{key}/artifacts`: an upload the project owns. `key` is the caller's own
    * `Idempotency-Key` for the upload, where the caller has one intent across calls and processes —
-   * AskGate's decision document, created once per session however many processes reach for it — and
-   * replaces the key this call would mint for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
+   * a document made once however many processes reach for it — and replaces the key this call
+   * would mint for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
    */
   async projectArtifact(
     project: string,
@@ -2330,13 +2382,20 @@ export class DispatchClient {
     );
   }
 
+  /** `POST /api/v1/delivery-rank` reads the order across projects without a request key. */
+  async deliveryRankAcross(
+    input: DeliveryRankOrderRequest
+  ): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
+    return this.#json("deliveryRankAcross", ["api", "v1", "delivery-rank"], input);
+  }
+
   /** `POST /api/v1/projects/{key}/delivery-rank`: a read-only computation declared `NoRequestKey`.
    *  Unlike the related-item POST, it sends no key and requires no key echo. */
   async deliveryRank(
     project: string,
     input: DeliveryRankRequest
   ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
-    return this.#json("POST", ["api", "v1", "projects", project, "delivery-rank"], input);
+    return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
   }
 
   /** `GET /api/v1/issues/{key}` with `referenced_by_count=none`: no caller of this client shows
@@ -2351,12 +2410,13 @@ export class DispatchClient {
     );
   }
 
-  /** `PATCH /api/v1/issues/{key}`: the server replaces every field the body names. A call that
-   *  writes `components` reads them back, so its answer is held to the row that requires them. */
+  /** `PATCH /api/v1/issues/{key}`: the server replaces every field the body names, and merges the
+   *  keys of `needs_add` and `needs_remove` into the issue's links. A call that writes
+   *  `components` reads them back, so its answer is held to the row that requires them. */
   async updateIssue(
     issue: string,
     input: UpdateIssueInput
-  ): Promise<WithWriteRecipients<Advised<Issue>>> {
+  ): Promise<WithWriteRecipients<Advised<Issue>> & IssueNeedsAnswer> {
     return this.#write(
       "PATCH",
       ["api", "v1", "issues", await this.#resolveIssue(issue)],
@@ -2383,6 +2443,24 @@ export class DispatchClient {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
     try {
       return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input);
+    } catch (error) {
+      throw this.#refusalOfNoRoute(error, path, (route) =>
+        statusChangeNoRouteRefusal(this.#baseUrl, route)
+      );
+    }
+  }
+
+  /**
+   * `POST /api/v1/issues/{key}/status-change` with `dry_run`: the status change `input` asks,
+   * checked under the owner locks of every issue it would write as the call itself is, with
+   * nothing written. It answers what the call would change, or the refusal the call would get,
+   * except that it answers `409 PARENT_STATUS_CONFLICT` as the parent-status rule is on, whatever
+   * Dispatch's setting. A build without the route is told as `changeIssueStatus` tells it.
+   */
+  async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
+    try {
+      await this.#writingNothing(path, WRITE_ROWS.dryRunStatusChange, { ...input, dry_run: true });
     } catch (error) {
       throw this.#refusalOfNoRoute(error, path, (route) =>
         statusChangeNoRouteRefusal(this.#baseUrl, route)
@@ -2908,7 +2986,8 @@ export class DispatchClient {
    * actor names the caller's session; the credential still decides the person. `version` is
    * the version the caller read, sent as the path's `{number}` rather than as a member of the
    * body: a Dispatch route ignores a member it does not declare (`decodeJSON`;
-   * packages/envoy/cmd/dispatch/README.md, "Two builds at once"), so a build without this route
+   * see the request bodies and routes rules under "Two builds at once" in
+   * `docs/site/src/content/docs/dispatch/server/processes.md`). A build without this route
    * answers that it has no route for it rather than recording the review at a version it picks
    * itself.
    *
@@ -3051,6 +3130,11 @@ export class DispatchClient {
    *  /api/v2 alone. */
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  /** Stagings begun on one UTC day, including unsent pushes and issue departures. */
+  async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
+    return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
   }
 
   /**
@@ -3361,10 +3445,13 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
-  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
-   *  `actor`. Dispatch keeps its rows and answers 204 with no body, or the write's recipients where
-   *  it answers them, and a second delete answers the same and changes nothing, so the mark is read
-   *  from `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
+  /** `DELETE /api/v1/artifacts/{id}`: removes, for good, a document of an open issue that is still
+   *  untouched, and answers 204 with no body, or the write's recipients where it answers them. It
+   *  sends `actor`, which Dispatch takes and does not read: only a person's own credential removes a
+   *  document. Dispatch refuses any other document (409 `ARTIFACT_NOT_UNTOUCHED`, 400
+   *  `ARTIFACT_PROJECT_DOCUMENT`, 409 `ISSUE_CLOSED`) and a credential without the person scope (403
+   *  `OAUTH_SCOPE_REQUIRED`). A document a database already holds marked deleted is answered 204
+   *  and left as it is. */
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
     const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
@@ -3378,8 +3465,8 @@ export class DispatchClient {
     return answer === "" ? undefined : answer;
   }
 
-  /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
-   *  answers the document as the restore left it; a live document is answered as it is. */
+  /** `POST /api/v1/artifacts/{id}/restores`: this Dispatch restores no document, and refuses every
+   *  restore 409 `RESTORE_NOT_AVAILABLE`, which this throws. */
   async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
     return this.#write(
       "POST",
@@ -3452,15 +3539,16 @@ export class DispatchClient {
     version: number,
     read: AsOfRead = {}
   ): Promise<ArtifactFileVersion> {
+    const { method, writes } = UNKEYED_REQUESTS.GET;
     const url = this.#url(
       ["api", "v1", "artifacts", id, "versions", String(version)],
       undefined,
       read.asOf
     );
     return this.#noRoute(async () => {
-      const { answer: response } = await this.#send("GET", url, undefined, "*/*");
+      const { answer: response } = await this.#send(method, url, writes, undefined, "*/*");
       return this.#answerAtCut(url, response, read, async () => {
-        if (!response.ok) return this.#response<never>("GET", url, response);
+        if (!response.ok) return this.#response<never>(method, url, response, writes);
         return {
           mime: response.headers.get("Content-Type") ?? "application/octet-stream",
           bytes: new Uint8Array(await response.arrayBuffer()),
@@ -3523,8 +3611,8 @@ export class DispatchClient {
   /**
    * `POST /api/v1/artifacts/{id}/edits`: an edit of a document's text. `key` is the caller's own
    * `Idempotency-Key` for the edit, where the caller has one intent across calls and processes —
-   * AskGate's one append per decision, which a resumed session must not write twice — and replaces
-   * the key this call would mint for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
+   * an append a resumed session must not write twice — and replaces the key this call would mint
+   * for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
    */
   async docEdit(
     id: string,
@@ -4002,7 +4090,7 @@ export class DispatchClient {
    * A write's answer, read whole (`writeAnswer`), read by one rule before any caller can use it.
    * Dispatch's keyed layer names the call's key back on every answer it gives a keyed write
    * (`keyedWrites`, packages/envoy/internal/dispatch/api/request_keys.go, held by
-   * `TestEveryKeyedAnswerNamesItsKey`), on every `POST` and `PATCH` route of its table, and
+   * `TestEveryKeyedAnswerNamesItsKey`), on every keyed `POST` and `PATCH` route of its table, and
    * Dispatch answers a write's 2xx only after the write committed. So:
    * - a 2xx the table settles on (`applied`: it names this call's key back, and its body, read
    *   whole, is JSON or a status that carries none) is Dispatch's own: its row
@@ -4207,16 +4295,17 @@ export class DispatchClient {
       throw error;
     }
   }
-  /** An unkeyed request: a GET, a read-only POST, or a PUT/DELETE write. GET and POST failures
-   *  are read failures, without changing the HTTP method or its retry rules. It takes no row or
-   *  key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
-   *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
-   *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
-   *  cut (`#answerAtCut`), and a read of one document is told whether it is retired
+  /** An unkeyed request, named by its `UNKEYED_REQUESTS` entry: a GET, one of the read-only POSTs
+   *  (`deliveryRank`, `deliveryRankAcross`), or a PUT/DELETE write. A GET's and a read-only
+   *  POST's failures are read failures, without changing the HTTP method or its retry rules. It
+   *  takes no row or key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the
+   *  client's own signal (`#send`). `read` is a read's cut, which a read of a route that answers
+   *  `as_of` sends (`#read`): `as_of` goes where it names a cut, and the answer is read as the
+   *  answer at that cut (`#answerAtCut`), and a read of one document is told whether it is retired
    *  (`DocumentRead`). `headers` are a read's own request headers, which it sends beside the
    *  credential's (`#liveText`'s `Dispatch-Asks`). */
   async #json<T>(
-    method: ReadMethod,
+    request: JsonRequest,
     path: readonly string[],
     body?: unknown,
     query?: object,
@@ -4224,19 +4313,19 @@ export class DispatchClient {
     read: DocumentRead = {},
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
+    const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
-    const writes = method === "PUT" || method === "DELETE";
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     return this.#noRoute(async () => {
       const { answer: response } = await this.#send(
         method,
         url,
+        writes,
         encoded,
         undefined,
         signal,
-        headers,
-        writes
+        headers
       );
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
@@ -4453,6 +4542,7 @@ export class DispatchClient {
     body?: string,
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
+    const { writes } = UNKEYED_REQUESTS[method];
     const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
     const {
@@ -4462,13 +4552,21 @@ export class DispatchClient {
     } = await this.#send(
       method,
       url,
+      writes,
       encoded,
       undefined,
       undefined,
-      method === "GET" ? undefined : { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined
     );
-    if (!response.ok) return { payload: await this.#response(method, url, response) };
-    const answer = await this.#routeAnswer(method, url, response, presented, earlierPresentations);
+    if (!response.ok) return { payload: await this.#response(method, url, response, writes) };
+    const answer = await this.#routeAnswer(
+      method,
+      url,
+      response,
+      presented,
+      earlierPresentations,
+      writes
+    );
     // A 2xx at a cut names it (`Dispatch-As-Of`) and the fields it left out, which the caller is
     // told once the answer passed every check above.
     this.#answeredAtCut(url, response, read);
@@ -4483,7 +4581,8 @@ export class DispatchClient {
     url: string,
     response: Response,
     presented: Readonly<Record<string, string>>,
-    earlierPresentations: readonly Readonly<Record<string, string>>[]
+    earlierPresentations: readonly Readonly<Record<string, string>>[],
+    writes: boolean
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
@@ -4508,7 +4607,7 @@ export class DispatchClient {
         if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
           throw new DispatchCredentialEchoError(response.status);
         }
-        return { payload: this.#payloadOf(method, url, { response, text, json }) };
+        return { payload: this.#payloadOf(method, url, { response, text, json }, writes) };
       }
     }
     return { body: bytes, type: response.headers.get("Content-Type") ?? undefined };
@@ -4552,15 +4651,17 @@ export class DispatchClient {
    * presentation before that one (`SentRequest.earlierPresentations`): the dead token's, where it
    * told the credential, and each waited-out send's, so `#route` checks a 2xx against each.
    * Keyed POST/PATCH calls go through `#sendWrite` instead. `headers` go out on each presentation
-   * beside the credential's own. `writes` defaults to any method but GET. `#json` overrides it
-   * for a read-only POST, without changing the method sent or the waits `waitsOut` permits.
+   * beside the credential's own. `writes` is the classification the request entry decided
+   * (`UNKEYED_REQUESTS`), without changing the method sent or the waits `waitsOut` permits.
    *
    * A PUT, a DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
    * a write all the same, with no key to ask again under, so the following endings, after which
    * it may have taken effect, are each a `DispatchWriteUnsettledError` of one attempt and no key:
    * Dispatch's own 5xx or 408 (`mayHaveReachedServer`), a 5xx being what it sends when a write
    * fails, which can come after the write committed, but for its answer that it judged no token
-   * (`tokenNotChecked`), which did nothing; no answer once the request went out (`#sendOnce`),
+   * (`tokenNotChecked`), which did nothing, and for a 5xx its keyed layer keeps as a key's verdict
+   * (`isStoredKeyAnswer`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded nothing),
+   * which is thrown as the refusal it is; no answer once the request went out (`#sendOnce`),
    * where its transport failed after it went out or the call's deadline ended it in flight; and an
    * answer whose body broke off after its status came, or whose body the deadline ended, since
    * `#sendOnce` reads a write's body whole and the request reached whatever answered. A send
@@ -4574,11 +4675,11 @@ export class DispatchClient {
   async #send(
     method: string,
     url: string,
+    writes: boolean,
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>,
-    writes = method !== "GET"
+    headers?: Readonly<Record<string, string>>
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
     let toldStale = false;
@@ -4648,6 +4749,7 @@ export class DispatchClient {
     if (
       refusal instanceof DispatchServiceError &&
       refusal.fromDispatch &&
+      !isStoredKeyAnswer(refusal.status, refusal.code) &&
       !tokenNotChecked(refusal)
     ) {
       throw new DispatchWriteUnsettledError(refusal, 1, undefined);
@@ -4657,7 +4759,7 @@ export class DispatchClient {
 
   /** One request of `#send`'s (a read, a PUT, a DELETE or `sendRoute`'s write), presenting the
    *  credential for it, and the headers it presented; `signal` aborts it beside the client's own
-   *  signal, and `headers` are the request's own. `writes` has the same default as `#send`.
+   *  signal, and `headers` are the request's own. `writes` is the classification `#send` received.
    *  A write's answer comes back with its body read whole under that same signal. A read's comes
    *  back unread, for its caller to read. A write that got no definitive answer is thrown as
    *  `#send` says: a `DispatchWriteUnsettledError` of one attempt, naming the request and how it
@@ -4669,7 +4771,7 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     headers: Readonly<Record<string, string>> | undefined,
-    writes = method !== "GET"
+    writes: boolean
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
     // The call's own deadline and the client's, which the credential is given too, less the
     // request's reserve (`#credentialSignal`): a broker credential waiting on a pod's missing
@@ -5398,12 +5500,7 @@ export class DispatchClient {
    * them. It is no gateway's page, so nothing asks it again; `fileVersion` reads such bytes, and
    * `#routeAnswer` gives them back as they came.
    */
-  async #response<T>(
-    method: string,
-    url: string,
-    response: Response,
-    writes = method !== "GET"
-  ): Promise<T> {
+  async #response<T>(method: string, url: string, response: Response, writes: boolean): Promise<T> {
     if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
@@ -5422,13 +5519,13 @@ export class DispatchClient {
   }
 
   /** `#response`'s reading of an answer whose body was read already: `text`, and `json` its parse
-   *  where it is typed JSON and parses. `writes` says whether the request is a write, for a
-   *  gateway's advice (`gatewayAdvice`): any method but `GET` unless the call says otherwise. */
+   *  where it is typed JSON and parses. `writes` is the caller's classification, for a
+   *  gateway's advice (`gatewayAdvice`). */
   #payloadOf<T>(
     method: string,
     url: string,
     answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
-    writes = method !== "GET"
+    writes: boolean
   ): T {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;

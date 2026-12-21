@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,20 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
-
-// chainIssue is one member of the tree the chain tests are read over, on the repository every
-// record carries.
-func chainIssue(key, tree, parent string, stands phase.Phase, status string) Issue {
-	issue := Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
-		Status: status, DispatchStatus: status, Rank: key, HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	if parent != "" {
-		issue.Parent = ParentOf(parent)
-	}
-	return issue
-}
 
 // The hold under an accepted ancestor, where that ancestor is not the tree's root and a done
 // parent stands between it and the held issue. The doors into the workflow walk the whole tree
@@ -45,10 +34,14 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 		heldAtAdmit = "LEGION-903"
 	)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, chainIssue(root, root, "", phase.Admitted, "in_progress")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(merging, root, root, phase.Merging, "needs_review")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(doneParent, root, merging, phase.Done, "done")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(heldAtAdmit, root, doneParent, phase.Admitted, "todo")))
+		for _, issue := range []Issue{
+			chainIssue(root, root, "", phase.Admitted, "in_progress"),
+			chainIssue(merging, root, root, phase.Merging, "needs_review"),
+			chainIssue(doneParent, root, merging, phase.Done, "done"),
+			chainIssue(heldAtAdmit, root, doneParent, phase.Admitted, "todo"),
+		} {
+			seedAt(t, tx, issue, issue.Phase)
+		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -97,26 +90,6 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 	})
 }
 
-// recordOf is the record of key among members.
-func recordOf(members []Issue, key string) Issue {
-	for _, member := range members {
-		if member.Key == key {
-			return member
-		}
-	}
-	return Issue{}
-}
-
-// inLine says whether key stands in the waiting line.
-func inLine(line []LineEntry, key string) bool {
-	for _, entry := range line {
-		if entry.Issue.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
 // A lane whose lease lapsed may be slow rather than dead, and every move it has left is matched
 // on the row it holds: it renews by the token alone, and finishes the row by the id and the
 // token. So a start written in place of a lapsed row takes that row out from under it. Left in
@@ -128,7 +101,7 @@ func TestAStartOverALapsedOwedRowTakesItFromItsLane(t *testing.T) {
 	records := NewStore()
 	const issue = "LEGION-910"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'lane', lease_until = now() - interval '1 hour'
 			where issue = $1 and kind = 'supervise'`, issue); err != nil {

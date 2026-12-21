@@ -28,6 +28,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
@@ -411,16 +412,13 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 	}()
 	select {
 	case <-held:
-	case <-time.After(10 * time.Second):
+	case <-testwait.Context(t).Done():
 		t.Fatalf("the send never reached the listener:\n%s", process.Output.String())
 	}
 
 	signalled := process.Terminate(t)
-	select {
-	case <-process.Exited:
-		t.Fatalf("Dispatch exited %v after SIGTERM with the send still at the listener:\n%s", time.Since(signalled), process.Output.String())
-	case <-time.After(time.Second):
-	}
+	testwait.Quiet(t, "Dispatch's exit with the send still at the listener", process.Exited, time.Second,
+		"no state shows whether shutdown gives up on this held send; synctest cannot reach the child process, and releasing the listener, the only later action, ends the send")
 	releaseOnce()
 	t.Logf("the listener answered the send %v after SIGTERM", time.Since(signalled))
 	process.WaitExit(t, "the listener's answer")
@@ -432,8 +430,8 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 	var got answer
 	select {
 	case got = <-answered:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the send had no answer 5s after Dispatch exited:\n%s", process.Output.String())
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the send had no answer after Dispatch exited:\n%s", process.Output.String())
 	}
 	var message struct {
 		ID         string `json:"id"`
@@ -547,7 +545,7 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 	}
 	select {
 	case <-held:
-	case <-time.After(10 * time.Second):
+	case <-testwait.Context(t).Done():
 		t.Fatalf("the broadcast never reached the listener:\n%s", process.Output.String())
 	}
 
@@ -892,11 +890,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -940,7 +934,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -968,11 +962,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("publish the merged pull request: %v", err)
 	}
-	select {
-	case <-entered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the intake never fetched the merged pull request")
-	}
+	testwait.Receive(t, "the intake to fetch the merged pull request", entered)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -988,13 +978,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		served <- err
 	}()
 	cancel()
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("serveUntilStopped: %v", err)
-		}
-	case <-time.After(stopGrace):
-		t.Fatal("the shutdown did not end within stopGrace")
+	if err := testwait.Receive(t, "the shutdown to end after the intake handler was released", served); err != nil {
+		t.Fatalf("serveUntilStopped: %v", err)
 	}
 
 	reader, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig)
@@ -1036,6 +1021,25 @@ func testGitHubApp(t *testing.T, baseURL string) *githubapp.Client {
 	return app
 }
 
+// connectEventPublisher is a bus client of the NATS at natsURL for a test that publishes the
+// events a Dispatch process takes, as the listener publishes them, closed when the test ends. Such
+// an event is the test's setup, not what it measures, so each publish on it waits until the test's
+// give-up (clocktest.TimeoutsAtGiveUp), not the bus's own 5 s bound on the wall clock
+// (publishBound), which a loaded machine's acknowledgement can pass. Publish and a core publish arm
+// that bound on the client's clock, a stored publish on the acknowledgement clock
+// (docs/testing/a-product-bound-a-test-does-not-measure.md).
+func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
+	t.Helper()
+	publisher, err := bus.Connect([]string{natsURL},
+		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("connect the event publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+	return publisher
+}
+
 // A panic in main once the intakes have started runs main's deferred stop of them on its way out
 // (stopIntakesOnExit), and the panic still reaches the runtime, which prints it and ends the
 // process. The intakes' Runs return only once the process context ends, and main's only cancel of
@@ -1058,7 +1062,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1071,13 +1075,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 		defer stopIntakesOnExit(cancel, stopIntakes)
 		panic(boot)
 	}()
-	select {
-	case got := <-recovered:
-		if got != boot {
-			t.Fatalf("the panic that reached the top of the stack = %v, want %q", got, boot)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("a panic after the intakes started never got past their deferred stop: it waited for intakes nothing had stopped")
+	if got := testwait.Receive(t, "a panic after the intakes started to get past their deferred stop, which waits for intakes nothing had stopped", recovered); got != boot {
+		t.Fatalf("the panic that reached the top of the stack = %v, want %q", got, boot)
 	}
 	if ctx.Err() == nil {
 		t.Fatal("the deferred stop returned with the process context still live")
@@ -1145,8 +1144,8 @@ func TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit(t *testing.T) 
 	select {
 	case <-editor.Ended:
 		t.Logf("the editor's connection ended %v after SIGTERM", editor.EndedAt().Sub(signalled))
-	case <-time.After(5 * time.Second):
-		t.Errorf("the editor's connection was still open 5s after Dispatch exited")
+	case <-testwait.Context(t).Done():
+		t.Errorf("the editor's connection was still open after Dispatch exited")
 	}
 	process.checkSettledAtShutdown(t, database, artifactID)
 	number, markdown, authors := latestVersion(t, database, artifactID)
@@ -1613,7 +1612,11 @@ func startDatabaseRelay(t *testing.T, databaseURL string) *databaseRelay {
 			}
 		}
 	}
+	// The accept loop holds a count of its own from before it starts, so each Add it makes comes
+	// while the count is above zero and may run beside the cleanup's Wait (sync.WaitGroup).
+	conns.Add(1)
 	go func() {
+		defer conns.Done()
 		for {
 			client, err := listener.Accept()
 			if err != nil {
@@ -1751,7 +1754,7 @@ func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 		t.Fatalf("read the server's max_connections: %v", err)
 	}
 	refused := `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` +
-		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\""
+		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE " + pgerrcode.TooManyConnections + ")\""
 	head = cause(exited(`level=INFO msg="dispatch: starting"`+"\n"+refused+"\n"+`level=INFO msg="dispatch duty: leased pass cut short by shutdown"`+"\n",
 		database.Pool.Config().ConnString()))
 	for _, want := range []string{"exited before it became healthy", refused, "max_connections=" + allowed, "client backends open"} {
@@ -2071,15 +2074,16 @@ const exitCauseLines = 5
 // dispatchOutputHeading sets a process's whole output apart from the reason its failure gives.
 const dispatchOutputHeading = "Dispatch's output:"
 
-// healthyWithin waits up to within for the process to log that it serves on its own port and for
-// /healthz there to answer 200 while the process still runs, and says why it did not, with the
-// process's output; for a process that exited, the reason its output gives comes first
-// (exitCause). The socket the process inherited is not readiness: the kernel queues
+// healthyOrGiveUp is healthy for a caller that writes its own failure: it returns the wait's
+// give-up as an error (testwait.InHelper), where healthy fails the test. It waits for the process
+// to log that it serves on its own port and for /healthz there to answer 200 while it still runs.
+// A failure includes the process's output; for a process that exited, the reason its output gives
+// comes first (exitCause). The socket the process inherited is not readiness: the kernel queues
 // connections on it from before the process starts, and only the process's listening line says it
 // serves them. Nor is an answer once the process has exited, which released the port to whatever
 // took it next. The process serves after the SIGTERM handler is installed, so a server that
 // answers is one a signal stops in order.
-func (p *dispatchProcess) healthyWithin(within time.Duration) error {
+func (p *dispatchProcess) healthyOrGiveUp() error {
 	listening := p.listeningLine()
 	exited := func() bool {
 		select {
@@ -2089,16 +2093,38 @@ func (p *dispatchProcess) healthyWithin(within time.Duration) error {
 			return false
 		}
 	}
-	deadline := time.Now().Add(within)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	for time.Now().Before(deadline) && !exited() {
-		if strings.Contains(p.Output.String(), listening) {
+	ctx := context.Background()
+	if deadline, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	var failed error
+	// Each look for the listening line copies the whole output, which a start at scale grows for
+	// minutes before it listens, so it looks every 200 ms rather than at the shared wait's pace,
+	// and stops looking once it has found the line.
+	listened := false
+	var nextLook time.Time
+	err := testwait.InHelper("dispatchProcess.healthyOrGiveUp", "Dispatch to serve on its own port", func() bool {
+		if exited() {
+			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
+			return true
+		}
+		if !listened {
+			now := time.Now()
+			if now.Before(nextLook) {
+				return false
+			}
+			nextLook = now.Add(200 * time.Millisecond)
+			listened = strings.Contains(p.Output.String(), listening)
+		}
+		if listened {
 			request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 			if err != nil {
-				return err
+				failed = err
+				return true
 			}
-			response, err := http.DefaultClient.Do(request)
+			response, err := dispatchTestClient.Do(request)
 			if err == nil {
 				// A body read to its end puts its connection back in the client's pool before the
 				// caller's next request asks for one. Closed unread, Go's transport drains it after
@@ -2110,19 +2136,16 @@ func (p *dispatchProcess) healthyWithin(within time.Duration) error {
 				_, _ = io.Copy(io.Discard, response.Body)
 				_ = response.Body.Close()
 				if response.StatusCode == http.StatusOK && !exited() {
-					return nil
+					return true
 				}
 			}
 		}
-		select {
-		case <-p.Exited:
-		case <-time.After(200 * time.Millisecond):
-		}
+		return false
+	})
+	if err != nil {
+		return fmt.Errorf("%w\n%s\n%s", err, dispatchOutputHeading, p.Output.String())
 	}
-	if exited() {
-		return fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
-	}
-	return fmt.Errorf("Dispatch never became healthy:\n%s", p.Output.String())
+	return failed
 }
 
 // healthy waits for the process to log that it serves on its own port and for /healthz there to
@@ -2161,7 +2184,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 			failed = err
 			return withOutput[string]{}, true
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := dispatchTestClient.Do(request)
 		if err != nil {
 			return readWith("GET /healthz: "+err.Error(), p.Output), false
 		}
@@ -2188,7 +2211,7 @@ func (p *dispatchProcess) exitCause() string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if strings.Contains(line, tooManyConnections) {
+		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}
@@ -2275,6 +2298,15 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 	return answer
 }
 
+// dispatchTestClient sends the package's shared requests to the Dispatch processes its tests start
+// (dispatchProcess's health waits and trySend, the merge bot proof's own requests) on a transport of
+// its own. httptest.Server.Close closes http.DefaultTransport's idle connections, and the package's
+// parallel tests close their servers beside these requests, which an answer with no body would meet
+// as "CloseIdleConnections called"
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). Its transport is a
+// clone of the default, made before TestMain runs.
+var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
 // trySend sends body to path as JSON, under header, and answers whatever the process answers. It
 // never fails the test, so a goroutine may call it.
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
@@ -2286,7 +2318,7 @@ func (p *dispatchProcess) trySend(method, path, body string, header http.Header)
 	for name, values := range header {
 		request.Header[name] = values
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		return httpAnswer{}, err
 	}

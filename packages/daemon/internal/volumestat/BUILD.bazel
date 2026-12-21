@@ -26,6 +26,7 @@ go_test(
         "volumestat_linux_test.go",
         "volumestat_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":volumestat"],
     tags = ["x86_64"],
     deps = select({

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -22,11 +21,13 @@ import (
 const phaseReviewedHeadMigration = 20261116234034
 
 // storeBeforeTheReviewedHead is a store on a database of its own carrying every embedded migration
-// but the reviewed commit's, as the release before it leaves the database, and a pool on the same
-// database for the package's helpers. Each migration is applied with its version row as
-// store.apply applies it, the version column widened at the first timestamped one, as
-// internal/daemon's preEntryStore does: the record's own writes name phases.reviewed_head, which
-// this database does not have yet, so the rows the test seeds are written in SQL.
+// but the reviewed commit's and the round counts' drop (20261217084908_no_round_count, which the
+// release before never ran: it writes the round columns), as the release before it leaves the
+// database, and a pool on the same database for the package's helpers. Each migration is applied
+// with its version row as store.apply applies it, the version column widened at the first
+// timestamped one, as internal/daemon's preEntryStore does: the record's own writes name
+// phases.reviewed_head, which this database does not have yet, so the rows the test seeds are
+// written in SQL.
 func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -42,7 +43,7 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version == phaseReviewedHeadMigration {
+		if migration.Version == phaseReviewedHeadMigration || migration.Version == noRoundCountMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -71,12 +72,12 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 
 // The release before this one stores the reviewer's task with neither sentence of the review round,
 // and this release sends a stored task as it was stored (record.SuperviseRequest.RoundNamed), so
-// the migration that adds the reviewed commit appends the round's two sentences to each task a
-// reviewer's row stores: the commit `none`, since the new column is empty on every row, and the
-// row's entry. Its text is the one namingTheReviewRound writes for that row, so the two cannot
-// drift. A reviewer's row that stores no task and a row of another role are left as they were.
-// The owed entry sent after the upgrade (SendOwedEntry) delivers the stored task word for word,
-// ending with the two sentences.
+// the migration that adds the reviewed commit appends the round's two sentences of that release to
+// each task a reviewer's row stores: the commit `none`, since the new column is empty on every row,
+// and the row's entry. A reviewer's row that stores no task and a row of another role are left as
+// they were. The owed entry sent after the upgrade (SendOwedEntry) delivers the stored task word
+// for word, ending with those two sentences, from the run the step runs' upgrade fills from that
+// row.
 func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -102,16 +103,15 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 	if err != nil {
 		t.Fatalf("migrate through the reviewed commit: %v", err)
 	}
-	if applied != 1 {
-		t.Fatalf("the upgrade applied %d migrations, want 1: the reviewed commit's alone", applied)
+	if applied != 2 {
+		t.Fatalf("the upgrade applied %d migrations, want 2: the reviewed commit's and the round counts' drop", applied)
 	}
 
 	reviewer := reviewerRow(t, pool)
-	want := namingTheReviewRound(reviewerTask, claim.RoleReviewer, phase.Reviewing, nil,
-		record.PhaseRow{Role: claim.RoleReviewer, Entry: 2, EntryTask: reviewerTask}, "")
-	if reviewer.EntryTask != want || want != reviewerTask+reviewedPartOf("none")+reviewEntryPartOf(2) {
+	want := reviewerTask + reviewedPartOf("none") + " Review entry: 2."
+	if reviewer.EntryTask != want {
 		t.Errorf("the reviewer's stored task after the upgrade = %q, want %q: the task the release before stored, "+
-			"then the two sentences namingTheReviewRound writes for its row", reviewer.EntryTask, want)
+			"then the two sentences the migration writes for its row", reviewer.EntryTask, want)
 	}
 	if got := roleRow(t, pool, claim.RoleTester).EntryTask; got != testerTask {
 		t.Fatalf("the tester's stored task after the upgrade = %q, want %q as the release before stored it", got, testerTask)
@@ -121,10 +121,21 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 		t.Fatalf("the stored task of a reviewer's row that stored none = %q (%v), want none", empty, err)
 	}
 
+	// A live database takes the upgrade to the step runs after this one, and it copies the row's
+	// entry and the task this one stored onto the run of the reviewer's step (store migration
+	// 20261207052831_step_runs), the run every reader of a worker's entry reads. Here it ran before
+	// the rows were written, so that run is seeded as it fills it, open at the reviewer's step of
+	// today's line, and the owed entry is sent from it.
+	seedDefaultPlan(t, pool, "LEGION-208", 1)
+	entry := seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}, wakeTokenOf(t, "LEGION-208", claim.RoleReviewer),
+		record.RunEntry{Entry: reviewer.Entry, Task: reviewer.EntryTask}, stepClock, true)
+	if project, ok := entry.Claim.Project(); !ok || project != wakeProjectToken(t) {
+		t.Fatalf("the seeded reviewer's claim %q belongs to project %q (%t), want %q", entry.Claim, project, ok, wakeProjectToken(t))
+	}
 	issue := issueRecord(t, pool, "LEGION-208")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, reviewer)
+		return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, entry)
 	})
 	if delivered := deliveredTask(t, pool, "the owed entry after the upgrade"); delivered != want {
 		t.Fatalf("the owed entry after the upgrade is delivered as %q, want %q word for word: it ends with the daemon's two sentences", delivered, want)

@@ -6,18 +6,18 @@
 # line past main adds D, then C again with an id earlier than D's, and holds no merge commit;
 # another line adds two entries in one commit. Every case of the script reads a clone of that
 # repository, as a build does, so main is refs/remotes/origin/main there, the default the script
-# reads. One case runs the script from the clone's packages/daemon, where ci-job-daemon-go.yaml's
-# stamped shape gate runs it, and requires the list the root prints. Another reads a clone that
-# holds main's history and only the merge group's newest commit, and requires the script to fail
-# naming the commit before it, which that clone lacks.
+# reads. One case runs the script from the clone's packages/daemon and requires the list the root
+# prints. Another reads a clone that holds main's history and only the merge group's newest
+# commit, and requires the script to fail naming the commit before it, which that clone lacks.
 #
 # The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
 # stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
-# script at their repository paths. In a clone of the repository it prints one line, the key
-# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there. Outside a git checkout, in
-# a clone without refs/remotes/origin/main and in a shallow clone, where the script fails, it
-# exits nonzero and prints no line of the key, so Bazel fails the build rather than link an empty
-# order.
+# script at their repository paths. In a clone of the repository it prints three lines: the key
+# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there, then BUILD_HOST ci and
+# BUILD_USER ci, which replace Bazel's host and user in stable-status.txt so the stamped link's
+# cache key is the same on every machine. Outside a git checkout, in a clone without
+# refs/remotes/origin/main and in a shallow clone, where the script fails, it exits nonzero and
+# prints no line of the key, so Bazel fails the build rather than link an empty order.
 #
 # Run from the repository root: bash scripts/daemon-contract-order.test.sh
 set -euo pipefail
@@ -202,7 +202,7 @@ refused() {
   fi
 }
 
-case_name='the adapter in a clone prints one line, its key and the stamp the script prints there'
+case_name='the adapter in a clone prints its key and the stamp the script prints there, then a fixed host and user'
 readonly full="${temporary_dir}/full"
 git clone -q --no-local "$origin" "$full"
 fixture "$full"
@@ -212,7 +212,7 @@ if [[ $status != 0 || $output != v1:* ]]; then
 else
   stamp=$output
   run_adapter "$full"
-  expect "${key} ${stamp}"
+  expect "${key} ${stamp}" 'BUILD_HOST ci' 'BUILD_USER ci'
 fi
 
 case_name='the adapter outside a git checkout fails and prints no line of its key'

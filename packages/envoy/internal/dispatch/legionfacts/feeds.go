@@ -742,9 +742,10 @@ func blockMoved(before, after []byte) bool {
 //
 // A change also moves the facts of the issue the pull request left. The attribution re-resolves a
 // stored pull request and rewrites its issue_key, to another issue or to none
-// (delivery.AttributePullRequests), and a pull request can be deleted, and the change row of
-// either names the repository, the number and the merge times alone (migration 0100), so nothing
-// the page reads of the pull request names the issue that held it. That issue's stored merged_at
+// (delivery.AttributePullRequests, and a head write's copy of its issue,
+// delivery.UpsertPullRequestHead), and a pull request can be deleted, and the change row of either
+// names the repository, the number and the merge times alone (migration 0100), so nothing the page
+// reads of the pull request names the issue that held it. That issue's stored merged_at
 // is the earliest merge of its pull requests (metrics' readMergeTimes), so the change moved it
 // only where the pull request's merge before the change, the change's t_old, is the stored
 // merge, and no pull request of the issue merged at that moment any more (lostMerges).
@@ -1001,7 +1002,7 @@ func advanceCursors(ctx context.Context, tx pgx.Tx, cursors feedCursors, ran tim
 
 // lockCursors takes the lock of issue_facts_cursor that a write of a page holds to its end, in
 // share row exclusive mode. The mode conflicts with the ROW EXCLUSIVE lock of the delete that
-// e2e/seed.ts's reset makes of the cursor rows, and with itself, and not with the ACCESS SHARE
+// e2e/reset.ts's reset makes of the cursor rows, and with itself, and not with the ACCESS SHARE
 // lock of CursorAge's read, so the board's header is never held by a write. The statement waits
 // for a reset that has deleted the rows and not committed, and a reset that comes after it waits
 // for the write's commit: no reset commits between the read resetSinceRead makes after it and the

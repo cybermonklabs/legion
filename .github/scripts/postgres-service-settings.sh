@@ -34,11 +34,11 @@
 # script: postgres exits, and the job fails in "Initialize containers".
 #
 # Why the workflow revision: a service's `command:` line is in the workflow file that defines its
-# job, and that file need not be at the commit the job checked out. A push run of a branch runs
-# ci-results-push.yaml, which calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so
-# ci-results' go-checks job starts its service on main's command line while its checkout, and this
-# file in it, is the branch's: a branch that changes this list would fail that job against main's
-# server. So each read-back step sets, in its own `env:`, WORKFLOW_REPOSITORY to
+# job, and that file need not be at the commit the job checked out: a reusable workflow called at
+# another ref (`uses: <owner>/<repo>/.github/workflows/<file>@<ref>`) starts its services on that
+# ref's command line while its checkout, and this file in it, is the caller's commit, so a commit
+# that changes this list would fail that job against the called ref's server. So each read-back
+# step sets, in its own `env:`, WORKFLOW_REPOSITORY to
 # `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}`, the repository
 # and commit of the workflow file that defines the current job, a reusable workflow's own included
 # (docs.github.com, "Contexts reference", "job context"). `github.workflow_sha` and
@@ -72,8 +72,8 @@
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
-#   max_connections = 1030. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
-#     superuser reserve of 3 (1020 + 3 = 1023 at this writing), which
+#   max_connections = 1055. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
+#     superuser reserve of 3 (1052 + 3 = 1055 at this writing), which
 #     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job. That
 #     sum bounds what eight Dispatch processes may open; they open far fewer: cmd/dispatch with
 #     eight at once peaked at 182 and 184 client backends in one pod (and 109 and 133 with four).
@@ -99,6 +99,12 @@
 # fails its query with "could not resize shared memory segment" rather than slowing it.
 # --shm-size is a `docker create` option, not a server setting, so the read-back asks docker.
 #
+# A step that sets DATA_TMPFS to a directory also holds the container to a tmpfs mounted there,
+# the service's `--tmpfs <directory>:...` option, as docker inspect reports HostConfig.Tmpfs. A
+# service whose data directory is a tmpfs copies each test database's files in memory, and a
+# job that asks for one would otherwise run on the image's volume with nothing that names it. A
+# step that sets none asks docker nothing about tmpfs.
+#
 # The health check in the same `options:` probes every second until the server first answers
 # (--health-start-interval 1s, within a --health-start-period of 60 s) and every 10 s after that.
 # The runner's "Initialize containers" waits for the first healthy probe, so the probe's interval
@@ -113,10 +119,11 @@
 # checked-out commit` (or `..., beside the checked-out commit <sha>` for a revision it read from
 # git), or with no revision `<service id>: no workflow revision given, so the settings list of the
 # checked-out commit <sha>`. Then one line, `<service id>: <container id>: fsync=off ...
-# shm_size=1073741824 (shared_memory_size=<n>MB)`, the values as the server and docker reported
-# them, and before it an ::error:: for each one that differs, naming the service, the setting,
-# what it read and what it wants. It reads all of them before it exits 1, so one red step names
-# every setting that is off. A read that docker cannot make ends it at once with an ::error::
+# shm_size=1073741824 [data_tmpfs=<directory>] (shared_memory_size=<n>MB)`, the values as the
+# server and docker reported them, and before it an ::error:: for each one that differs, naming
+# the service, the setting, what it read and what it wants. It reads all of them before it exits
+# 1, so one red step names every setting that is off. A read that docker cannot make ends it at
+# once with an ::error::
 # naming the service and the container. WORKFLOW_REPOSITORY or WORKFLOW_SHA set without the other,
 # empty, or of another shape, a checkout whose commit git cannot read, and a revision whose list it
 # cannot read (the fetch, the file at that commit, its --command, or a line of another shape) each
@@ -128,19 +135,24 @@
 # Run from anywhere: the checkout is the git repository this file is in, found from the file's own
 # path. With no revision (neither variable set) it reads only that checkout's commit, to name it,
 # and outside a git checkout it names this copy of the script instead. With one it reads the
-# checkout's commit, and for another commit that the checkout lacks it fetches that one commit by
-# its sha from ${GITHUB_SERVER_URL:-https://github.com}/<repository> into the checkout's
-# repository, through the checkout's fetch-depth-if-shallow.sh: shallow into a shallow checkout,
-# as actions/checkout leaves one, and whole into a full one (that script's header says why). The
-# fetch moves no ref, writes no FETCH_HEAD and leaves the checkout's HEAD and files as they were,
-# and this repository is public, so the job's checkout needs no credential for it. Its test is
-# .github/scripts/postgres-service-settings.test.sh, which ci.yaml's test job runs.
+# checkout's commit, and it reads the revision's own copy of this file from the checkout wherever
+# the checkout holds that commit, as it does in a job that ran .github/scripts/fetch-main-history.sh
+# after its checkout. A job whose checkout stays one commit deep, as actions/checkout leaves it
+# (a job that reads no history runs no history step), holds its own commit alone: the script then
+# fetches that one commit by its sha from
+# ${GITHUB_SERVER_URL:-https://github.com}/<repository>, without its files, into a scratch
+# repository of its own that it deletes after the read, and reads the file from there. It fetches
+# into no checkout and no clone: a fetch with a depth would make a developer's whole clone shallow,
+# and one without a depth would pull a whole history into a job that reads one file. The
+# checkout's HEAD, refs and files are left as they were, and this repository is public, so the
+# job's checkout needs no credential for the fetch. Its test is
+# .github/scripts/postgres-service-settings.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1030 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 
@@ -247,20 +259,37 @@ else
   if [ "$sha" = "$head" ]; then
     relation="which is the checked-out commit"
   else
-    # The revision's list is the line its own copy of this file prints with --command. A
-    # checkout lacks the revision when it is shallow, as actions/checkout leaves it, so the one
-    # commit is fetched by its sha first, shallow only into a shallow checkout.
-    if ! git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
+    # The revision's list is the line its own copy of this file prints with --command. The
+    # checkout holds the revision where its job fetched the history; where it does not, the one
+    # commit is fetched into a scratch repository of the script's own, without its files
+    # (--filter=blob:none), and the `git show` below fetches the one file it reads from the same
+    # URL. The header says why neither the checkout nor a developer's clone is fetched into.
+    #
+    # GIT_NO_LAZY_FETCH holds the question to what the checkout's own object store holds: the
+    # history step's fetch leaves the files out, which makes the checkout a partial clone, where
+    # git fetches any object a read names from the checkout's own origin, so this test would
+    # answer true for every commit that origin holds and fetch that commit, with its history,
+    # into the checkout. A git that does not know the variable ignores it, and the test then
+    # answers through that fetch.
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    from=$here
+    if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
-      if ! (cd "$here" && ./fetch-depth-if-shallow.sh --depth=1 --quiet --no-tags --no-write-fetch-head "$url" "$sha"); then
-        echo "::error::$label: git could not fetch the workflow revision $at from $url into the" \
-          "checkout at $here"
+      from=$scratch
+      # No automatic maintenance: a fetch can start it in the background, writing into the
+      # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+      # make the removal fail, which then replaces the run's exit code.
+      if ! (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
+        git -C "$scratch" config maintenance.auto false &&
+        git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha"); then
+        echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
+          "scratch repository of its own"
         exit 1
       fi
     fi
-    copy=$(mktemp)
-    trap 'rm -f "$copy"' EXIT
-    if ! git -C "$here" show "$sha:$self" >"$copy"; then
+    copy=$scratch/copy
+    if ! git -C "$from" show "$sha:$self" >"$copy"; then
       echo "::error::$label: git could not read $self at the workflow revision $at"
       exit 1
     fi
@@ -306,6 +335,10 @@ if ! shm=$(docker inspect --format '{{.HostConfig.ShmSize}}' "$id"); then
   echo "::error::$label: docker inspect could not read the shared memory size of $id"
   exit 1
 fi
+if [ -n "${DATA_TMPFS:-}" ] && ! tmpfs=$(docker inspect --format '{{json .HostConfig.Tmpfs}}' "$id"); then
+  echo "::error::$label: docker inspect could not read the tmpfs mounts of $id"
+  exit 1
+fi
 
 failed=0
 read_back=
@@ -323,6 +356,14 @@ read_back+=" shm_size=$shm"
 if [ "$shm" != "$shm_size" ]; then
   echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)"
   failed=1
+fi
+if [ -n "${DATA_TMPFS:-}" ]; then
+  if [[ $tmpfs == *"\"$DATA_TMPFS\":"* ]]; then
+    read_back+=" data_tmpfs=$DATA_TMPFS"
+  else
+    echo "::error::the Postgres service $label has no tmpfs at $DATA_TMPFS (--tmpfs $DATA_TMPFS); docker reports $tmpfs"
+    failed=1
+  fi
 fi
 echo "$label: $id:$read_back (shared_memory_size=${read_values[${#settings[@]}]})"
 exit "$failed"

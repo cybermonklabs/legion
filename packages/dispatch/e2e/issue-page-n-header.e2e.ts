@@ -18,6 +18,7 @@ import { withIssuePage } from "./issue-page-option";
 import {
   expectHeaderDrawn,
   TWENTY_LABELS as HEADER_LABELS,
+  headerReading,
   IPHONE_13,
   issueHeader,
   labelsAgainstTheCount,
@@ -53,20 +54,9 @@ async function asReader(browser: Browser, login: string): Promise<BrowserContext
   return context;
 }
 
-const SELECTORS = {
-  /** The whole filter row: the five controls or the one control, Outline, and the small
-   *  controls at its right end (`IssuePresets.tsx`). */
-  filterRow: "[data-filter-row]",
-  /** The part of the identity block that stays at the top of the screen from 761 px up: the
-   *  key's row and the title (`IssueHeader.tsx`). */
-  identityBand: "[data-identity-block]",
-  identityBlock: "header[data-issue-header]",
-  issuePage: "[data-issue-page]",
-} as const;
-
-/** The header's size as root R13 states it: the height from the top of the identity block to the
- *  top of the filter row, and the lines of text and control values drawn between the two, each as
- *  the words it holds, left to right. */
+/** The header's size as root R13 states it, as `headerReading` (`e2e/issue-page-p.ts`) reads it:
+ *  the height from the top of the identity block to the top of the filter row, and the lines of
+ *  text and control values drawn between the two, each as the words it holds, left to right. */
 interface HeaderSize {
   readonly height: number;
   readonly lines: readonly string[];
@@ -82,98 +72,6 @@ function headerLimit(
   return undefined;
 }
 
-/**
- * The header as it is drawn now, with the page at its top: the lines are those of the text nodes
- * and the controls' values that stand between the top of the identity block and the top of the
- * filter row, each text that wraps counted line by line, and a line is every piece whose top
- * lies above the lowest bottom of the pieces gathered into it. Text laid out unseen (hidden,
- * transparent, or a clipped box a pixel wide or high) is left out, as are the options of a
- * select, which stand in the list and are drawn as its value. Null where the page draws no
- * header or no filter row.
- */
-function headerSize(page: Page): Promise<HeaderSize | null> {
-  return page.evaluate((selectors) => {
-    window.scrollTo(0, 0);
-    const header = document.querySelector(`${selectors.issuePage} ${selectors.identityBlock}`);
-    const band = header?.querySelector(selectors.identityBand) ?? null;
-    const row = document.querySelector(`${selectors.issuePage} ${selectors.filterRow}`);
-    if (header === null || band === null || row === null) return null;
-    const top = band.getBoundingClientRect().top;
-    const bottom = row.getBoundingClientRect().top;
-    const inBand = (box: DOMRect): boolean =>
-      box.width > 0 && box.height > 0 && box.bottom > top && box.top < bottom;
-    const drawn = (element: Element): boolean => {
-      for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        const style = getComputedStyle(at);
-        if (style.visibility !== "visible" || style.opacity === "0") return false;
-        const box = at.getBoundingClientRect();
-        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return false;
-      }
-      return true;
-    };
-    const pieces: { bottom: number; left: number; text: string; top: number }[] = [];
-    const range = document.createRange();
-    const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const content = node.textContent ?? "";
-      const element = node.parentElement;
-      if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
-      range.selectNodeContents(node);
-      const boxes = [...range.getClientRects()].filter(inBand);
-      if (boxes.length === 0 || !drawn(element)) continue;
-      // A text that wraps is one box per line: each line is given the characters drawn in it.
-      const words = boxes.length === 1 ? [content] : boxes.map(() => "");
-      for (let at = 0; boxes.length > 1 && at < content.length; at += 1) {
-        range.setStart(node, at);
-        range.setEnd(node, at + 1);
-        const glyph = range.getClientRects()[0];
-        if (glyph === undefined) continue;
-        const line = boxes.findIndex(
-          (box) => glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1
-        );
-        if (line >= 0) words[line] += content[at];
-      }
-      boxes.forEach((box, line) => {
-        const text = (words[line] ?? "").replace(/\s+/g, " ").trim();
-        pieces.push({ bottom: box.bottom, left: box.left, text, top: box.top });
-      });
-    }
-    for (const control of header.querySelectorAll("select, input:not([type='hidden']), textarea")) {
-      const box = control.getBoundingClientRect();
-      if (!inBand(box) || !drawn(control)) continue;
-      const size = Number.parseFloat(getComputedStyle(control).fontSize);
-      const middle = (box.top + box.bottom) / 2;
-      const text =
-        control instanceof HTMLSelectElement
-          ? (control.selectedOptions[0]?.textContent ?? "").trim()
-          : (control as HTMLInputElement).value;
-      pieces.push({ bottom: middle + size / 2, left: box.left, text, top: middle - size / 2 });
-    }
-    pieces.sort((a, b) => a.top - b.top);
-    const lines: (typeof pieces)[] = [];
-    let lineBottom = Number.NEGATIVE_INFINITY;
-    for (const piece of pieces) {
-      const line = lines.at(-1);
-      if (line !== undefined && piece.top < lineBottom - 1) {
-        line.push(piece);
-        lineBottom = Math.max(lineBottom, piece.bottom);
-      } else {
-        lines.push([piece]);
-        lineBottom = piece.bottom;
-      }
-    }
-    return {
-      height: bottom - top,
-      lines: lines.map((line) =>
-        line
-          .sort((a, b) => a.left - b.left)
-          .map((piece) => piece.text)
-          .join(" ")
-      ),
-    };
-  }, SELECTORS);
-}
-
 /** Each full reading and each check of the line's rule that reads layout has one measure with
  *  this name (`HeaderLabels`'s `measured`, `web/src/features/issue-page/IssuePropertiesRow.tsx`). */
 const HEADER_LABELS_MEASURE = "issue-header-labels";
@@ -185,11 +83,14 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // `issue-header-labels` measure. The row sums them all over one cold load of Conversation's
 // address, `/issues/<key>/conversation`, the outline, where production's reading of about 1.1 s
 // was measured; the bare address opens Dashboard, a smaller page, on which the merge-base's
-// reading took 17.3 ms (builds Job e2e-rows-p6qk7) against 125.6 ms at Conversation
-// (e2e-rows-5ldfv). The load is of the copy of INFRA-3149, the largest
-// copy `e2e/scale-seed.ts` writes, written alone (`seedLargestScaleCopy`) with 20 labels, signed
-// in as its reader, who never read it: at 1440 px under chromium and at 390 px under iphone, each
-// project seeding a copy of its own. The sum is read at network idle (`expectLoadSettled`) and one
+// reading took 17.3 ms against 125.6 ms at Conversation. The load is of the copy
+// `e2e/scale-seed.ts` writes of the issue with the most parts (`seedLargestScaleCopy`), alone,
+// with 20 labels, signed in as its reader, who never read it: at 1440 px under chromium and at
+// 390 px under iphone, each project seeding a copy of its own. The copy is written as its load
+// reads it: the load lists its 66 documents beyond the spec, the plan and the Verification
+// document by the issue read and reads the blocks of none of them, so they are written small,
+// and its 113 comments go through the API, which indexes each in its own request, so the block
+// index owes the copy nothing. The sum is read at network idle (`expectLoadSettled`) and one
 // second more, and printed; then the line, at rest, holds no chip past its first line or its end,
 // and its count names every chip it leaves out.
 // The row slows Chromium's CPU four times (`Emulation.setCPUThrottlingRate`) from before the
@@ -198,14 +99,14 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // 50 ms still proves R21 at full speed. It also widens the gap between this reading and the
 // merge-base's. At full speed on `main`'s page, the merge-base's reading takes 32 to 74 ms,
 // so it does not fail the row every time.
-// SLOW(>=2s): the copy of INFRA-3149 written - 69 documents of 45,738 blocks, 39 files and 113
-// comments - and the block index's drain waited for, then one cold load with the CPU slowed
-// four times.
+// SLOW(>=2s): the scale copy written as its load reads it - 69 documents, 39 files and
+// 113 comments, each kind ten writes at a time - then one cold load with the CPU slowed four
+// times.
 test("the header fits its labels within 50 ms of a load @phone", async ({ browser }) => {
-  // Measured in builds Job e2e-rows-5tkp5 at dd4508e8, with the cold load at Conversation's
-  // address: 1.1 min on chromium and 37.1 s on iphone, each the copy written and the block index
-  // drained, then one cold load; the bound is about three times the longer, for a slow leg.
-  test.setTimeout(200_000);
+  // With the cold load at Conversation's address the row takes 11.3 s on chromium and 11.1 s on
+  // iphone with four workers: the copy written as its load reads it, then one cold load. The
+  // bound is about five times the longer, for a slow leg.
+  test.setTimeout(60_000);
   const viewport = test.info().project.name === "iphone" ? IPHONE_13 : DESKTOP;
   const { copy, reader } = await seedLargestScaleCopy();
   await patchIssue(copy.key, { labels: [...HEADER_LABELS] });
@@ -360,10 +261,27 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
             .filter((entry) => (entry as PerformanceMeasure).detail !== "check").length,
         HEADER_LABELS_MEASURE
       );
-    // The first second after the load, in which the reading and its one re-reading are taken; a
-    // line that has not settled by then keeps reading in every frame, which the next second sees.
-    await page.waitForTimeout(1_000);
-    const readings = await countReadings();
+    // The reading and its one re-reading are taken once the box is drawn and the typeface is in:
+    // the count of readings is read until two reads agree with the labels' box drawn and the
+    // typeface loaded. A line that has not settled by then keeps reading in every frame, which the
+    // next second sees.
+    let readings = -1;
+    await expect
+      .poll(
+        async () => {
+          const drawn = await page.evaluate(
+            () =>
+              document.fonts.status === "loaded" &&
+              document.querySelector('[data-testid="issue-header-labels"]:not(.invisible)') !== null
+          );
+          const now = await countReadings();
+          const agreed = drawn && now === readings;
+          readings = now;
+          return agreed;
+        },
+        { message: "the labels' readings did not hold still with the box drawn and its face in" }
+      )
+      .toBe(true);
     const samples = await page.evaluate(() => {
       const line: {
         chips: string[];
@@ -400,7 +318,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     });
     expect(
       await countReadings(),
-      "the labels should take no more readings after the first second"
+      "the labels took another reading in the second after their readings held still"
     ).toBe(readings);
     const first = JSON.stringify(samples[0]);
     const changed = samples.find((sample) => JSON.stringify(sample) !== first);
@@ -461,9 +379,10 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
  *  so the reading counts all of it. */
 async function readHeader(page: Page, width: number, where: string): Promise<HeaderSize> {
   await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
   // The view row waited for above is drawn after the header and under it, so both are in the page
   // by now and a null reading only throws.
-  const reading = await headerSize(page);
+  const reading = await headerReading(page);
   if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
   const description = `${where} at ${width} px: ${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   console.log(`header ${description}: ${JSON.stringify(reading.lines)}`);

@@ -8,6 +8,7 @@ import (
 // Once an operator suspend is held through a rule-resume launch, a later daemon linger/leave
 // suspend cannot overwrite its source before ready.
 func TestAnOperatorLaunchHoldOutranksADaemonSuspendBeforeReady(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
@@ -29,6 +30,7 @@ func TestAnOperatorLaunchHoldOutranksADaemonSuspendBeforeReady(t *testing.T) {
 // The same precedence applies after registration, and after ready while the operator's first stop
 // failed and the timer will retry it: no later daemon suspend may replace the held source.
 func TestAnOperatorLaunchHoldOutranksADaemonSuspendAfterRegistration(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		ready bool

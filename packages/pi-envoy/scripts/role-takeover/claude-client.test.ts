@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { processRunning } from "@legion/test-fixtures/process-end";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -35,14 +36,17 @@ const scratch = temporaryDirectories("claude-client", {
     socketPathRefusal(join(root, "claude-client-XXXXXX", "inbox"))
   ),
 });
+// The MCP peer runs in the state directory and waits on its gate with fs.watch there, and Bun's
+// fs.watch, like its module loader, reads a `\` in a path as a separator: so only the state
+// directory goes under the root Bun loads modules from.
+const states = temporaryDirectories("claude-client-state", { root: bunModuleRoot() });
 
 function start(
   replies: readonly unknown[],
   options: { readonly startupStage?: "transport-initialized"; readonly inbox?: boolean } = {}
 ) {
   const directory = scratch();
-  const state = join(directory, "state");
-  mkdirSync(state);
+  const state = states();
   const inbox = join(directory, "inbox");
   writeFileSync(join(state, "replies.json"), JSON.stringify(replies));
   const child = Bun.spawn(
@@ -404,3 +408,93 @@ for (const row of [
     expect(await client.end()).toBe(0);
   });
 }
+
+const subscribe = {
+  method: "tools/call",
+  name: "envoy_subscribe",
+  result: { content: [{ type: "text", text: '{"topics":["fixture"]}' }] },
+};
+
+test("repeat calls a tool one call after another until the stop, and the wait ends after the call in flight", async () => {
+  const client = start([initialize, whoami, subscribe, subscribe, { ...subscribe, gate: "third" }]);
+  expect(await client.next()).toMatchObject({ ready: true });
+  await client.send({
+    id: "renew",
+    op: "repeat",
+    name: "envoy_subscribe",
+    args: { topics: ["fixture"] },
+    everyMs: 0,
+  });
+  expect(await client.next()).toEqual({ id: "renew", ok: true });
+  await until("the third repeated call to reach its response barrier", () => {
+    if (client.requests().length > 5) throw new Error("the repeat sent a call past its third");
+    return client.requests().length === 5;
+  });
+  // The stop's answer says the driver has taken it while the third call is still held, so no
+  // call may follow that one: the peer holds no reply for a fourth.
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toEqual({ id: "stop", ok: true });
+  await client.send({ id: "wait", op: "repeat-wait" });
+  await client.send({ id: "barrier", op: "deliveries" });
+  writeFileSync(join(client.state, "third"), "go\n");
+  expect(await client.next()).toEqual({ id: "wait", ok: true, calls: 3 });
+  expect(await client.next()).toEqual({ id: "barrier", ok: true, deliveries: [] });
+  const calls = client.requests().slice(2);
+  expect(calls.map((request) => request.params)).toEqual(
+    Array.from({ length: 3 }, () => ({
+      name: "envoy_subscribe",
+      arguments: { topics: ["fixture"] },
+    }))
+  );
+  expect(await client.end()).toBe(0);
+});
+
+test("a repeated call that fails ends the repeat, and the wait answers the failure", async () => {
+  const refused = {
+    ...subscribe,
+    result: { isError: true, content: [{ type: "text", text: "registration refused" }] },
+  };
+  const client = start([initialize, whoami, subscribe, refused]);
+  expect(await client.next()).toMatchObject({ ready: true });
+  await client.send({ id: "renew", op: "repeat", name: "envoy_subscribe", args: {}, everyMs: 0 });
+  expect(await client.next()).toEqual({ id: "renew", ok: true });
+  await until("the refused call to be sent", () => client.requests().length === 4);
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toEqual({ id: "stop", ok: true });
+  await client.send({ id: "wait", op: "repeat-wait" });
+  expect(await client.next()).toMatchObject({
+    id: "wait",
+    ok: false,
+    calls: 1,
+    result: { jsonrpc: "2.0", id: 4, result: refused.result },
+  });
+  await client.send({ id: "barrier", op: "deliveries" });
+  expect(await client.next()).toEqual({ id: "barrier", ok: true, deliveries: [] });
+  expect(client.requests()).toHaveLength(4);
+  expect(await client.end()).toBe(0);
+});
+
+test("a repeat-stop with no repeat running and a repeat-wait before the stop are refused", async () => {
+  const client = start([initialize, whoami, { ...subscribe, gate: "held" }]);
+  expect(await client.next()).toMatchObject({ ready: true });
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toMatchObject({
+    id: "stop",
+    ok: false,
+    error: "no repeat is running",
+  });
+  await client.send({ id: "renew", op: "repeat", name: "envoy_subscribe", args: {}, everyMs: 0 });
+  expect(await client.next()).toEqual({ id: "renew", ok: true });
+  await client.send({ id: "early", op: "repeat-wait" });
+  expect(await client.next()).toMatchObject({
+    id: "early",
+    ok: false,
+    error: "the repeat has not been stopped",
+  });
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toEqual({ id: "stop", ok: true });
+  writeFileSync(join(client.state, "held"), "go\n");
+  await client.send({ id: "wait", op: "repeat-wait" });
+  expect(await client.next()).toEqual({ id: "wait", ok: true, calls: 1 });
+  expect(await client.end()).toBe(0);
+});

@@ -113,7 +113,7 @@ export type StaleExemption = {
  * It holds two entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
  * its own process and a real Dispatch together; and `reset.e2e.ts`'s row, whose claim is the reset
  * every row starts from, ending the reset an earlier row gave up on (the comment above
- * `resetDatabaseOnce`, e2e/seed.ts, tells of it).
+ * `resetDatabaseOnce`, e2e/reset.ts, tells of it).
  */
 export const exemptions: readonly Exemption[] = [
   {
@@ -476,7 +476,7 @@ export function rowsOfFiles(directory: string, files: readonly string[]): SuiteR
 }
 
 /** Every `*.e2e.ts` file under `directory`, relative to it and sorted. The walk is recursive
- *  because Playwright's is: `testDir: "."` with `testMatch: /.*\.e2e\.ts/`
+ *  because Playwright's is: `testDir: "."` with `testMatch: /\.e2e\.ts$/`
  *  (`e2e/playwright.config.ts`) takes every matching file below the `e2e` directory, so a spec in
  *  a subdirectory is in the suite as surely as one beside the config. None is today.
  *  `node_modules` is skipped, as Playwright's own default ignores it, and `test-results` with it:

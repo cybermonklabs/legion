@@ -49,10 +49,12 @@ type RoleClaim struct {
 	// never evidence that two claims come from the same process.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
 	// RenewedAt is the wall clock in milliseconds at which the holder's process last answered
-	// for this claim; a claim write stamps it with that write's own ClaimedAt. Zero means the
-	// record carries no renewal, which a claim an earlier build wrote does not, and such a
-	// claim is read at the time it was claimed rather than at the epoch: every reader of a
-	// renewal reads it through LastAnsweredAt, which says so.
+	// for this claim: the registration time the request that renewed or wrote it stamped on the
+	// holder's session record, where that request wrote one (Registry.RenewRoleClaims,
+	// RoleClaimRequest.RegisteredAt); a claim write stamps it with that write's own ClaimedAt.
+	// Zero means the record carries no renewal, which a claim an earlier build wrote does not,
+	// and such a claim is read at the time it was claimed rather than at the epoch: every
+	// reader of a renewal reads it through LastAnsweredAt, which says so.
 	RenewedAt int64 `json:"renewed_at,omitempty"`
 	// RenewedWithoutProcess is the note a registration that states no process leaves on a
 	// claim that names none when it renews it (Registry.renewRoleClaim): the claim's holder
@@ -798,16 +800,27 @@ func (c roleCache) BeginRead(read kvwatch.Read) {
 	r.roleRepair.begin(read)
 }
 
+// EndScan says the read's scan has delivered the bucket's whole snapshot (kvwatch.ScanEnd): a
+// record delivered after it, while the read waits for its consumer to deliver the newest record of
+// the bucket, is a claim written during the read, not drift the read repairs, so it is counted
+// as nothing (roleClaimRepair.endScan).
+func (c roleCache) EndScan(kvwatch.Read) {
+	r := c.r
+	r.holdersMu.Lock()
+	defer r.holdersMu.Unlock()
+	r.roleRepair.endScan()
+}
+
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a claim it could
 // not read, which gave its role to nobody, as the interest watcher logs a value it cannot decode.
 // What the record did to the role's entry is handed to the repair while a read that repairs is
-// under way (roleClaimRepair.delivered); a record delivered while the copy follows its bucket
-// costs no look at the entry beside its own write.
+// scanning (roleClaimRepair.counting); a record delivered while the copy follows its bucket, or
+// after the read's scan ended, costs no look at the entry beside its own write.
 func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	r := c.r
 	r.holdersMu.Lock()
 	var malformed error
-	if r.roleRepair.repairing {
+	if r.roleRepair.counting() {
 		before, held := r.roleHolders.Get(entry.Key)
 		malformed = r.roleHolders.Delivered(entry)
 		after, holds := r.roleHolders.Get(entry.Key)
@@ -1211,7 +1224,7 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 // decodes from is.
 //
 // The read is bounded by its connection as RoleClaim's direct get is (bus.BoundedOn): one whose
-// connection is lost before the leader answers fails at the reconnect with
+// connection is lost before the leader answers fails at the drop with
 // bus.ErrRequestLostWithConnection rather than waiting out ctx, since nats.go fails no request its
 // connection drops. A read that did not answer is an error, never the zero claim of a role no
 // record claims.

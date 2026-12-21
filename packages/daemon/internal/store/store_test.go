@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -27,15 +26,18 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
-// to test: the store has no in-memory mode by design. A pool a test opens on it keeps the
-// pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
+// to test: the store has no in-memory mode by design, so a test is skipped, and on GitHub Actions,
+// whose store_test starts its server, failed (testdb.ServerDSN). A pool a test opens on it keeps
+// the pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
 // (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool, Open's or
 // pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
 // connections than it allows.
@@ -43,12 +45,9 @@ import (
 // These tests use testdb directly: internal/testpg imports this package to migrate its
 // fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
 // lifecycle while TestMain supplies this package's migration callback.
-func testDSN(t *testing.T) string {
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
-	}
+	dsn := testdb.ServerDSN(t)
 	bounded, err := testdb.PoolBounded(dsn, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +154,7 @@ func TestOpenNamesTheUnreachableAddressAndNotThePassword(t *testing.T) {
 // its listener happened to make it return. The server's codes come from a listener that answers
 // the startup message with one ErrorResponse (refusingBackend): 57P01, 57P02 and class 08 cannot
 // be made on a scratch server in a test, and the rest answer the same way from a real one.
-func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
+func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 	t.Parallel()
 	refused := "postgres://legion@127.0.0.1:1/legion?sslmode=disable"
 	at := func(listen func(*testing.T) string) func(*testing.T) string {
@@ -256,8 +255,8 @@ func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
 			if !row.carries(err) {
 				t.Fatalf("Open failed with %q, which does not carry the error this row names", err)
 			}
-			if got := OpenRetryable(err); got != row.want {
-				t.Errorf("OpenRetryable(%q) = %t, want %t", err, got, row.want)
+			if got := fault.Postgres(fault.StoreOpen, err).Class == fault.Transient; got != row.want {
+				t.Errorf("store-open policy reads %q as transient = %t, want %t", err, got, row.want)
 			}
 		})
 	}
@@ -418,6 +417,14 @@ func selfSignedCertificate(t *testing.T) tls.Certificate {
 		t.Fatalf("sign the certificate: %v", err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func TestAGoneSchemaReadsAsNoLegacyClaims(t *testing.T) {
+	t.Parallel()
+	legacy, err := emptyStore(t).HasLegacySandboxClaims(t.Context(), "LEGION")
+	if err != nil || legacy {
+		t.Fatalf("HasLegacySandboxClaims on an empty database = %t, %v; want false, nil", legacy, err)
+	}
 }
 
 func TestSchemaVersionIsZeroBeforeAnyMigration(t *testing.T) {
@@ -798,28 +805,93 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough applies every embedded migration up to and including version, as an older
-// daemon's database stands.
-func migrateThrough(t *testing.T, store *Store, version int) {
+// migrateThrough applies each embedded migration whose stamp is at most version and returns the
+// count applied. It builds a stamp-bounded fixture, not a shipped release, and does not undo any
+// higher-stamped migration already applied.
+func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	applied := 0
 	for _, migration := range all {
 		if migration.Version > version {
-			return
+			break
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		ran, err := store.apply(ctx, migration)
+		if err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+		if ran {
+			applied++
+		}
+	}
+	return applied
+}
+
+// applyVersion applies the one embedded migration stamped version, out of stamp order when a
+// fixture built with migrateThrough stops below it. A test that reads such a fixture through this
+// release's readers applies first each later migration that adds a column those readers name.
+func applyVersion(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == version })
+	if at < 0 {
+		t.Fatalf("no embedded migration has the version %d", version)
+	}
+	if _, err := store.apply(context.Background(), all[at]); err != nil {
+		t.Fatalf("apply %s: %v", all[at].Name, err)
+	}
+}
+
+// claimStartObligationVersion is the version of 20261217084906_claim_start_obligation, which adds
+// claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
+// that reads or writes a claim through the store applies it first (applyVersion).
+const claimStartObligationVersion = 20261217084906
+
+// coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
+// plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
+// name it, so a fixture below it that reads through record applies it first (applyVersion).
+const coreAgentWaitVersion = 20261217084907
+
+// answerRecordVersions are the answer records' seven migrations, 20261202073000 through
+// 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
+// them leaves each one recorded and its tables and columns standing.
+var answerRecordVersions = []int{
+	20261202073000, 20261202073001, 20261202073002, 20261202073003,
+	20261202073004, 20261202073005, 20261202073007,
+}
+
+// migrateThroughKeepingTheAnswerRecords applies every embedded migration up to and including
+// version, then each of answerRecordVersions above it: the store that a rollback to the release of
+// version leaves, since no way back takes the answer records out.
+func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version int) {
+	t.Helper()
+	migrateThrough(t, store, version)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version || !slices.Contains(answerRecordVersions, migration.Version) {
+			continue
+		}
+		if _, err := store.apply(context.Background(), migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
 }
 
-// phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
-// zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
-// store they migrated and through one reopened as a daemon restart reopens it.
+// phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
+// now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
+// which the releases these migrations meet raised on the row, of rows level on it the later step),
+// and the zero row stamped with role where it holds none. The migration tests read a row through
+// the store they migrated and through one reopened as a daemon restart reopens it.
 func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	ctx := context.Background()
@@ -831,7 +903,7 @@ func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.P
 	}); err != nil {
 		t.Fatalf("read the phases rows of %s: %v", issue, err)
 	}
-	return record.PhaseRowOf(rows, role)
+	return recordtest.RowNow(rows, nil, issue, role)
 }
 
 // A daemon upgraded in place has workers holding tasks delivered before the delivery carried its

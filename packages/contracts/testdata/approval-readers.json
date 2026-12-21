@@ -4,7 +4,7 @@
     {
       "id": "G1",
       "reads": "model.ArtifactReview, the review every route and list answers",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactReview struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReview struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -130,7 +130,7 @@
     {
       "id": "G10",
       "reads": "model.ArtifactApproval, the approval of every document read",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactApproval struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactApproval struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -140,9 +140,7 @@
     {
       "id": "G11",
       "reads": "model.ArtifactReviewEventPayload, one type for artifact.approved and changes_requested",
-      "anchors": [
-        ["envoy/internal/dispatch/model/model.go", "type ArtifactReviewEventPayload struct {"]
-      ],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReviewEventPayload struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -269,8 +267,8 @@
       "anchors": [
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("],
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewRow struct {"],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewsResponse struct {"],
+        ["envoy/internal/dispatch/model/", "type MyReviewRow struct {"],
+        ["envoy/internal/dispatch/model/", "type MyReviewsResponse struct {"],
         ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""],
         [
           "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go",
@@ -325,11 +323,13 @@
     },
     {
       "id": "G18",
-      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by time, and the reason of each",
+      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by keyset over the table's primary key, and the reason of each",
       "anchors": [
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var storedTexts ="],
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var headOfKind ="],
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func textsOfKind("]
+        [
+          "envoy/internal/dispatch/texttreefill/texttreefill.go",
+          "textSource(kindReview, \"artifact_reviews\", \"reason\")"
+        ],
+        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func readSource("]
       ],
       "mode": "go typed",
       "held": [],
@@ -337,12 +337,11 @@
     },
     {
       "id": "G19",
-      "reads": "the document removal's untouched check, which read whether a review names the document and nothing of the review",
-      "anchors": [],
+      "reads": "the document removal's untouched check, which reads whether a review names the document and nothing of the review",
+      "anchors": [["envoy/internal/dispatch/api/artifact_removal.go", "func artifactIsUntouched("]],
       "mode": "go typed",
       "held": [],
-      "later": [],
-      "removed": "https://github.com/cybermonklabs/legion/pull/6573 deleted the untouched check with the removal it guarded: the delete keeps every row of a document and reads no review"
+      "later": []
     },
     {
       "id": "G20",
@@ -605,12 +604,7 @@
         ["contracts/src/dispatch-api-v2.ts", "export type * from \"./dispatch-api-v2.generated\";"]
       ],
       "mode": "types only",
-      "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "generated review and approval types keep old members"
-        ]
-      ],
+      "held": [],
       "later": []
     },
     {
@@ -794,7 +788,7 @@
       "id": "T9",
       "reads": "pi-envoy, which renders through T8 and runs the envoy-client CLI",
       "anchors": [
-        ["pi-envoy/extensions/envoy.ts", "renderInbound(relayed.data, session, relayed.subject"]
+        ["pi-envoy/extensions/envoy.ts", "renderInbound(raw, session, subject, wholeBody"]
       ],
       "mode": "zod passthrough",
       "held": [],
@@ -865,7 +859,6 @@
     "pi-envoy/src",
     "pi-legion/extensions",
     "pi-legion/src",
-    "pi-shared/src",
     "claude-envoy/src"
   ],
   "other_approvals": {

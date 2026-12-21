@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // checkRoot is a closed root whose tree lingers for another hour: the state a production check's
@@ -104,8 +105,8 @@ func TestTheBoundRowOfTheFirstOfTwoChecksStartsItsLastLook(t *testing.T) {
 	first := openCheck(root, "first")
 	first.Generation, first.LookOpen, first.BoundAt = root.Generation, false, time.Now().Add(-time.Minute)
 	second := twoOpenChecks(t, pool, records, root, first)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	row := mustOutboxRow(t, root.Key, record.CheckBound{OpenedAt: first.OpenedAt}, time.Now())
 	row.ID = 62
 	if err := runner.execute(t.Context(), row); err != nil {
@@ -129,7 +130,7 @@ func TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now}
+		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: first.Role, Generation: root.Generation,
 		CheckLook: 1, CheckOpenedAt: first.OpenedAt, LookID: first.CurrentLookID(), Task: "Production check of " + root.Key}, time.Now())
 	start.ID = 58
@@ -151,8 +152,8 @@ func TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook(t *testing.T) {
 	first := openCheck(root, "first")
 	first.Generation = root.Generation
 	second := twoOpenChecks(t, pool, records, root, first)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for i, check := range []record.ProductionCheck{first, second} {
 		row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, time.Now())
 		row.ID = int64(61 + i)
@@ -228,7 +229,7 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	if err := runner.execute(ctx, checkStart(t, root, 1)); err != nil {
 		t.Fatalf("check start under the lingering root = %v, want the implementer resumed", err)
@@ -292,7 +293,7 @@ func TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing(t *testing
 			machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 			var logged testlog.Buffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				log: slog.New(slog.NewTextHandler(&logged, nil)), now: time.Now}
+				log: slog.New(slog.NewTextHandler(&logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			task := "Production check of " + root.Key + ": root.\n" + intake.LookIDLine(tc.lookID)
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
 				Generation: root.Generation, CheckLook: tc.look, CheckOpenedAt: check.OpenedAt, LookID: tc.lookID, Task: task}, time.Now()))
@@ -347,7 +348,7 @@ func TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen(t *testing.T) {
 			putProductionCheck(t, pool, records, tc.check(openCheck(root, "a1b2c3d4")))
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {
 				t.Fatalf("check start of a look that is not open = %v, want finished without acting", err)
@@ -373,7 +374,7 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {
 		t.Fatalf("check start of an issue running again = %v, want finished without acting", err)
@@ -402,7 +403,7 @@ func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	row := checkStart(t, root, 1)
 	if err := runner.execute(context.Background(), row); err != nil {
@@ -443,7 +444,7 @@ func TestACheckStartOnAHeldImplementerEndsTheLook(t *testing.T) {
 			machine, _ := suspendedImplementer(t, sup, root, tc.by)
 			facts := &outboxFactHandler{}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+				handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {
 				t.Fatalf("check start on the %s's hold = %v, want finished without acting", tc.by, err)
@@ -475,8 +476,8 @@ func olderDaemonsCheck(issue record.Issue) record.ProductionCheck {
 // issue's supervise rows (outboxRowsOfKind), the starts they are about.
 func bootOpenChecks(t *testing.T, pool *store.Pool, records record.Store, at time.Time, issue string) string {
 	t.Helper()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger())
-	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
+	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), bootRecord: recordedBoot(t, pool)}
 	if err := w.repairOpenChecks(context.Background()); err != nil {
 		t.Fatalf("the boot's repair of the open production checks: %v", err)
 	}
@@ -485,6 +486,124 @@ func bootOpenChecks(t *testing.T, pool *store.Pool, records record.Store, at tim
 		t.Fatalf("the boot gave %s's open look no look id", issue)
 	}
 	return id
+}
+
+// recordedBoot is the daemon_boot row of a boot of LEGION that names no release, as recordBoot
+// writes one before the boot's repair of the open production checks writes its release.
+func recordedBoot(t *testing.T, pool *store.Pool) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `insert into daemon_boot (project, started_at) values ('LEGION', now()) returning id`).Scan(&id); err != nil {
+		t.Fatalf("record a boot of LEGION: %v", err)
+	}
+	return id
+}
+
+// The boot's repair of the open production checks runs only at a boot after a release change
+// (a boot replays nothing it does not owe). The project's newest boot
+// before this one ran release before, and this boot runs release now. The same release booting
+// again leaves an older daemon's open look as it stands, with no look id and no start queued; a
+// changed release over that broken shape gives the look its id and queues its new task; a changed
+// release over a check whose look holds its id writes nothing.
+func TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, before, now string
+		broken, repaired  bool
+	}{
+		{name: "the same release again", before: "v2", now: "v2", broken: true},
+		{name: "a changed release with the broken shape", before: "v1", now: "v2", broken: true, repaired: true},
+		{name: "a changed release without it", before: "v1", now: "v2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			ctx := context.Background()
+			root := checkRoot()
+			putOutboxIssue(t, pool, records, root)
+			check := openCheck(root, "a1b2c3d4")
+			if tc.broken {
+				check = olderDaemonsCheck(root)
+			}
+			putProductionCheck(t, pool, records, check)
+			boot := func(release string) int64 {
+				t.Helper()
+				var id int64
+				if err := pool.QueryRow(ctx, `insert into daemon_boot (project, started_at, release) values ('LEGION', now(), nullif($1, ''))
+					returning id`, release).Scan(&id); err != nil {
+					t.Fatalf("record a boot of release %q: %v", release, err)
+				}
+				return id
+			}
+			boot(tc.before)
+			at := time.Now()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
+			w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(),
+				bootRecord: boot(tc.now), release: tc.now}
+			if err := w.repairOpenChecks(ctx); err != nil {
+				t.Fatalf("the boot's repair of the open production checks: %v", err)
+			}
+			got, starts := readProductionCheck(t, pool, records, root.Key), outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise)
+			switch {
+			case tc.repaired && (got.CurrentLookID() == "" || starts != 1):
+				t.Fatalf("after a changed release the look holds id %q and %d start rows are queued, want an id and one start", got.CurrentLookID(), starts)
+			case !tc.repaired && tc.broken && (got.CurrentLookID() != "" || starts != 0):
+				t.Fatalf("after the same release the look holds id %q and %d start rows are queued, want it left as it stands", got.CurrentLookID(), starts)
+			case !tc.broken && (got.CurrentLookID() != check.CurrentLookID() || starts != 0):
+				t.Fatalf("over a look with its id the repair left id %q and %d start rows, want %q and none", got.CurrentLookID(), starts, check.CurrentLookID())
+			}
+		})
+	}
+}
+
+// The open-checks repair a release change owes is not lost to a first boot of the release that
+// stopped before the repair ran, as when its open of the uncounted runs failed or the process was
+// killed between the two: the release the next boot reads is written by the repair's own
+// transaction (repairOpenChecks), not by the record of the boot (recordBoot). The project last
+// booted release v1. A boot of v2 records itself and stops; the next boot of v2 repairs the older
+// daemon's open look, giving it its id and queueing its new task. The control: a boot of v2 after
+// that one, whose repair ran, repairs nothing, though the look stands broken again.
+func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ctx := context.Background()
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	records := record.NewStore()
+	root := checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	putProductionCheck(t, pool, records, olderDaemonsCheck(root))
+	if _, err := pool.Exec(ctx, `insert into daemon_boot (project, started_at, release) values ('LEGION', now(), 'v1')`); err != nil {
+		t.Fatalf("record the boot of release v1: %v", err)
+	}
+	boot := func() *workflowRuntime {
+		t.Helper()
+		at := time.Now()
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
+		w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), release: "v2"}
+		if err := w.recordBoot(ctx, st); err != nil {
+			t.Fatalf("record a boot of release v2: %v", err)
+		}
+		return w
+	}
+	boot()
+	if err := boot().repairOpenChecks(ctx); err != nil {
+		t.Fatalf("the repair of the next boot of v2: %v", err)
+	}
+	if got, starts := readProductionCheck(t, pool, records, root.Key), outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise); got.CurrentLookID() == "" || starts != 1 {
+		t.Fatalf("after the next boot of v2 the look holds id %q and %d start rows are queued, want an id and one start: the boot before it never repaired", got.CurrentLookID(), starts)
+	}
+	putProductionCheck(t, pool, records, olderDaemonsCheck(root))
+	if err := boot().repairOpenChecks(ctx); err != nil {
+		t.Fatalf("the repair of a boot of v2 after a repaired one: %v", err)
+	}
+	if got, starts := readProductionCheck(t, pool, records, root.Key), outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise); got.CurrentLookID() != "" || starts != 1 {
+		t.Fatalf("after a boot of v2 that follows a repaired one the look holds id %q and %d start rows are queued, want it left as it stands and the one start", got.CurrentLookID(), starts)
+	}
 }
 
 // reissueRow is the id of the start row the boot queued for issue's open look, the one row marked
@@ -522,7 +641,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			facts := &outboxFactHandler{}
 			clock := time.Now()
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				handlers: []intake.Handler{facts}, log: quietLogger(), now: func() time.Time { return clock }}
+				handlers: []intake.Handler{facts}, log: quietLogger(), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 			id := bootOpenChecks(t, pool, records, clock, root.Key)
 			row := reissueRow(t, pool, root.Key)
 
@@ -595,7 +714,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			row := reissueRow(t, pool, root.Key)
 			var logged testlog.Buffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return booted.Add(time.Minute) }}
+				log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return booted.Add(time.Minute) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return booted.Add(time.Minute) }}
 
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the two start rows: %v", err)
@@ -641,7 +760,7 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	var logged testlog.Buffer
 	clock := time.Now()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return clock }}
+		log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	id := bootOpenChecks(t, pool, records, clock, root.Key)
 	reissueRow(t, pool, root.Key)
 
@@ -678,7 +797,7 @@ func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	facts := &outboxFactHandler{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+		handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	stale := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer, Generation: root.Generation,
 		CheckLook: 1, CheckOpenedAt: first.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
@@ -722,7 +841,7 @@ func TestCheckLookAndCheckBoundRowsApplyTheirFacts(t *testing.T) {
 	check := openCheck(root, "a1b2c3d4")
 	putProductionCheck(t, pool, records, check)
 	facts := &outboxFactHandler{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	look := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, time.Now())
 	look.ID = 61
@@ -764,8 +883,8 @@ func TestCheckLookAndCheckBoundRowsApplyTheirFacts(t *testing.T) {
 // due at the pause's end and runs at the resume. With the role launching, as behind the resume's
 // queue, the row waits a whole bound out and the look stays open; a ready of the role before the
 // pause counts for nothing. With the role ready eleven minutes after the end, the row waits until
-// that ready and the bound, and then ends the look as today: the role is suspended, its pod is
-// deleted and the next look is named a bound out.
+// that ready and the bound, and then ends the look, leaving the checker live for messages and
+// naming its next look a bound out. Ordinary idle release decides the unused pod.
 func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -810,10 +929,10 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 				t.Fatalf("store the check's role %s: %v", tc.state, err)
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound)))
-			engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
 			clock := now
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
-				log: quietLogger(), now: func() time.Time { return clock }}
+				log: quietLogger(), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 			rowsOf := func(kind record.OutboxKind) int {
 				t.Helper()
 				var n int
@@ -853,10 +972,100 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 			if got := readProductionCheck(t, pool, records, root.Key); got.LookOpen {
 				t.Fatal("look 1 is still open once its row ran at the bound counted from the role's ready, want it ended")
 			}
-			if suspends, wakes := rowsOf(record.OutboxKindIssueSuspend), rowsOf(record.OutboxKindCheckWake); suspends != 1 || wakes != 1 {
-				t.Fatalf("after the look ended: %d issue_suspend and %d check_wake rows, want one of each", suspends, wakes)
+			if suspends, wakes := rowsOf(record.OutboxKindIssueSuspend), rowsOf(record.OutboxKindCheckWake); suspends != 0 || wakes != 1 {
+				t.Fatalf("after the look ended: %d issue_suspend and %d check_wake rows, want no suspension and one scheduled look", suspends, wakes)
 			}
 		})
+	}
+}
+
+// The bound of a look a pause held counts from the ready of the claim that works the check
+// (record.CheckWorker), not from the ready of the role's own claim. The check carries no
+// Generation, only the OpenedGeneration its run opened it at, and at that generation the
+// implementer's step of the check's task ran on the numbered agent implementer-2, whose run has
+// ended. implementer-2 came ready eleven minutes after the pause ended; the role's own claim was
+// last ready before the pause. So the row waits a bound from implementer-2's ready. Reading the
+// check's Generation alone, or the role's open run whatever the generation, finds no run, falls
+// back to the role's own claim, and makes the row due a bound from the pause's end.
+func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	ctx := context.Background()
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	root := checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	ended := now.Add(-12 * time.Minute)
+	began := ended.Add(-3 * time.Hour)
+	endLegionPause(t, pool, openLegionPause(t, pool, began), ended)
+	lookAt := began.Add(time.Hour)
+	numbered := secondAgentToken(t, root.Key, claim.RoleImplementer)
+	own, err := claim.NewToken("legion", root.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := lookAt.Add(-time.Hour)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: root.Key, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner, GivenAt: ran}
+		if err := records.PutPlan(ctx, tx, version,
+			[]record.PlanTask{{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning}},
+			[]record.PlanStep{{Issue: root.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}); err != nil {
+			return err
+		}
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, root.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			record.RunStart{Claim: numbered, StartedAt: ran, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceStep,
+					Step: 1, Role: string(claim.RoleImplementer), Agent: string(numbered), Generation: 1, StartedAt: &ran}
+			}})
+		if err != nil {
+			return err
+		}
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	}); err != nil {
+		t.Fatalf("record implementer-2's ended run of task a at generation 1: %v", err)
+	}
+	check := openCheck(root, "a1b2c3d4")
+	check.OpenedAt, check.BoundAt, check.LookWakeAt, check.LastWakeAt = lookAt, lookAt.Add(336*time.Hour), &lookAt, &lookAt
+	check.Task, check.Generation, check.OpenedGeneration = "a", 0, 1
+	putProductionCheck(t, pool, records, check)
+	if stored := readProductionCheck(t, pool, records, root.Key); stored.Generation != 0 || stored.OpenedGeneration != 1 {
+		t.Fatalf("the stored check has Generation %d and OpenedGeneration %d, want 0 and 1: the case's premise", stored.Generation, stored.OpenedGeneration)
+	}
+	for _, worker := range []struct {
+		token claim.Token
+		ready time.Time
+	}{{numbered, ended.Add(11 * time.Minute)}, {own, began.Add(-time.Hour)}} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: worker.token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: claim.RoleImplementer,
+			Generation: 1, State: supervise.StateReady, LastReady: worker.ready, Session: "ses_" + string(worker.token),
+			SessionFile: "/sessions/" + string(worker.token) + ".jsonl"}); err != nil {
+			t.Fatalf("store the claim %s: %v", worker.token, err)
+		}
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound)))
+	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
+		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if got := readProductionCheck(t, pool, records, root.Key); !got.LookOpen {
+		t.Fatal("look 1 after its row ran twelve minutes after the pause's end is ended, want it open: its bound counts from implementer-2's ready")
+	}
+	var attempts int
+	var nextAt time.Time
+	if err := pool.QueryRow(ctx, `select attempts, next_at from outbox where issue = $1 and kind = 'check_look'`, root.Key).Scan(&attempts, &nextAt); err != nil {
+		t.Fatalf("read the waiting check_look row: %v", err)
+	}
+	if want := ended.Add(11*time.Minute + workflow.CheckLookBound); attempts != 1 || !nextAt.Equal(want) {
+		t.Fatalf("the check_look row = attempts %d due %s after the pause's end, want one attempt due %s after it: the bound counts from the ready of implementer-2, which ran the check's task at its OpenedGeneration",
+			attempts, nextAt.Sub(ended), want.Sub(ended))
 	}
 }
 
@@ -907,7 +1116,7 @@ func TestACheckLooksReadOfTheLatestPauseOpensReadOnlyAndReadsNoID(t *testing.T) 
 	}
 	t.Cleanup(traced.Close)
 	runner := &outbox{pool: store.NewPool(traced), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
-		log: quietLogger(), now: func() time.Time { return now }}
+		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound))
 	err = runner.lookBoundAfterPause(ctx, row, 1, check)
 	if due, waits := wait.UntilAt(err); !waits || !due.Equal(ended.Add(workflow.CheckLookBound)) {
@@ -975,7 +1184,7 @@ func TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing(t *testing.T) {
 				named = named.Add(-24 * time.Hour)
 			}
 			facts := &outboxFactHandler{}
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: named}, time.Now())
 			row.ID = 61
 			if err := runner.execute(context.Background(), row); err != nil {
@@ -1001,8 +1210,8 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	ctx := context.Background()
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	first := openCheck(root, "a1b2c3d4")
 	putProductionCheck(t, pool, records, first)
@@ -1053,7 +1262,7 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 			records := record.NewStore()
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.LingerClose{Generation: 1}, now))
 			waiting := &outboxFactHandler{err: wait.Until(tc.at, "tree LEGION-208 lingers past its deadline; member LEGION-209's production check is open")}
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{waiting}, log: quietLogger(), now: func() time.Time { return now }}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{waiting}, log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run once: %v", err)
@@ -1087,7 +1296,7 @@ func TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh(t *testing.T) {
 	check.LookOpen = false
 	putProductionCheck(t, pool, records, check)
 	facts := &outboxFactHandler{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	due := record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, WakeAt: check.OpenedAt.Add(2 * time.Hour), Reason: "the deploy has not carried the merge"}
 	row := mustOutboxRow(t, root.Key, due, time.Now())
@@ -1128,8 +1337,8 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	check := openCheck(root, "a1b2c3d4")
 	check.LookOpen, check.Role = false, claim.RoleTester
 	putProductionCheck(t, pool, records, check)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	orphan := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake"}, time.Now())
 	orphan.ID = 73
@@ -1158,26 +1367,10 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	}
 }
 
-// The boot fact carries the boot's record id and nothing of the binary's build: no build is
-// compared against an open production check, so the boot reads neither its own revision nor
-// Dispatch's.
-func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	facts := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", handlers: []intake.Handler{facts}, log: quietLogger()}
-	if err := w.booted(context.Background(), 7); err != nil {
-		t.Fatalf("booted = %v", err)
-	}
-	if got := facts.facts(); len(got) != 1 || got[0] != (intake.DaemonBooted{Boot: 7}) {
-		t.Fatalf("the boot applied %+v, want the boot alone", got)
-	}
-}
-
 // lookRetirement is the rig of a `retire_look` row: checkRoot's lingering root, its production
 // check worked by the tester (openCheck at look 1, open, holding checkLookID), and the outbox over
-// a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as daemon.go
-// wires them. The tester's claim is made by each row in the state it needs.
+// a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as
+// daemon_supervision.go wires them. The tester's claim is made by each row in the state it needs.
 type lookRetirement struct {
 	t       *testing.T
 	ctx     context.Context
@@ -1203,10 +1396,10 @@ func newLookRetirement(t *testing.T) *lookRetirement {
 	putProductionCheck(t, pool, records, check)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	answers := &workflowRuntime{pool: pool, records: records}
-	sup.deps.LookHolds, sup.deps.PhaseHolds = answers.lookHolds, answers.phaseHolds
+	sup.deps.LookHolds, sup.deps.StepStands = answers.lookHolds, answers.stepStands
 	logged := &testlog.Buffer{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
-		stateDir: t.TempDir(), log: slog.New(slog.NewTextHandler(logged, nil)), now: time.Now}
+		stateDir: t.TempDir(), log: slog.New(slog.NewTextHandler(logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &lookRetirement{t: t, ctx: context.Background(), pool: pool, records: records, root: root, check: check, sup: sup, rt: rt,
 		runner: runner, token: mustClaimToken(t, root.Key, claim.RoleTester), logged: logged}
 }

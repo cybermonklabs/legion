@@ -23,8 +23,11 @@ import (
 // built, and what it is held to: the corpus of
 // TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan,
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed,
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers and
-// TestThePrioritiesReadWalksIssuesOnceOnTheCorpus. It is a file of its own for the reason
+// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers,
+// TestThePrioritiesReadWalksIssuesOnceOnTheCorpus,
+// TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns,
+// TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill and
+// TestAnAppendWaitsAtMostOneFillBatchWithThePairStored. It is a file of its own for the reason
 // priority_speed_seed_test.go is: none of it is a reading.
 //
 // The projects and their first issues are written here, by COPY (priority_fixture_test.go); every
@@ -32,11 +35,13 @@ import (
 // answered it, and whose header says what it holds, what it could not reach and why. Nothing is
 // drawn at random, so every run builds the same database. The seed is some 780,000 events and
 // an issues table of production's width, heavy work for a pod, so these tests carry
-// `//go:build !race` and run in build Jobs and in envoy-go-race-impossible's step "Test what
-// the race build cannot run at all or at full size", on the Postgres its step "Start a Postgres
-// that preloads pg_stat_statements" starts. The triggers of priority_members keep it through the
-// file's writes, and the fill of priority_members runs after them, so the read reads the stored
-// membership over the corpus as it does over a filled deployment.
+// `//go:build !race` and run in build Jobs and in api_pg_stat_test, on the Postgres of its own that
+// preloads pg_stat_statements (//bazel/postgres:server_pg_stat); a run of that part builds the
+// corpus once for all six (the append-cost test, which runs only when a person asks for it, is
+// api_norace_test's).
+// The triggers of priority_members keep it through the file's writes, and the fill of
+// priority_members runs after them, so the read reads the stored membership over the corpus as it
+// does over a filled deployment.
 
 //go:embed testdata/priorities-read-corpus.sql
 var prioritiesReadCorpusSQL string
@@ -115,7 +120,7 @@ const (
 	readCorpusBacklogPairs   = 225
 )
 
-// readCorpus is the corpus as the four tests address it: its database, whose every connection
+// readCorpus is the corpus as the tests address it: its database, whose every connection
 // runs with JIT off (withJITOff), and the counts its first line reports.
 type readCorpus struct {
 	database *store.Store

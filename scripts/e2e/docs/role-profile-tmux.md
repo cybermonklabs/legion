@@ -25,7 +25,10 @@ The operator's claim listing and the root architect's state answer must report t
 The driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` in `packages/daemon/internal/daemon/role_profile_live_test.go`, built with `-tags e2e`.
 `role_profile_repository_live_test.go` holds its repository-file and skill reads.
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) starts the run's NATS server and requires the driver's own `--- PASS` line.
+The driver provisions that script-owned loopback server with `fixturebuckets` before starting its listener.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
+Before starting the listener, the shared driver provisions the run's loopback NATS server with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
+The script builds that command beside the listener, or takes it from `LIVE_RIG_PREBUILT`, and passes the directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles neither command.
 
 The daemon boots five times through the function that `legion start` calls:
 
@@ -62,7 +65,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer without its front matter, and an absent file adds nothing. |
 | `<leg>-each-repository-role-file-follows-the-precedence-line` | The repository guidance has its heading and precedence rule before the file. |
 | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
-| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI-lane policy and architecture rules appear in the repository layer, not the generic role text. |
+| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI test policy and architecture rules appear in the repository layer, not the generic role text. |
 | `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
 | `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog, and generated omissions cannot reduce the required Claude set. |
 | `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion` or holds community start text, and each has dispatch-first text. |
@@ -93,7 +96,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `replace-drops-working-with-legion` | Removes Working with Legion from replace composition. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
-| `guidance-in-generic-prompt` | Puts the repository CI-lane rule into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
+| `guidance-in-generic-prompt` | Puts the repository's author-verification command into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
 | `unfiltered-community-skills` | Exposes both complete community skill roots instead of the role's row. | `rebuilt-each-role-lists-its-selected-skills` |
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.
@@ -115,9 +118,11 @@ The read of the package source alone, a successful dispatch response alone, or a
 This is deterministic interface evidence, not a review judgment, pressure test or full simplification run.
 
 For off-pod compilation, set `LIVE_RIG_PREBUILT` to binaries built from the same checkout, including its working-copy edits.
-The bundle contains `envoy-listener`, `legion`, `driver` and `driver-<control>` for each mutating control.
+The bundle contains `envoy-listener`, `fixturebuckets`, `legion`, `driver` and `driver-<control>` for each mutating control.
 Missing selected binaries refuse the run, with no local-build fallback.
 The script still installs the plugins and pinned Claude Code, then runs the native launches.
+In source-build mode the script builds the listener and `fixturebuckets`; in prebuilt mode it requires and stages both from the bundle.
+Both modes pass the staged binary directory to the driver through `LEGION_E2E_PREBUILT_ENVOY`.
 
 Build the bundle from the repository root in a build Job:
 
@@ -125,6 +130,7 @@ Build the bundle from the repository root in a build Job:
 root=$PWD
 bundle=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-bundle.XXXXXXXX")
 go -C "$root/packages/envoy" build -o "$bundle/envoy-listener" ./cmd/listener || exit 1
+go -C "$root/packages/envoy" build -o "$bundle/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || exit 1
 go -C "$root/packages/daemon" build -o "$bundle/legion" ./cmd/legion || exit 1
 go -C "$root/packages/daemon" test -c -tags e2e -o "$bundle/driver" ./internal/daemon || exit 1
 . "$root/scripts/e2e/lib/role-profile-controls.sh"

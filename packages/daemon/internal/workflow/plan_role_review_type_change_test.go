@@ -38,9 +38,9 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			give(1, plan.TypeReview)
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-1", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
-			first := roleRowOf(t, pool, engine, key, "critic")
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			reportsAtEntry(t, pool, engine, "review-failed", key, generation, "critic", "fail", stepCommitX, first.Entry)
-			if got := roleRowNow(t, pool, key, "critic").ReviewedHead; got != stepCommitX {
+			if got := rowNowOf(t, pool, key, "critic").ReviewedHead; got != stepCommitX {
 				t.Fatalf("the review recorded %q, want %s", got, stepCommitX)
 			}
 			mustTake(t, "stop the review task", apply("stop-review", ownersStop(t, root, "a")))
@@ -50,7 +50,7 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 				t.Fatalf("the replacement plan's steps = %v, want %s", got, tc.wantStep)
 			}
 			reportsAtEntry(t, pool, engine, "impl-2", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-			second := roleRowOf(t, pool, engine, key, "critic")
+			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.Entry <= first.Entry {
 				t.Fatalf("the non-review step's entry = %d, want a new entry after %d", second.Entry, first.Entry)
 			}
@@ -61,7 +61,7 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			mustTake(t, "stop the non-review task", apply("stop-non-review", ownersStop(t, root, "a")))
 			give(3, plan.TypeReview)
 			reportsAtEntry(t, pool, engine, "impl-3", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-			third := roleRowOf(t, pool, engine, key, "critic")
+			third := roleEntryRowOf(t, pool, engine, key, "critic")
 			if third.Entry <= second.Entry {
 				t.Fatalf("the restored review step's entry = %d, want a new entry after %d", third.Entry, second.Entry)
 			}
@@ -88,12 +88,12 @@ func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.
 	give(1, plan.TypeReview, "one")
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
-	first := roleRowOf(t, pool, engine, key, "critic")
+	first := roleEntryRowOf(t, pool, engine, key, "critic")
 	reportsAtEntry(t, pool, engine, "review-one", key, generation, "critic", "fail", stepCommitX, first.Entry)
 	mustTake(t, "stop one", applyFacts(t, pool, engine)("stop-one", ownersStop(t, root, "a")))
 	give(2, plan.TypeTesting, "two")
 	reportsAtEntry(t, pool, engine, "impl-two", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-	testing := roleRowOf(t, pool, engine, key, "critic")
+	testing := roleEntryRowOf(t, pool, engine, key, "critic")
 	if testing.ReviewedHead != "" {
 		t.Fatalf("the testing agent retained another agent's reviewed head: %+v", testing)
 	}
@@ -105,7 +105,7 @@ func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.
 	mustTake(t, "stop two", applyFacts(t, pool, engine)("stop-two", ownersStop(t, root, "a")))
 	give(3, plan.TypeReview, "two")
 	reportsAtEntry(t, pool, engine, "impl-three", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-	reviewing := roleRowOf(t, pool, engine, key, "critic")
+	reviewing := roleEntryRowOf(t, pool, engine, key, "critic")
 	if reviewing.ReviewedHead != "" || strings.Contains(reviewing.EntryTask, reviewround.CommitLabel) {
 		t.Fatalf("changing the testing agent to review exposed another agent's history: %+v", reviewing)
 	}

@@ -4,16 +4,51 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
+
+// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
+// package's tests apply takes the fact lock on a connection counted in facts. It answers one
+// counted pool for each raw pool, as the daemon runs one pool: the workflow core's runner opens its
+// own transaction inside a fact's (corerun's Apply), which joins the fact's only on the same pool
+// (pg.ErrTransactionOnAnotherPool), so the fact and the runner must both take this one.
+func countedFixturePool(pool store.TxPool) store.TxPool {
+	raw, ok := pool.(*pgxpool.Pool)
+	if !ok {
+		return pool
+	}
+	if counted, ok := countedPools.Load(raw); ok {
+		return counted.(store.TxPool)
+	}
+	counted, _ := countedPools.LoadOrStore(raw, testpg.Counted(raw))
+	return counted.(store.TxPool)
+}
+
+// countedPools holds the counted pool of each raw pool countedFixturePool was given.
+var countedPools sync.Map
+
+// corePool is pool's counted hand-out (countedFixturePool) as the workflow core's runner takes it
+// (corerun.Pool): the counted hand-out of a raw fixture pool takes the fact turn, as the daemon's
+// pool does.
+func corePool(pool store.TxPool) corerun.Pool {
+	return countedFixturePool(pool).(corerun.Pool)
+}
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
 func refusalCode(result intake.Result) string {
@@ -36,11 +71,11 @@ func namesInOrder(text string, names ...string) bool {
 	return true
 }
 
-// A review the review App submits decides a round only when the Legion footer it was written
-// with names the pull request's current head, and a footer names a head only when it spells it
-// as GitHub does - 40 lowercase hexadecimal characters (intake.PullRequestReview.LegionHead,
-// refusesRound). So every fixture whose round a review decides seeds its heads from these, one
-// per head of the branch, and writes its reviews with reviewBody.
+// A review the reviewer submits through the daemon decides a round only when the head the daemon
+// posted it at is the pull request's current head, and the daemon posts a review only at a head
+// spelled as GitHub spells it - 40 lowercase hexadecimal characters (record.SubmittedReview,
+// refusesRound). So every fixture whose round a review decides seeds its heads from these, one per
+// head of the branch, and gives its reviews a record with reviewerSubmitted.
 const (
 	// headEarlier is a head the branch left before headOne, for a fixture that needs a head no
 	// round of it stands at.
@@ -50,52 +85,37 @@ const (
 	headThree   = "3333333333333333333333333333333333333333"
 )
 
-// reviewBody is a review's body as a Legion role writes it: what the role said, then the Legion
-// footer naming the session that wrote it and the head it read (prompts/roles/reviewer.md).
-// The session it names is the one the shared fixtures record on the reviewer's claim
-// (seedRoundOneRows), so it is the reviewer's own review, and a fixture about another session
-// writes its own body. It names no entry, so it decides its round and moves no commit the reviewer
-// read (record.PhaseRow.ReviewedHead): a fixture whose proof reads that commit writes its review
-// with roundReviewBody.
-func reviewBody(said, head string) string {
-	return said + "\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\",\"head\":\"" + head + "\"} -->"
+// reviewerSubmitted is the daemon's record of a review submitted at head for LEGION-208's
+// reviewer, the claim the shared fixtures start it under (reviewClaim), as the review submission
+// route applies it (intake.PullRequestReview.Submitted): the reviewer's own review. It names no
+// entry, so it decides its round and moves no commit the reviewer read
+// (record.PhaseRow.ReviewedHead): a fixture whose proof reads that commit gives its review a record
+// with roundSubmitted.
+func reviewerSubmitted(head string) *record.SubmittedReview {
+	return submittedAt(reviewClaim, head, 0)
 }
 
-// reviewBodyOfEntry is a review's body whose Legion footer names session, head and entry as the
-// entry of the round the review is of, the number the reviewer's task names (reviewround.EntryLabel),
-// written as the reviewer's texts have an agent write it, a quoted number (`"entry":"<n>"`). A
-// fixture about a review of the round that stands writes roundReviewBody, which reads that number;
-// one about a review of another round names that round's here.
-func reviewBodyOfEntry(said, session, head string, entry int64) string {
-	return said + "\n\n<!-- legion: {\"session\":\"" + session + "\",\"phase\":\"review\",\"head\":\"" + head + "\",\"entry\":\"" + strconv.FormatInt(entry, 10) + "\"} -->"
+// submittedAt is the daemon's record of a review submitted at head for by while by served entry.
+func submittedAt(by claim.Token, head string, entry int64) *record.SubmittedReview {
+	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
 }
 
-// roundReviewBody is the body of session's review of the round that stands, as the reviewer
-// writes it for the task it was given: its footer names the entry LEGION-208's reviewer row holds
-// when the review is built (record.PhaseRow.Entry), the number that task names. It is the one
-// helper of this package through which a fixture of the reviewer's own review ("ses-reviewer",
-// the session seedRoundOneRows records on the reviewer's claim) names its entry, and through which
-// a fixture of another session's review names the same entry, so that only the session tells the
-// two apart. Build the review after the round's entry is raised.
-func roundReviewBody(t *testing.T, pool *pgxpool.Pool, session, said, head string) string {
+// roundSubmitted is the daemon's record of by's review of the round that stands, submitted while
+// by served the entry LEGION-208's reviewer stands on when the review is built, its run's
+// (entryOf, record.RunEntry.Entry). Build the review after the round's entry is raised.
+func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head string) *record.SubmittedReview {
 	t.Helper()
-	return reviewBodyOfEntry(said, session, head, phaseRowOf(t, pool, claim.RoleReviewer).Entry)
+	return submittedAt(by, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
 }
 
-// commentBody is reviewBody for the reviewer's COMMENT: its Legion footer names the reviewer's
-// session and no head, since a comment reads no head the round could be decided on.
-func commentBody(said string) string {
-	return said + "\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\"} -->"
-}
-
-// reviewBodyOf is reviewBody for a review the review App submitted and what the author said for
-// anyone else's: a person writes no Legion footer, and their review decides on the commit_id the
-// webhook carried it with (refusesRound).
-func reviewBodyOf(author, said, head string) string {
+// submittedBy is the record reviewerSubmitted gives a review the review App submitted, and none for
+// anyone else's: a person's review decides on the commit_id the webhook carried it with
+// (refusesRound).
+func submittedBy(author, head string) *record.SubmittedReview {
 	if author == testReviewApp {
-		return reviewBody(said, head)
+		return reviewerSubmitted(head)
 	}
-	return said
+	return nil
 }
 
 // mergingEngine is an engine of a gated project with a fixed clock, which the tests that drive an
@@ -115,25 +135,210 @@ func mergingEngineAt(now time.Time) *Engine {
 		ProductionCheckRole: claim.RoleTester,
 		Deployment:          deploymentRoles(),
 		Clock:               func() time.Time { return now },
-	}, nil)
+	}, nil, testCore)
 }
 
-// applyFacts applies each fact to pool through engine, failing the test on an error, and returns
-// the fact's result. The boot's open of each run no start counted comes before each fact
-// (bootBefore), as it comes before any fact the daemon applies, and what the fact left is kept
-// for the next pass's check (factLeft).
+// applyFacts is applyFactsRaw that then ends the join of each task whose step waits for one
+// (joinsEndAll), as the outbox's row of that join ends it: a task that starts on a branch of its
+// own starts its step when its join ends, so a test whose fact starts such a task reads the plan
+// as the start left it once the join ended. A test of the wait itself applies its facts raw.
 func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
+	raw := applyFactsRaw(t, pool, engine)
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
+		result := raw(id, fact)
+		joinsEndAll(t, pool, engine)
+		return result
+	}
+}
+
+// applyFactsRaw applies each fact to pool through engine, failing the test on an error, and
+// returns the fact's result. The boot's open of each run no start counted comes before each fact
+// (bootBefore), as it comes before any fact the daemon applies, and what the fact left is kept
+// for the next pass's check (factLeft). A plan given carries the read of the plan in force that
+// register_plan makes before its fact (heldAsRead), from the plans given through the same apply.
+// A completion applies as the route applies it (completeRaw), so a table of facts of every kind
+// applies each as the daemon does.
+func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
+	documents := map[string]plan.Plan{}
+	return func(id string, fact intake.Fact) intake.Result {
+		t.Helper()
+		if done, ok := fact.(intake.HandoffComplete); ok {
+			return completeRaw(t, pool, engine, id, done)
+		}
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
-		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
+		fact = heldAsRead(t, pool, documents, fact)
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
 		factLeft(t, pool)
 		return result
 	}
+}
+
+// complete applies fact, a phase worker's completion, under id as the completion route applies
+// it (internal/api's handoff.go): the workflow core's runner over engine first (completion), then
+// engine and admission, in the fact's own transaction, with the boot's pass before it and the
+// joins its start waits for ended after it, as applyFacts gives every other fact.
+func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
+	t.Helper()
+	result := completeRaw(t, pool, engine, id, fact)
+	joinsEndAll(t, pool, engine)
+	return result
+}
+
+// completeRaw is complete with the joins left waiting, as applyFactsRaw leaves them.
+func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
+	t.Helper()
+	bootBefore(t, pool, engine)
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("ApplyFact %s: %v", id, err)
+	}
+	factLeft(t, pool)
+	return result
+}
+
+// completion is the handler the completion route applies a completion under id through: the
+// workflow core's runner over engine (runnerOf), given each completion as the route sends it
+// (routed).
+func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
+	return routedCompletion{workflowcore.Completion(runnerOf(corePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
+}
+
+// adapterStore is the store the workflow core's adapter reads over engine: engine's own, less the
+// counter of a test that counts the engine's reads up to a start (pullReads), so the count is of
+// the engine's start path alone, not of the core's load of its state.
+func adapterStore(engine *Engine) record.Store {
+	if reads, ok := engine.store.(*pullReads); ok {
+		return reads.Store
+	}
+	return engine.store
+}
+
+// runnerOf is the workflow core's runner of core, the adapter over engine's writes, on engine's
+// clock, as the daemon builds it over its own engine (internal/daemon's openWorkflow).
+func runnerOf(pool corerun.Pool, core workflowcore.Core, engine *Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, core).WithClock(engine)
+}
+
+// testCore is the workflow core of each engine this package's tests build (CoreDoor), as
+// internal/workflow/workflowtest's Core builds it for other packages' tests: the adapter over the
+// engine's store less a test's counter of the engine's own reads (adapterStore), so that count is
+// of the engine's start path alone, and the core's runner on the engine's clock. The engine applies
+// each event in its fact's transaction (corerun.Runner.ApplyIn), which takes no pool, so the runner
+// holds none.
+func testCore(_ record.Store, e *Engine) CoreEvents {
+	core := workflowcore.New(adapterStore(e), e)
+	return workflowcore.NewEvents(workflowcore.Runner(nil, core).WithClock(e), core)
+}
+
+// routedCompletion is runner, the runner's handler, given each completion as the route sends it.
+type routedCompletion struct{ runner intake.Handler }
+
+func (c routedCompletion) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if done, ok := fact.(intake.HandoffComplete); ok {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, done.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		var stored *record.StoredPlan
+		if issue != nil {
+			if stored, err = records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		fact = routed(done, issue, stored)
+	}
+	return c.runner.Apply(ctx, tx, fact)
+}
+
+// routed is fact as the route sends it of issue and its plan stored (each nil where the store
+// holds none). A test's completion names the generation of the run its claim serves (Generation)
+// and leaves Serving unset, where the route sets both to it. It leaves OwnClaim unset, which the
+// route reads off the claim (api's ownClaim). Of a plan of one task it names no task, where the
+// route names the task it stands on whatever the plan's count of tasks (api's handoffPosition).
+// A completion naming a handoff record of a phase whose record its role writes carries the
+// report the route wrote that record from, which a test that names a record leaves empty.
+func routed(fact intake.HandoffComplete, issue *record.Issue, stored *record.StoredPlan) intake.HandoffComplete {
+	if fact.Serving == 0 {
+		fact.Serving = fact.Generation
+	}
+	if fact.Report == "" && fact.HandoffRecord != "" && writesRecord(fact.Role, issue) {
+		fact.Report = `{"head":` + strconv.Quote(fact.Commit) + `}`
+	}
+	if issue != nil {
+		if project, err := claim.ProjectToken(issue.Project); err == nil {
+			own, err := claim.NewToken(project, issue.Key, fact.Role)
+			fact.OwnClaim = fact.OwnClaim || (err == nil && own == fact.Claim)
+		}
+	}
+	if fact.Task == "" && stored != nil && len(stored.Tasks) == 1 {
+		fact.Task = stored.Tasks[0].Task
+	}
+	return fact
+}
+
+// writesRecord says role's completion is of a phase whose handoff record it writes
+// (phase.Handoff): a role of the deployment or of the plan writes none, nor does the implementer
+// of a retro, the implementer's completion while issue stands in retro or merging.
+func writesRecord(role claim.Role, issue *record.Issue) bool {
+	for _, p := range []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing} {
+		if _, writer, _ := phase.Handoff(p); writer == role {
+			return role != claim.RoleImplementer || issue == nil || (issue.Phase != phase.Retro && issue.Phase != phase.Merging)
+		}
+	}
+	return false
+}
+
+// heldAsRead is fact, where it is a plan given that carries no read of the plan in force
+// (intake.PlanGiven.Held), with the read register_plan makes before its fact (api's heldAt): the
+// version in force at its generation, and, where the version given is a later version of the same
+// document, that version's tasks as the plan given at that version holds them. documents is every
+// plan given through the same apply, by issue, document and version, which stands for what
+// Dispatch serves of each version; heldAsRead adds fact's own. A version in force no give wrote,
+// one a test seeded, reads as blocks that name no part, parent or owner. A fact that carries a
+// read keeps it, so a test can give the read of a version that is no longer in force.
+func heldAsRead(t *testing.T, pool *pgxpool.Pool, documents map[string]plan.Plan, fact intake.Fact) intake.Fact {
+	t.Helper()
+	given, ok := fact.(intake.PlanGiven)
+	if !ok {
+		return fact
+	}
+	documents[documentKey(given.Issue, given.Plan.ArtifactID, given.Plan.Version)] = given.Plan
+	if given.Held.ArtifactID != "" {
+		return fact
+	}
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("read the plan in force of %s as register_plan reads it: %v", given.Issue, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stored, err := record.NewStore().Plan(ctx, tx, given.Issue, given.Generation)
+	if err != nil {
+		t.Fatalf("read the plan in force of %s at generation %d as register_plan reads it: %v", given.Issue, given.Generation, err)
+	}
+	if stored == nil || stored.Version.ArtifactID == "" {
+		return fact
+	}
+	inForce := stored.Version
+	given.Held = intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}
+	if inForce.ArtifactID == given.Plan.ArtifactID && inForce.Version < given.Plan.Version {
+		if read, ok := documents[documentKey(given.Issue, inForce.ArtifactID, inForce.Version)]; ok {
+			given.Held = intake.HeldPlanOf(read)
+		}
+	}
+	return given
+}
+
+// documentKey is the key heldAsRead keeps the plan given at version of issue's document artifactID
+// under.
+func documentKey(issue, artifactID string, version int) string {
+	return issue + " " + artifactID + "@" + strconv.Itoa(version)
 }
 
 // namedReport is fact with the check instance a report names, as the route sends it: the route

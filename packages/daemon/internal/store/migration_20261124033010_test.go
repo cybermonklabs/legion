@@ -91,6 +91,7 @@ func TestThePlanWayBacksRunOnceForEachProjectOfADatabase(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	undoTaskAttestations(t, store)
 	givers := wayBackOf(t, planEarlierGiversVersion, "the givers of a plan version")
 	plans := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	for _, project := range []string{"LEGION", "OTHER"} {

@@ -86,7 +86,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster",
+		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
 		"envoy-infra:aws:DispatchBroker",
@@ -99,6 +99,13 @@ func TestSchemaTypes(t *testing.T) {
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
+	// A Legion state token names its project, the daemon URL it is presented to and its secret,
+	// and the secret's path is marked secret, as chatTokenSecret is (daemon API contract entry
+	// 20261130025255); the URL is plain, since Dispatch's own setting shows it.
+	token := s.Types["envoy-infra:gcp:DispatchLegionStateToken"]
+	require.ElementsMatch(t, []string{"project", "stateUrl", "secret"}, token.Required)
+	require.True(t, token.Properties["secret"].Secret)
+	require.False(t, token.Properties["stateUrl"].Secret)
 	client := s.Types["envoy-infra:aws:TaskClient"]
 	require.ElementsMatch(t, []string{"key", "securityGroupId"}, slices.Collect(maps.Keys(client.Properties)))
 	require.ElementsMatch(t, []string{"key", "securityGroupId"}, client.Required)
@@ -432,6 +439,22 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	// existingNetwork, databaseName and databaseUser are optional plain strings, not secret: the
+	// network decides which resources register and the lookup compares it before anything does, and
+	// the two names are the consumer's configuration. databasePassword, the login's password on an
+	// instance another program owns, is an optional secret string Input, which a consumer takes
+	// from that program's stack or its secret store.
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser"} {
+		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
+	databasePassword := dispatch.InputProperties["databasePassword"]
+	require.Equal(t, "string", databasePassword.Type)
+	require.False(t, databasePassword.Plain)
+	require.True(t, databasePassword.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "databasePassword")
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
@@ -483,6 +506,9 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 	// Only what has no safe value is required: the image, the machine id, the NATS URLs and the
 	// webhooks the listener serves, whose own inputs the resolver requires while one is listed.
 	require.ElementsMatch(t, []string{"machineId", "natsUrls", "image", "webhooks"}, listener.RequiredInputs)
+	require.Equal(t, "array", listener.InputProperties["administrators"].Type)
+	require.Equal(t, "string", listener.InputProperties["administrators"].Items.Type)
+	require.NotContains(t, listener.RequiredInputs, "administrators")
 	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn", "apiTokenSecretArn"} {
 		require.Equal(t, "string", listener.Properties[output].Type, output)
 	}

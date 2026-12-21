@@ -20,12 +20,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -37,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -100,9 +103,9 @@ type keptTelling struct {
 	prompt bool
 	hears  bool
 	// retold is whether this telling is one the machine's own take-back made a second time: a
-	// prompt under an id minted when a task was taken back (keptRun.resent), which carries the task
-	// of the row it was queued by again. It is the one extra telling to an architect the
-	// invariant accepts (held).
+	// prompt of a task the machine took back from its confirmation (keptRun.resent), which
+	// carries the task of the row it was queued by again. It is the one extra telling to an
+	// architect the invariant accepts (held).
 	retold bool
 	// afterFailedWrite is whether this telling repeats, to the same architect, a catch-up whose own
 	// telling write failed (keptForgetStore.tellingFailed): the publish reached the architect and
@@ -551,7 +554,7 @@ func (c *keptConn) standDown(gate *keptGate) bool {
 	return true
 }
 
-func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	c.mu.Lock()
 	gate := c.gate
 	c.gate = nil
@@ -565,10 +568,10 @@ func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) error
 	case <-ctx.Done():
 		// The send's own deadline (supervise.Timeouts.RPC) ran out while the gate held it, which
 		// the daemon reads as the transport losing the frame.
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	if gate.refusal != nil {
-		return *gate.refusal
+		return "", *gate.refusal
 	}
 	return c.Conn.Prompt(ctx, deliveryID, message)
 }
@@ -729,8 +732,8 @@ type keptDeparture struct {
 type keptRun struct {
 	t *testing.T
 	// ctx is the run's own calls' context — its facts, reads, writes and row runs — with a hold
-	// mark of its own (store.ForConcurrentWorker), so the pool refuses one of them a second
-	// connection while another holds one (store.ErrNestedAcquire). It is the mark of one
+	// mark of its own (pg.Worker), so the pool refuses one of them a second
+	// connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine the run starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a run built on one passes whatever its calls do
 	// (TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext).
@@ -776,10 +779,11 @@ type keptRun struct {
 	sent    map[string]bool
 	keys    map[string]bool
 	applied map[string]bool
-	// resent is the outbox row the task of each delivery the machine minted for itself came from,
-	// by the id it minted: a take-back gives the task a new id the shim has no record of
-	// (supervise's takeBackPending, interrupted), so a prompt under one of these is the task of a
-	// row long finished, told again to the architect that was prompted with it before.
+	// resent is the outbox row the task of each delivery the machine took back from its
+	// confirmation came from, by the delivery's id, which the task keeps: the late refusal ended the
+	// shim's record of the id and a death's relaunch brings a shim with none (supervise's
+	// takeBackPending, interrupted), so the next prompt under the id is the task of a row long
+	// finished, told again to the architect that was prompted with it before.
 	resent map[string]int64
 	// refused is every driven tree whose catch-up a holder's refusal or the listener's grant
 	// finished undelivered while its root heard, which quiesce ends with that architect's relaunch
@@ -876,7 +880,7 @@ type keptRun struct {
 // PostgreSQL, and holds each run to the invariant after every step:
 //
 //   - no decision is told twice (a start task prompt or a published catch-up naming it again),
-//     save for a task the machine itself took back and sent again under a new id, which its
+//     save for a task the machine itself took back from its confirmation and sent again, which its
 //     architect may hear once more and no oftener (tell, held);
 //   - every catch-up telling names the generation its root stood at when the daemon decided to
 //     send it — read where its publish began, not once the publish returned, since the publish is
@@ -923,8 +927,9 @@ type keptRun struct {
 // the grandchild, a person's todo that orphans the parked child of a tree nobody runs, a person's
 // re-parenting of the queued root under a live tree, which admission adopts, the expiry of the
 // root's linger, which closes the tree for good and hands over what it still had in the workflow
-// (closeTree), one supervise or notice row of a driven tree that a lane could claim, run in no
-// particular order (finished, or its finish lost to a crash), several such rows run at once, one
+// (closeTree; each hand-over above is that same close, led by the member it names: closeTheTree),
+// one supervise or notice row of a driven tree that a lane could claim, run in no particular order
+// (finished, or its finish lost to a crash), several such rows run at once, one
 // catch-up run with its publish held open for another operation, an architect's agent coming up
 // on its launch, the ready fact the daemon's terminal hook then tells the workflow, its turn on
 // the task it holds, a turn the agent started on its own while a task nobody sent waits on the
@@ -940,9 +945,10 @@ type keptRun struct {
 //
 // The close is the real one: the linger's expiry fact (intake.LingerExpired), whose
 // warnKeptDecisionsOfAClosedTree names every decision the tree still owes and whose hand-overs
-// the run then applies as Dispatch's labelled todos. Its log is read as far as the invariant
-// needs: a close must name every decision of its tree still owed, in a line of its own
-// (closeTree). What its tree_close rows then do — retiring each claim and running the tree's
+// the run then applies as Dispatch's labelled todos. It is the one writer of a hand-over row here,
+// as in production (workflow's lingerExpired, through handOver). Its log is read as far as the
+// invariant needs: a close must name every decision of its tree still owed, in a line of its own
+// (closeTheTree). What its tree_close rows then do — retiring each claim and running the tree's
 // cleanup through its lifecycle — is left to the tests of that machinery, so those rows are taken
 // off with the ones this run does not drive.
 //
@@ -1047,10 +1053,10 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	records := &keptForgetStore{Store: base}
 	closeLog := &keptLog{}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		slog.New(slog.NewJSONHandler(closeLog, nil)))
+		slog.New(slog.NewJSONHandler(closeLog, nil)), workflowtest.Core)
 	trees := outboxTreeStore(t, pool, keptRoot)
 	run := &keptRun{
-		t: t, ctx: store.ForConcurrentWorker(ctx), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
+		t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
 		pool: pool, records: records,
 		engine: engine,
 		// Admission runs over the project key the records carry, which is what its own reads of the
@@ -1156,7 +1162,8 @@ func (l *keptLog) mark() int {
 // (blockers.Holds). The engine of this run reads the mirror under its own project key
 // ("legion"), as the daemon's own does, so what holds a member here is admission's reading
 // alone: the linger's close hands over what its own reading finds unfinished, and the member a
-// blocker holds is handed over by the step that writes that hand-over (handOverChildWithoutItsRun).
+// blocker holds is put at phase.Admitted by the step that leads that close
+// (handOverChildWithoutItsRun), which the close then hands over.
 func (r *keptRun) mirror(key, status string, seq int64, waits ...string) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutDispatchIssue(r.ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
@@ -1180,7 +1187,7 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, nil, "legion", r.stateDir, quietLogger())
+	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		// The daemon's own readings of whether a root architect's task may be sent and of what that
@@ -1192,9 +1199,10 @@ func (r *keptRun) restart() {
 		PluginContract: 24,
 		// The supervisor runs on the run's own mark (r.ctx), and each goroutine a machine starts —
 		// a timer's firing, a prompt's send, whose outcome is a delivery write — takes a mark of its
-		// own, as the daemon gives it (daemon.go's supervise.Deps). Without it every such goroutine
-		// would share the run's mark (Machine.worker) and collide with the run's own reads.
-		Worker: store.ForConcurrentWorker,
+		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). Without it every
+		// such goroutine would share the run's mark (Machine.worker) and collide with the run's own
+		// reads.
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	r.t.Cleanup(sup.stop)
 	var unfinished []claim.Token
@@ -1212,6 +1220,7 @@ func (r *keptRun) restart() {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	if len(unfinished) > 0 {
 		boot := &supervision{log: quietLogger(), supervisor: sup}
@@ -1629,7 +1638,11 @@ func (r *keptRun) park() {
 	}
 	r.root.issue.Phase, r.root.issue.Status, r.root.issue.LingerUntil = phase.Done, status, nil
 	if lingers {
-		until := time.Now().Add(time.Hour)
+		// The linger's close (closeTheTree) is the expiry the outbox's linger row applies, which
+		// comes due at the deadline, so the deadline is the park's own moment: the linger has run
+		// out once the park is recorded, and what the root still waits for is that row's fact,
+		// which closes the tree and writes its hand-over rows (workflow's lingerExpired).
+		until := time.Now()
 		r.root.issue.LingerUntil = &until
 	}
 	r.putRoot()
@@ -1703,7 +1716,7 @@ func (r *keptRun) readmitRoot() error {
 // (its nextSlotIndex): the slots a run holds are not a run of indexes from zero once a root in
 // the middle of them has given its own back, and the column is unique.
 func (r *keptRun) takeSlot(key string) error {
-	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		slots, err := r.records.Slots(r.ctx, tx)
 		if err != nil {
 			return err
@@ -1727,7 +1740,7 @@ func (r *keptRun) takeSlot(key string) error {
 // ended confirm it once every claim of the tree has retired (store.CleanupReservedTree). Those
 // rows are among the ones this run does not drive, so their one lasting mark is written here.
 func (r *keptRun) closeTreeLifecycle(key string) {
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		lifecycle, err := treelifecycle.ReserveCleanup(r.ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			return err
@@ -1780,15 +1793,21 @@ func keptCount(kept *record.KeptDecisions) int {
 	return len(kept.Decisions)
 }
 
-// handOverEnabled is whether the close of the root's linger has this member to hand over: it
-// still stands in the root's tree, in the workflow, and the root lingers, under whichever of the
-// two rules the root's own status picks (workflow's unfinishedHandOvers). A root that stayed done
-// hands over every such member, whatever phase it stands in (handsOverEveryMember). A root a
-// person parked hands over only a member standing at phase.Merging whose pull request is
-// still open: a re-admission of that root resumes a member of any other phase where it stood, and
-// the one thing it cannot do is arm again the merge the park disarmed.
+// handOverEnabled is whether the model's rule names this member for the close of the root's linger
+// to hand over: it still stands in the root's tree, in the workflow, the root lingers and its tree
+// has not closed at this generation, under whichever of two rules the root's own status picks. In
+// the model, a root that stayed done hands over every such member, whatever phase it stands in
+// (handsOverEveryMember), as production's unfinishedHandOvers does. In the model, a root a person
+// parked hands over only a member standing at phase.Merging whose pull request on its issue branch
+// is still open (pullRequestOpen). Production's rule for a parked root is wider: it reads the pull
+// request of the member's task that merges, and hands over a member whose pull request merged
+// while a linked pull request of its set still holds the close too (workflow's mergeToLand). The
+// model's rule only decides which member a hand-over step may name and what the close must hand
+// over; the close itself makes every hand-over production makes, and the run applies each one
+// (closeTheTree reads the close's own status rows). A hand-over is the close's alone, so once the
+// tree has closed at this generation no member is left for one.
 func (r *keptRun) handOverEnabled(member *keptTree) bool {
-	if member.handed || !r.root.issue.Lingers() || record.OutOfWorkflow(member.issue.Status) {
+	if member.handed || !r.root.issue.Lingers() || r.closed[r.root.issue.Generation] || record.OutOfWorkflow(member.issue.Status) {
 		return false
 	}
 	return r.handsOverEveryMember() || (member.issue.Phase == phase.Merging && r.pullRequestOpen(member.key))
@@ -1803,13 +1822,14 @@ func (r *keptRun) handsOverEveryMember() bool {
 	return r.root.issue.Lingers() && r.root.issue.Status == "done"
 }
 
-// pullRequestOpen is whether the record holds an open pull request for key, which is the one fact
-// the narrow rule reads that record.Issue does not carry (record.Store.PullRequest).
+// pullRequestOpen is whether the record holds an open pull request for key's merge, the pull request
+// of the task that merges (record.Store.MergePullRequest), which is the one fact the narrow rule
+// reads that record.Issue does not carry.
 func (r *keptRun) pullRequestOpen(key string) bool {
 	var pr *record.PullRequest
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.PullRequest(r.ctx, tx, key)
+		pr, err = r.records.PullRequestOnBranch(r.ctx, tx, key, claim.IssueBranch(key))
 		return err
 	}); err != nil {
 		r.fatalf("read the pull request of %s: %v", key, err)
@@ -1817,15 +1837,19 @@ func (r *keptRun) pullRequestOpen(key string) bool {
 	return pr != nil && pr.State == record.PullRequestOpen
 }
 
-// handOverChild is the linger's end for the child, which carries its run into the tree of its own
-// (record.Issue.CarriesRun: it stands in a phase).
+// handOverChild is the linger's end that hands the child over, which carries its run into the
+// tree of its own (record.Issue.CarriesRun: it stands in a phase).
 func (r *keptRun) handOverChild() { r.handOverMember(r.child, keptRoot, true) }
 
-// handOverChildWithoutItsRun is the linger's end for a child that carries no run: one still at
-// phase.Admitted that an issue Dispatch has not finished holds there (blockers.Holds), which is
-// the one admitted member a close hands to Legion (workflow's unfinishedHandOvers). Its new root
-// starts nothing until that issue closes, so it waits in the line, and the decisions a person
-// made on it are owed to the architect that root will have.
+// handOverChildWithoutItsRun is the linger's end that hands over a child that carries no run: one
+// still at phase.Admitted that an issue Dispatch has not finished holds there (blockers.Holds). In
+// the model this step is the one way a member reaches the close at phase.Admitted. Production's
+// close under a done root hands over every member still in the workflow, at any phase, admitted
+// among them (workflow's unfinishedHandOvers); the model offers this step only under such a root
+// (handsOverEveryMember). The child is put there before the close runs, since the close decides
+// what it hands over from where each member stands. Its new root starts nothing until that issue
+// closes, so it waits in the line, and the decisions a person made on it are owed to the architect
+// that root will have.
 func (r *keptRun) handOverChildWithoutItsRun() {
 	r.child.issue.Phase = phase.Admitted
 	r.putIssue(r.child.issue)
@@ -1833,22 +1857,23 @@ func (r *keptRun) handOverChildWithoutItsRun() {
 	r.handOverMember(r.child, keptRoot, false)
 }
 
-// handOverGrandchild is the linger's end for the grandchild below the child, handed over beside
+// handOverGrandchild is the linger's end that hands over the grandchild below the child, beside
 // its parent: whichever of the two the seed re-admits first, what a person decided on the
 // grandchild is owed to the grandchild's own architect.
 func (r *keptRun) handOverGrandchild() { r.handOverMember(r.grandchild, keptChild, true) }
 
-// handOverMember is the linger's end for one member still in the workflow: the durable fence and
-// the Dispatch status write the workflow queues (its handOver), and then the labelled todo
-// Dispatch shows for it, which admission re-admits as a root of its own — carrying its run
-// (readmit's orphan branch) or not — and promotes when nothing holds it in the line. From here
-// that member is a root with an architect of its own, and a decision a person made on its asks
-// that the hand-over finds still owed inside the old tree is owed to that architect instead
-// (noteMoves).
+// handOverMember is the linger's end that hands member over: the tree's close, the real linger
+// expiry (closeTheTree), which writes the durable fence and the Dispatch status write of every
+// member it hands over in the transaction that closes the tree, the one place production writes a
+// hand-over row (workflow's lingerExpired, through handOver); then the labelled todo Dispatch shows
+// for each of them, member's first, which admission re-admits as a root of its own — carrying its
+// run (readmit's orphan branch) or not — and promotes when nothing holds it in the line. From here
+// each is a root with an architect of its own, and a decision a person made on its asks that the
+// hand-over finds still owed inside the old tree is owed to that architect instead (noteMoves).
 //
-// The status write itself goes to Dispatch, which this run does not drive, so the row is taken off
-// with the others the run leaves to their own tests (deliverRowsTheRunDoesNotDrive) and the event
-// it would make is applied here, which is the path a person's label takes.
+// The status writes themselves go to Dispatch, which this run does not drive, so their rows are
+// taken off with the others the run leaves to their own tests (deliverRowsTheRunDoesNotDrive) and
+// the events they would make are applied here, which is the path a person's label takes.
 func (r *keptRun) handOverMember(member *keptTree, parent string, withRun bool) {
 	if err := r.handOverMemberErr(member, parent, withRun); err != nil {
 		r.fatalf("hand %s over: %v", member.key, err)
@@ -1858,30 +1883,15 @@ func (r *keptRun) handOverMember(member *keptTree, parent string, withRun bool) 
 // handOverMemberErr is handOverMember without the test's own end: the steps that run a hand-over
 // inside another operation's window run it on a goroutine of their own, or with a confirmation
 // waiting behind it, where a failure is the step's to report (raceRow, handOverInsideAHeldTask).
+// parent is the parent the member's labelled todo names, which closeTheTree reads from the member.
 func (r *keptRun) handOverMemberErr(member *keptTree, parent string, withRun bool) error {
-	now := time.Now()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutHandover(r.ctx, tx, record.Handover{Issue: member.key, Tree: r.root.issue.Tree,
-			Generation: r.root.issue.Generation}); err != nil {
-			return err
-		}
-		row, err := record.NewOutboxRow(member.key, record.HandOverStatusWrite("todo", member.issue.Status,
-			r.root.issue.Tree, r.root.issue.Generation), now)
-		if err != nil {
-			return err
-		}
-		return r.records.Enqueue(r.ctx, tx, row)
-	}); err != nil {
-		return fmt.Errorf("write the hand-over of %s: %w", member.key, err)
-	}
-	if err := r.applyHandOverEventErr(member, parent); err != nil {
+	if err := r.closeTheTree(member); err != nil {
 		return err
 	}
-	r.counts.handovers++
 	if !withRun {
 		r.counts.handoversWithoutRun++
 	}
-	r.tracef("hand-over member=%s with-run=%t tree=%s generation=%d status=%s phase=%s last-row=%d", member.key,
+	r.tracef("hand-over member=%s parent=%s with-run=%t tree=%s generation=%d status=%s phase=%s last-row=%d", member.key, parent,
 		withRun, member.issue.Tree, member.issue.Generation, member.issue.Status, member.issue.Phase, r.lastRow())
 	return nil
 }
@@ -2061,24 +2071,39 @@ func (r *keptRun) closeEnabled() bool {
 	return r.root.issue.Lingers() && !r.closed[r.root.issue.Generation]
 }
 
-// closeTree is the linger's expiry, the fact the outbox's linger row applies: the tree closes for
-// good, every decision it still owes is named in a line of its own
+// closeTree is the linger's expiry as a step of its own (closeTheTree), which names no member to
+// hand over first.
+func (r *keptRun) closeTree() {
+	if err := r.closeTheTree(nil); err != nil {
+		r.fatalf("%v", err)
+	}
+}
+
+// closeTheTree is the linger's expiry, the fact the outbox's linger row applies: the tree closes
+// for good, every decision it still owes is named in a line of its own
 // (warnKeptDecisionsOfAClosedTree), and each member the rule its root's status picks names is
-// handed to Legion, whose status write this run applies as Dispatch's labelled todo. The close
-// must name every decision of its tree still owed; one it passes over in silence is one it leaves
-// behind with nobody told (owedOfTheClosingTree).
+// handed to Legion, whose status write this run applies as Dispatch's labelled todo — first's
+// first, where a hand-over step named it, and then the others in a fixed order. The close writes
+// every hand-over row of the tree in its own transaction (workflow's lingerExpired, through
+// handOver), which is the one place production writes one, so every hand-over of this run comes
+// from here. The close must name every decision of its tree still owed; one it passes over in
+// silence is one it leaves behind with nobody told (owedOfTheClosingTree).
 //
 // It must also hand over every member handOverEnabled names, which is the model's statement of the
 // rule: a root that stayed done hands over each member it leaves in the workflow, and a root a
 // person parked hands over the member awaiting its merge on an open pull request. That member is
 // the one the close strands for good when it passes it over — the linger disarmed its merge, only
 // a merger's READY arms one again, and this close takes its claims and its workspace — and the
-// decisions kept on it go with it.
+// decisions kept on it go with it. A hand-over step names a member the rule names; one it names
+// that the rule does not is the model's own error.
 //
 // What the close's tree_close rows then do — retiring each claim and running the tree's cleanup
 // through its lifecycle — is the tree lifecycle's own machinery, with tests of its own, so those
 // rows are taken off with the ones this run does not drive.
-func (r *keptRun) closeTree() {
+//
+// It answers its failure rather than ending the test, for the steps that run a hand-over inside
+// another operation's window (handOverMemberErr).
+func (r *keptRun) closeTheTree(first *keptTree) error {
 	generation := r.root.issue.Generation
 	narrow := !r.handsOverEveryMember()
 	var mustHandOver []*keptTree
@@ -2087,22 +2112,25 @@ func (r *keptRun) closeTree() {
 			mustHandOver = append(mustHandOver, member)
 		}
 	}
+	if first != nil && !slices.Contains(mustHandOver, first) {
+		return fmt.Errorf("the hand-over of %s at generation %d is none the close of %s would make", first.key, generation, keptRoot)
+	}
 	r.closed[generation] = true
 	owed := r.owedOfTheClosingTree()
 	mark := r.closeLog.mark()
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
 		intake.LingerExpired{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
-		r.fatalf("expire the linger of %s at generation %d: %v", keptRoot, generation, err)
+		return fmt.Errorf("expire the linger of %s at generation %d: %w", keptRoot, generation, err)
 	}
 	if err := r.readRank(); err != nil {
-		r.fatalf("rank the line after the linger ended: %v", err)
+		return fmt.Errorf("rank the line after the linger ended: %w", err)
 	}
 	logged := r.closeLog.since(mark)
 	r.counts.closes++
 	r.tracef("close tree=%s generation=%d owed=%s", keptRoot, generation, keptElsewhere(owed))
 	for _, ref := range owed {
 		if !strings.Contains(logged, ref) {
-			r.fatalf("the close of %s said nothing of %s, which a person decided on an issue of that tree and nobody "+
+			return fmt.Errorf("the close of %s said nothing of %s, which a person decided on an issue of that tree and nobody "+
 				"in it has been told: a tree closes for good, so its close names every decision it still owes, as the one it "+
 				"hands to a child's own tree or as one it leaves standing\n\nthe close logged:\n%s",
 				keptRoot, ref, logged)
@@ -2110,7 +2138,11 @@ func (r *keptRun) closeTree() {
 	}
 	// Each member the close hands to Legion is re-admitted by the labelled todo Dispatch then
 	// shows for it, which is what carries it into a tree of its own.
-	for _, member := range []*keptTree{r.child, r.grandchild, r.queued} {
+	order := []*keptTree{r.child, r.grandchild, r.queued}
+	if first != nil {
+		order = append([]*keptTree{first}, slices.DeleteFunc(order, func(member *keptTree) bool { return member == first })...)
+	}
+	for _, member := range order {
 		if member.handed || !r.handedOverByTheClose(member.key) {
 			continue
 		}
@@ -2118,7 +2150,9 @@ func (r *keptRun) closeTree() {
 		if member.key == keptGrandchild {
 			parent = keptChild
 		}
-		r.applyHandOverEvent(member, parent)
+		if err := r.applyHandOverEventErr(member, parent); err != nil {
+			return err
+		}
 		r.counts.handovers++
 		r.tracef("the close handed %s to Legion: tree=%s generation=%d phase=%s", member.key, member.issue.Tree,
 			member.issue.Generation, member.issue.Phase)
@@ -2127,7 +2161,7 @@ func (r *keptRun) closeTree() {
 		if r.handedOverByTheClose(member.key) {
 			continue
 		}
-		r.fatalf("the close of %s at generation %d handed %s to nobody, though it stands at %s in status %s in the "+
+		return fmt.Errorf("the close of %s at generation %d handed %s to nobody, though it stands at %s in status %s in the "+
 			"closing tree: this close took its claims and its workspace, and a root parked at %s arms no merge again, "+
 			"so a member the rule names is left with nothing that would ever run it and the decisions kept on it with it",
 			keptRoot, generation, member.key, member.issue.Phase, member.issue.Status, r.root.issue.Status)
@@ -2135,6 +2169,7 @@ func (r *keptRun) closeTree() {
 	if narrow && len(mustHandOver) > 0 {
 		r.counts.mergeReadyHandOvers += len(mustHandOver)
 	}
+	return nil
 }
 
 // owedOfTheClosingTree is every tracked decision still owed whose issue stands in the closing
@@ -3150,7 +3185,6 @@ func (r *keptRun) busyRefusalAfterAConfirmation(tree *keptTree) {
 	// The agent's busy answer to the prompt held open, which takes that confirmation back.
 	close(gate.release)
 	r.waitMachines()
-	r.noteTakeBack(tree, sent)
 	// The turn ends, and its end sends the task again.
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	r.waitMachines()
@@ -3211,9 +3245,10 @@ func (r *keptRun) lateRefusalEnabled(tree *keptTree) bool {
 // task's and confirms, telling every decision the task names (tellKeptDecisions). The agent's own
 // answer to the prompt that task was sent under then arrives from the backlog of the connection
 // that replaced the one it was sent through, and says the agent was busy: that turn was not this
-// task's and the task was never read, so the machine takes the confirmation back under a new id
-// the shim has no record of (supervise's takesBackConfirmed, takeBackPending), and the write that
-// records it puts back every mark the confirmation told. The turn ends and the task goes again:
+// task's and the task was never read, so the machine takes the confirmation back, under the id the
+// task keeps, and the refusal ends the shim's record of that id (supervise's takesBackConfirmed,
+// takeBackPending), and the write that records it puts back every mark the confirmation told. The
+// turn ends and the task goes again:
 // the same decisions reach the same architect a second time, the accepted lesser fault — the
 // daemon cannot know whether the agent read the first (held).
 func (r *keptRun) lateRefusalAfterAConfirmation(tree *keptTree) {
@@ -3262,9 +3297,9 @@ func (r *keptRun) deathEnabled(tree *keptTree) bool {
 // deathInTheTasksTurn is the architect's process dying in the turn on its task, reported by the
 // runtime as the refusal's relaunch is (relaunchAfterRefusal). The turn starts, which confirms the
 // task and tells what it names, and the process is then found gone. Oh My Pi does not go on with
-// an interrupted turn, so the machine takes the task back under a new id the relaunched process's
-// shim has no record of (supervise's interrupted), and the write that records it puts back every
-// mark that confirmation told (putBackARetakenConfirmation). The relaunch's agent comes up and
+// an interrupted turn, so the machine takes the task back under its id, of which the relaunched
+// process's shim has no record (supervise's interrupted), and the write that records it puts back
+// every mark that confirmation told (putBackARetakenConfirmation). The relaunch's agent comes up and
 // its ready sends the task again, which tells the same decisions to the same architect a second
 // time: the accepted lesser fault, since the turn died and nobody can say what of it the agent
 // read.
@@ -3321,27 +3356,27 @@ func (r *keptRun) endTurnUnconfirmed(tree *keptTree, machine *supervise.Machine,
 		what, tree.key, sent, keptPendingID(machine.Claim()), machine.Claim().State)
 }
 
-// noteTakeBack records a task the machine took back under an id of its own: the outbox row that
-// task was queued by, which the new id no longer names, so a prompt under it is read as that
-// row's telling again and as the one extra telling its architect may hear (keptRun.resent,
-// observe, held). A take-back that kept the delivery's id (supervise's refused) records nothing:
-// the send that follows is the same prompt, which the shim answers without a second turn.
+// noteTakeBack records a task the machine took back from its confirmation (a late refusal, a death
+// in its turn) under the id it keeps: the outbox row that task was queued by, and that the next
+// prompt under the id is that row's telling again and the one extra telling its architect may hear
+// (keptRun.resent, observe, held), since the refusal ended the shim's record of the id and a death's
+// relaunch brings a shim with none. A take-back that left the confirmation standing records nothing.
 func (r *keptRun) noteTakeBack(tree *keptTree, before string) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
 		return
 	}
 	pending := machine.Claim().Pending
-	if pending == nil || pending.ID == before {
+	if pending == nil || pending.ID != before || !pending.ConfirmedAt.IsZero() {
 		return
 	}
 	row := keptRowOfDelivery(before)
 	if origin, minted := r.resent[before]; minted {
 		row = origin
 	}
-	r.resent[pending.ID] = row
-	r.tracef("take-back tree=%s delivery=%s waits as %s: the task of row %d, to be sent again", tree.key, before,
-		pending.ID, row)
+	r.resent[before] = row
+	delete(r.sent, before)
+	r.tracef("take-back tree=%s delivery=%s: the task of row %d, to be sent again", tree.key, before, row)
 }
 
 // keptArrived waits for the prompt a gate holds open, false for a send that never came.
@@ -3639,7 +3674,7 @@ func (r *keptRun) report() {
 // to another tree's architect, and any second telling to one architect, is a fault.
 //
 // A task the machine itself took back is the one second telling to one architect that is accepted
-// (retold), and at most one: the task goes again under a new id, naming the same decisions, to
+// (retold), and at most one: the task goes again under its id, naming the same decisions, to
 // the architect that was already prompted with it. The daemon takes a task back where it cannot
 // know whether the agent read it — a confirmation a refusal took back (the agent answered the
 // prompt busy from a turn of its own, or its shim replayed that answer after such a turn had
@@ -3774,9 +3809,9 @@ func keptRefs(decisions []record.ParkedDecision) string {
 // re-send a reconnect or a retried row makes is the same telling; a published notice carries the
 // outbox key of the row it is a copy of (record.Notice.Published), which the listener's role lane
 // and the hosts dedupe on, so a copy published under a key already delivered is too. A prompt
-// under an id the machine minted when it took a task back is a telling of its own, and the task
-// of the row that queued it (keptRun.resent): the shim has no record of that id, so the agent is
-// prompted again, which is the one extra telling the invariant accepts (held).
+// under an id of a task the machine took back from its confirmation is a telling of its own, and the
+// task of the row that queued it (keptRun.resent): the shim holds no record of that id any more, so
+// the agent is prompted again, which is the one extra telling the invariant accepts (held).
 //
 // One prompt comes from no row at all: the daemon's own delivery of what a relaunch ended, which a
 // claim holding no task is given at its ready (supervise's queueRelaunch, dispatch://INFRA-3276
@@ -3874,7 +3909,7 @@ func (r *keptRun) architectToHear(key string) bool {
 //
 // One second telling to one architect is accepted per cause, and only these: the task it was
 // already told is one the machine took back — a confirmation a refusal took back, or a turn its
-// process died in — and sent again under a new id (retold, keptRun.resent); or the catch-up that
+// process died in — and sent again under its id (retold, keptRun.resent); or the catch-up that
 // told it failed its own telling write (afterFailedWrite: its told mark did not commit after the
 // publish, and a drop deleted the untold row before its retry ran, so the decision stood kept and
 // a fresh catch-up named it again), which the architect ruled acceptable
@@ -4088,9 +4123,12 @@ func (r *keptRun) putIssue(issue record.Issue) {
 	}
 }
 
+// putIssueErr seeds issue standing at its phase (seedIssueAt), which moves its task and its runs
+// where an earlier seed of it stood elsewhere.
 func (r *keptRun) putIssueErr(issue record.Issue) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(r.ctx, tx, issue)
+		_, err := seedIssueAt(r.ctx, tx, r.records, issue, issue.Phase)
+		return err
 	})
 }
 
@@ -4241,13 +4279,13 @@ func (r *keptRun) tracef(format string, args ...any) {
 
 // worker is the context of a goroutine the run starts beside its own calls — a row run of the
 // step that runs rows beside each other (runTogether) — with a hold mark of its own
-// (store.ForConcurrentWorker), as each lane of the outbox takes in production. On r.ctx those
+// (pg.Worker), as each lane of the outbox takes in production. On r.ctx those
 // goroutines would share one mark: one's transaction would set it, and the pool would refuse
-// another a connection it does not hold (store.ErrNestedAcquire). The operation a publish races
+// another a connection it does not hold (poolguard.ErrNestedAcquire). The operation a publish races
 // against (keptPublisher.publish) runs on r.ctx: the publishing flow waits for it outside every
 // transaction, so nothing else on the run's mark runs beside it.
 func (r *keptRun) worker() context.Context {
-	return store.ForConcurrentWorker(r.ctx)
+	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
 // The kept-decision run's own context carries a hold mark, so the pool refuses a second
@@ -4277,9 +4315,9 @@ func TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) {
 		what string
 		ctx  context.Context
 	}{{"the run's own read", r.ctx}, {"a read on the supervisor's context, a machine goroutine's with no Deps.Worker", r.sup.ctx}} {
-		if _, err := r.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, store.ErrNestedAcquire) {
+		if _, err := r.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so nothing of this property can catch a goroutine that shares it",
-				shared.what, err, store.ErrNestedAcquire)
+				shared.what, err, poolguard.ErrNestedAcquire)
 		}
 	}
 	if r.sup.deps.Worker == nil {

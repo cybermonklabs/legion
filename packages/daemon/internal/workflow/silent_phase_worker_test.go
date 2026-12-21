@@ -32,9 +32,10 @@ type silentRun struct {
 // the run's change left it in.
 func (s silentRun) answer() bool {
 	if s.issue.Running == nil {
-		s.issue.Running = record.RunningOf(s.issue, false, nil)
+		s.issue.Running = record.RunningOf(record.PhaseCopy{Phase: s.issue.Phase, Hold: s.issue.Hold}, false, nil)
 	}
-	return SilentPhaseWorker(s.issue, s.root, s.gate, s.role, s.run, s.bound, s.now)
+	step, _ := readyStep(s.issue, s.role)
+	return SilentPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run, s.bound, s.now)
 }
 
 // aSilentImplementer is the rule's true case: the implementer of an issue in implementing, of a

@@ -1,4 +1,6 @@
 /** @stack real idempotency keys and one delivery proved against the server */
+import { IDEMPOTENCY_KEY_IN_FLIGHT, IDEMPOTENCY_RUN_LIMIT_MS } from "@legion/contracts";
+
 import {
   agentRow,
   getSentMessages,
@@ -65,8 +67,7 @@ async function plannerAttempts(
     .map(({ attempt, comment_id, state }) => ({ attempt, comment: comment_id, state }));
 }
 
-// @pr: A keyed write: a send whose answer is lost is tried again under its key and delivered once.
-test("a send whose answer is lost is tried again under its key, and delivered once @pr", async ({
+test("a send whose answer is lost is tried again under its key, and delivered once", async ({
   browser,
 }) => {
   await seedAgents();
@@ -211,8 +212,9 @@ test("a send held through a reload is resumed under its key, and delivered once 
 // A broadcast is keyed too, and the same loss of an answer is the same outcome: Dispatch made the
 // broadcast and sent every recipient their copy, and the repeat under that key is answered with it
 // rather than making a second one.
-// @pr: An idempotent repeat: a broadcast whose answer is lost is answered the original, so each agent hears it once.
-test("a broadcast whose answer is lost is tried again under its key, and each agent hears it once @pr", async ({
+// SLOW(>=2s): the row seeds two live sessions, opens the Agents page, and waits until the server
+// has delivered the replayed broadcast to both of them.
+test("a broadcast whose answer is lost is tried again under its key, and each agent hears it once", async ({
   browser,
 }) => {
   await seedAgents();
@@ -391,26 +393,31 @@ test("two live-view sends pressed during an outage go out in press order, each o
 });
 
 // A comment's @-mention is delivered once even when the page gives up on the comment while
-// Dispatch is still writing it. Dispatch is slow on its own side (the slow-write hook holds the
-// comment 18 s once its key is claimed, before the handler runs), so the page's attempt, silent
-// all that time, is cut off at the 15 s it waits on one silent attempt (`KEYED_SEND_ATTEMPT_MS`),
-// which its own clock is jumped past inside the hold. The first run still commits the comment and
-// answers; the page's repeat under the same key waits on it and is answered with the comment, and
-// the mention, sent after the first run's answer, reaches the session once.
-// SLOW(>=2s): the hook's 18 s hold is the server's own time, which no page clock can move, and the
-// row waits out the first run before its repeat is answered. The page's own 15 s cut-off is the
-// one `page.clock` drives, which lands it early in that hold.
+// Dispatch is still writing it. Dispatch is slow on its own side: the slow-write hook holds the
+// comment once its key is claimed, before the handler runs, for the hook's longest delay, so only
+// the row's disarm ends the hold. The page's attempt, silent all that time, is cut off at the 15 s
+// it waits on one silent attempt (`KEYED_SEND_ATTEMPT_MS`), which the row jumps the page's clock
+// past, and the page asks again under the same key. Dispatch answers that repeat
+// `409 KEY_IN_FLIGHT` while the first run is held: that answer is the repeat this row is about,
+// so the row waits for it before it ends the hold, and no runner's pace can move the repeat past
+// the first run. The first run then commits the comment and answers; the page's next repeat is
+// answered with the comment, and the mention, sent after the first run's answer, reaches the
+// session once.
+// SLOW(>=2s): the row seeds two live sessions, and the page waits out its one-second backoffs on
+// its running clock before each repeat: one for the repeat Dispatch answers in flight, one for
+// the repeat answered with the comment once the hold ends.
 test("a comment the page gives up on while Dispatch still writes it is answered from its key, its @-mention delivered once", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   const issueKey = await seedAgents();
   const path = `/api/v1/issues/${issueKey}/comments`;
-  await slowWrites("POST", path, 18_000);
   const alice = await asUser(browser, "alice");
   try {
+    await slowWrites("POST", path, IDEMPOTENCY_RUN_LIMIT_MS);
     const page = await alice.newPage();
     const posts = watchWrites(page, "POST", path);
+    const answers = watchAnswers(page, "POST", path);
     const landed = replayed(page, "POST", path);
     await page.clock.install();
     await page.goto(`/issues/${issueKey}/conversation`);
@@ -427,12 +434,26 @@ test("a comment the page gives up on while Dispatch still writes it is answered 
     expect(await getSentMessages()).toEqual([]);
     await page.clock.fastForward(15_000);
 
+    // The page gave up on its first attempt and asked again under the same key, and Dispatch
+    // answered the repeat while the first run was still held.
+    await expect
+      .poll(
+        () =>
+          answers.some(
+            (answer) => answer.status === 409 && answer.code === IDEMPOTENCY_KEY_IN_FLIGHT
+          ),
+        {
+          message:
+            "Dispatch never answered a repeat 409 KEY_IN_FLIGHT while the first run was held",
+        }
+      )
+      .toBe(true);
+    expect(new Set(posts.map((post) => post.key)).size).toBe(1);
+    await slowWrites("POST", path, 0);
+
     const answer = await landed;
     expect(answer.status()).toBe(201);
     const comment: { id: string } = await answer.json();
-    // The page gave up on its first attempt and asked again under the same key.
-    expect(posts.length).toBeGreaterThanOrEqual(2);
-    expect(new Set(posts.map((post) => post.key)).size).toBe(1);
     // The mention's one attempt was delivered by the first run's sender, not by a later sweep, and
     // it is the landed comment's.
     await expect

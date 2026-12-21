@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  The task of a role a CI settlement wakes lists the head's check runs: each check's word, the App
+  that posted its run and, for a failed or cancelled check, the id of the run that failed, failed
+  and cancelled checks first. Then it lists each commit status's last ended state the daemon
+  recorded, says when this settlement's statuses were unread, and says that a status's current
+  state is on GitHub. The list stops at 8 KiB, failed checks before statuses and statuses before
+  passed checks, and says how many entries it left out; the summary before it names the statuses
+  the list names and stops at the same bound. The CI message a live role is told carries the same
+  list. The task no longer tells the role to read the checks before it decides. The daemon keeps
+  each run's App from the settlement's `check_runs[].app_id`. A role message to a role a wake is
+  bringing back, such as the CI message of a later settlement of the same head, waits until the
+  woken session holds its topic and is delivered then, where it was dropped; a launched claim a
+  wake brought back stays owed it until its session holds the topic or the claim is gone. A new
+  partial index, `pod_resumes_woken_claim`, serves that read (migration `20261215160039`). Role
+  messages to one role are delivered in the order they were made: a role message waits while an
+  older one to the same role is still in the outbox, and is made due as soon as that one finishes.
+  The pod prompt no longer tells every role to read every page of a head's checks and statuses; it
+  reads CI as `legion-pr-state` says.
+time: 2026-12-15T03:19:44Z
+custom:
+    Issue: INFRA-4192

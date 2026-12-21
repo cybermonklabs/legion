@@ -30,7 +30,7 @@ const golangciPinFile = "tools/quality/internal/tools/golangci.go"
 const golangciName = "golangci-lint"
 
 var (
-	// golangciPinLine is the line of golangciPinFile that the lint step reads.
+	// golangciPinLine is the line of golangciPinFile that //.github/scripts:dispatch_boundary reads.
 	golangciPinLine = regexp.MustCompile(`(?m)^const GolangciVersion = "(v[0-9]+\.[0-9]+\.[0-9]+)"$`)
 	// releaseNumber reads the release number of what version --short prints: 2.15.0, v2.15.0, or
 	// a build of it such as custom-gcl's v2.15.0-custom-gcl-<hash>.

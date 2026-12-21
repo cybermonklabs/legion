@@ -39,6 +39,7 @@ type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
 	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
+	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
 	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
 	CloneLockAcross(clone string) sync.Locker
@@ -185,6 +186,12 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 // clone's lock across processes itself (CloneLockAcross).
 func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	return workspace.Remove(ctx, a.runner(), working, store)
+}
+
+// RemoveIssue discovers and removes the issue's task copies as their owner before removing the
+// issue's own working copy, so copies of every generation leave with the issue.
+func (a ownActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
+	return workspace.RemoveIssue(ctx, a.runner(), working, store)
 }
 
 // CloneLockAcross is the clone's own lock across processes (workspace.CloneLock), which the
@@ -339,6 +346,15 @@ func paneGitCA(origin workspace.GitOrigin) (string, error) {
 func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
+		PaneAnswers{Store: store, Log: log})
+	return err
+}
+
+// RemoveIssue keeps discovery and removal in the owner's helper: the directory of task copies
+// may be unreadable to the daemon, and no path a pane supplies becomes a daemon-side removal.
+func (a paneUserActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
+		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{Store: store, Log: log})
 	return err
 }

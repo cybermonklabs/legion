@@ -68,6 +68,16 @@
       "bun": "./src/testing.ts",
       "default": "./src/testing.ts"
     },
+    "./pending-store": {
+      "types": "./src/pending-edits.ts",
+      "bun": "./src/pending-edits.ts",
+      "default": "./src/pending-edits.ts"
+    },
+    "./indexed-db": {
+      "types": "./src/indexed-db.ts",
+      "bun": "./src/indexed-db.ts",
+      "default": "./src/indexed-db.ts"
+    },
     "./transport": {
       "types": "./src/transport.ts",
       "bun": "./src/transport.ts",
@@ -75,6 +85,9 @@
     },
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
+    "./task-check-outside-item": "./src/task-check-outside-item.ts",
+    "./task-form-comment": "./src/task-form-comment.ts",
+    "./textarea-history": "./src/textarea-history.ts",
     "./style.css": "./src/lib.css"
   },
   "main": "src/lib.ts",
@@ -110,7 +123,8 @@
     "devlop": "^1.1.0",
     "lib0": "^0.2.119",
     "mdast-util-directive": "^3.1.0",
-    "mdast-util-gfm-strikethrough": "^2.0.0",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-task-list-item": "2.0.0",
     "mdast-util-to-markdown": "^2.1.2",
     "micromark-core-commonmark": "^2.0.3",
     "micromark-factory-space": "^2.0.1",
@@ -121,7 +135,9 @@
     "micromark-util-types": "^2.0.2",
     "parse5": "^7.3.0",
     "proof-sdk-upstream": "file:./proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz",
+    "prosemirror-history": "catalog:",
     "prosemirror-model": "catalog:",
+    "prosemirror-state": "catalog:",
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
     "remark-inline-links": "^7.0.0",
@@ -135,7 +151,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/test-fixtures": "workspace:*",
-    "@types/bun": "latest",
+    "@types/bun": "1.4.2",
     "fake-indexeddb": "^6.2.5",
     "happy-dom": "^20.14.0",
     "typescript": "^5.3.0"

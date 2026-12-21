@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -142,12 +143,7 @@ type ReleaseDecision struct {
 	MarkedAt       time.Time
 }
 
-// ReleasedClaim is one claim of a release, by its token beside its role: a live claim the idle
-// rule decides the release suspends (workflow.IdleDecision.Claims), and a claim the release's own
-// stops suspended as `released`, as its mark records it, with the role the claim holds as the mark
-// is read ("" for a token the record holds no claim of). Two claims of one issue can hold one role
-// (record.WorkerClaim), so a release names each claim by its token, and the role only says what the
-// claim was doing.
+// ReleasedClaim names each claim a release suspends. Its role describes work, not identity.
 type ReleasedClaim struct {
 	Token claim.Token
 	Role  claim.Role
@@ -202,11 +198,7 @@ type releaseMark struct {
 	// (issue_releases.turn_start, the greatest claims.last_turn_start), nil where none had one,
 	// so a claim whose last turn started after it ran a turn since (releaseOvertaken).
 	turn *time.Time
-	// suspended are the claims this release's own stops have suspended as `released`, each by its
-	// token and the role it holds (ReleasedClaim), appended once its stop has suspended it
-	// (ReleaseSuspendedClaim), in that order. Two claims of one issue can hold one role
-	// (record.WorkerClaim), so each is named by its token, and the role only says what the claim
-	// was doing ("" for a token no claim has).
+	// suspended keeps the tokens and current roles recorded by this release's own stops.
 	suspended []ReleasedClaim
 	// kind is the release rule that wrote this mark, releaseKindIdle or releaseKindUnowned: the
 	// release of a quiet pod, or the release of a pod no role can use, which suspends no role.
@@ -526,18 +518,19 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
 // It cancels the release — the pod stays and the claims it suspended are resumed — when the run
-// it released has moved on, the issue has left the workflow or its
-// tree lingers (each of which is a close's business, not a release's), when the tree's cleanup is
-// reserved, which deletes the Sandbox this release would, or when the pod went on working after
-// the mark: a claim started, resumed or holding a process now. A wake of a role this release has
-// recorded as `released`, and the start that wake queued, are not such work: the teardown runs to
-// its end, and the start waits for it (releaseOvertaken). It waits while the release's own
-// workspace check or one of its role stops is unfinished, or a stored claim of the issue may still
-// hold a process. outOfWorkflow is the workflow's rule for a status that takes an issue out of it
-// (record.OutOfWorkflow), which the store does not restate; the gate itself is the one every
-// other path that acts on a released pod reads (pods.InWorkflowNotLingering), down to the
-// issue's own linger, which this read missed, and to a pod a retro after a close holds
-// (retroHoldsPod), whose release the gate takes as it takes an issue's in the workflow.
+// it released has moved on, when the issue has left the workflow or its tree lingers and no open
+// production check or retro after a close uses its pod (a close's business, not a release's), when
+// the tree's cleanup is reserved, which deletes the Sandbox this release would, or when the pod went
+// on working after the mark: a claim started, resumed or holding a process now. A wake of a role
+// this release has recorded as `released`, and the start that wake queued, are not such work: the
+// teardown runs to its end, and the start waits for it (releaseOvertaken). It waits while the
+// release's own workspace check or one of its role stops is unfinished, or a stored claim of the
+// issue may still hold a process. outOfWorkflow is the workflow's rule for a status that takes an
+// issue out of it (record.OutOfWorkflow), which the store does not restate; the gate itself is the
+// one every other path that acts on a released pod reads (pods.InWorkflowNotLingering), down to
+// the issue's own linger, which this read missed, and to a pod an open production check or a retro
+// after a close holds (checkHoldsPod, retroHoldsPod), whose release the gate takes as it takes an
+// issue's in the workflow.
 //
 // The decision carries the cause of a cancel, because a pod taken up again reads the same here
 // as it does at a role stop and a deployment's records must say so once, and the roles whose
@@ -554,8 +547,9 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 //
 // This is IssueSuspension's shape with its authorization inverted: a close acts only once its
 // issue has left the workflow or its tree lingers, and a release acts only while the issue is
-// still in the workflow and its tree is live. The two order against each other because each
-// waits on the other's role stops: both read the same `suspend`, `issue_close` and `release` ops.
+// still in the workflow and its tree is live, or while an open production check or a retro after a
+// close uses its pod. The two order against each other because each waits on the other's role
+// stops: both read the same `suspend`, `issue_close` and `release` ops.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }
@@ -581,7 +575,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
@@ -602,12 +596,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status, rootPhase, rootStatus string
-		var lingering, rootLingering, retroHolds bool
+		var lingering, rootLingering, retroHolds, checkOpen bool
 		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`
+			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status, &lingering,
-			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds)
+			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds, &checkOpen)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -615,7 +609,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return err
 		}
 		live := pods.InWorkflowNotLingering(
-			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds},
+			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},
 			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
 			outOfWorkflow)
 		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {
@@ -642,9 +636,10 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// starts, and needs no other narrowing: the read above has already returned a cancel for an
 		// issue that is not pods.InWorkflowNotLingering, so this predicate runs only for an issue
 		// still in the workflow under a live tree, where the outbox's start fence declines nothing
-		// and a queued start row really is a start, or for a pod a retro after a close holds, where
-		// the starts queued are the retro's own and its wakes, which the outbox runs. The cause is
-		// the one a role stop reads for it.
+		// and a queued start row really is a start, for a pod a retro after a close holds, where
+		// the starts queued are the retro's own and its wakes, which the outbox runs, or for a pod
+		// an open production check holds, where the outbox runs only the check's own looks and its
+		// worker's wakes. The cause is the one a role stop reads for it.
 		//
 		// The one start passed over is a wake's own: a start that names no phase, waits for no
 		// slot and carries the wake's kind (wakeStartRow), of a claim in the mark's suspended set

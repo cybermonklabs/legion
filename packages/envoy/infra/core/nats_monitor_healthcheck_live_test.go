@@ -3,22 +3,20 @@
 package core_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // healthCheckArgs are the server arguments the README gives aws:NatsService, the store left out: the
@@ -61,7 +59,7 @@ func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string
 // only 127.0.0.1 from one that reads either loopback.
 func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	ctr, _ := testnats.StartImageReady(t, testnats.HubImage, config, healthCheckArgs)
 
 	run := func(cmd string) (int, string, error) {
@@ -79,23 +77,13 @@ func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	require.NoError(t, err)
 	require.Equal(t, 0, code, "read the container's loopback IPv6 setting: %s", v6)
 	require.True(t, strings.HasSuffix(v6, "0"), "UNKNOWN: this container's loopback has no IPv6 (disable_ipv6 %q), so localhost names 127.0.0.1 alone and the run cannot see the defect", v6)
-	var probeErrMu sync.Mutex
-	var probeErr error
-	require.Eventually(t, func() bool {
-		code, _, err := run("wget -qO- http://127.0.0.1:8222/healthz")
-		if err != nil {
-			probeErrMu.Lock()
-			probeErr = err
-			probeErrMu.Unlock()
-			// Stop polling so the test goroutine can report the error.
-			return true
-		}
-		return code == 0
-	}, 30*time.Second, 200*time.Millisecond, "monitoring never answered on 127.0.0.1:8222")
-	probeErrMu.Lock()
-	err = probeErr
-	probeErrMu.Unlock()
-	require.NoError(t, err)
+	// How long the container takes to answer on 8222 is not what this run measures: the wait ends at
+	// monitoring's first answer, or at the test's deadline.
+	testwait.Until(t, "monitoring to answer on 127.0.0.1:8222 in the container", func() (string, bool) {
+		code, out, err := run("wget -qO- http://127.0.0.1:8222/healthz")
+		require.NoError(t, err)
+		return fmt.Sprintf("wget exit %d: %s", code, out), code == 0
+	})
 	code, out, err := run(command)
 	require.NoError(t, err)
 	return code, out
@@ -104,7 +92,7 @@ func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 // TestThePrivateTasksHealthCheckPasses: beside privateProjects the start script binds monitoring to
 // 127.0.0.1, and aws:NatsService's container health check,
 // `wget -qO- http://localhost:8222/healthz`, must still pass in the task. On the hub's image
-// (nats:2.15.3-alpine) busybox wget takes ::1 for localhost when the loopback has IPv6, the Linux
+// (nats:2.15.4-alpine) busybox wget takes ::1 for localhost when the loopback has IPv6, the Linux
 // default, and finds nothing listening there, so ECS would take the container for unhealthy.
 func TestThePrivateTasksHealthCheckPasses(t *testing.T) {
 	t.Parallel()

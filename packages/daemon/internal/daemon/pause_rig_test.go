@@ -156,48 +156,6 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 	return of
 }
 
-// The pause rig counts a launch only once the fake runtime holds its call, for a spawn and for a
-// resume alike: a test that waits on launchesOf and then reads the launch's boot token from the
-// fake (lastLaunch) reads that launch, never the claim's previous one.
-// TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch dials the relaunched spawn's
-// shim with that token; with the previous launch's token the daemon refused the hello as a stale
-// worker generation.
-func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rt := newPauseRuntime(newWaveClock())
-	const token = claim.Token("legion-OTHERPROJECT-7-architect")
-	for _, method := range []string{"Spawn", "Resume"} {
-		before := len(rt.launchesOf(token))
-		counted := -1
-		inside := func(context.Context) error {
-			counted = len(rt.launchesOf(token))
-			return nil
-		}
-		rt.OnSpawn, rt.OnResume = inside, inside
-		spec := runtime.SpawnSpec{Claim: token, BootToken: "boot-of-the-" + method}
-		var err error
-		if method == "Spawn" {
-			_, err = rt.Spawn(ctx, spec)
-		} else {
-			_, err = rt.Resume(ctx, nil, spec)
-		}
-		if err != nil {
-			t.Fatalf("the %s: %v", method, err)
-		}
-		if counted != before {
-			t.Fatalf("while the runtime still ran the %s, the rig counted %d launches of %s, want the %d before it: a test that waits on the count reads the claim's previous launch from the runtime",
-				method, counted, token, before)
-		}
-		if got := len(rt.launchesOf(token)); got != before+1 {
-			t.Fatalf("after the %s the rig counts %d launches of %s, want %d", method, got, token, before+1)
-		}
-		if got := lastLaunch(t, rt.Runtime, token).BootToken; got != spec.BootToken {
-			t.Fatalf("after the %s the runtime's latest launch of %s carries boot token %q, want %q", method, token, got, spec.BootToken)
-		}
-	}
-}
-
 // A daemon whose legion.yaml names no pacing key paces nothing, and still holds a pause. The rig
 // boots with the rate and the burst such a file loads to. Ten claims a stopped daemon left
 // mid-launch all launch at the boot, while the test clock stands at the boot's moment: each writes
@@ -1228,6 +1186,20 @@ func (r *pauseDaemonRig) deliver(token claim.Token, task string) {
 func (r *pauseDaemonRig) state() api.State {
 	r.t.Helper()
 	return r.d.state()
+}
+
+// strandedClaims is the claims nothing will wake as the daemon judges them now: readStranded,
+// the read its boot report makes, over the arguments run hands that report and on the daemon's one
+// clock, the rig's test clock. It is what the state names in `strandedClaims`, without the read
+// and the projection of every claim and issue the whole state is (sameStrandedAsTheState holds the
+// two to one answer).
+func (r *pauseDaemonRig) strandedClaims() []api.StrandedClaim {
+	r.t.Helper()
+	stranded, err := readStranded(r.ctx, r.st, ProjectRecords(r.cfg.Project), r.cfg.Project, r.project, r.cfg.Gates.Steps(), r.clock.Now)
+	if err != nil {
+		r.t.Fatalf("read the claims nothing will wake: %v", err)
+	}
+	return api.StrandedClaimsOf(stranded)
 }
 
 // count is the one number sql counts on the rig's database.

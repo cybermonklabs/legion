@@ -23,7 +23,8 @@ import (
 )
 
 // seedLinkIssues writes project LINK, whose default repository is acme/widgets, and its issues
-// LINK-1 to LINK-<count>.
+// LINK-1 to LINK-<count>, each at its key as its board rank: below ten issues, a lower number
+// ranks higher in the window.
 func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count int) {
 	t.Helper()
 	seedProjectRepository(t, ctx, pool, "LINK", "Link", "acme/widgets")
@@ -126,9 +127,6 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
-	setIssuePriority(t, ctx, r.pool, "LINK-1", 1)
-	setIssuePriority(t, ctx, r.pool, "LINK-2", 2)
-	setIssuePriority(t, ctx, r.pool, "LINK-3", 3)
 	seedWindowSubject(t, ctx, r.pool, 41, "LINK-2", "main", "head-41")
 	if reopen {
 		seedReadHead(t, ctx, r.pool, "acme/widgets", 40, "closed", "LINK-3")
@@ -488,11 +486,12 @@ func (p *pauseAfterQuery) pause() {
 	})
 }
 
-// The event has read the title's P3 issue when it pauses. A link then gives the pull request a
-// P1 issue, and the window completes that link's targeted read before the event writes its row.
-// Both copies have the same GitHub updated_at: a Dispatch link does not change GitHub's clock.
-// The completed link attribution must survive, and the conflicting P2 must get no new success
-// from the event's old P3 attribution. No later GitHub event or periodic pass repairs this case.
+// The event has read the title's issue, LINK-3, lowest on the board, when it pauses. A link then
+// gives the pull request the highest issue, LINK-1, and the window completes that link's targeted
+// read before the event writes its row. Both copies have the same GitHub updated_at: a Dispatch
+// link does not change GitHub's clock. The completed link attribution must survive, and the
+// conflicting #30, of LINK-2, must get no new success from the event's old LINK-3 attribution. No
+// later GitHub event or periodic pass repairs this case.
 func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -508,9 +507,6 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			ctx, pool := t.Context(), r.pool
 			seedWindowRepository(t, ctx, pool)
 			seedLinkIssues(t, ctx, pool, 3)
-			for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-				setIssuePriority(t, ctx, pool, key, priority)
-			}
 			seedReadyPull(t, ctx, pool, 20, "LINK-3")
 			seedReadyPull(t, ctx, pool, 30, "LINK-2")
 			const updated = "2026-03-01T00:00:00Z"
@@ -525,7 +521,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			fake.rest[20] = linkTestPull(20, payload["title"])
 			fake.rest[20]["updated_at"] = updated
 			fake.mu.Unlock()
-			requireVerdicts(t, "the title's P3 attribution before the link", windowVerdicts(t, ctx, pool),
+			requireVerdicts(t, "the title's LINK-3 attribution before the link", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": "failure Held by #30", "head-30": windowFree(30)})
 
 			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
@@ -557,7 +553,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			if !eventAt.Equal(*envelopeTime(updated)) {
 				t.Fatalf("setup: the link refresh's GitHub updated_at = %s, want the event's %s", eventAt, updated)
 			}
-			requireVerdicts(t, "the link's P1 attribution before the older event resumes", windowVerdicts(t, ctx, pool),
+			requireVerdicts(t, "the link's LINK-1 attribution before the older event resumes", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": windowFree(20), "head-30": "failure Held by #20"})
 
 			release()
@@ -569,7 +565,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 				t.Errorf("#20 after releasing the older event = %s, want the completed LINK-1 attribution to survive", headIssue(head))
 			}
 			if got := windowVerdicts(t, ctx, pool)["head-30"]; strings.HasPrefix(got, "success ") {
-				t.Errorf("the conflicting P2 got a new success from the older event's P3 attribution: %s", got)
+				t.Errorf("the conflicting #30 got a new success from the older event's LINK-3 attribution: %s", got)
 			}
 			if err := r.Refresh(ctx); err != nil {
 				t.Fatalf("the next targeted refresh: %v", err)
@@ -602,7 +598,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	})
 
 	// The results route can finish its GitHub read before the newer link is written.
-	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, repo, "head-20", time.Now())
+	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
@@ -746,7 +742,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	traced := storetest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() {
-		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, "acme/widgets", 40, time.Now())
+		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, nil, "acme/widgets", 40, time.Now())
 	}()
 	testwait.Receive(t, "the read's attribution of #40", tracer.paused)
 	linkPull(t, ctx, pool, "LINK-3", url)
@@ -757,7 +753,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-2, unread" {
 		t.Fatalf("#40 after a read LINK-3's link overtook = %s, want LINK-2, unread: the next read applies LINK-3", got)
 	}
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", 40, time.Now()); err != nil {
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 40, time.Now()); err != nil {
 		t.Fatalf("the next read of #40: %v", err)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-3, read" {
@@ -791,11 +787,11 @@ func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// setIssuePriority gives issue key priority.
-func setIssuePriority(t *testing.T, ctx context.Context, pool *store.Pool, key string, priority int) {
+// setIssueRank gives issue key the board rank rank.
+func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank string) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `update issues set priority = $2 where key = $1`, key, priority); err != nil {
-		t.Fatalf("give %s priority %d: %v", key, priority, err)
+	if _, err := pool.Exec(ctx, `update issues set rank = $2 where key = $1`, key, rank); err != nil {
+		t.Fatalf("give %s the board rank %s: %v", key, rank, err)
 	}
 }
 
@@ -842,14 +838,6 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
-	// These attribution fixtures have no Git graph. Supply their independent head proofs
-	// explicitly; the evaluator/real-worker approval tests establish those proofs in production.
-	for i := range s.PullRequests {
-		for j := range s.PullRequests[i].Approvals {
-			approval := &s.PullRequests[i].Approvals[j]
-			approval.Proof = mergewindow.Readiness{Ready: approval.Commit == s.PullRequests[i].Head}
-		}
-	}
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
@@ -882,12 +870,13 @@ func windowFree(n int) string {
 // whether it ranks Q lower or higher than Q's links do, and each head Q's rank decides is Not
 // judged. Once the next read applies the links, the verdicts are those of the links again.
 //
-// Q (#20) and P (#30, LINK-2 at P2) are ready, and their changes conflict. Q's links change from
-// its stored issue to the other, and back while the window's read of Q waits after its
-// attribution (pauseAfterQuery), so the read stores the issue Q's links no longer name.
+// Q (#20) and P (#30, LINK-2, the middle of three on the board) are ready, and their changes
+// conflict. Q's links change from its stored issue to the other, and back while the window's read
+// of Q waits after its attribution (pauseAfterQuery), so the read stores the issue Q's links no
+// longer name.
 //
 // Negative control: a window that takes the stored issue as read while a link's read is owed
-// gives P a new success when the stale issue is P3, and Q one when it is P1.
+// gives P a new success when the stale issue is LINK-3, and Q one when it is LINK-1.
 func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	t.Parallel()
 	const (
@@ -910,9 +899,6 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			pool := r.pool
 			seedWindowRepository(t, ctx, pool)
 			seedLinkIssues(t, ctx, pool, 3)
-			for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-				setIssuePriority(t, ctx, pool, key, priority)
-			}
 			seedReadyPull(t, ctx, pool, 20, row.stored)
 			seedReadyPull(t, ctx, pool, 30, "LINK-2")
 			fake.mu.Lock()
@@ -973,9 +959,6 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
-	for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-		setIssuePriority(t, ctx, r.pool, key, priority)
-	}
 	seedReadyPull(t, ctx, r.pool, 20, "LINK-1")
 	seedReadyPull(t, ctx, r.pool, 30, "LINK-2")
 	if _, err := r.pool.Exec(ctx, `
@@ -1218,7 +1201,8 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 // the delivery reconcile's head row stamped as it was, and leave the window's read owed, put
 // ahead as a refused read is, so a second refresh at once asks GitHub nothing more. Until a read
 // attributes the pull request, the window takes its rank as not read: Q (#20), whose stored issue
-// is P1 and whose link is now a P3 issue's, and P (#30, P2), whose change conflicts with Q's, are
+// is LINK-1, the highest of three on the board, and whose link is now LINK-3's, the lowest, and P
+// (#30, LINK-2), whose change conflicts with Q's, are
 // each Not judged, and neither gets a new success. Once GitHub answers again and the read's wait
 // has passed, a refresh reads Q once more, applies the link, and the verdicts follow it: Q held by
 // P, P free.
@@ -1253,9 +1237,6 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 			// below, so the installation lookup the "no installation" row answers 404 is the first.
 			seedWindowRepository(t, ctx, r.pool)
 			seedLinkIssues(t, ctx, r.pool, 3)
-			for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-				setIssuePriority(t, ctx, r.pool, key, priority)
-			}
 			seedReadyPull(t, ctx, r.pool, 20, "LINK-1")
 			seedReadyPull(t, ctx, r.pool, 30, "LINK-2")
 			fake.mu.Lock()
@@ -1326,7 +1307,7 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
-	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, "acme/widgets", 20, time.Now()); err != nil {
+	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {
@@ -1348,9 +1329,10 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
-	setIssuePriority(t, ctx, r.pool, "LINK-1", 3)
-	setIssuePriority(t, ctx, r.pool, "LINK-2", 2)
-	setIssuePriority(t, ctx, r.pool, "LINK-3", 1)
+	// The board's order the other way round: LINK-3 highest, LINK-1 lowest.
+	setIssueRank(t, ctx, r.pool, "LINK-1", "c")
+	setIssueRank(t, ctx, r.pool, "LINK-2", "b")
+	setIssueRank(t, ctx, r.pool, "LINK-3", "a")
 	seedReadyPull(t, ctx, r.pool, 20, "LINK-1")
 	seedReadyPull(t, ctx, r.pool, 30, "LINK-2")
 	fake.rest[20] = linkTestPull(20, "the work")
@@ -1373,7 +1355,7 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	}
 	linkPull(t, ctx, r.pool, "LINK-1", url)
 	refresh()
-	requireVerdicts(t, "with #20 linked to P3", windowVerdicts(t, ctx, r.pool), map[string]string{q: "failure Held by #30", p: windowFree(30)})
+	requireVerdicts(t, "with #20 linked to the lowest issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: "failure Held by #30", p: windowFree(30)})
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1397,5 +1379,5 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh()
-	requireVerdicts(t, "when #20's commit names the P1 issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: windowFree(20), p: "failure Held by #20"})
+	requireVerdicts(t, "when #20's commit names the highest issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: windowFree(20), p: "failure Held by #20"})
 }

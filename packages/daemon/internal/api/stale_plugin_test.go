@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // newStaleHarness is a harness with its log captured so a test can read the Warn line a
@@ -250,7 +251,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			// Minted while the claim was current, so the control has a grant to complete with:
 			// the grants route refuses it once it has gone stale.
 			grantID := tester.grant(t)
-			written := tester.writeHandoff("test", 1)
+			written := tester.report("test", 1)
 			h.makeStale(t, tester.token, tester.session, tester.secret, stale)
 			c := h.stored(tester.token)
 			if c.UpdateRound != "" {
@@ -267,7 +268,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
 			}, nil)
 			completed := h.complete(HandoffCompleteRequest{
-				GrantID: grantID, Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1,
+				GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
 			})
 
 			if tc.state != supervise.StateWorking {
@@ -435,7 +436,7 @@ func TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched(t *test
 		{name: "POST /handoff/complete, a grant it redeems", harness: handoffHarness, want: ok(&HandoffCompleteResponse{}),
 			call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
 				return h.complete(HandoffCompleteRequest{
-					GrantID: c.grant, Summary: "tests pass", Verdict: "pass", HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1,
+					GrantID: c.grant, Summary: "tests pass", Verdict: "pass", Report: c.report("test", 1),
 				})
 			}},
 		{name: "POST /claims/register on its older contract",
@@ -448,10 +449,10 @@ func TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched(t *test
 			want: func(t *testing.T, h *harness, c idleStale, answer *httptest.ResponseRecorder) {
 				t.Helper()
 				wantStaleRegistration(t, answer, c.contract)
-				if relaunched := h.stored(c.token); relaunched.State != supervise.StateLaunching || relaunched.Generation != c.generation+1 {
-					t.Fatalf("the claim after its stale registration is %s at generation %d, want relaunched: launching at %d",
-						relaunched.State, relaunched.Generation, c.generation+1)
-				}
+				testwait.Eventually(t, "the stale registration's relaunch after the refusal", func() bool {
+					relaunched := h.stored(c.token)
+					return relaunched.State == supervise.StateLaunching && relaunched.Generation == c.generation+1
+				})
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -620,16 +621,52 @@ func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
 	}
 }
 
-// GET /legion/v1/state authenticates nobody, so a stale claim's presence never refuses it.
+// A stale registration's refusal is written out before its decision goes on to the relaunch's stop
+// of the process that registered (registration): the route flushes it with its length stated, so
+// the whole answer is on the wire at the flush, and no chunked tail is left to follow when the
+// handler returns, by then racing that stop.
+func TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop(t *testing.T) {
+	h := newHarness(t)
+	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	stale := DaemonAPIVersion() - 1
+
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: "ses_implementer", OmpSessionFile: "/sessions/ses_implementer.jsonl",
+		AgentID: "agent-ses_implementer", PluginContract: stale,
+	}, nil)
+
+	wantRefusal(t, recorder, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+	if !recorder.Flushed {
+		t.Fatal("the refusal was not flushed before the route returned")
+	}
+	if got, want := recorder.Result().Header.Get("Content-Length"), strconv.Itoa(recorder.Body.Len()); got != want {
+		t.Fatalf("the refusal states Content-Length %q, want %s, its body's length", got, want)
+	}
+}
+
+// GET /legion/v1/state refuses no reader on account of a stale claim: the stale-plugin rule is the
+// claim routes', and the state route admits its readers by their credential alone (stateReader).
+// The reader here is the stale claim itself, seeded as the stale-caller rule reads one (makeStale:
+// recorded at the contract below the daemon's, live and holding its capability), presenting the
+// secret its registration issued with its claim in Legion-Claim, as a plugin of contract entry
+// 20261130025255 or later sends it. The control is the same secret with no claim named, which the
+// route refuses: the read is admitted for the claim's credential, not for any bearer.
 func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
-	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	current := h.registerContract(boot, "ses_implementer", DaemonAPIVersion(), true)
+	h.makeStale(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
+	if c := h.stored(token); c.PluginContract == DaemonAPIVersion() || !supervise.HoldsCapability(c.State) {
+		t.Fatalf("%s is at contract %d in %s: this case proves nothing unless the claim is stale and holds its capability", token, c.PluginContract, c.State)
+	}
 
-	recorder := h.request(http.MethodGet, "/legion/v1/state", nil, nil)
-
+	recorder := h.request(http.MethodGet, "/legion/v1/state", nil, readerHeader(current.Secret, token))
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)
+		t.Fatalf("state read with the stale claim's own secret and claim = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+
+	if control := h.request(http.MethodGet, "/legion/v1/state", nil, readerHeader(current.Secret, "")); control.Code != http.StatusForbidden {
+		t.Fatalf("control: state read with the stale claim's secret and no claim named = %d, want 403; body %s", control.Code, control.Body)
 	}
 }
 

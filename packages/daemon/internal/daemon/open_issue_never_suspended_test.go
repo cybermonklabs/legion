@@ -22,19 +22,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // An open issue's claims are stopped by nothing but the exceptions
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates, and an issue whose pod is still
 // working takes none of them. This drives the durable workflow and outbox through phase changes,
-// an awaiting-person hand-back and answer, two child re-entries, boot/tick reconciliation, and a
-// pass of the idle tick with release on: no suspend, no issue-suspend, no step stop and no idle
-// release may appear at any layer. The release (INFRA-945) and the owner's stop of a task are the
-// two exceptions that act on an issue still in the workflow, so they are the ones this case has to
-// keep out, and each is told from every other stop by its own kind and op: an `issue_release` row
-// and `supervise` rows whose op is `release`, and a `supervise` row whose op is `step_stop`,
-// against the `issue_suspend` row and the `suspend` op of a stop that ends a claim's phase.
+// an awaiting-person hand-back and answer, a child's re-entry and a merged child's next change,
+// boot/tick reconciliation, and a pass of the idle tick with release on: no suspend, no
+// issue-suspend, no step stop and no idle release may appear at any layer. The release
+// and the owner's stop of a task are the two exceptions that act on an issue still in the
+// workflow, so they are the ones this case has to keep out, and each is told from every other stop
+// by its own kind and op: an `issue_release` row and `supervise` rows whose op is `release`, and a
+// `supervise` row whose op is `step_stop`, against the `issue_suspend` row and the `suspend` op of
+// a stop that ends a claim's phase.
 func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -70,7 +72,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 			return err
 		}
 		for _, row := range []record.PhaseRow{
-			{Issue: forward, Role: claim.RolePlanner, Claim: "forward-planner"},
+			{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner)},
 			{Issue: backward, Role: claim.RoleImplementer, Claim: "backward-implementer"},
 		} {
 			if err := records.PutPhase(ctx, tx, row); err != nil {
@@ -84,8 +86,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 
 	trees := outboxTreeStore(t, pool, root)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
@@ -98,6 +100,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 
 	claims := make(map[claim.Token]struct{})
@@ -151,6 +154,13 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		t.Helper()
 		if result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s = %#v, %v", id, result, err)
+		}
+		settleOwedPasses(t, pool, engine, admission)
+	}
+	completes := func(id string, fact intake.HandoffComplete) {
+		t.Helper()
+		if result, err := complete(t, ctx, pool, id, fact, engine, admission); err != nil || result.Refusal != nil {
+			t.Fatalf("complete %s = %#v, %v", id, result, err)
 		}
 		settleOwedPasses(t, pool, engine, admission)
 	}
@@ -212,17 +222,34 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	putOutboxIssue(t, pool, records, runningIssue)
 	working(tester, "running-task", phase.Testing)
 	working(implementer, "check-task", "")
+	// The check names the run it opened in, as every check workflow's openCheck opens does
+	// (Generation and OpenedGeneration): a check of no generation is one an older binary opened,
+	// which no close of an earlier run's checks takes (workflow's ofRunBefore).
 	check := openCheck(issues[4], "merged")
+	check.Generation, check.OpenedGeneration = issues[4].Generation, issues[4].Generation
 	putProductionCheck(t, pool, records, check)
+	// The check is of the child's merge, which the record keeps whole (its final head and base): the
+	// todo on the merged child starts its next change at once, which closes the open check not_run
+	// and stops no claim (D6 and D17 of the done-by-checks plan).
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.PutMergeSnapshot(ctx, tx, checking, record.Merge{Number: check.Number, Head: "head-42", SHA: check.MergeSHA,
+			Base: "main", Repo: check.Repo, MergedAt: time.Now().Add(-time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatalf("record the merge of %s: %v", checking, err)
+	}
 
-	apply("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: "forward-planner", Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
+	completes("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner), Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
 	apply("backward", intake.BackwardMove{Issue: backward, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"})
 	assertOpen("ordinary forward and backward transitions")
 
 	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", Title: "running", Parent: root, Rank: "D"})
 	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
-	if got := readProductionCheck(t, pool, records, checking); !got.Open() || got.Looks != check.Looks || !got.LookOpen || got.CurrentLookID() != check.LookID {
-		t.Fatalf("production check after re-entry = %+v, want it open at look %d with its look and its look id: a check outlives a re-entry", got, check.Looks)
+	// The todo on the merged child is a request that starts its next change, which closes the check
+	// not_run (D6); a re-entry, which keeps the check open through the new run, takes a child whose
+	// work never merged.
+	if got := readProductionCheck(t, pool, records, checking); got.Open() || got.Outcome != record.CheckNotRun {
+		t.Fatalf("production check after the merged child's request = %+v, want closed not_run", got)
 	}
 	assertOpen("child re-entry")
 
@@ -277,7 +304,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Parallel()
 
 	t.Run("tree move", func(t *testing.T) {
-		carriedChildStops(t, "LEGION-811", "LEGION-812", func(apply func(string, intake.Fact)) {
+		carriedChildStops(t, "LEGION-811", "LEGION-812", false, func(apply func(string, intake.Fact)) {
 			apply("carry", intake.DispatchIssue{Key: "LEGION-812", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-811", Rank: "B", HandedOver: true})
 		}, false, turnEnds)
 	})
@@ -297,7 +324,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			if _, err := intake.ApplyFact(ctx, pool, "test", "leave-"+status, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 2, Type: "issue.updated", Status: status, Title: child.Title, Parent: root.Key, Rank: child.Rank}, engine); err != nil {
 				t.Fatalf("leave %s: %v", status, err)
 			}
@@ -346,7 +373,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			result, err := intake.ApplyFact(ctx, pool, "test", "stop-task", intake.TaskStopped{Issue: root.Key, Task: "a", By: architect, Generation: root.Generation}, engine)
 			if err != nil {
 				t.Fatalf("stop task a: %v", err)

@@ -29,6 +29,10 @@ const messages = Array.from({length: 101}, (_, i) => "Commit " + i + "\\n\\nDisp
 const seed = {"acme/widgets": {
   installation_id: 1, contents: "read", actions: "read", pull_requests: "read",
   commit_pulls: {[sha]: [7]},
+  check_runs: {[sha]: [
+    {app_id: null, check_suite_id: 1, conclusion: null, id: 1, name: "no-app", status: "queued"},
+    {check_suite_id: 2, conclusion: null, id: 2, name: "actions", status: "queued"}
+  ]},
   pulls: {
     7: {head_sha: sha, head_repo: "acme/widgets", head_ref: "work/neutral", base_ref: "main",
       state: "closed", merged: true, title: "A change", body: "Dispatch: PROOF-1",
@@ -70,7 +74,44 @@ assert.equal(counters.paths["/repos/acme/widgets/pulls/7/commits"], 3);
 assert.deepEqual(counters.check_runs, {});
 await fetch(origin + "/__fixture/repos", {method: "PUT", body: JSON.stringify(seed)});
 assert.deepEqual((await get("/__fixture/requests")).paths, {});
-console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters");
+const putFixture = (path, body) => fetch(origin + path, {
+  method: "PUT", body: JSON.stringify(body)
+});
+const failedPath = "/repos/acme/widgets/pulls/7";
+await putFixture("/__fixture/faults", [
+  {route: "pull", key: "acme/widgets#7", count: 1, status: 503}
+]);
+assert.equal((await fetch(origin + failedPath)).status, 503);
+assert.equal((await get("/__fixture/requests")).paths[failedPath], 1,
+  "a faulted request must count by pathname");
+await putFixture("/__fixture/requests", {});
+await putFixture("/__fixture/gate", {installation: 1, route: "pull_commits", status: 403});
+const gated = {headers: {Authorization: "Bearer ghs_fake_1"}};
+const firedPath = "/repos/acme/widgets/pulls/7/commits";
+assert.equal((await fetch(origin + firedPath, gated)).status, 403);
+const heldPath = "/repos/acme/widgets/pulls/8";
+const held = fetch(origin + heldPath, gated);
+let during;
+// Read the fake's own arrival log while the held response cannot finish yet.
+do {
+  during = await get("/__fixture/requests");
+} while (!during.log.some((entry) => entry.gate === "held"));
+assert.equal(during.paths[firedPath], 1, "the request firing the gate must count");
+assert.equal(during.paths[heldPath], 1, "a held request must count before release");
+assert.equal((await fetch(origin + "/__fixture/gate/release", {method: "POST"})).status, 200);
+assert.equal((await held).status, 200);
+await get("/healthz");
+const after = await get("/__fixture/requests");
+assert.equal(after.paths[heldPath], 1, "releasing a request must not count it twice");
+assert.equal(after.paths["/healthz"], 1);
+assert.ok(Object.keys(after.paths).every((path) => !path.startsWith("/__fixture/")));
+await putFixture("/__fixture/requests", {});
+assert.deepEqual((await get("/__fixture/requests")).paths, {});
+// The badge's browser rows take what they cover from these two answers.
+const checkRuns = (await get("/repos/acme/widgets/commits/" + sha + "/check-runs")).check_runs;
+assert.deepEqual(checkRuns.map((run) => [run.name, run.app]),
+  [["no-app", null], ["actions", {id: 15368, slug: "github-actions"}]]);
+console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters, check-run Apps");
 process.exit(0);`,
       ],
       bound: "short",

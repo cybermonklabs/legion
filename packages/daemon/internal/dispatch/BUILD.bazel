@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "dispatch",
@@ -7,6 +10,8 @@ go_library(
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
+        "outage.go",
+        "replies.go",
         "types.go",
         "wire.go",
     ],
@@ -15,10 +20,15 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/tlsalert",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/tlsalert",
     ],
 )
+
+# The approval inventory's scan of every production Go file of the daemon: it is
+# dispatch_approval_scan_test's, whose data is //packages/daemon:tree; dispatch_test skips it, so a
+# change to the daemon outside this package's data reaches that part alone.
+APPROVAL_SCAN = ["TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory"]
 
 go_test(
     name = "dispatch_test",
@@ -26,10 +36,12 @@ go_test(
         "approval_readers_test.go",
         "artifact_changes_test.go",
         "broker_test.go",
+        "client_issue_test.go",
         "client_plan_test.go",
         "client_results_test.go",
         "client_step_test.go",
         "client_test.go",
+        "composed_previous_reader_test.go",
         "credential_tail_test.go",
         "forward_merges_test.go",
         "hash_gate_test.go",
@@ -37,12 +49,18 @@ go_test(
         "keyed_test.go",
         "links_test.go",
         "marked_status_write_test.go",
+        "outage_test.go",
         "priority_test.go",
         "project_event_test.go",
+        "replies_test.go",
         "resolved_test.go",
         "review_kind_test.go",
         "unreachable_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(APPROVAL_SCAN),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -50,16 +68,12 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/daemon-approval-reads.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
-        "//packages/contracts:testdata/approval-readers.json",  # keep
-        # The inventory scan walks all production Go under daemon/internal and daemon/cmd.
-        "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":dispatch"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
         "x86_64",
     ],  # keep
     deps = [
@@ -70,6 +84,25 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch_approval_scan_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(APPROVAL_SCAN),
+    ],
+    data = [
+        "//packages/contracts:testdata/approval-readers.json",
+        "//packages/daemon:tree",
+    ],
+    # The scan reads files alone, so it starts no Postgres.
+    tags = [
+        "no-test-services",
+        "x86_64",
     ],
 )
 
@@ -113,4 +146,14 @@ filegroup(
     name = "reads_contracts",
     srcs = ["keyed_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# Job test-arm64: the control patch of composed-workflows.sh that mutates this package, applied to
+# a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_client_issue",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":dispatch",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-client-issue.patch",
 )

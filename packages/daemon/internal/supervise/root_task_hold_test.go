@@ -33,6 +33,7 @@ func restoredRootTask() Claim {
 // them to a turn that never read them. The task stays pending and unconfirmed through that turn
 // and is prompted once the root has an architect to hear it again.
 func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
+	t.Parallel()
 	restored := restoredRootTask()
 	h := newBareHarness(t)
 	h.token = rootToken
@@ -87,6 +88,7 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 // own, or a prompt it is waiting for a turn on, makes an agent_start naming no delivery that
 // delivery's.
 func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
+	t.Parallel()
 	restored := restoredRootTask()
 	h := newBareHarness(t)
 	h.token = rootToken

@@ -19,10 +19,12 @@
 // withdraw or restore, so a server's boot runs neither the decisions step's first phase
 // (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. A server's first boot still runs, from their start,
-// the boot passes the seed does not settle - among them the session_titles fill, the embeddings
-// project_key fill, the text tree fill, the refs forms index and the coverage counts fill - and
-// none of them writes a document_search or search table row.
+// and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
+// creates each project's partition after creating its projects and before writing vectors, so the
+// server's first partition pass has no seeded vectors to move or owners to repair. A server's
+// first boot still runs the passes the seed does not settle - among them the session_titles fill,
+// the embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
+// fill - and none of them writes a document_search or search table row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
@@ -63,6 +65,20 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
+// scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
+// where each profile seeds two issues, neither of them with a parent. At 0.000075 and below the
+// default profile seeds a single issue: newSizes rounds its 20,000 issues times the scale to the
+// nearest row and holds the count at one (scaled), and the hub's first blocked_by link that
+// blockedByLinks plans names the issue after the hub, which is not there. At 0.00003
+// writeIssueLinks indexes past the end of the issues and the run panics after it has committed
+// the projects, their architecture and that one issue. run refuses a scale outside the two
+// before Seed connects, so such a run writes no row.
+const (
+	minScale float64 = 0.0001
+	maxScale float64 = 1000
+)
+
 // run parses the command's arguments, seeds the database they name and reports what it wrote on
 // stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
 // reads the status and a person reads the reason.
@@ -74,7 +90,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
-	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
+	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -104,8 +120,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
-	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
+	// The negated comparison also refuses NaN, for which every comparison is false.
+	if !(*scale >= minScale) || *scale > maxScale {
+		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
 		return 2
 	}
 	if !validProfile(*profile) {
@@ -174,11 +191,11 @@ type Options struct {
 // Seed fills the database Options names and reports every row count, distribution and measurement
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building, and then builds the search indexes as a server's boot does. --no-migrate
-// leaves both to the caller, which is what the two-commit measurement needs: the "before" side
-// migrates from the release before this one and seeds with this tool, and that release's schema
-// may hold no search_items or none of the indexes this release builds on it
-// (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// data set it is building, and then builds the search indexes and drops the retired indexes as a
+// server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
+// measurement needs: the "before" side migrates from the release before this one and seeds with
+// this tool, and that release's schema may hold no search_items or none of the indexes this
+// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -218,6 +235,12 @@ func Seed(ctx context.Context, options Options) error {
 		// would build them in the background first, for minutes.
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			return fmt.Errorf("build the search indexes: %w", err)
+		}
+		// The indexes this release retires (store.RetireIndexes), as a server drops them once it
+		// serves: migration 0072 builds the all-kind graph on an empty database too, and the seed's
+		// vectors would otherwise go into a graph no statement of this release reads.
+		if _, err := database.RetireIndexes(ctx); err != nil {
+			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
 	_, err = seed(ctx, database, s, out)

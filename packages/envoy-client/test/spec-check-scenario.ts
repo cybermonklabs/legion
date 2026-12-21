@@ -14,8 +14,8 @@ import type { CIResultsStack } from "./ci-results-stack";
 export interface ScenarioSuite {
   /** The suite's scratch directory: each scenario is written under its scenarios/. */
   readonly work: string;
-  /** The spec-check binary the suite built. */
-  readonly specCheck: string;
+  /** The spec-check binary the suite's `beforeAll` found or built. */
+  readonly specCheck: () => string;
   /** The spec files of the scenario: one check, PROBE, of the job JOB. */
   readonly SPEC_WITHOUT_SECOND: string;
   readonly JOB: string;
@@ -58,7 +58,14 @@ export function probeStatesOf({
     const approvedAt = "2026-01-01T00:00:00Z";
     const code = "probe/probe.go";
     const spec = readFileSync(join(SPEC_WITHOUT_SECOND, "probe.yaml"), "utf8");
-    const listed = Bun.spawnSync([specCheck, "checks", "--dir", SPEC_WITHOUT_SECOND, "--job", JOB]);
+    const listed = Bun.spawnSync([
+      specCheck(),
+      "checks",
+      "--dir",
+      SPEC_WITHOUT_SECOND,
+      "--job",
+      JOB,
+    ]);
     if (listed.exitCode !== 0) throw new Error(`spec-check checks: ${listed.stderr.toString()}`);
     const digest = (
       JSON.parse(listed.stdout.toString()) as { id: string; procedure_sha256: string }[]
@@ -150,7 +157,7 @@ export function probeStatesOf({
       );
     }
 
-    const derived = Bun.spawnSync([specCheck, "state", "--scenario", dir, "--json"]);
+    const derived = Bun.spawnSync([specCheck(), "state", "--scenario", dir, "--json"]);
     if (derived.exitCode !== 0) {
       throw new Error(`spec-check state exited ${derived.exitCode}: ${derived.stderr.toString()}`);
     }

@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // SettlementResumeInterval is how often the server arms the settlements documents still owe that no
@@ -24,12 +24,8 @@ const SettlementResumeInterval = time.Minute
 // and not only at start.
 const settlementResumeAge = time.Minute
 
-// settlementResumeBatch is the most documents one resumption pass arms, closed and open issues'
-// together; the rest wait for the passes after it. Each armed document loads its room and renders
-// it, and cold room loads share the rooms pool's four connections (store/pool.go), which take them
-// in turn. The last reading of the backlog was 21 documents, so one pass clears the known backlog,
-// and a larger one drains at 50 a SettlementResumeInterval rather than all at once. That is
-// reasoning, not a measurement: nobody has timed 50 settlements on the serving process.
+// settlementResumeBatch caps each pass across open and closed issues alike. Arming a settlement
+// can load and render a cold room, so the cap keeps a large backlog from starting all at once.
 const settlementResumeBatch = 50
 
 // settlementResumptionLease names the lease each resumption pass runs under (duty.Exclusive). A
@@ -45,6 +41,8 @@ const settlementResumptionLease = "settlement-resumption"
 // the database runs it per period, in that process, and the next pass may run in another. A
 // document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
 // reach the open asks, or are saved resolved on a closed issue, without anyone loading it.
+// It picks untried documents first and then the oldest tried_at, recording each try in
+// doc_settlements_pending.tried_at so the next lease holder reads the same order.
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
 	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, SettlementResumeInterval, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {
@@ -79,18 +77,19 @@ func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Lease
 // pass. The pick takes a row only while it is still at least age old: an update of the document
 // since the read refreshed the row and armed its settlement in the process that wrote it.
 //
-// A deleted document's row is left as it stands, unpicked and unstamped: its settlement would end
-// without a word (settlement.documentRemoved), and its restore arms the settlement the row names
-// (SettleRestoredDocument). The candidates' read leaves it out, reading the document's row of
-// artifact_deletions through its primary key, so the pick, the one statement that takes a row
-// lock, names the pending table alone and locks no owner row (the rule at lockDocumentRoom). A document deleted between the read
-// and the pick is picked and stamped, and its settlement ends as a deleted document's does,
-// keeping its row.
+// The row of a document an earlier build marked deleted is left as it stands, unpicked and
+// unstamped: its settlement would end without a word (settlement.documentRemoved), and no route of
+// this build restores the document. The candidates' read leaves it out, reading the document's row
+// of artifact_deletions through its primary key, so the pick, the one statement that takes a row
+// lock, names the pending table alone and locks no owner row (the rule at lockDocumentRoom). A
+// document that build marks deleted between the read and the pick, while it serves beside this
+// one, is picked and stamped, and its settlement ends as a deleted document's does, keeping its
+// row.
 //
 // The rows come back in no order, and none is needed: every document of the pass is armed with
 // the same settle delay.
 func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, `
 		select p.artifact_id::text from doc_settlements_pending p
 		where p.marked_at <= now() - make_interval(secs => $1)

@@ -83,17 +83,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
 
 declare module "@oh-my-pi/pi-coding-agent/config/settings" {
   /** The host's live settings object; the `cfg*` accessors read it. */
-  export class Settings {
-    /** The configured selector of a model role (`modelRoles.<role>`), or undefined when it is unset. */
-    getModelRole(role: string): string | undefined;
-    /**
-     * A read-only view of the operator's own layers, without the project layer: a repository's
-     * settings file is writable by the agent, so anything that authorizes a model is read here.
-     * Optional: a host build without it offers no safe view, and a caller that authorizes
-     * anything must then read nothing rather than fall back to the merged settings.
-     */
-    grantAuthority?(): Settings;
-  }
+  export class Settings {}
   export const settings: Settings;
 }
 
@@ -101,220 +91,20 @@ declare module "@oh-my-pi/pi-coding-agent/extensibility/settings" {
   import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
   export const cfgDisabledExtensions: { get(settings: Settings): string[] };
   export const cfgSkills: { get(settings: Settings): Record<string, unknown> };
-  /** `extensionHandlers.toolCallTimeoutMs`: the runner's ceiling for one `tool_call` handler. */
-  export const cfgExtensionHandlersToolCallTimeoutMs: { get(settings: Settings): number };
 }
 
-/** The runner's default handler ceiling, used when `extensionHandlers.toolCallTimeoutMs` is unusable. */
-declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner" {
-  export const EXTENSION_HANDLER_TIMEOUT_MS: number;
-}
-
-/**
- * The host's settings registry. A plugin that carries a setting of its own declares it here with
- * `register` and reads it through the handle, as the host's own modules do; `lookup` answers a
- * handle already registered, so a second evaluation of the declaring module (a plugin reload)
- * reuses it instead of failing on `register`'s refusal of a repeated id. The registration is the
- * declaring process's alone: a host command that loads no extension does not know the id.
- */
-declare module "@oh-my-pi/pi-coding-agent/config/registry" {
-  import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-  export interface SettingHandle<T> {
-    get(settings: Settings): T;
-  }
-  export function register(definition: {
-    readonly id: string;
-    readonly type: "array";
-    readonly default: readonly string[];
-  }): SettingHandle<string[]>;
-  export function lookup(id: string): SettingHandle<unknown> | undefined;
-}
-
-declare module "@oh-my-pi/pi-coding-agent/config/model-settings" {
-  import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-  export const cfgDisabledProviders: { get(settings: Settings): string[] };
-}
-
-declare module "@oh-my-pi/pi-coding-agent/config/model-resolver" {
-  import type { Model } from "@oh-my-pi/pi-ai";
-  import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-  export interface ModelLookupRegistry {
-    getAvailable(): Model[];
-  }
-  /** The first model `modelPatterns` names, as a model role's value is resolved. */
-  export function resolveModelOverride(
-    modelPatterns: string[],
-    modelRegistry: ModelLookupRegistry,
-    settings?: Settings
-  ): { readonly model?: Model };
-}
-
-declare module "@oh-my-pi/pi-coding-agent/session/settings" {
-  import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-  /** The `retry.*` settings; only the two the fallback walk reads are declared. */
-  export const cfgRetry: {
-    get(settings: Settings): { readonly enabled: boolean; readonly modelFallback: boolean };
-  };
-}
-
-/** The host's model fallback chains (`retry.fallbackChains`), resolved as a turn's recovery resolves them. */
-declare module "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains" {
-  import type { Model } from "@oh-my-pi/pi-ai";
-  import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-  export interface RetryFallbackModelLookup {
-    find(provider: string, id: string): Model | undefined;
-    hasProvider(provider: string): boolean;
-  }
-  export interface RetryFallbackResolutionContext {
-    chains: Record<string, string[]>;
-    getModelRole(role: string): string | undefined;
-    modelLookup: RetryFallbackModelLookup;
-  }
-  export function getRetryFallbackChains(settings: Settings): Record<string, string[]>;
-  /** The chain key (a model role or a model selector) whose chain follows `currentSelector`. */
-  export function resolveRetryFallbackChainKey(
-    context: RetryFallbackResolutionContext,
-    currentSelector: string,
-    currentModel?: Model | null,
-    roleHint?: string
-  ): string | undefined;
-  export function findRetryFallbackCandidates(
-    context: RetryFallbackResolutionContext,
-    chainKey: string,
-    currentSelector: string,
-    currentModel?: Model | null,
-    options?: { readonly allowMissingPrimary?: boolean; readonly wrapAround?: boolean }
-  ): { readonly raw: string; readonly provider: string; readonly id: string }[];
-}
-
-declare module "@oh-my-pi/pi-coding-agent/session/session-context" {
-  /** One entry of a session's tree; the context build reads it, so its shape is opaque here. */
-  export interface SessionEntry {
-    readonly id: string;
-    readonly type: string;
-  }
-  /** The messages the session's model sees on the branch that ends at `leafId`. */
-  export function buildSessionContext(
-    entries: SessionEntry[],
-    leafId?: string | null
-  ): { readonly messages: readonly unknown[] };
-}
-
-/**
- * The host's parser of an internal URL (`internal-urls/parse.ts`), whose result a scheme's
- * handler reads. The host declares `InternalUrl` in `internal-urls/types.ts`; it is a type alone,
- * opaque here, declared beside its one reader.
- */
-declare module "@oh-my-pi/pi-coding-agent/internal-urls/parse" {
-  export interface InternalUrl {
-    readonly href: string;
-  }
-  export function parseInternalUrl(input: string): InternalUrl;
-}
-
-/**
- * The host's process-wide router of internal URL schemes (`internal-urls/router.ts`). Only what
- * AskGate asks of it is declared: a scheme's own handler, how that handler declares the scheme's
- * resources exist, and its `locate`, with the resolve context's fields an extension's context
- * gives.
- */
-declare module "@oh-my-pi/pi-coding-agent/internal-urls/router" {
-  import type { InternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
-  export class InternalUrlRouter {
-    /** The process-global router, its built-in handlers registered. */
-    static instance(): InternalUrlRouter;
-    /** The handler registered for `scheme`, in any case. */
-    getHandler(scheme: string):
-      | {
-          /**
-           * The scheme's declared contract (`SchemeSpec` in `internal-urls/types.ts`): its
-           * `backing` (`SchemeBacking`) is `file` where a resource is the file `locate` returns,
-           * the one backing whose URL the bash tool's shell filesystem gives an external command
-           * as a host path (`#backingPath` in `internal-urls/url-filesystem.ts`).
-           */
-          readonly spec: { readonly backing: "file" | "virtual" | "remote" | "device" };
-          /** The file behind `url`, or null where none backs it (`ProtocolHandler.locate`). */
-          locate?(
-            url: InternalUrl,
-            context?: {
-              readonly cwd?: string;
-              readonly sessionFile?: string;
-              readonly sessionId?: string;
-              /** The calling session's `local://` root mapping (`LocalProtocolOptions` in
-               * `internal-urls/local-protocol.ts`). */
-              readonly localProtocolOptions?: {
-                readonly getArtifactsDir?: () => string | null;
-                readonly getSessionId?: () => string | null;
-              };
-              readonly signal?: AbortSignal;
-            },
-            options?: { readonly directory?: boolean; readonly create?: boolean }
-          ): Promise<string | null>;
-        }
-      | undefined;
-  }
-}
-
-/** The host's model client: one-shot completions, as an extension calls a model of its own. */
-declare module "@oh-my-pi/pi-ai" {
-  export type Api = string;
-  export interface Model<TApi extends Api = Api> {
-    readonly provider: string;
-    readonly id: string;
-    readonly api: TApi;
-  }
-  /** Resolves a request's API key when it is sent (`ModelRegistry.resolver`). */
-  export type ApiKeyResolver = (context: never) => unknown;
-  export interface AssistantMessage {
-    readonly content: readonly { readonly type: string; readonly text?: string }[];
-    readonly usage: {
-      readonly input: number;
-      readonly output: number;
-      readonly cacheRead: number;
-      readonly cacheWrite: number;
-      readonly cost: { readonly total: number };
-    };
-    readonly stopReason: string;
-    readonly errorMessage?: string;
-    /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-     * one (`AssistantMessage.errorStatus` in `packages/ai/src/types.ts` at the pinned tag). */
-    readonly errorStatus?: number;
-  }
-  export function completeSimple<TApi extends Api>(
-    model: Model<TApi>,
-    context: {
-      readonly systemPrompt?: string[];
-      readonly messages: { role: "user"; content: string; timestamp: number }[];
-    },
-    options?: {
-      readonly apiKey?: string | ApiKeyResolver;
-      readonly sessionId?: string;
-      readonly reasoning?: string;
-      readonly cacheRetention?: "none" | "short" | "long";
-      readonly maxTokens?: number;
-      readonly temperature?: number;
-      readonly signal?: AbortSignal;
-      /** Receives every completed result, including results retried by the thinking-loop guard. */
-      readonly onAttempt?: (message: AssistantMessage) => void;
-    }
-  ): Promise<AssistantMessage>;
-  /** Runs a one-shot completion again after a transient provider failure. */
-  export function retryTransientCompletion(
-    run: (attempt: number) => Promise<AssistantMessage>,
-    options?: {
-      readonly maxAttempts?: number;
-      readonly provider?: string;
-      readonly signal?: AbortSignal;
-    }
-  ): Promise<AssistantMessage>;
+/** Upstream Oh My Pi's text measure (`packages/tui/src/text/width.ts` at v19.8.2); our fork has no
+ * such module, so pi-envoy imports it only dynamically. */
+declare module "@oh-my-pi/pi-tui/text/width" {
+  export function visibleWidth(text: string): number;
 }
 
 /** The host's error classifiers (`packages/ai/src/error/` of cybermonklabs/oh-my-pi, the `./error`
  * subpath of its package). */
 declare module "@oh-my-pi/pi-ai/error" {
   /** Whether `error` (an error, its causes, an assistant message or a message string) is OpenAI's
-   * `cyber_policy` refusal, or a request the host held after one (`flags.ts:1044` at the pinned
-   * tag). The host sets a `prompt_result`'s `code: "cyber_policy"` from it. */
+   * `cyber_policy` refusal (`flags.ts:1132` at the pinned tag); the reply of a call a model-call
+   * guard held is none. The host sets a `prompt_result`'s `code: "cyber_policy"` from it. */
   export function isCyberPolicyRefusal(error: unknown): boolean;
 }
 

@@ -135,7 +135,7 @@ func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 // A plugin below waitingLineContract is served no issue carrying `waitingLine`: one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole
 // body for a key it does not name, and one built after strips the key, so the strip is what
-// keeps the field from a caller that did not ask for it. The route authenticates nobody, so
+// keeps the field from a caller that did not ask for it. A credential shapes no answer, so
 // it knows that plugin by the pod the request came from: a caller whose pod's claims record a
 // contract below this one is served no issue carrying the field, and a caller whose pod
 // records this contract is served it on every member of the line.
@@ -231,7 +231,7 @@ func mergeWaitsServed(t *testing.T, body []byte) map[string]MergeWaitView {
 // A plugin below mergeWaitContract is served no issue carrying `mergeWait`: one built before
 // sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body for a
 // key it does not name, and one built after strips the key, so the strip is what keeps the object
-// from a caller that did not ask for it. The route authenticates nobody, so it knows that plugin
+// from a caller that did not ask for it. A credential shapes no answer, so it knows that plugin
 // by the pod the request came from: a caller whose pod's claims record a contract below this one
 // is served no issue carrying the key, and a caller whose pod records this contract is served it
 // on every round that waits, with everything the round waits on.

@@ -8,24 +8,10 @@ package appauth
 //
 //	{"installations":{"<account login>":{"installation_id":<int>,"token":"ghs_…","expires_at":"<RFC3339>"}}}
 //
-// one entry per installation of the App the release covers. The command's environment names what
-// the daemon wants: TokenCommandOwner, the account whose installation token it needs ("" for every
-// installation the command may release), and TokenCommandReadOnly, "1" for a read-only token
-// (ReadToken) and "" otherwise; no other variable of their namespace reaches the command, whatever
-// the daemon inherited (tokenCommandNamespace). An operator's command maps the first onto the
-// --target that narrows the profile to that one account, and the second onto the role's read
-// profile, the write profile's name with _READ after it (docs/deployment.md):
-//
-//	P=<PROFILE>${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"
-//
-// The release reaches every repository the account's installation holds, here as in key mode: the
-// account that installs the App chooses them, and the daemon asks for no narrowing of them. A
-// token holds what its profile names, cut by the broker to what the installation holds, and the
-// deployment's profiles file decides that: the profiles docs/deployment.md gives name this
-// package's own sets, writePermissions and readPermissions, so a lease holds the same in either
-// mode. What a release holds is the command's own business: the daemon reads what an
-// installation is granted only where it mints with a key of its own (exchangeGranted), and asks
-// a command for no permission at all.
+// one entry per installation of the App the release covers. The command's environment names the
+// owner, whether the daemon needs read-only permissions, and the role whose lease it is.
+// It names no repository, so the release reaches the owner's whole installation.
+// A token holds what its profile names, cut by the broker to what the installation grants.
 //
 // No token reaches a log or an error: the command's stdout is never quoted, and its stderr, which
 // `agent-secrets` uses for the names and the request it waits on, goes to the daemon's stderr and
@@ -63,13 +49,62 @@ const (
 	// TokenCommandReadOnly is "1" in a token_command's environment when the daemon wants a
 	// read-only token (ReadToken), and empty otherwise.
 	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
+	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
+	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
+	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
+	TokenCommandRole = "LEGION_GITHUB_ROLE"
 )
 
-// tokenCommandNamespace is the namespace of the variables the daemon sets in a token_command's
-// environment, TokenCommandOwner and TokenCommandReadOnly. A variable of it the daemon inherited
-// never reaches the command: execTokenCommand drops every one before it sets its own, so the
-// command reads no value the daemon did not mean, nor any name of it the daemon does not set.
+// tokenCommandNamespace is the namespace the daemon reserves for its token command.
+// execTokenCommand drops every inherited variable in that namespace before setting its own.
 const tokenCommandNamespace = "LEGION_GITHUB_"
+
+// leaseRoleKey is the context key of the role whose lease a Token call is for (withLeaseRole).
+type leaseRoleKey struct{}
+
+// withLeaseRole is ctx carrying role, the role a role's bundle mints its leases for
+// (LeaseRoleFor), which Token tells a token_command (TokenCommandRole). It travels in the context
+// rather than through Tokens, since a role's bundle is the one caller that names a role, and every
+// other caller and every token source but the Manager has nothing to do with it.
+func withLeaseRole(ctx context.Context, role string) context.Context {
+	if role == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, leaseRoleKey{}, role)
+}
+
+// leaseRoleOf is the role ctx carries (withLeaseRole), "" for a call that is no role's.
+func leaseRoleOf(ctx context.Context) string {
+	role, _ := ctx.Value(leaseRoleKey{}).(string)
+	return role
+}
+
+// leaseRoleNamer is a token source whose leases of an App differ by the role they are for: the
+// Manager, for an App in token mode (namesRole). A role's bundle asks it whether to choose the
+// role a lease tells (RoleApps.lease) and keys a walk's memo by that role too (Bundles), so no two
+// roles share a bundle there. A source that is not one, a test's fake among them, mints the same
+// lease for every role of an App.
+type leaseRoleNamer interface {
+	namesRole(app AppRole) bool
+}
+
+// namesRole reports whether app's leases tell their role: an App on token_command, whose command
+// chooses what a role's release holds. An App the Manager holds a key for mints a role's lease
+// from the App role's permissions alone (writePermissions).
+func (m *Manager) namesRole(app AppRole) bool {
+	configured, err := m.app(app)
+	return err == nil && configured.TokenCommand != ""
+}
+
+// leaseRoleNames is source's namesRole, or nil for a source whose leases name no role.
+func leaseRoleNames(source Tokens) func(AppRole) bool {
+	if namer, ok := source.(leaseRoleNamer); ok {
+		return namer.namesRole
+	}
+	return nil
+}
 
 // releaseLimit bounds what a token_command may print: a release of a few installations is a few
 // kilobytes.
@@ -137,17 +172,18 @@ type releasedInstallation struct {
 	expiresAt time.Time
 }
 
-// commandRun is one run of a token_command, which every caller asking for the same owner and
-// read-only flag while it runs shares.
+// commandRun is one run of a token_command, which every caller asking for the same owner,
+// repositories, read-only flag and role while it runs shares.
 type commandRun struct {
 	done          chan struct{}
 	installations map[string]releasedInstallation
 	err           error
 }
 
-// tokenCommandField is the configuration key of role's token_command, the name its failures carry.
-func tokenCommandField(role AppRole) string {
-	return "github_apps." + string(role) + ".token_command"
+// tokenCommandField is the configuration key of the token_command role runs (entryRole), the name
+// its failures carry.
+func (m *Manager) tokenCommandField(role AppRole) string {
+	return "github_apps." + string(m.entryRole(role)) + ".token_command"
 }
 
 // runTokenCommand returns the release of app's token_command for the request's owner ("" for
@@ -179,7 +215,7 @@ func (m *Manager) runTokenCommand(ctx context.Context, app config.GitHubApp, req
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("%s: the token manager is closed", tokenCommandField(role))
+		return nil, fmt.Errorf("%s: the token manager is closed", m.tokenCommandField(role))
 	}
 	run, ok := m.commands[key]
 	if !ok {
@@ -213,7 +249,7 @@ func (m *Manager) runTokenCommand(ctx context.Context, app config.GitHubApp, req
 		if owner != "" {
 			release = strconv.Quote(owner)
 		}
-		return nil, &TransientError{Err: fmt.Errorf("%s for %s is still running after %w (a grant may wait on a person's approval): %w", tokenCommandField(role), release, ctx.Err(), ErrCommandPending)}
+		return nil, &TransientError{Err: fmt.Errorf("%s for %s is still running after %w (a grant may wait on a person's approval): %w", m.tokenCommandField(role), release, ctx.Err(), ErrCommandPending)}
 	}
 }
 
@@ -251,14 +287,10 @@ func (m *Manager) recordOwners(role AppRole, installations map[string]releasedIn
 	m.holdInstallations(role, owners)
 }
 
-// execTokenCommand runs app's token_command once, under ctx, for the request's owner and read.
-// A run ctx ended, one that exited 75 (`agent-secrets`' request still waiting for approval), and
-// one the broker refused REQUEST_PENDING (another target's request of the same profile still
-// waiting, brokerRequestPending) are transient, the last two read as ErrApprovalPending too; one
-// that exited otherwise, printed too much, or printed no release is the configuration's answer.
-// Its stderr reaches the daemon's and the error with every GitHub token redacted.
+// execTokenCommand runs app's token_command for the request's owner, permissions and role.
+// A pending broker request is transient. Its stderr reaches the daemon with GitHub tokens redacted.
 func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (map[string]releasedInstallation, error) {
-	field := tokenCommandField(request.role)
+	field := m.tokenCommandField(request.role)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := exec.CommandContext(runCtx, "sh", "-c", app.TokenCommand)
@@ -268,11 +300,11 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		readOnlyValue = "1"
 	}
 	// Every variable of the daemon's namespace it inherited is dropped (tokenCommandNamespace),
-	// and both of its own are set, empty where the daemon asks nothing by them, so a value the
-	// daemon inherited never reads as one it meant.
+	// and its own three are set, empty where the daemon asks nothing by them.
 	command.Env = append(slices.DeleteFunc(runtime.WithoutNATSSeeds(os.Environ()), func(entry string) bool {
 		return strings.HasPrefix(entry, tokenCommandNamespace)
-	}), TokenCommandOwner+"="+request.owner, TokenCommandReadOnly+"="+readOnlyValue)
+	}), TokenCommandOwner+"="+request.owner, TokenCommandReadOnly+"="+readOnlyValue,
+		TokenCommandRole+"="+request.leaseRole)
 	stdout := &boundedBuffer{limit: releaseLimit, overflow: cancel}
 	var stderr bytes.Buffer
 	relay := &redactingLines{out: m.stderr, keep: &stderr, limit: releaseLimit, overflow: cancel}
@@ -449,11 +481,14 @@ const brokerNoInstallation = "has no installation on"
 // brokerNarrowingRefused is the secrets broker's refusal of a profile it cannot serve for the
 // owner (packages/envoy/internal/cipher/secrets/minterr.go, ErrMintNarrowingRefused), carried the
 // same way: the profile's permissions, cut to what the installation holds, leave none but
-// metadata (ErrMintEmptyCut), or GitHub answered its token request 422. Either is the key mode's
-// ErrNarrowingRefused by another road.
-// The command is told no repository, so none is among what the broker refuses. The broker's text
-// never quotes GitHub's own and never a token.
+// metadata (ErrMintEmptyCut), or GitHub answered its token request 422, which a repository the
+// targets name that the installation does not hold draws as well as a permission. Either is the
+// key mode's ErrNarrowingRefused by another road. The broker's text never quotes GitHub's own and
+// never a token.
 const brokerNarrowingRefused = "the narrowing cannot be served"
+
+// brokerTargetRefused is the broker's refusal of a target outside a profile's scope.
+const brokerTargetRefused = "(TARGET_REFUSED)"
 
 // mintFromCommand is mint in token mode: the command's release for the request's owner, of the
 // read profile where it is the read token, and the token checked to be the configured App's on
@@ -463,12 +498,15 @@ const brokerNarrowingRefused = "the narrowing cannot be served"
 // of every installation did not name, such as an account outside the profile: no second, wider
 // release is asked for to decide it, so a read-only request never mints a write token.
 //
-// A run the broker refused for the profile's scope itself (brokerNarrowingRefused) is
-// ErrNarrowingRefused, the refusal a key-mode exchange answers a 422 with, and a caller that can
-// act on that reads it the same way in either mode (ErrNarrowingRefused).
+// A run the broker refused for the profile's scope itself (brokerNarrowingRefused), or for a
+// target outside it (brokerTargetRefused) on an owner the last release of every installation did
+// not leave out, is ErrNarrowingRefused, the refusal a key-mode exchange answers a 422 with, and a
+// caller that can act on that reads it the same way in either mode (ErrNarrowingRefused): a gh
+// bundle leaves that one directory out (leaveOutReason). A target refused on an owner that release
+// left out is the account outside the profile, and so ErrNotInstalled.
 func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (Lease, error) {
 	role, owner := request.role, request.owner
-	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, tokenCommandField(role), owner)
+	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, m.tokenCommandField(role), owner)
 	installations, err := m.runTokenCommand(ctx, app, request)
 	if err != nil {
 		var transient *TransientError
@@ -479,14 +517,18 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
 		case strings.Contains(err.Error(), brokerNarrowingRefused):
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
-				ErrNarrowingRefused, role, tokenCommandField(role), owner, err)
+				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
 		}
 		m.mu.Lock()
-		known, recorded := m.installations[role]
+		known, recorded := m.installations[m.entryRole(role)]
 		_, listed := known[strings.ToLower(owner)]
 		m.mu.Unlock()
 		if recorded && !listed {
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
+		}
+		if strings.Contains(err.Error(), brokerTargetRefused) {
+			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
+				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
 		}
 		return Lease{}, err
 	}
@@ -527,7 +569,7 @@ func (m *Manager) anyInstallation(ctx context.Context, role AppRole, app config.
 		return releasedInstallation{}, err
 	}
 	if len(installations) == 0 {
-		return releasedInstallation{}, fmt.Errorf("%s released no installation of the %s App", tokenCommandField(role), role)
+		return releasedInstallation{}, fmt.Errorf("%s released no installation of the %s App", m.tokenCommandField(role), role)
 	}
 	owners := make([]string, 0, len(installations))
 	for owner := range installations {
@@ -592,7 +634,7 @@ func (m *Manager) tokenIdentity(ctx context.Context, role AppRole, appID, token 
 		return GitIdentity{}, err
 	}
 	if identity.Name != login {
-		return GitIdentity{}, fmt.Errorf("the %s App's %s released a token that acts as %s, where the App acted as %s", role, tokenCommandField(role), login, identity.Name)
+		return GitIdentity{}, fmt.Errorf("the %s App's %s released a token that acts as %s, where the App acted as %s", role, m.tokenCommandField(role), login, identity.Name)
 	}
 	return identity, nil
 }
@@ -607,7 +649,7 @@ func (m *Manager) verifyTokenApp(ctx context.Context, role AppRole, appID, token
 	}
 	slug, ok := strings.CutSuffix(login, "[bot]")
 	if !ok || slug == "" {
-		return "", fmt.Errorf("the %s App's %s released a token that acts as %s, not an App's bot", role, tokenCommandField(role), login)
+		return "", fmt.Errorf("the %s App's %s released a token that acts as %s, not an App's bot", role, m.tokenCommandField(role), login)
 	}
 	if err := m.checkAppID(ctx, role, slug, appID, token); err != nil {
 		return "", err
@@ -678,7 +720,7 @@ func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, tok
 		return fmt.Errorf("read %s: GitHub answered no App id", what)
 	}
 	if id != appID {
-		return fmt.Errorf("the %s App's %s released a token of App %s (%s), not of the configured app_id %s", role, tokenCommandField(role), id, slug, appID)
+		return fmt.Errorf("the %s App's %s released a token of App %s (%s), not of the configured app_id %s", role, m.tokenCommandField(role), id, slug, appID)
 	}
 	return nil
 }
@@ -699,24 +741,16 @@ func (m *Manager) installedFromCommand(ctx context.Context, role AppRole, repo g
 	}
 }
 
-// listInstallation reads whether repo is among the repositories of its owner's installation,
-// under that owner's read lease; refused reports a 401, a token GitHub no longer honours.
-//
-// The listing is the whole answer. No token request names a repository any longer
-// (INFRA-2543), so neither GitHub nor the broker refuses one, and the one thing that says
-// whether the App reaches this repository is the installation's own list of them, read page by
-// page under the owner's read release. An owner the App has no installation on mints nothing
-// and is not installed (ErrNotInstalled); every other failure is a failure, a refused narrowing
-// among them.
+// listInstallation reads whether repo is among the repositories of its owner's installation.
+// It uses the owner's installation-wide read lease; refused reports a 401.
 //
 // The read is that answer's one source, so it drops whatever the Manager remembers of that
 // scope's refusal first (forgetNarrowingRefusal) and mints: a repository's preparation makes the
 // check precisely when an operator may have changed something — the App's installation above all
 // — and a refusal served from the five minutes one is remembered for would fail the check for an
-// account the App was just installed on (lease, narrowingRefusalWindow, INFRA-513). A refusal
-// the mint itself meets is remembered as any mint's is: it is GitHub's answer of this moment,
-// which the bundles refreshing behind the check would otherwise ask for again at once, and the
-// next preparation's check drops it again as this one did.
+// account the App was just installed on (lease, narrowingRefusalWindow). A refusal the mint itself
+// meets is remembered as any mint's is: it is GitHub's answer of this moment, which the next
+// preparation's check drops again as this one did.
 func (m *Manager) listInstallation(ctx context.Context, role AppRole, repo ghrepo.Repository) (installed, refused bool, err error) {
 	m.forgetNarrowingRefusal(role, repo.Owner())
 	lease, err := m.ReadToken(ctx, role, repo.Owner())

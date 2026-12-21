@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -203,7 +204,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 // whether its launch installs a plugin, and that reads the plan of the claim's issue. The count
 // runs inside the state's snapshot under a context that marks the connection the snapshot holds,
 // as every API route's does, so the pool refuses that caller a connection of its own
-// (store.ErrNestedAcquire). The deployment's prober runs on Claude Code. The plan of the first
+// (poolguard.ErrNestedAcquire). The deployment's prober runs on Claude Code. The plan of the first
 // issue defines no prober, so its stale claim is one no install moves and the count leaves it
 // out. The plan of the second defines a prober of its own, which runs on Oh My Pi, so an install
 // moves its stale claim and the count names it. Only a read of the plan through the snapshot
@@ -228,7 +229,7 @@ func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
 		claims: claims,
 	})
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := pg.Track(context.Background(), pg.ClassSupervise)
 	st, err := store.Open(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
@@ -292,7 +293,7 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 	c.PluginContract, c.LastTurnStart = api.DaemonAPIVersion()-1, started.Add(-time.Hour)
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := pg.Track(context.Background(), pg.ClassSupervise)
 	st, err := store.Open(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)

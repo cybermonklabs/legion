@@ -217,9 +217,11 @@ const actor = InboundActorSchema;
  *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
  *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
  *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), and a result's dry run (`dryRunResult`, a validation-only preview,
+ *  is written), a result's dry run (`dryRunResult`, a validation-only preview,
  *  `POST /api/v1/issues/{key}/results/dry-run`: its handler, `dryRunCheckResult`, records nothing
- *  and appends no event). */
+ *  and appends no event), and a status change's dry run (`dryRunStatusChange`,
+ *  `POST /api/v1/issues/{key}/status-change` with `dry_run`: `changeIssueStatusFrom` answers it
+ *  from the plan its planning transaction made, which it rolls back, and runs no step). */
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
 /** `row`, marked as the row of a route that stores nothing (`rowStores`). */
@@ -240,7 +242,16 @@ export function rowStores(row: z.ZodType): boolean {
 const advance = z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape);
 const externalLink = z.looseObject(ExternalLinkSchema.unwrap().shape);
 
-/** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`). */
+/** What a write of `needs_add` or `needs_remove` did to the issue's blocked-by links, as Dispatch
+ *  answers it (`needs_change`): the keys the write added and the keys it removed. The blocker
+ *  commands read each list behind a `?? []` of their own. */
+const needsChange = z.looseObject({
+  added: z.array(z.string()).nullish(),
+  removed: z.array(z.string()).nullish(),
+});
+
+/** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`), and
+ *  the blocker commands (`dispatch-commands/blockers.ts`) read the answer of theirs. */
 const updatedIssue = writeObject({
   key: issueFields.key,
   status: issueFields.status,
@@ -256,10 +267,17 @@ const updatedIssue = writeObject({
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
   needs: issueFields.needs.nullish(),
+  /** Absent from the answer to a write that names neither `needs_add` nor `needs_remove`, and
+   *  from every answer of a Dispatch older than those members, which the blocker commands refuse
+   *  (`needsChangeFrom`). */
+  needs_change: needsChange.optional(),
   advances: z.array(advance).nullable().optional(),
   external_links: z.array(externalLink).nullish(),
   advice,
 });
+
+/** The members of an issue update's answer the blocker commands read beside the issue's own. */
+export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
@@ -280,7 +298,8 @@ export const WRITE_ROWS = {
   fileRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   related: storesNothing(z.looseObject({ outcome: z.string() })),
   /** `issueUpdateCommand` reads the key and the status on every path, and each other member only
-   *  where the call wrote it, so those are optional. */
+   *  where the call wrote it. The blocker commands also read `needs_change`, behind their own
+   *  older-server check, and the whole list as `needs` or `blocked_by`, behind their own `?? []`. */
   updateIssue: updatedIssue,
   /** The same write where the call wrote `components`: `componentsChange` reads them with no guard
    *  of its own, so this row requires them (`DispatchClient.updateIssue` picks it). */
@@ -307,6 +326,9 @@ export const WRITE_ROWS = {
       external_links: z.array(externalLink).nullish(),
     }),
   }),
+  /** `checkStatusChange` reads nothing of a dry run's answer but that it is no refusal: any object
+   *  Dispatch answers is the row. */
+  dryRunStatusChange: storesNothing(z.looseObject({})),
   ask: askWrite,
   artifactAsk: askWrite,
   editAsk: writeObject({ ...ask, question: askFields.question }),

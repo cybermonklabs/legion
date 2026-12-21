@@ -686,11 +686,13 @@ var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "se
 // states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
 // CI runner whatever its CPU count. Four at once peaked at 1,345,952 kB RSS in CI (pinnedBound2's
 // cost). TestTheHoldJournalModel logs the line `peak RSS of the test binary: <n> kB` once its walks
-// end, so each report of CI's envoy-go leg that runs this package's target
-// carries that reading. Four stay while it is at most 2.5 GiB (2,621,440 kB) and leg 1 passes:
-// 2.5 GiB is under the test's own 4 GiB soft memory limit (debug.SetMemoryLimit(4 << 30) in
-// TestTheHoldJournalModel), with room for the spread between runs, up to 387,148 kB in two runs at
-// four on a 4-CPU build machine. Above it, failWalks is three, measured the same way.
+// end, so the test.log of each CI run of //packages/envoy/internal/holdrecord:holdrecord_test (in
+// its test leg's bazel-bep-<job>-<leg> artifact, under testlogs/, and go-test-events/ when the run
+// executed it) carries that reading. Four stay while it is at most 2.5 GiB (2,621,440 kB) and that
+// target passes: 2.5 GiB is under the test's own 4 GiB soft memory limit
+// (debug.SetMemoryLimit(4 << 30) in TestTheHoldJournalModel), with room for the spread between
+// runs, up to 387,148 kB in two runs at four on a 4-CPU build machine. Above it, failWalks is
+// three, measured the same way.
 var failWalks = make(chan struct{}, 4)
 
 func TestTheModelCommandSetCanBeRangedTwice(t *testing.T) {
@@ -754,10 +756,11 @@ func TestTheHoldJournalModel(t *testing.T) {
 		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
 	}
 	// Cleanup logs the test binary's peak RSS once the parallel subtests have ended, the reading
-	// failWalks's rule takes from each report of CI's envoy-go leg 1 (go test -json keeps every log
-	// line). Linux's getrusage(2) gives ru_maxrss in kilobytes; another system may not (macOS's
-	// gives bytes), so there it logs nothing. It asserts nothing: the line is a measurement, and a
-	// failed getrusage is logged as such.
+	// failWalks's rule takes from each CI test.log of holdrecord_test (CI's bazel test --config=ci
+	// runs Go tests with -test.v=test2json, so the log keeps every log line). Linux's getrusage(2)
+	// gives ru_maxrss in kilobytes; another system may not (macOS's gives bytes), so there it logs
+	// nothing. It asserts nothing: the line is a measurement, and a failed getrusage is logged as
+	// such.
 	t.Cleanup(func() {
 		if runtime.GOOS != "linux" {
 			return

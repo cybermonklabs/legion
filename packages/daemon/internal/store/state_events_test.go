@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -65,13 +66,11 @@ func publishStates(t *testing.T, s *Store) *stateWakes {
 }
 
 // recordIssue writes the issues row of key, of the Dispatch project project, as the workflow
-// records an issue it runs.
+// records an issue it runs: in implementing, as its walk leaves it there (putRunIssue).
 func recordIssue(t *testing.T, s *Store, key, project string) {
 	t.Helper()
-	if _, err := s.pool.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $1, $2, 'recorded', 'implementing', 1, 'in_progress', 'A', 1)`, key, project); err != nil {
-		t.Fatalf("record %s in %s: %v", key, project, err)
-	}
+	putRunIssue(t, s, record.Issue{Key: key, Tree: key, Project: project, Title: "recorded", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 }
 
 // openTree opens the lifecycle of the tree key roots, which an admission binds to.

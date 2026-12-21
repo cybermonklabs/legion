@@ -24,11 +24,14 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -46,11 +49,12 @@ func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, e
 func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	createWrites(t, pool)
 	ctx := context.Background()
 	refusal := &Refusal{Status: 409, Code: "DESIGN_GATE_CLOSED", Message: "approve version 3"}
 
-	result, err := ApplyFact(ctx, pool, "dispatch", "event-refusal", DispatchIssue{Key: "LEGION-208"},
+	result, err := ApplyFact(ctx, counted, "dispatch", "event-refusal", DispatchIssue{Key: "LEGION-208"},
 		writeHandler("first", refusal),
 		writeHandler("later", nil),
 	)
@@ -71,13 +75,14 @@ func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
 func TestApplyFactDeduplicatesBeforeHandlers(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	createWrites(t, pool)
 	ctx := context.Background()
 
-	if _, err := ApplyFact(ctx, pool, "dispatch", "event-duplicate", DispatchIssue{Key: "LEGION-208"}, writeHandler("first", nil)); err != nil {
+	if _, err := ApplyFact(ctx, counted, "dispatch", "event-duplicate", DispatchIssue{Key: "LEGION-208"}, writeHandler("first", nil)); err != nil {
 		t.Fatalf("first ApplyFact: %v", err)
 	}
-	result, err := ApplyFact(ctx, pool, "dispatch", "event-duplicate", DispatchIssue{Key: "LEGION-208"}, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+	result, err := ApplyFact(ctx, counted, "dispatch", "event-duplicate", DispatchIssue{Key: "LEGION-208"}, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("duplicate reached a handler")
 	}))
 	if err != nil {
@@ -96,9 +101,10 @@ func TestApplyFactDeduplicatesBeforeHandlers(t *testing.T) {
 func TestAppliedNamesOnlyTheFactsApplyFactAppliedFromTheSource(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	ctx := context.Background()
 	for _, event := range []struct{ source, id string }{{"supervise", "ready-1"}, {"supervise", "failed-2"}, {"dispatch", "ready-3"}} {
-		if _, err := ApplyFact(ctx, pool, event.source, event.id, DispatchIssue{Key: "LEGION-208"}); err != nil {
+		if _, err := ApplyFact(ctx, counted, event.source, event.id, DispatchIssue{Key: "LEGION-208"}); err != nil {
 			t.Fatalf("apply %s/%s: %v", event.source, event.id, err)
 		}
 	}
@@ -142,10 +148,11 @@ func TestAppliedAnswersAnIDHoldingNULThatApplyFactRecordedAsApplied(t *testing.T
 func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	createWrites(t, pool)
 	ctx := context.Background()
 
-	_, err := ApplyFact(ctx, pool, "dispatch", "event-rollback", DispatchIssue{Key: "LEGION-208"},
+	_, err := ApplyFact(ctx, counted, "dispatch", "event-rollback", DispatchIssue{Key: "LEGION-208"},
 		writeHandler("rolled-back", nil),
 		handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errors.New("handler failed") }),
 	)
@@ -156,7 +163,7 @@ func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
 		t.Fatalf("writes after rollback = %d, want 0", got)
 	}
 
-	if _, err := ApplyFact(ctx, pool, "dispatch", "event-rollback", DispatchIssue{Key: "LEGION-208"}, writeHandler("retry", nil)); err != nil {
+	if _, err := ApplyFact(ctx, counted, "dispatch", "event-rollback", DispatchIssue{Key: "LEGION-208"}, writeHandler("retry", nil)); err != nil {
 		t.Fatalf("retry ApplyFact: %v", err)
 	}
 	if got := writeCount(t, pool); got != 1 {
@@ -172,6 +179,7 @@ func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
 func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	ctx := context.Background()
 	var seen []DispatchIssue
 	recorder := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
@@ -180,7 +188,7 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 	})
 	apply := func(id string, fact Fact) {
 		t.Helper()
-		if _, err := ApplyFact(ctx, pool, "test", id, fact, recorder); err != nil {
+		if _, err := ApplyFact(ctx, counted, "test", id, fact, recorder); err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
 	}
@@ -193,8 +201,9 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 		t.Fatalf("the handlers saw %+v for an unrecorded issue's view, want only %+v", seen, want)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted,
+		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted,
 			Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+
 	}); err != nil {
 		t.Fatalf("record LEGION-208: %v", err)
 	}
@@ -214,6 +223,7 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	createWrites(t, pool)
 	ctx := context.Background()
 	var ran []string
@@ -222,12 +232,12 @@ func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 			if _, err := writeHandler(name, nil).Apply(ctx, tx, fact); err != nil {
 				return Result{}, err
 			}
-			store.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("%s saw %d", name, writeCount(t, pool))) })
+			pg.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("%s saw %d", name, writeCount(t, pool))) })
 			return Result{}, nil
 		})
 	}
 
-	if _, err := ApplyFact(ctx, pool, "dispatch", "event-hooks-rolled-back", DispatchIssue{Key: "LEGION-208"},
+	if _, err := ApplyFact(ctx, counted, "dispatch", "event-hooks-rolled-back", DispatchIssue{Key: "LEGION-208"},
 		hooked("first"),
 		handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errors.New("handler failed") }),
 	); err == nil {
@@ -238,7 +248,7 @@ func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 	}
 
 	for range 2 {
-		if _, err := ApplyFact(ctx, pool, "dispatch", "event-hooks", DispatchIssue{Key: "LEGION-208"}, hooked("first"), hooked("second")); err != nil {
+		if _, err := ApplyFact(ctx, counted, "dispatch", "event-hooks", DispatchIssue{Key: "LEGION-208"}, hooked("first"), hooked("second")); err != nil {
 			t.Fatalf("ApplyFact: %v", err)
 		}
 	}
@@ -255,6 +265,7 @@ func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -263,11 +274,11 @@ func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
 		if _, err := writeHandler("first", nil).Apply(ctx, tx, fact); err != nil {
 			return Result{}, err
 		}
-		store.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("saw %d", writeCount(t, pool))) })
+		pg.OnCommit(ctx, func() { ran = append(ran, fmt.Sprintf("saw %d", writeCount(t, pool))) })
 		return Result{}, nil
 	})
 
-	if _, err := ApplyFact(ctx, cancelAtCommit{TxPool: pool, cancel: cancel}, "dispatch", "event-cancel-at-commit", DispatchIssue{Key: "LEGION-208"}, hooked); err != nil {
+	if _, err := ApplyFact(ctx, cancelAtCommit{TxPool: counted, cancel: cancel}, "dispatch", "event-cancel-at-commit", DispatchIssue{Key: "LEGION-208"}, hooked); err != nil {
 		t.Fatalf("ApplyFact with its context canceled at commit: %v", err)
 	}
 	if ctx.Err() == nil {
@@ -284,6 +295,7 @@ func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
 func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -292,12 +304,12 @@ func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
 		if _, err := writeHandler("first", nil).Apply(ctx, tx, fact); err != nil {
 			return Result{}, err
 		}
-		store.OnCommit(ctx, func() { ran = append(ran, "hook") })
+		pg.OnCommit(ctx, func() { ran = append(ran, "hook") })
 		cancel()
 		return Result{}, nil
 	})
 
-	if _, err := ApplyFact(ctx, pool, "dispatch", "event-cut-before-commit", DispatchIssue{Key: "LEGION-208"}, cutWhileRunning); !errors.Is(err, context.Canceled) {
+	if _, err := ApplyFact(ctx, counted, "dispatch", "event-cut-before-commit", DispatchIssue{Key: "LEGION-208"}, cutWhileRunning); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ApplyFact with its context canceled before its commit = %v, want context.Canceled", err)
 	}
 	if len(ran) != 0 {
@@ -314,11 +326,12 @@ func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
 func TestAFactCancelledAfterItsIDReadDoesNotCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var ran atomic.Int32
-	cut := testdb.CancelAfterScan(pool, "pg_current_xact_id_if_assigned", cancel)
+	cut := testdb.CancelAfterScan(counted, "pg_current_xact_id_if_assigned", cancel)
 
 	if _, err := ApplyFact(ctx, cut, "dispatch", "event-cancel-after-id", DispatchIssue{Key: "LEGION-208"}, hooked(&ran)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ApplyFact cancelled after its id read = %v, want context.Canceled", err)
@@ -333,7 +346,7 @@ func TestAFactCancelledAfterItsIDReadDoesNotCommit(t *testing.T) {
 		t.Errorf("the fact's hook ran %d times, want none: nothing committed", n)
 	}
 
-	retry, err := ApplyFact(context.Background(), pool, "dispatch", "event-cancel-after-id", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
+	retry, err := ApplyFact(context.Background(), counted, "dispatch", "event-cancel-after-id", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
 	if err != nil {
 		t.Fatalf("the retry = %v, want nil", err)
 	}
@@ -364,6 +377,8 @@ type cancelingTx struct {
 	pgx.Tx
 	cancel context.CancelFunc
 }
+
+func (tx cancelingTx) Unwrap() pgx.Tx { return tx.Tx }
 
 func (tx cancelingTx) Commit(ctx context.Context) error {
 	tx.cancel()
@@ -499,7 +514,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want:    DispatchClaim{Key: "CAPTURE-4", Seq: 12},
 		},
 		// The update Dispatch appends on an issue whose resolved priority a write to an issue
-		// above it changed, which wakes no session (J3 of dispatch://INFRA-5793). Its payload is
+		// above it changed, which wakes no session. Its payload is
 		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
 		// was set to 0, captured from the issue's event log; the envelope around it is written in
 		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
@@ -560,7 +575,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "base branch push",
 			subject: "notifications.github.sjawhar.legion.push.branch.main",
 			file:    "github/push-base.json",
-			want:    BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-captured"},
+			want:    BasePush{Repo: "sjawhar/legion", Branch: "main", Before: "base-before", After: "base-captured"},
 		},
 		{
 			name:    "comment",
@@ -680,23 +695,36 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 
 // GitHub sends the pull_request action `dequeued` when a pull request leaves the merge queue, and
 // the listener publishes it with the keys it writes for every pull_request action (Envoy's
-// normalizer, packages/envoy/internal/contracts/normalize.go): GitHub's reason for the removal is
-// not one of them. On an issue's branch the event is the pull request and the head it left the
-// queue at. One with no head names no head, so it is no fact, as a synchronize with none is no fact.
+// normalizer, packages/envoy/internal/contracts/normalize.go) and GitHub's reason for the removal,
+// `MERGE` where the pull request left the queue by its merge. On an issue's branch the event is the
+// pull request, the head it left the queue at and that reason. A reason that is absent, as from a
+// listener that relays none, null, empty or no string is no reason, as the listener's own rule
+// has it. A removal that says `merged` carries the merge as the pull request's closed decodes it,
+// and one that does not carries none. One with no head names no head, so it is no fact, as a
+// synchronize with none is no fact.
 // One on a branch that is no issue's is no fact either, as every pull request event there is
 // (decodePullRequest), so it is acknowledged without a transaction.
 func TestDecodeADequeuedPullRequest(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
-	envelope := func(branch, head string) []byte {
+	mergedAt := time.Date(2026, 9, 23, 0, 0, 1, 0, time.UTC)
+	envelope := func(branch, head string, reason json.RawMessage, merged bool) []byte {
 		t.Helper()
-		payload, err := json.Marshal(map[string]string{
+		fields := map[string]any{
 			"kind": "pr", "action": "dequeued", "repo": "sjawhar/legion", "number": "42", "title": "Captured GitHub event",
 			"author": "author", "url": "https://github.com/sjawhar/legion/pull/42", "head_sha": head, "before": "",
 			"sender": "github-merge-queue[bot]", "head_ref": branch, "head_repo": "sjawhar/legion", "base_ref": "main",
 			"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": "2026-09-23T00:00:00Z",
 			"body": "Dispatch: LEGION-208",
-		})
+		}
+		if merged {
+			fields["merged"], fields["merge_commit_sha"], fields["merged_by"] = "true", "merge-captured", "github-merge-queue[bot]"
+			fields["merged_at"] = mergedAt.Format(time.RFC3339)
+		}
+		if reason != nil {
+			fields["reason"] = reason
+		}
+		payload, err := json.Marshal(fields)
 		if err != nil {
 			t.Fatalf("marshal the dequeued payload: %v", err)
 		}
@@ -711,17 +739,33 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 		}
 		return data
 	}
+	dequeued := func(reason string) PullRequestDequeued {
+		return PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured", Reason: reason}
+	}
+	byItsMerge := dequeued("MERGE")
+	byItsMerge.Merge = &PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured",
+		Base: "main", MergedAt: mergedAt}
 	for _, tc := range []struct {
 		name, branch, head string
+		reason             json.RawMessage
+		merged             bool
 		want               Fact
 	}{
-		{name: "on an issue's branch, with its head", branch: "legion/LEGION-208", head: "head-captured",
-			want: PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured"}},
-		{name: "on an issue's branch, with no head", branch: "legion/LEGION-208"},
-		{name: "on a branch that is no issue's", branch: "feature/faster-builds", head: "head-captured"},
+		{name: "on an issue's branch, with its head and its reason", branch: "legion/LEGION-208", head: "head-captured",
+			reason: json.RawMessage(`"MANUAL"`), want: dequeued("MANUAL")},
+		{name: "on an issue's branch, by its merge", branch: "legion/LEGION-208", head: "head-captured",
+			reason: json.RawMessage(`"MERGE"`), want: dequeued("MERGE")},
+		{name: "on an issue's branch, by its merge, with the merge it reports", branch: "legion/LEGION-208", head: "head-captured",
+			reason: json.RawMessage(`"MERGE"`), merged: true, want: byItsMerge},
+		{name: "from a listener that relays no reason", branch: "legion/LEGION-208", head: "head-captured", want: dequeued("")},
+		{name: "with a null reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`null`), want: dequeued("")},
+		{name: "with an empty reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`""`), want: dequeued("")},
+		{name: "with a reason that is no string", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`7`), want: dequeued("")},
+		{name: "on an issue's branch, with no head", branch: "legion/LEGION-208", reason: json.RawMessage(`"MERGE"`), merged: true},
+		{name: "on a branch that is no issue's", branch: "feature/faster-builds", head: "head-captured", reason: json.RawMessage(`"MERGE"`), merged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelope(tc.branch, tc.head), nil)
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelope(tc.branch, tc.head, tc.reason, tc.merged), nil)
 			if err != nil {
 				t.Fatalf("decode the dequeued event: %v", err)
 			}
@@ -738,28 +782,54 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 // pushed to, is a fact of the issue (decodePullRequest), recorded for the task whose branch it is
 // on (workflow's TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn), beside the pull
 // request on the issue's own branch. The same events on the issue's own branch are the issue's
-// facts too.
+// facts too. Each decodes to the fact of its action, opened or synchronize, whose Branch is the
+// event's head_ref exactly, the later give's suffix kept, and names the branch's issue (claim.BranchIssue):
+// neither fact carries an issue of its own, so its branch is what names the issue.
 func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
 	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
-	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
-		captured := capturedGitHubEnvelope(t, file)
+	for _, tc := range []struct {
+		file, fact string
+		// branchOf answers the Branch of a fact of the file's action, false for a fact of any
+		// other type.
+		branchOf func(Fact) (string, bool)
+	}{
+		{file: "pr-opened.json", fact: "PullRequestOpened", branchOf: func(fact Fact) (string, bool) {
+			opened, ok := fact.(PullRequestOpened)
+			return opened.Branch, ok
+		}},
+		{file: "pr-synchronized.json", fact: "PullRequestSynchronized", branchOf: func(fact Fact) (string, bool) {
+			pushed, ok := fact.(PullRequestSynchronized)
+			return pushed.Branch, ok
+		}},
+	} {
+		captured := capturedGitHubEnvelope(t, tc.file)
 		if !bytes.Contains(captured, issueBranch) {
-			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", tc.file)
 		}
 		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, captured, nil)
 		if err != nil || onIssue.Fact == nil {
-			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", tc.file, onIssue.Fact, err)
 		}
 		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
 			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
 			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, onTask, nil)
 			if err != nil {
-				t.Fatalf("decode %s from %s: %v", file, branch, err)
+				t.Fatalf("decode %s from %s: %v", tc.file, branch, err)
 			}
 			if got.Fact == nil {
-				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", file, branch)
+				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", tc.file, branch)
+			}
+			decoded, ok := tc.branchOf(got.Fact)
+			if !ok {
+				t.Fatalf("%s from the task's branch %s decoded %#v, want a %s", tc.file, branch, got.Fact, tc.fact)
+			}
+			if issue, isIssueBranch := claim.BranchIssue(decoded); issue != "LEGION-208" || !isIssueBranch {
+				t.Fatalf("the %s from %s names the issue %q, %t (claim.BranchIssue of %q), want LEGION-208, true", tc.fact, branch, issue, isIssueBranch, decoded)
+			}
+			if decoded != branch {
+				t.Fatalf("%s from the task's branch %s decoded a %s on %q, want %q exactly: the pull request would be recorded for another task's branch", tc.file, branch, tc.fact, decoded, branch)
 			}
 		}
 	}
@@ -876,19 +946,19 @@ func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	backlog := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{
+	if _, err := stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
 		FilterSubjects: []string{"notifications.dispatch.issue.>", settingsSubject(spec.Project)},
 		AckPolicy:      jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
 	}); err != nil {
 		t.Fatalf("create the earlier daemon's consumer: %v", err)
 	}
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers over the earlier daemon's consumer: %v", err)
 	}
 	narrowed := consumerInfo(t, stream, dispatchConsumerName(spec.Project))
-	if want := []string{"notifications.dispatch.issue.>", "notifications.dispatch.project.CAPTURE.project.updated"}; narrowed.Config.FilterSubject != "" || !slices.Equal(narrowed.Config.FilterSubjects, want) {
+	if want := []string{"notifications.dispatch.issue.>", "notifications.dispatch.project.CAPTURE.project.updated", "notifications.dispatch.project.CAPTURE.project.access_changed"}; narrowed.Config.FilterSubject != "" || !slices.Equal(narrowed.Config.FilterSubjects, want) {
 		t.Fatalf("Dispatch consumer filters = %q %v, want exactly %v", narrowed.Config.FilterSubject, narrowed.Config.FilterSubjects, want)
 	}
 	if narrowed.NumPending != 1 || narrowed.Delivered.Stream != 0 {
@@ -930,7 +1000,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -938,7 +1008,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	defer stop()
 
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(context.Background(), widgets); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), widgets); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects, githubFilters(widgets); !slices.Equal(got, want) {
@@ -948,7 +1018,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	publish(t, js, "notifications.github.acme.widgets.pr.42", []byte(opened))
 	testwait.Eventually(t, "the newly listed repository's event applied", func() bool { return writeCount(t, pool) == 1 })
 
-	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), capturedRepositories); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), nil, []byte(opened), nil); err != nil || decoded.Fact != nil {
@@ -956,7 +1026,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	}
 	// A daemon serving no repository hears none: the consumer filters on a subject no repository's
 	// events are published on, never on none, which would hear every subject of the stream.
-	if err := consumers.SetRepositories(context.Background(), nil); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), nil); err != nil {
 		t.Fatalf("SetRepositories of none: %v", err)
 	}
 	if got := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects; !slices.Equal(got, []string{"notifications.github.-.-"}) {
@@ -974,7 +1044,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, migratedPool(t), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1047,9 +1117,9 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 // included. The golden push, which is to main, decodes to the BasePush of that base, and the same
 // push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
 // issue's branch, so the golden pull requests, on a branch of their own, decode to none, and the
-// same event on an issue's branch decodes to its fact. The push golden's fact is compared whole
-// with the golden's own payload, so a listener change that stops sending a key the daemon reads
-// fails here.
+// same event on an issue's branch decodes to its fact. The push golden's fact and the dequeued
+// golden's are each compared whole with the golden's own payload, so a listener change that stops
+// sending a key the daemon reads fails here.
 func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -1122,19 +1192,19 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 			if (kind == "pr" || kind == "review" || kind == "push") && decoded.Fact == nil {
 				t.Fatalf("%s's %s event decoded no fact", repository, kind)
 			}
-			if kind == "push" {
-				// decodePush reads before, pusher and sender with `, _`, so a listener that stopped
-				// sending one of them would leave the decode above green and lose the field. The
-				// golden is the listener's own output, so comparing the whole decoded fact with the
-				// golden's payload is the cross-package contract: a key the daemon reads may not go.
-				field := func(key string) string {
-					t.Helper()
-					value, ok := golden.Payload[key].(string)
-					if !ok {
-						t.Fatalf("the push golden carries no string %q, which decodePush reads", key)
-					}
-					return value
+			// The decodes read these keys with `, _`, so a listener that stopped sending one of them
+			// would leave the decode above green and lose the field. The golden is the listener's own
+			// output, so comparing the whole decoded fact with the golden's payload is the
+			// cross-package contract: a key the daemon reads may not go.
+			field := func(key string) string {
+				t.Helper()
+				value, ok := golden.Payload[key].(string)
+				if !ok {
+					t.Fatalf("the %s golden carries no string %q, which the daemon's decode reads", filepath.Base(path), key)
 				}
+				return value
+			}
+			if kind == "push" {
 				want := Push{
 					Repo:   repository.String(),
 					Branch: issueBranch,
@@ -1145,6 +1215,24 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				}
 				if got, ok := decoded.Fact.(Push); !ok || got != want {
 					t.Fatalf("%s's push decoded %#v, want %#v from the golden's own payload", repository, decoded.Fact, want)
+				}
+			}
+			if golden.Payload["action"] == "dequeued" {
+				number, err := strconv.Atoi(field("number"))
+				if err != nil {
+					t.Fatalf("the dequeued golden's number: %v", err)
+				}
+				want := PullRequestDequeued{Repo: repository.String(), Number: number, HeadSHA: field("head_sha"), Reason: field("reason")}
+				if field("merged") == "true" {
+					mergedAt, err := time.Parse(time.RFC3339, field("merged_at"))
+					if err != nil {
+						t.Fatalf("the dequeued golden's merged_at: %v", err)
+					}
+					want.Merge = &PullRequestMerged{Repo: repository.String(), Number: number, MergeSHA: field("merge_commit_sha"),
+						HeadSHA: field("head_sha"), Base: field("base_ref"), MergedAt: mergedAt.UTC()}
+				}
+				if got, ok := decoded.Fact.(PullRequestDequeued); !ok || !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s's dequeued decoded %#v, want %#v from the golden's own payload", repository, decoded.Fact, want)
 				}
 			}
 		})
@@ -1312,16 +1400,16 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
-	if got := lagNames(consumers.Lag(context.Background())); !slices.Equal(got, want) {
+	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+	if got := lagNames(consumers.Lag(testwait.Context(t))); !slices.Equal(got, want) {
 		t.Fatalf("the boot's consumers = %q, want %q", got, want)
 	}
 	var opened []string
-	names := stream.ConsumerNames(context.Background())
+	names := stream.ConsumerNames(testwait.Context(t))
 	for name := range names.Name() {
 		opened = append(opened, name)
 	}
@@ -1611,7 +1699,7 @@ func TestAFreshConsumerStartsAtTheNextMessage(t *testing.T) {
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1645,13 +1733,13 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 		{Durable: dispatchConsumerName(spec.Project), FilterSubject: "notifications.dispatch.issue.>", AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
 		{Durable: githubConsumerName(spec.Project), FilterSubjects: githubFilters(spec.Repositories), AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
 	} {
-		if _, err := stream.CreateConsumer(context.Background(), config); err != nil {
+		if _, err := stream.CreateConsumer(testwait.Context(t), config); err != nil {
 			t.Fatalf("create the earlier daemon's consumer %s: %v", config.Durable, err)
 		}
 	}
 
 	spec.Repositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+	if _, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec); err != nil {
 		t.Fatalf("OpenConsumers over existing consumers: %v", err)
 	}
 	for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project)} {
@@ -1684,8 +1772,7 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 // deadline (its defaultAPITimeout), which would let a NATS server the machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	consumer, err := stream.Consumer(ctx, name)
 	if err != nil {
 		t.Fatalf("look up consumer %s: %v", name, err)
@@ -1745,6 +1832,9 @@ func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 		Logger:                   slog.New(slog.NewTextHandler(logs, nil)),
 		ReadDispatchEvent:        readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the captured consumers"),
+		// normalizedSpec's own default, set here as well for the rows that hand the spec to
+		// newDurableNames without normalizedSpec, which takes the clock's Now as it builds.
+		Clock: clock.Real(),
 	}
 }
 
@@ -1811,7 +1901,7 @@ func capturedFeed(t *testing.T) *dispatchFeed {
 
 func startConsume(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, pool *pgxpool.Pool, handlers ...Handler) func() {
 	t.Helper()
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, store.NewPool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1848,9 +1938,7 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 // deadline (its defaultAPITimeout), so a NATS server the machine holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
-	ack, err := js.Publish(ctx, subject, data)
+	ack, err := js.Publish(testwait.Context(t), subject, data)
 	if err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
 	}
@@ -1865,8 +1953,7 @@ func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) 
 // the row's hang guards end (testwait.Remaining), as assertNoAckPending's do.
 func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer string, last *jetstream.PubAck) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, fmt.Sprintf("%s has acknowledged through stream sequence %d", consumer, last.Sequence), func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
@@ -1884,8 +1971,7 @@ func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer s
 // the row.
 func assertNoAckPending(t *testing.T, stream jetstream.Stream, consumer string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, consumer+" has no acknowledgement pending", func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
@@ -1986,6 +2072,12 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 	return testpg.ClonePool(t, "legion_intake_test")
 }
 
+// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
+// package's tests apply takes the fact lock on a connection counted in facts.
+func countedFixturePool(pool store.TxPool) store.TxPool {
+	return testpg.Counted(pool)
+}
+
 type lockedBuffer = testlog.Buffer
 
 // Facts apply one at a time: the handlers read and rewrite whole records (an issue, the admission
@@ -1994,6 +2086,7 @@ type lockedBuffer = testlog.Buffer
 func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	firstPool, secondPool := store.NewPool(pool), store.NewPool(pool)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `create table intake_test_counter (n integer not null); insert into intake_test_counter values (0)`); err != nil {
 		t.Fatalf("create counter: %v", err)
@@ -2019,13 +2112,13 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	defer letFirstFinish()
 	first := make(chan error, 1)
 	go func() {
-		_, err := ApplyFact(ctx, pool, "test", "first", DispatchIssue{Key: "LEGION-208"}, increment(read, release))
+		_, err := ApplyFact(ctx, firstPool, "test", "first", DispatchIssue{Key: "LEGION-208"}, increment(read, release))
 		first <- err
 	}()
 	<-read
 	second := make(chan error, 1)
 	go func() {
-		_, err := ApplyFact(ctx, pool, "test", "second", DispatchIssue{Key: "LEGION-209"}, increment(nil, nil))
+		_, err := ApplyFact(ctx, secondPool, "test", "second", DispatchIssue{Key: "LEGION-209"}, increment(nil, nil))
 		second <- err
 	}()
 	testwait.Eventually(t, "the second fact to wait for the first", func() bool {
@@ -2151,7 +2244,7 @@ func TestAFactsCommitHookHoldsUpNoOtherFact(t *testing.T) {
 	ctx := context.Background()
 	second := make(chan error, 1)
 	hooked := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			bounded, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_, err := ApplyFact(bounded, pool, "test", "after-the-commit", DispatchConsumerPosition{AckFloorStream: 2})
@@ -2417,86 +2510,6 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	}
 }
 
-// resolveReviewBody restores a truncated review-App review's body from GitHub
-// (ConsumerSpec.ReviewBody) before resolveReviewPermission reads its author's permission, since a
-// restored body carries the Legion footer the workflow needs. It is read only for a review the
-// normalizer capped, with an id and an author; a review with no id keeps its capped body and
-// BodyTruncated true, and a failed read naks the delivery the same way a failed permission read
-// does.
-func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
-	t.Parallel()
-	truncated := PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, State: "approved", Author: "legion-reviewer[bot]",
-		Body: "a capped body", BodyTruncated: true}
-	var asked []PullRequestReview
-	answering := func(body string, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
-				asked = append(asked, review)
-				return body, err
-			}}
-	}
-	t.Run("a truncated review is replaced with the answer and BodyTruncated is cleared", func(t *testing.T) {
-		asked = nil
-		got, err := resolveReviewBody(context.Background(), answering("the full body with a footer", nil), truncated)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "the full body with a footer" || resolved.BodyTruncated {
-			t.Fatalf("the review = %#v, want the restored body with BodyTruncated cleared", got)
-		}
-		if len(asked) != 1 {
-			t.Fatalf("GitHub was asked %d times, want once", len(asked))
-		}
-	})
-	t.Run("a review with no id is not looked up", func(t *testing.T) {
-		asked = nil
-		noID := truncated
-		noID.ID = 0
-		got, err := resolveReviewBody(context.Background(), answering("ignored", nil), noID)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || !resolved.BodyTruncated || len(asked) != 0 {
-			t.Fatalf("a review with no id = %#v, asked %v; want its capped body kept and no call made", got, asked)
-		}
-	})
-	t.Run("a review that was not truncated is not looked up", func(t *testing.T) {
-		asked = nil
-		full := truncated
-		full.BodyTruncated = false
-		got, err := resolveReviewBody(context.Background(), answering("ignored", nil), full)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || len(asked) != 0 {
-			t.Fatalf("an untruncated review = %#v, asked %v; want it unchanged and no call made", got, asked)
-		}
-	})
-	t.Run("a daemon with no reader leaves the capped body", func(t *testing.T) {
-		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec")}, truncated)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || !resolved.BodyTruncated {
-			t.Fatalf("with no reader = %#v, want the capped body kept", got)
-		}
-	})
-	t.Run("a failed read naks the delivery", func(t *testing.T) {
-		if _, err := resolveReviewBody(context.Background(), answering("", errors.New("GitHub answered 502")), truncated); err == nil {
-			t.Fatal("a failed body read resolved; want the error, so the delivery is retried")
-		}
-	})
-	other := PullRequestChecks{Repo: "acme/widgets", Number: 42}
-	if got, err := resolveReviewBody(context.Background(), answering("ignored", nil), other); err != nil || !reflect.DeepEqual(got, Fact(other)) {
-		t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
-	}
-}
-
 // prepareArtifact has the daemon ready a Dispatch review event before it is applied
 // (ConsumerSpec.PrepareArtifact), as prepareRepository does an issue event's: the workflow
 // performs no I/O, so Dispatch's view of the issue a person's approval is on is read here, and the
@@ -2593,8 +2606,8 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// only one that never answers fails the row, by name, before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
-			// campaign of dispatch://INFRA-1113 measured that trip at
-			// 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the handler's own work and
+			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the
+			// handler's own work and
 			// that trip together, about 717 ms, are far below this window. The progress keeper
 			// reports nothing here: it ticks at a third of the window (spec.AckWait/3 in
 			// consume.go), and each handling of this row ends, in a nak or in an acknowledgement, in

@@ -89,7 +89,6 @@ async function runSession(binary: string, disabled?: "environment" | "file"): Pr
   await Bun.write(
     config,
     JSON.stringify({
-      askgate: { enabled: false },
       envoy: { enabled: false },
       ...(disabled === "file" ? { askNudge: { enabled: false } } : {}),
     })

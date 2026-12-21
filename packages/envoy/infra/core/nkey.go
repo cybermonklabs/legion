@@ -13,8 +13,8 @@ import (
 
 // An nkey's text is RFC 4648 base32, unpadded, of its prefix, its ed25519 bytes and a
 // CRC-16/XMODEM checksum, little-endian. isPublicKey and UserSeedPublicKey take a value only
-// as nkeys writes it. nkeys' own decoder reads more: it skips line breaks, takes a key of any
-// length and masks a public key's prefix byte.
+// as nkeys writes it. nkeys v0.4's decoder read more, and nats-server 2.15.3 and earlier link it:
+// it skips line breaks, takes a key of any length and masks a public key's prefix byte.
 
 const (
 	// publicKeyLength is a public key's decoded length: the prefix byte, the 32 bytes of the key
@@ -27,14 +27,18 @@ const (
 )
 
 // IsUserPublicKey reports whether key is a user public key: 56 base32 characters whose 35 bytes are
-// the user prefix byte, the key and a valid checksum.
+// the user prefix byte, the key and a valid checksum, and a key nkeys takes.
 func IsUserPublicKey(key string) bool { return isPublicKey(key, nkeys.PrefixByteUser) }
 
 // isPublicKey reports whether key is a public key of the type prefix names (user, account, curve):
-// 56 base32 characters whose 35 bytes are that prefix byte, the key and a valid checksum.
+// 56 base32 characters whose 35 bytes are that prefix byte, the key and a valid checksum, and a key
+// nkeys.IsValidPublicKey takes. That last refuses an ed25519 key of small order, such as all
+// zeros (nkeys v0.5.1 strkey.go:735-741), which nats-server 2.15.4 refuses as a user's key or the
+// auth callout's issuer when it loads its configuration (server/opts.go:4941-4944, 4989-4992).
 func isPublicKey(key string, prefix nkeys.PrefixByte) bool {
 	raw, ok := decodeBase32([]byte(key))
-	return ok && len(raw) == publicKeyLength && raw[0] == byte(prefix) && checksumMatches(raw)
+	return ok && len(raw) == publicKeyLength && raw[0] == byte(prefix) && checksumMatches(raw) &&
+		nkeys.IsValidPublicKey(key)
 }
 
 // UserSeedPublicKey returns the public key of value, which must be a user seed spelled exactly as

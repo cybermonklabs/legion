@@ -35,6 +35,7 @@ export type DispatchReadingSurface =
   | "agents-row-message"
   | "agent-turn-text"
   | "agent-turn-reasoning"
+  | "agent-event-words"
   | "broadcast-recipient-reply"
   | "broadcast-sent-body"
   | "broadcast-send-row"
@@ -304,7 +305,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     reach:
       "/issues/<ISSUE>/activity, an `issue.pull_request_attribution_changed` event's line; the same line in the margin's Pinned tab",
     reason:
-      "Dispatch's server writes an attribution move's reason as a fixed description of the deciding input, stored in the event's payload rather than as a markdown body. It names the deciding source (including an external-link URL or a head-branch name) or quotes the selected trailer line in Go's quoted form (`%q`). It is shown as characters, like the event line's other fields: reading it as markdown or resolving references in it would change the quoted input.",
+      "Dispatch's server writes an attribution move's reason as a fixed description of the deciding input, stored in the event's payload rather than as a markdown body. It names the deciding source (including an external-link URL or a head-branch name); a move a read of GitHub decides quotes the selected trailer line in Go's quoted form (`%q`), and a move the reconcile decides from the stored inputs names the key and the kind of text instead (for example `a Dispatch: trailer of the body names KEY`). It is shown as characters, like the event line's other fields: reading it as markdown or resolving references in it would change the quoted input.",
     record: true,
     rendered: false,
     surface: "attribution-move-reason",
@@ -345,6 +346,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: true,
     surface: "agent-turn-reasoning",
+  },
+  {
+    cannotCarry: NO_QUESTION_ID,
+    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    reach: "/agents/<SESSION>/live, a runtime event or Envoy card's source heading and body",
+    reason:
+      "The live transcript supplies the heading and body, which Dispatch does not store or index. The literal host renders Markdown and references as written, without resolving them.",
+    record: false,
+    rendered: true,
+    surface: "agent-event-words",
   },
   // The header's line about a `/model` or `/effort` switch, and a message of the viewer's that
   // Dispatch has not made yet. The switch's reply is a message of the session's conversation,
@@ -406,32 +417,33 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "broadcasts-list-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's subject line",
+    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    reach: "/?show=done, an answered ask's row, its question",
     record: true,
     rendered: true,
     surface: "answers-subject",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's answer text",
+    files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
+    reach: "/?show=done, an answered ask opened, an answer's text in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-answer",
   },
   {
     files: [
-      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+      "packages/dispatch/web/src/features/inbox/DonePane.tsx",
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
     ],
-    reach: "/answers, a row's chosen options",
+    reach:
+      "/?show=done, an answered ask opened, an answer's chosen options in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-chosen-options",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's reply body",
+    files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
+    reach: "/?show=done, an answered ask opened, a reply's body in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-reply",

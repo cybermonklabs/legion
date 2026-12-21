@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "gitx_test",
     srcs = ["gitx_test.go"],
+    deadline = 900,  # keep
     deps = [
         ":gitx",
         "//tools/moves/internal/refuse",

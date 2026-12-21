@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  A new run's final acceptance moves its task to merging with the retro beside it; an old run
+  keeps retro before merging. The retro's completion can arrive during merging or verifying,
+  or after close, with the backward-readable request and response shapes of contract entry
+  20261201105125 (retro-beside-merge).
+  Contract entry 20261206090929 (joined-step-reports) records stored joined tester/reviewer completions.
+  Public plan registration and default_steps loading refuse joins; new defaults stay serial.
+  Each stored joined step reports independently, and the task waits for both reports at the current head before advancing or returning once.
+  Stored plans preserve old runs' order, and Dispatch plan records still name one word per step.
+  The review-round cap also prompts each implementation, testing and review agent to agree on
+  the findings still open. No request or response field changes.
+  Every review role a deployment defines reviews as the built-in reviewer does, in the issue's
+  shared workspace, told the recorded head and base of the pull request of its own step's task,
+  or of the issue's pull request when its agent runs no step.
+  The same entry marks pods whose role-init prepares those recorded commits for every such role;
+  a custom review role's start waits for such a pod. The general API floor is unchanged. Task
+  branches keep their identity, and a review role on one reviews that task PR's head.
+time: 2026-12-06T09:05:24Z
+custom:
+  Issue: INFRA-6539

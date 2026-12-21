@@ -12,19 +12,16 @@
 // to any method, and an echo of the presented credential. One table runs each kind of answer with
 // a host, with none and under Claude Code. The other rows hold the paths it refuses before
 // anything is sent, the credential it presents and the session its trade names, with a host and
-// without one, and the AskGate rule: a session whose gate is on sends GET and the exact markdown
-// round-trip POST, which write nothing, and refuses every other request, naming the command that
-// makes the write; the gate sits in the command itself, under a host and with none.
+// without one, and that each write method is sent with its body.
 
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { processStart } from "../askgate-marker";
-import { cliRefusals, runDispatchCli } from "../dispatch-cli";
+import { runDispatchCli } from "../dispatch-cli";
 import { type ResultEntry, readResultsSince } from "../dispatch-session-state";
 import { brokerStandIns } from "./broker-stand-ins";
 
@@ -86,12 +83,6 @@ const ACCEPTED = "accepted";
 /** A body typed JSON that was cut short, so it does not parse. */
 const CUT_JSON = '{"issues": [{"key": "ACME-1"';
 
-/** The inline normalization route, its input, and the answer for a list written with stars:
- *  Dispatch's renderer writes dashes, as the artifact upload tests exercise too. */
-const ROUND_TRIP = "/api/v1/markdown/round-trip";
-const NORMALIZATION_INPUT = JSON.stringify({ markdown: "# Notes\n\n* one\n* two\n" });
-const NORMALIZED = { markdown: "# Notes\n\n- one\n- two\n" };
-
 /** One request a stub server was sent, as it arrived. */
 interface Sent {
   readonly method: string;
@@ -106,11 +97,10 @@ interface Sent {
  * (`/api/v1/proxied`), a JSON 503 that is no refusal of Dispatch's (`/api/v1/foreign`), a bodiless
  * 204 (`/api/v1/nothing`), a 307 to `redirectTo` (`/api/v1/moved`), a document version as its
  * JSON or, with `?download=true`, its Markdown as an attachment (`DOCUMENT_VERSION`), each file
- * version as `serveFileVersion` answers it (`fileVersion`), typed JSON cut short
- * (`/api/v1/cut`) or empty (`/api/v1/empty`), the inline markdown round trip (`ROUND_TRIP`),
- * plain text to any method (`/api/v1/accepted`), the bare token (`/api/v1/echo-token`) or the
- * DPoP proof (`/api/v1/echo-proof`) it was sent, echoed in a plain-text 200, and any other request
- * with the method and path it was sent.
+ * version as `serveFileVersion` answers it (`fileVersion`), typed JSON cut short (`/api/v1/cut`)
+ * or empty (`/api/v1/empty`), plain text to any method (`/api/v1/accepted`), the bare token
+ * (`/api/v1/echo-token`) or the DPoP proof (`/api/v1/echo-proof`) it was sent, echoed in a
+ * plain-text 200, and any other request with the method and path it was sent.
  */
 function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: Sent[] } {
   const sent: Sent[] = [];
@@ -166,8 +156,6 @@ function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: S
           return new Response(CUT_JSON, { headers: { "Content-Type": "application/json" } });
         case "/api/v1/empty":
           return new Response("", { headers: { "Content-Type": "application/json" } });
-        case ROUND_TRIP:
-          return Response.json(NORMALIZED);
         case "/api/v1/accepted":
           return new Response(ACCEPTED, { headers: { "Content-Type": "text/plain" } });
         case "/api/v1/echo-token": {
@@ -290,50 +278,12 @@ function claudeEnvironment(
   };
 }
 
-/**
- * The AskGate record of session `id` under `stateDir`, in the format the gate writes and as
- * dispatch-askgate.test.ts writes it: one owner file naming its process and its marker store, in
- * block mode. The owner is this test process by default, which stands in for a live Oh My Pi.
- * Answers the owner file's path.
- */
-function writeRecord(
-  stateDir: string,
-  id: string,
-  owner: { readonly pid: number; readonly start: string } = {
-    pid: process.pid,
-    start: processStart(process.pid) ?? "",
-  }
-): string {
-  const store = join(stateDir, "askgate", `${owner.pid}-${owner.start}`);
-  const file = join(stateDir, "sessions", id, "askgate", `${owner.pid}-${owner.start}.json`);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ v: 2, ...owner, store, mode: "block" }));
-  mkdirSync(join(store, "markers"), { recursive: true });
-  return file;
-}
-
 /** Session `id`'s ledger under `stateDir`, one entry per line, as the CLI appends it; none where
  *  no line was ever written. */
 function ledgerOf(stateDir: string, id: string): ResultEntry[] {
   return readResultsSince(join(stateDir, "sessions", id), 0, (problem) => {
     throw new Error(problem);
   }).entries;
-}
-
-/** An AskGate block recorded for the call's session, with the same refusal and reason it printed. */
-function expectApiGateRefusal(ran: Ran, stateDir: string, session: string): void {
-  expect(ran.code).toBe(1);
-  const logged = ledgerOf(stateDir, session);
-  expect(logged).toEqual([
-    {
-      at: expect.any(String),
-      tool: "dispatch_api",
-      error: ran.stdout.trimEnd(),
-      askgate: { mode: "block", why: expect.stringMatching(/\S/) },
-    },
-  ]);
-  expect(cliRefusals(ran.stdout)).toEqual([{ command: "api", line: ran.stdout.trimEnd() }]);
-  expect(ran.stdout).toContain(logged[0]?.askgate?.why ?? "");
 }
 
 /** A file of `text` in a directory of this test's own, by its absolute path. */
@@ -691,9 +641,9 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
 // One table of the answers the command can be given, each run with a host, with none and under
 // Claude Code (whose long-output handling must not cut or move an answer written as bytes).
 // Dispatch's JSON is printed indented; every other 2xx body goes to standard output as the bytes
-// that came, alone, with nothing added (review 6059716082, finding 1), stored content (an
-// attachment) never parsed whatever its type (test handoff v9); each exits 0. A refusal exits 1
-// and is the one thing printed, and a 2xx that echoes the credential the command presented is one.
+// that came, alone, with nothing added, and stored content (an attachment) is never parsed
+// whatever its type; each exits 0. A refusal exits 1 and is the one thing printed, and a 2xx that
+// echoes the credential the command presented is one.
 describe("each kind of answer", () => {
   test.each(
     ANSWER_KINDS.flatMap((answer) =>
@@ -765,7 +715,7 @@ describe("each kind of answer", () => {
     expect(picture.code, picture.stdout).toBe(0);
     expect(picture.bytes).toEqual(PNG);
     expect(picture.stderr).toStartWith(
-      `dispatch: ${join(cwd, ".opencode", "envoy.json")} is not read`
+      `dispatch: warning: ${join(cwd, ".opencode", "envoy.json")} is not read`
     );
 
     const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
@@ -976,34 +926,6 @@ describe("the host and the session", () => {
     expect(server.sent).toHaveLength(0);
   });
 
-  test.each(["DISPATCH_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID"])(
-    "with no host, a write with a session id sessionDirectory refuses is a usage error naming its variable, and a GET is sent: %s",
-    async (variable) => {
-      const broker = stubBroker(300);
-      const server = stubDispatch();
-      const stateDir = tempDir();
-      const env = {
-        ...jobEnvironment(broker.url, server.url, stateDir),
-        [variable]: "../elsewhere",
-      };
-      const ran = await dispatch(
-        ["api", "--method", "POST", "--path", "/api/v1/issues/ACME-1/claim"],
-        env
-      );
-      expect(ran.code).toBe(2);
-      expect(ran.stdout).toStartWith("dispatch api was not called: ");
-      expect(ran.stdout).toContain(variable);
-      expect(ran.stdout).not.toContain("../elsewhere");
-      expect(server.sent).toHaveLength(0);
-      // A GET reads no AskGate record, so no session id stops it.
-      const read = await dispatch(["api", "--path", "/api/v1/whoami"], env);
-      expect(read.code, read.stdout).toBe(0);
-      expect(server.sent.map((sent) => sent.method)).toEqual(["GET"]);
-      // The session the refusal would be recorded for is the id refused, so no ledger is written.
-      expect(existsSync(join(stateDir, "sessions"))).toBe(false);
-    }
-  );
-
   test("a CODEX_THREAD_ID sessionDirectory refuses is Codex's session, refused as the other commands refuse it", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -1019,57 +941,18 @@ describe("the host and the session", () => {
 });
 
 describe("the session's ledger", () => {
-  test("a gated POST's refusal is recorded with AskGate's mark, and a request that was sent as every call's outcome is", async () => {
+  test("a request that was sent is recorded as every call's outcome is", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
     const stateDir = tempDir();
-    writeRecord(stateDir, SESSION);
     const env = sessionEnvironment(broker.url, server.url, stateDir);
-    const refused = await dispatch(
-      [
-        "api",
-        "--method",
-        "POST",
-        "--path",
-        "/api/v1/issues/ACME-1/comments",
-        "--body-file",
-        bodyFile(COMMENT),
-      ],
-      env
-    );
-    expectApiGateRefusal(refused, stateDir, SESSION);
-    expect(server.sent).toHaveLength(0);
-    expect(broker.trades).toHaveLength(0);
-    // A request that was sent is recorded as every call's outcome is, with no AskGate mark.
     const missing = await dispatch(["api", "--path", "/api/v1/no-such-route"], env);
     expect(missing.code).toBe(1);
     expect((await dispatch(["api", "--path", "/api/v1/whoami"], env)).code).toBe(0);
     expect(server.sent).toHaveLength(2);
-    expect(ledgerOf(stateDir, SESSION).slice(1)).toEqual([
+    expect(ledgerOf(stateDir, SESSION)).toEqual([
       { at: expect.any(String), tool: "dispatch_api", error: missing.stdout.trimEnd() },
       { at: expect.any(String), tool: "dispatch_api", details: { path: "/api/v1/whoami" } },
-    ]);
-  });
-
-  test("a write a broken AskGate record refuses is recorded with AskGate's mark naming the record's problem", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const stateDir = tempDir();
-    const file = writeRecord(stateDir, SESSION);
-    writeFileSync(file, "{not json");
-    const refused = await dispatch(
-      ["api", "--method", "POST", "--path", "/api/v1/issues/ACME-1/claim"],
-      sessionEnvironment(broker.url, server.url, stateDir)
-    );
-    expect(refused.code).toBe(1);
-    expect(server.sent).toHaveLength(0);
-    expect(ledgerOf(stateDir, SESSION)).toEqual([
-      {
-        at: expect.any(String),
-        tool: "dispatch_api",
-        error: refused.stdout.trimEnd(),
-        askgate: { mode: "block", why: expect.stringContaining(file) },
-      },
     ]);
   });
 
@@ -1121,274 +1004,46 @@ describe("the session's ledger", () => {
   );
 });
 
-describe("AskGate", () => {
-  const runs = [
-    ["with a host", sessionEnvironment],
-    ["with no host", jobEnvironment],
+describe("each write method", () => {
+  /** A write route of each method, each one a named `dispatch` command also sends. */
+  const WRITES = [
+    ["POST", "/api/v1/issues/ACME-1/comments"],
+    ["PUT", `/api/v1/asks/01234567-0000-4000-8000-000000000001/followers/${SESSION}`],
+    ["PATCH", "/api/v1/issues/ACME-1"],
+    ["DELETE", "/api/v1/issues/ACME-1/claim"],
   ] as const;
 
-  test.each(
-    runs.flatMap(([run, environment]) =>
-      (["on", "broken record", "invalid gate-only ENVOY_SESSION_ID"] as const).map(
-        (gate) => [run, gate, environment] as const
-      )
-    )
-  )(
-    "the exact markdown round-trip POST sends the body and prints Dispatch's normalization before AskGate record validation: %s, %s",
-    async (_, gate, environment) => {
+  test.each(["with a host", "with no host"] as const)(
+    "is sent with its body and Dispatch's answer printed: %s",
+    async (run) => {
       const broker = stubBroker(300);
       const server = stubDispatch();
       const stateDir = tempDir();
-      const file = writeRecord(stateDir, SESSION);
-      if (gate === "broken record") writeFileSync(file, "{not json");
-      const env = environment(broker.url, server.url, stateDir);
-      env.DISPATCH_SESSION_ID = SESSION;
-      // The broker and hosted call keep SESSION; this extra identity is used only by AskGate.
-      if (gate === "invalid gate-only ENVOY_SESSION_ID") env.ENVOY_SESSION_ID = "../elsewhere";
-      const ran = await dispatch(
-        [
-          "api",
-          "--method",
-          "POST",
-          "--path",
-          ROUND_TRIP,
-          "--body-file",
-          bodyFile(NORMALIZATION_INPUT),
-        ],
-        env
-      );
-      expect(ran.code, ran.stdout).toBe(0);
-      expect(ran.stdout).toBe(`${JSON.stringify(NORMALIZED, null, 2)}\n`);
-      expect(ran.stderr).toBe("");
-      expect(ran.stdinReads).toBe(0);
-      expect(broker.trades).toHaveLength(1);
-      const [trade] = broker.trades;
-      expect(trade?.form.get("session")).toBe(SESSION);
-      expect(server.sent).toHaveLength(1);
-      const [sent] = server.sent;
-      expect(sent?.method).toBe("POST");
-      expect(sent?.url.pathname).toBe(ROUND_TRIP);
-      expect(sent?.url.search).toBe("");
-      expect(sent?.body).toBe(NORMALIZATION_INPUT);
-      expect(sent?.headers.get("Content-Type")).toBe("application/json");
-      expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
-      expect(sent?.headers.get("Authorization")).toBe(`DPoP ${trade?.token}`);
-      const proof = claimsOf(sent?.headers.get("DPoP") ?? null);
-      expect(proof.htm).toBe("POST");
-      expect(proof.htu).toBe(`${server.url}${ROUND_TRIP}`);
-      expect(proof.ath).toBe(
-        createHash("sha256")
-          .update(trade?.token ?? "")
-          .digest("base64url")
-      );
-      expect(proof.jti).not.toBe(trade?.proof.jti);
-      expect(ledgerOf(stateDir, SESSION)).toEqual(
-        environment === sessionEnvironment
-          ? [
-              {
-                at: expect.any(String),
-                tool: "dispatch_api",
-                details: { path: ROUND_TRIP, method: "POST" },
-              },
-            ]
-          : []
-      );
-    }
-  );
-
-  test.each(
-    (
-      [
-        ["POST", `${ROUND_TRIP}?`],
-        ["POST", `${ROUND_TRIP}?next=/api/v1/issues/ACME-1/comments`],
-        ["POST", `${ROUND_TRIP}/`],
-        ["POST", `${ROUND_TRIP}-extra`],
-        ["POST", `${ROUND_TRIP}/comments`],
-        ["POST", "/api/v1/markdown/file-round-trip"],
-        ["POST", "/api/v1/projects/ACME/related"],
-        ["POST", "/api/v1/issues/ACME-1/comments?next=/api/v1/markdown/round-trip"],
-        ["PUT", ROUND_TRIP],
-        ["PATCH", ROUND_TRIP],
-        ["DELETE", ROUND_TRIP],
-      ] as const
-    ).flatMap(([method, path]) =>
-      runs.map(([run, environment]) => [method, path, run, environment] as const)
-    )
-  )(
-    "the normalization exception refuses another method, a query or another route before any request or trade: %s %s (%s)",
-    async (method, path, _, environment) => {
-      const broker = stubBroker(300);
-      const server = stubDispatch();
-      const stateDir = tempDir();
-      writeRecord(stateDir, SESSION);
-      const ran = await dispatch(
-        ["api", "--method", method, "--path", path, "--body-file", bodyFile(NORMALIZATION_INPUT)],
-        { ...environment(broker.url, server.url, stateDir), DISPATCH_SESSION_ID: SESSION }
-      );
-      expectApiGateRefusal(ran, stateDir, SESSION);
-      expect(server.sent).toHaveLength(0);
-      expect(broker.trades).toHaveLength(0);
-    }
-  );
-
-  test.each([
-    ["GET", "/api/v1/whoami", null],
-    ["POST", "/api/v1/issues/ACME-1/comments", "dispatch comment"],
-    // An ask's answer, which dispatch answer makes and AskGate reviews.
-    ["POST", "/api/v1/asks/01234567-0000-4000-8000-000000000001/answer", "dispatch answer"],
-    ["PUT", "/api/v1/projects/ACME/settings", "dispatch --help"],
-    ["PATCH", "/api/v1/projects/ACME/settings", "dispatch --help"],
-    ["DELETE", "/api/v1/projects/ACME/settings", "dispatch --help"],
-  ])(
-    "in a session AskGate gates, GET is sent and writes are refused with nothing sent: %s %s",
-    async (method, path, names) => {
-      const broker = stubBroker(300);
-      const server = stubDispatch();
-      const stateDir = tempDir();
-      writeRecord(stateDir, SESSION);
-      const ran = await dispatch(
-        [
-          "api",
-          "--path",
-          path,
-          ...(method === "GET" ? [] : ["--method", method, "--body-file", bodyFile(COMMENT)]),
-        ],
-        sessionEnvironment(broker.url, server.url, stateDir)
-      );
-      if (names === null) {
-        expect(ran.code, ran.stdout).toBe(0);
-        expect(server.sent).toHaveLength(1);
-        return;
+      const env =
+        run === "with a host"
+          ? sessionEnvironment(broker.url, server.url, stateDir)
+          : { ...jobEnvironment(broker.url, server.url, stateDir), DISPATCH_SESSION_ID: SESSION };
+      for (const [method, path] of WRITES) {
+        const ran = await dispatch(
+          ["api", "--method", method, "--path", path, "--body-file", bodyFile(COMMENT)],
+          env
+        );
+        expect({ method, code: ran.code, stdout: ran.stdout, stderr: ran.stderr }).toEqual({
+          method,
+          code: 0,
+          stdout: `${JSON.stringify({ method, path }, null, 2)}\n`,
+          stderr: "",
+        });
       }
-      expectApiGateRefusal(ran, stateDir, SESSION);
-      expect(ran.stdout).toContain(names);
-      expect(server.sent).toHaveLength(0);
-      expect(broker.trades).toHaveLength(0);
+      expect(
+        server.sent.map((sent) => ({
+          method: sent.method,
+          path: sent.url.pathname,
+          body: sent.body,
+        }))
+      ).toEqual(WRITES.map(([method, path]) => ({ method, path, body: COMMENT })));
     }
   );
-
-  test("POST to a document's comments names dispatch comment and dispatch suggest", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const stateDir = tempDir();
-    writeRecord(stateDir, SESSION);
-    const ran = await dispatch(
-      [
-        "api",
-        "--method",
-        "POST",
-        "--path",
-        "/api/v1/artifacts/01234567-0000-4000-8000-000000000001/comments",
-        "--body-file",
-        bodyFile(COMMENT),
-      ],
-      sessionEnvironment(broker.url, server.url, stateDir)
-    );
-    expectApiGateRefusal(ran, stateDir, SESSION);
-    expect(ran.stdout).toContain("dispatch comment");
-    expect(ran.stdout).toContain("dispatch suggest");
-    expect(server.sent).toHaveLength(0);
-    expect(broker.trades).toHaveLength(0);
-  });
-
-  test("a broken AskGate record refuses writing routes for each method but GET", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const stateDir = tempDir();
-    const file = writeRecord(stateDir, SESSION);
-    writeFileSync(file, "{not json");
-    const env = sessionEnvironment(broker.url, server.url, stateDir);
-    const get = await dispatch(["api", "--path", "/api/v1/whoami"], env);
-    expect(get.code, get.stdout).toBe(0);
-    expect(server.sent).toHaveLength(1);
-    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-      const ran = await dispatch(
-        ["api", "--method", method, "--path", "/api/v1/issues/ACME-1/claim"],
-        env
-      );
-      expect({ method, code: ran.code }).toEqual({ method, code: 1 });
-      expect(ran.stdout).toStartWith("dispatch api was not called: ");
-      expect(ran.stdout).toContain(file);
-    }
-    expect(server.sent).toHaveLength(1);
-  });
-
-  test("an AskGate record whose owner is gone sends every method", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const stateDir = tempDir();
-    const child = Bun.spawn(["true"]);
-    await child.exited;
-    writeRecord(stateDir, SESSION, { pid: child.pid, start: "1" });
-    const env = sessionEnvironment(broker.url, server.url, stateDir);
-    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
-      const ran = await dispatch(
-        [
-          "api",
-          "--path",
-          "/api/v1/issues/ACME-1/claim",
-          ...(method === "GET" ? [] : ["--method", method]),
-        ],
-        env
-      );
-      expect({ method, code: ran.code, stderr: ran.stderr }).toEqual({
-        method,
-        code: 0,
-        stderr: "",
-      });
-    }
-    expect(server.sent.map((sent) => sent.method)).toEqual([
-      "GET",
-      "POST",
-      "PUT",
-      "PATCH",
-      "DELETE",
-    ]);
-  });
-
-  test.each(["DISPATCH_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID"])(
-    "with no host, a gated %s refuses POST and sends nothing",
-    async (variable) => {
-      const broker = stubBroker(300);
-      const server = stubDispatch();
-      const stateDir = tempDir();
-      writeRecord(stateDir, SESSION);
-      const ran = await dispatch(
-        [
-          "api",
-          "--method",
-          "POST",
-          "--path",
-          "/api/v1/issues/ACME-1/comments",
-          "--body-file",
-          bodyFile(COMMENT),
-        ],
-        { ...jobEnvironment(broker.url, server.url, stateDir), [variable]: SESSION }
-      );
-      expectApiGateRefusal(ran, stateDir, SESSION);
-      expect(server.sent).toHaveLength(0);
-      expect(broker.trades).toHaveLength(0);
-    }
-  );
-
-  test("with no host and no record, POST is sent", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const ran = await dispatch(
-      [
-        "api",
-        "--method",
-        "POST",
-        "--path",
-        "/api/v1/issues/ACME-1/comments",
-        "--body-file",
-        bodyFile(COMMENT),
-      ],
-      { ...jobEnvironment(broker.url, server.url, tempDir()), DISPATCH_SESSION_ID: SESSION }
-    );
-    expect(ran.code, ran.stdout).toBe(0);
-    expect(server.sent.map((sent) => sent.method)).toEqual(["POST"]);
-  });
 });
 
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {

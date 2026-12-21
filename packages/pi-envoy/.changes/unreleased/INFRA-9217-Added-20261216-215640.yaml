@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Each relay frame the session refuses now tells the relay client why, and the client sends that
+  class to the listener just before the frame's `nak` and in the summary of each refusal episode:
+  `switch` when the host is no longer on the frame's session, `shutdown` when the session is
+  stopping, `claim_release` when the session released the frame's delivery claim,
+  `startup_deferral` when a controller holds a person's request back for its start turn, and
+  `other` for any other refusal. The frames a closed relay returns are `shutdown` while the
+  session stops and `switch` otherwise.
+time: 2026-12-16T21:56:40Z
+custom:
+    Issue: INFRA-9217
