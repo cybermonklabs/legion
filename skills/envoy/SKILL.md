@@ -71,7 +71,8 @@ A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.
 ## Wait for CI or a merge
 
 - Subscribe to `github.<owner>.<repo>.pr.<n>.>` before reading the pull request. If checks are pending, end the turn and wait for `pr.<n>.checks` with the SHA you need. Do not poll `gh`.
-  Envoy settles the recorded checks after the quiet period (`ENVOY_CI_DEBOUNCE`, normally 5 seconds), without workflow-job copies. A retry may settle the same SHA again; skipped CI may never settle.
+  Envoy sends the event when all recorded checks finish and no check event arrives for `ENVOY_CI_DEBOUNCE` (normally 5 seconds). It needs no workflow-job copies.
+  A retry may settle the same SHA again. A commit that starts no CI, such as one with `[skip ci]`, may never settle.
   The event does not identify required checks. If it cannot answer your question, read GitHub once.
 - A `pr.<n>` event with `closed` and `merged: true` is the merge; it carries `merge_commit_sha`.
 - A `merge_state` event says that the pull request's head conflicts with its base: Envoy sends one to each session subscribed to `pr.<n>.>` once for each conflicting head, on that session's own inbox.
