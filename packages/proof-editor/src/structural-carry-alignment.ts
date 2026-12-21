@@ -172,8 +172,13 @@ export interface TargetToken {
  * deleted by its id (case 8). A character the replacer wrote into its copy afterwards (`later`)
  * is never the copy of a logged one, so it is no candidate. A candidate's marks are compared,
  * exactly, as the copy wrote them (`TargetToken.copyMarks`). It explains nothing where the
- * window's candidates number otherwise than the logged characters sharing it (`count`), or where
- * an equal token of the replacer's there has a look the copy wrote that is not known (`look`).
+ * window's candidates number otherwise than the logged characters sharing it (`count`), where
+ * an equal token of the replacer's there has a look the copy wrote that is not known (`look`), or
+ * where a bound of the window is a matched character in the content and look of a logged one that
+ * an equal character around its place refused, and past that bound the copy holds a letter of the
+ * window's content and look and, beyond it, a letter of the bound's content (`bound`): the
+ * alignment may have paired the bound with the logged one's copy while its own copy stands beyond,
+ * so the window can lie between the wrong counterparts and miss the logged letter's copy.
  * Where a window's one candidate and the equal letter the alignment matched at the window's bound
  * beside it wear each other's look as the copy wrote it, live, the replacer's later typing
  * swapped their looks by place (`swappedBound`): the one whose live look is the logged one is
@@ -248,6 +253,8 @@ export function explainLogged<Logged extends LoggedPlace>(
   // content that the alignment paired with a character in other marks: y-prosemirror's diff sets
   // looks by place, so the equal character it leaves over, in the logged look, may be its copy.
   const windows = new Map<string, LoggedWindow<Logged>>();
+  // The content and look of each logged character an equal character around its place refused.
+  const refusedAround = new Set<string>();
   for (const { character, gap, hi, lo } of placed) {
     const { content, marks } = character;
     const start = Math.max(lo, 0);
@@ -264,6 +271,7 @@ export function explainLogged<Logged extends LoggedPlace>(
     });
     if (uncertain) {
       refused?.push({ id: character.id, rule: "around" });
+      refusedAround.add(`${content}\n${marks}`);
       continue;
     }
     const from = left[gap] < 0 ? 0 : matches[left[gap]] + 1;
@@ -292,6 +300,10 @@ export function explainLogged<Logged extends LoggedPlace>(
         if (at === undefined) refused?.push({ id: character.id, rule: "order" });
         else if (target[at].live && used[at] === 0) explain(character, at);
       }
+      continue;
+    }
+    if (uncertainBound(unit, target, matches, used, replacer, window, refusedAround)) {
+      for (const { id } of sharing) refused?.push({ id, rule: "bound" });
       continue;
     }
     const candidates: number[] = [];
@@ -425,6 +437,66 @@ function orderPairs<Logged extends LoggedPlace>(
     if (token.live && inCopy(token, replacer) && token.key === content) equal++;
   }
   return equal > (placedIn.get(`${from} ${to} ${content}`) ?? 0) ? "refused" : undefined;
+}
+
+/**
+ * Whether a bound of `window` is a matched unit character in the content and look of a logged one
+ * that an equal character around its place refused (`refusedAround`, content and look joined by
+ * a line feed), and the copy holds, past that bound's counterpart and before the next matched
+ * character's on that side, an unmatched letter of the window's content and look followed by an
+ * unmatched letter of the bound's content in any look. The alignment may then have paired the
+ * bound with a logged character's copy while its own copy, given another look by place by a third
+ * writer's diff, stands beyond: the window then misses the logged letter's copy, and its one
+ * candidate can be a letter that copies none.
+ */
+export function uncertainBound(
+  unit: readonly UnitToken[],
+  target: readonly TargetToken[],
+  matches: Int32Array,
+  used: Uint8Array,
+  replacer: number,
+  window: {
+    readonly left: number;
+    readonly right: number;
+    readonly from: number;
+    readonly to: number;
+    readonly content: string;
+    readonly marks: string;
+  },
+  refusedAround: ReadonlySet<string>
+): boolean {
+  const unmatched = (at: number, key: string) => {
+    const token = target[at];
+    return used[at] === 0 && token.live && inCopy(token, replacer) && token.key === key;
+  };
+  const passed = (bound: number, start: number, end: number, step: 1 | -1) => {
+    const kept = unit[bound];
+    if (kept === undefined || !refusedAround.has(`${kept.key}\n${wroteLook(kept)}`)) return false;
+    let candidate = false;
+    for (let at = start; at !== end; at += step) {
+      if (unmatched(at, window.content) && copyLook(target[at]) === window.marks) candidate = true;
+      else if (candidate && unmatched(at, kept.key)) return true;
+    }
+    return false;
+  };
+  let next = target.length;
+  for (let k = window.right + 1; k < unit.length; k++) {
+    if (matches[k] >= 0) {
+      next = matches[k];
+      break;
+    }
+  }
+  let previous = -1;
+  for (let k = window.left - 1; k >= 0; k--) {
+    if (matches[k] >= 0) {
+      previous = matches[k];
+      break;
+    }
+  }
+  return (
+    passed(window.right, window.to + 1, next, 1) ||
+    passed(window.left, window.from - 2, previous, -1)
+  );
 }
 
 /**

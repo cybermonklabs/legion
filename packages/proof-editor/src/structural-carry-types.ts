@@ -29,13 +29,13 @@ export interface Member {
 
 /**
  * A placed logged character that explained nothing, by its item, and the rule that refused it:
- * an equal character around its place, its window's count, an equal token of the replacer's in
- * its window whose look the copy wrote is not known (`TargetToken.known`), or a window the copy's
- * order does not decide (`pairsInOrder`).
+ * an equal character around its place, a window bound that such a refusal leaves uncertain, its
+ * window's count, an equal token of the replacer's in its window whose look the copy wrote is not
+ * known (`TargetToken.known`), or a window the copy's order does not decide (`pairsInOrder`).
  */
 export interface Refusal {
   readonly id: ItemId;
-  readonly rule: "around" | "count" | "look" | "order";
+  readonly rule: "around" | "bound" | "count" | "look" | "order";
 }
 
 /**

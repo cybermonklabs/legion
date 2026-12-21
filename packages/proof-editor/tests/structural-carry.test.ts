@@ -3355,6 +3355,85 @@ describe("a move of an item where the page only deleted", () => {
   });
 });
 
+describe("a window bounded by a kept letter that may pair with a deleted letter's copy", () => {
+  /**
+   * In bacaa the page deletes the a, c and a after b, keeping b and the last a. Carol, unseen by
+   * the page, types a strong a right before the last a: the binding writes it as a new item after
+   * that a and sets the looks by place, so the last a reads strong and hers plain. Alice, who has
+   * Carol's a, types c after b and moves the item in two transactions; the page gets Carol's a,
+   * Alice's c and the cut in one frame, then the paste, so it plans from its record of the cut,
+   * with no members. Its plain last a then pairs with Alice's copy of the first a it deleted, and
+   * the window of the deleted c, between b and that pairing, holds only Alice's c. Answers Alice's
+   * copy, the page's plans and what the page reads.
+   */
+  function keptLetterPairsWithADeletedCopy() {
+    const list = seed("- A\n- B\n- bacaa\n");
+    const unit = textblockId(list.doc, "bacaa");
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    // By index, not through the binding's diff, so the page keeps the last a and not the first.
+    writeRaw(page, (doc) => {
+      const text = elementById(doc, unit).get(0);
+      if (!(text instanceof Y.XmlText)) throw new Error("bacaa holds no text");
+      text.delete(1, 3);
+    });
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["a", "c", "a"]);
+    page.flush();
+    carol.write((state) => {
+      const strongA = schema.text("a", [schema.marks.strong.create()]);
+      return state.tr.insert(positionIn(state.doc, unit, 4), strongA).doc;
+    });
+    const carols = carol.flush();
+    alice.receive(carols).write(typing(unit, "c", 1));
+    alice.writeSteps(altMove(unit, -1));
+    const [typed, cut, paste] = alice.flush();
+    page.receiveMerged([...carols, typed, cut]);
+    page.receive([paste]);
+    const [planned] = watch.plans;
+    const result = planned === undefined ? page.doc : carried(planned);
+    const [alicesC, seedsC] = liveCharacters(alice.doc, unit).flatMap(({ id, text }) =>
+      text === "c" ? [id] : []
+    );
+    return {
+      alicesC,
+      copy: contentOf(elementById(alice.doc, unit)),
+      live: liveCharacters(result, unit).map(({ id }) => id),
+      plans: watch.plans,
+      reads: contentOf(elementById(result, unit)),
+      seedsC,
+    };
+  }
+
+  test("in bacaa the page deletes a, c and a after b; Carol, unseen by it, types a strong a right before the last a; Alice, who has it, types c after b and moves the item in two transactions: the deleted a's around the page's kept a leave its pairing uncertain, so the window it bounds explains nothing, Alice's c stays and the deleted letters come back, as at main; with that window read (a control), the page deletes Alice's c by its item, and her c is lost while the seed's c stays", () => {
+    const strong = { strong: { marker: "*" } };
+    const { alicesC, copy, live, plans, reads } = keptLetterPairsWithADeletedCopy();
+    expect(copy).toEqual([
+      { marks: {}, text: "bcaca" },
+      { marks: strong, text: "a" },
+      { marks: {}, text: "a" },
+    ]);
+    expect(plans).toEqual([]);
+    expect(reads).toEqual(copy);
+    expect(live).toContainEqual(alicesC);
+    const windowRead = spyOn(alignment, "uncertainBound").mockImplementation(() => false);
+    try {
+      const control = keptLetterPairsWithADeletedCopy();
+      expect(control.plans).toHaveLength(1);
+      expect(control.plans[0].plan.deletes.map(({ id }) => id)).toContainEqual(control.alicesC);
+      expect(control.live).not.toContainEqual(control.alicesC);
+      expect(control.live).toContainEqual(control.seedsC);
+      expect(control.reads).toEqual([
+        { marks: {}, text: "baca" },
+        { marks: strong, text: "a" },
+        { marks: {}, text: "a" },
+      ]);
+    } finally {
+      windowRead.mockRestore();
+    }
+  });
+});
+
 describe("the pending records' bounds", () => {
   /**
    * The page types into each of 201 items; a writer that saw none of it cuts the first 200 in
