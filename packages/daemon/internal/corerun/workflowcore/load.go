@@ -807,17 +807,26 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 	return pr, err
 }
 
-// subjectRow is the pull request the state loads for task (State.PullRequest): pullRequestRow's,
-// but for a task whose merge a replacement took (workflow.ReplacedAtMerge, read on tasks, the
-// state's loaded tasks) the task's own row, the replacement, whatever an earlier run of its merge
-// names: an ended run keeps the pull request it named (record's nameRunsPullRequest names only open
-// runs), and the core resets the task for the replacement only with that replacement's row loaded
-// (the core's resetForReplacement). Every other task keeps pullRequestRow's selection.
+// subjectRow is the pull request the state loads for task (State.PullRequest). For a task standing
+// at its merge bound to a pull request (workflow.MergeBound, read on tasks, the state's loaded tasks)
+// it is the bound one, whatever an earlier run of the merge names (an ended run keeps the pull
+// request it named: record's nameRunsPullRequest names only open runs): the task's own row where the
+// binding names it or a replacement took the merge (workflow.ReplacedAtMerge, whose reset the core
+// makes only with that row loaded, resetForReplacement), else the bound row itself. So once the core
+// binds the merge to a replacement, every later read of the task at its merge reads the replacement,
+// and its review decides its round. Every other task keeps pullRequestRow's selection.
 func (c Core) subjectRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string, tasks []workflow.Task) (*record.PullRequest, error) {
-	if row, ok := stored.TaskOf(task); ok && slices.ContainsFunc(tasks, func(t workflow.Task) bool {
-		return t.ID == task && workflow.ReplacedAtMerge(t)
-	}) {
+	row, ok := stored.TaskOf(task)
+	i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.ID == task })
+	if !ok || i < 0 || !workflow.MergeBound(tasks[i]) {
+		return c.pullRequestRow(ctx, tx, issue, stored, task)
+	}
+	t := tasks[i]
+	if t.MergePull == t.PullNumber || workflow.ReplacedAtMerge(t) {
 		return c.store.PullRequestRowOfTask(ctx, tx, row.ID)
+	}
+	if t.PullRepo != "" && t.MergePullState != "" {
+		return c.store.PullRequestRowByNumber(ctx, tx, t.PullRepo, int(t.MergePull))
 	}
 	return c.pullRequestRow(ctx, tx, issue, stored, task)
 }
