@@ -938,7 +938,10 @@ function expectReviewChip(controls: HTMLElement, name: string): HTMLElement {
     0
   );
   const pane = screen.getByTestId("inbox-pane");
-  expect(pane.querySelectorAll('button[aria-haspopup="dialog"]')).toHaveLength(1);
+  // Count approval chips across the pane, not every button that can open a dialog.
+  expect(
+    within(pane).queryAllByRole("button", { name: /^(?:Awaiting approval|Approved v\d+)$/ })
+  ).toEqual([chip]);
   return chip;
 }
 
