@@ -2215,10 +2215,13 @@ test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs i
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and builds each part as that commit's own image build does:
-`bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun run build:web`, the
-commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
+explicit `gen:go` and `build`, `bun run build:web`, the commit's own
+`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
+the web app take the steps of that commit's own image build. The server does not: the image builds
+it untagged, as production runs it, and a two-build test starts the testhooks build, as every
+launcher of a server for a test does.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 

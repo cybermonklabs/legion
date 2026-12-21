@@ -1960,6 +1960,11 @@ var dispatchTestParallelism = 8
 
 var twoBuildCLIDir string
 
+// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
+// server for a test builds it: testhooks, the build that holds the test hooks and the
+// DISPATCH_TEST_* settings the tests start servers with.
+const serverTag = "testhooks"
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
 // process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
