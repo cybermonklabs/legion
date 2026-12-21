@@ -387,7 +387,7 @@ type RunningRow struct {
 // no act, waiting, stopped, done or left, or a task whose every step at its place has reported.
 // DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held')`, `t.task collate "C"`)
 }
 
 // JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
