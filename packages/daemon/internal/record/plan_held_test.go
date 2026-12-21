@@ -201,6 +201,54 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 	})
 }
 
+// A passed task waits for the verifying of another task (StepWaitVerifying), since a moment, and
+// the move that rejoins it ends that wait; a running task's step waits for that verifying in place
+// of its attestation, and the settle that finds no task verifying gives it its attestation wait
+// back; a passed task waits for nothing else. The fault it catches is a record that refuses the
+// core's verifying wait (the check on plan_tasks.step_wait, or a running-only or passed-only write),
+// so the apply that saves it fails; its control is the agent wait of the passed task, refused.
+func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	inTx(t, st, func(tx pgx.Tx) {
+		heldPlanTasks(t, tx)
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskPassed))
+	})
+	t0 := planGivenAt.Add(time.Minute)
+	refusedEach(t, st, []refusedWrite{
+		{name: "an agent wait of a passed task", task: "a", write: func(tx pgx.Tx) error {
+			return NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWaitAgent, &t0)
+		}},
+		{name: "an attestation wait of a passed task", task: "a", write: func(tx pgx.Tx) error {
+			return NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWaitAttestation, &t0)
+		}},
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWait("verifying"), &t0))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskPassed || a.StepWait != "verifying" || a.StepWaitSince == nil ||
+			!a.StepWaitSince.Equal(t0) {
+			t.Fatalf("passed task a waits for %q since %v in state %s, want the verifying since %v", a.StepWait, a.StepWaitSince, a.State, t0)
+		}
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.StepWait != StepWaitNone || a.StepWaitSince != nil {
+			t.Fatalf("task a rejoined still waits for %q since %v, want no wait", a.StepWait, a.StepWaitSince)
+		}
+
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAttestation, &t0))
+		t1 := t0.Add(time.Minute)
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWait("verifying"), &t1))
+		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.StepWait != "verifying" || c.StepWaitSince == nil ||
+			!c.StepWaitSince.Equal(t1) {
+			t.Fatalf("running task c waits for %q since %v in state %s, want the verifying since %v", c.StepWait, c.StepWaitSince, c.State, t1)
+		}
+		t2 := t1.Add(time.Minute)
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAttestation, &t2))
+		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.StepWait != StepWaitAttestation {
+			t.Fatalf("running task c released from the verifying waits for %q in state %s, want its attestation", c.StepWait, c.State)
+		}
+	})
+}
+
 // The step that has waited longest for its agent is the one the agent goes to next: of the steps
 // of running tasks that wait for agent k, the one whose wait began first, and of two that began at
 // one moment the first in task id order. Tasks x and y each have a step of agent k, which waits

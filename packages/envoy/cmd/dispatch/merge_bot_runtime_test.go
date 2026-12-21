@@ -536,7 +536,10 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	}
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))
-	checker := cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
+	checker, declared := runtimeDeclaredBinary(h.t, "DISPATCH_MERGE_BOT_RUNTIME_CHECKER", "")
+	if !declared {
+		checker = cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
+	}
 	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", h.repo(), "--github-api", h.githubURL, "--from-file", fixture))
 	h.assert("required-job-set-and-cache", "c-staging-runtime", nil, code == 0 && strings.Contains(out, "PASS: staging"), out)
 }
