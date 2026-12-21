@@ -73,4 +73,29 @@ theorem refutes_reject : ¬ ValidReportAdvances brokenReject := by
 /-- info: 'Workflow.Faults.AttestingApprovalRefused.adjacent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms adjacent
 
+private def approvalEvidence (savedHead approvedHead : String) : Bool × List (String × String) :=
+  let input := { (default : Task) with
+    id := "a", state := TaskPassed, passedHead := "input",
+    line := [{ (default : LineStep) with implements := true }] }
+  let reviewer := { (default : Task) with
+    id := "c", needs := ["a"], «at» := 1, joinAttempt := 1, state := TaskRunning,
+    line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, attests := true }] }
+  let run := { (default : Run) with
+    task := "c", place := 1, role := Reviewer, entry := 1, stepID := "replacement-run", given := true }
+  let saved := { (default : Attestation) with
+    task := "a", attester := "c", position := 1, entry := 1, attempt := 1,
+    stepID := "first-run", sourceHead := "input", readHead := savedHead, verdict := VerdictRead }
+  let s := { (default : State) with attests := true, tasks := [input, reviewer], runs := [run], evidence := [saved] }
+  let row := { (default : Row) with decision := { (default : ReviewDecision) with head := approvedHead } }
+  let (approved, out) := approveAttestation ⟨s, [], default⟩ reviewer row
+  (approved, out.s.evidence.map fun a => (a.verdict, a.stepID))
+
+-- This decision is not at the input or a joined head, so only the saved read can justify its pass.
+example : approvalEvidence "reviewed" "reviewed" = (true, [(VerdictPass, "first-run")]) := by
+  decide +kernel
+
+-- A stale read does not supply evidence for an approval constructed at the input head.
+example : approvalEvidence "other" "input" = (true, [(VerdictPass, "replacement-run")]) := by
+  decide +kernel
+
 end Workflow.Faults.AttestingApprovalRefused

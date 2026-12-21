@@ -428,7 +428,7 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
     if input.passedHead == "" || id != t.id && !stepsPassed input || !constructed && !read then
       return (false, st)
     approvals := approvals ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry,
-                                 stepID := entry.stepID,
+                                 stepID := if read then entry.stepID else entry.stepID,
                                  attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                  verdict := VerdictPass, report := row.record }]
   let mut st := st
