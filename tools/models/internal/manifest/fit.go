@@ -463,18 +463,6 @@ func goChecks(test GoTest, fuzz string) []time.Duration {
 	return append(bounds, GoMetadataBound, checker.Timeout+parseBound(fuzz))
 }
 
-// searchesFault reports whether a stage searches planted fault f of property p. A fault of an
-// inductive hold is searched in simulate and TLC as a fault of an unstaged hold is.
-func searchesFault(p Property, f Fault, stage string) bool {
-	if p.Stage == "inductive" {
-		return !f.InTest() && (stage == "simulate" && f.Stage != "exhaustive" || stage == "exhaustive" && f.Stage != "simulate")
-	}
-	if stage == "simulate" {
-		return SimulatesFault(p, f)
-	}
-	return p.ChecksStage("exhaustive") && f.Stage != "simulate"
-}
-
 func searchKindOf(p Property) string {
 	if p.Temporal {
 		return "temporal"
@@ -864,7 +852,7 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 			later = append(later, task{[]*latch{s.latch("stage:go-tests")}, func(done func()) { s.series(goChecks(test, ""), done) }})
 			continue
 		}
-		if f.InTest() || d.Faults != nil && o.sim && SimulatesFault(p, f) {
+		if f.InTest() || d.Faults != nil && o.sim && FaultModuleDecides(p, f) {
 			continue
 		}
 		gate := f.Stage
@@ -874,7 +862,7 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 		if gate != "" && !runs(gate) {
 			continue
 		}
-		simulates, searches := o.sim && searchesFault(p, f, "simulate"), o.tlc && searchesFault(p, f, "exhaustive")
+		simulates, searches := o.sim && SearchesFault(p, f, "simulate"), o.tlc && SearchesFault(p, f, "exhaustive")
 		if !simulates && !searches {
 			continue
 		}

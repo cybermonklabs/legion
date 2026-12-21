@@ -125,7 +125,7 @@ func TestFitExistingModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]FitResult{
-		"fixture": {Jobs: 4, WorstMinutes: 135, HeapGiB: 10.5, Fits: true},
+		"fixture": {Jobs: 4, WorstMinutes: 147, HeapGiB: 10.5, Fits: true},
 		"airlock": {Jobs: 4, WorstMinutes: 208, HeapGiB: 0, Fits: true},
 	}
 	for _, m := range catalog.Models() {

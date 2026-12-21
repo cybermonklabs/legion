@@ -18,7 +18,7 @@ func (p Property) ChecksAt(depth string) bool {
 // every depth, a deep input at deep alone. Validation and the runner share it.
 func InputAt(inputDepth, depth string) bool { return inputDepth == "ci" || depth == "deep" }
 
-// ChecksStage is the stage contract shared by validation, budgets and runs. A hold staged
+// ChecksStage is the stage contract shared by validation, the fit rule and runs. A hold staged
 // inductive is checked in that stage alone; the search stages search its planted faults
 // (SearchesFault).
 func (p Property) ChecksStage(stage string) bool {

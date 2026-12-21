@@ -102,6 +102,8 @@ The schedule follows the runner's rules: one `--jobs` pool granted in arrival or
 With one slot, the faults start once both search stages have ended, so `W(1)` is the sum of every bound.
 Each checker takes the bound the runner gives it: the depth's `simulate.timeout`, which every `deep` `simulate` therefore names; the `exhaustive` bounds; the `inductive` timeout; a family's `timeout`; the depth's `fuzz` on top of the `go test` bound for each fuzz target; and the runner's own bounds for the commands the manifest does not bound.
 These are 30 minutes for `lake build` of the model's tree, 10 minutes for `lake build` of a fault's copy of the built tree, 2 minutes for `go list` and `go env GOCACHE`, and 10 minutes for every other command, such as `typecheck`, `quint test`, the axioms script, `go test -list` and `go test`.
+The two shorter bounds come from airlock's `ci` run on a loaded 4-CPU pod: a fault's `lake build` of the built tree took 29 to 56 s, and `go list` at most 3 s, 5.7 s with an empty module and build cache, so each bound is at least ten times the slowest reading.
+They live once, as `WarmLeanBuildBound` and `GoMetadataBound` in `tools/models/internal/manifest/fit.go`, which the runner and the fit rule both read.
 `W(J)` is the end of that one schedule, not a proven maximum: a check that ends early can reorder later grants and lengthen the run.
 The Job deadline (see [Build Jobs](#build-jobs)) is the same schedule's end for the stage the Job runs, at the `--jobs 1` it runs with.
 
