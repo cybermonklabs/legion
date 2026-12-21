@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -142,7 +143,7 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 		return nil, nil
 	case chip.Project != "" && !projectKeyPattern.MatchString(chip.Project):
 		return nil, errorf(apicode.InvalidProject, "%s", projectKeyProblem("context.project", chip.Project))
-	case chip.Issue != "" && !issueKeyPattern.MatchString(chip.Issue):
+	case chip.Issue != "" && !text.IsIssueKey(chip.Issue):
 		return nil, errorf(apicode.GoingInput, "context.issue must be an issue key or empty")
 	case itemblocks.Units16(chip.Path) > 2000:
 		return nil, errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
