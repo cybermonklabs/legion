@@ -110,7 +110,7 @@ def _worker_image_assets_impl(rctx):
     pending = []
     for file, (key, urls) in downloads.items():
         sha256 = args[key]
-        if len(sha256) != 64 or any(char not in "0123456789abcdef" for char in sha256.elems()):
+        if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
             fail("worker.Dockerfile's ARG %s is not a SHA-256 digest" % key)
         pending.append(rctx.download(url = urls, output = file, sha256 = sha256, block = False))
     # These are notices and the source files the notices link to, not executable inputs. Their
