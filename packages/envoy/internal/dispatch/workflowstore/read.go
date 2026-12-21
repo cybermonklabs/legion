@@ -33,7 +33,8 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 // Callers that need the attempt across generations use IssueSteps instead.
 func IssueRunsInGeneration(ctx context.Context, q store.Queryer, issue string, generation int64) ([]Step, error) {
 	rows, err := q.Query(ctx, `select n.id, n.attributes, n.made_by`+issueStepNodes+`
-		and t.to_id = $1 and n.attributes->'`+AttributeGeneration+`' = to_jsonb($2::bigint)
+		and t.to_id = $1`+issueStepTuple+`
+		and n.attributes->'`+AttributeGeneration+`' = to_jsonb($2::bigint)
 	`, issue, generation)
 	if err != nil {
 		return nil, fmt.Errorf("read the steps of %s in generation %d: %w", issue, generation, err)
@@ -159,7 +160,9 @@ func StepWrittenSince(issueKey, since string) string {
 const issueStepNodes = `
 	from workflow_tuples t
 	join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-	where t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `'
+	where t.to_kind = '` + KindIssue + `'`
+
+const issueStepTuple = ` and t.kind = '` + RelationPartOf + `'
 		and t.from_kind = '` + KindStep + `' and t.asserted`
 
 // readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
@@ -175,7 +178,7 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 	}
 	rows, err := q.Query(ctx, `
 		select t.to_id, n.id, n.attributes, n.made_by, `+count+issueStepNodes+`
-		and t.to_id = any($1)
+		and t.to_id = any($1)`+issueStepTuple+`
 	`, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
