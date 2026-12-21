@@ -230,38 +230,53 @@ func TestRegisterPlanJudgesSharedKeysAgainstTaskState(t *testing.T) {
 func TestRegisterPlanChecksCarriedAttestersOfChangedWork(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
-	type line struct{ steps, needs string }
+	type line struct{ steps, needs, attests string }
 	reworked := line{steps: "implementer reviewer"}
 	routed := line{steps: "planner", needs: "a"}
 	for _, tc := range []struct {
-		name, tester, aSteps string
-		aState               record.TaskState
-		m                    [2]line // task m in versions 1 and 2
+		name, aSteps string
+		aState       record.TaskState
+		m            [2]line // task m in versions 1 and 2
+		check        line
 		// stored: version 1 predates the key refusal, so the test stores it without registering it.
 		stored bool
 		want   []string // nil when version 2 is taken
 	}{
-		{"implementation takes the carried tester's key", "tester:k", "implementer reviewer", record.TaskDone,
-			[2]line{reworked, {steps: "implementer:k reviewer"}}, false,
+		{"implementation takes the carried tester's key", "implementer reviewer", record.TaskDone,
+			[2]line{reworked, {steps: "implementer:k reviewer"}}, line{steps: "tester:k", needs: "m"}, false,
 			[]string{"tester:k", "task m", "Use a different key on the implementation step"}},
-		{"changed needs route the carried tester to done work", "tester", "implementer reviewer", record.TaskDone,
-			[2]line{reworked, routed}, false, []string{"tester", "task a", "done"}},
-		{"changed needs route the carried tester to a carried implementation of its key", "tester:k", "implementer:k reviewer", record.TaskPassed,
-			[2]line{reworked, routed}, false, []string{"tester:k", "task a", "cannot change either step"}},
-		{"a carried tester keeps the key it shared in the plan in force", "tester:k", "implementer:k reviewer", record.TaskPassed,
-			[2]line{routed, routed}, true, nil},
+		{"changed needs route the carried tester to done work", "implementer reviewer", record.TaskDone,
+			[2]line{reworked, routed}, line{steps: "tester", needs: "m"}, false, []string{"tester", "task a", "done"}},
+		{"changed needs route the carried tester to a carried implementation of its key", "implementer:k reviewer", record.TaskPassed,
+			[2]line{reworked, routed}, line{steps: "tester:k", needs: "m"}, false, []string{"tester:k", "task a", "cannot change either step"}},
+		{"a carried tester keeps the key it shared in the plan in force", "implementer:k reviewer", record.TaskPassed,
+			[2]line{routed, routed}, line{steps: "tester:k", needs: "m"}, true, nil},
+		{"an unselected input takes the carried tester's key", "implementer reviewer", record.TaskPassed,
+			[2]line{reworked, {steps: "implementer:k reviewer"}}, line{steps: "tester:k", needs: "a m", attests: "a"}, false, nil},
+		{"an implicitly attested input takes the carried tester's key", "implementer reviewer", record.TaskPassed,
+			[2]line{reworked, {steps: "implementer:k reviewer"}}, line{steps: "tester:k", needs: "a m"}, false,
+			[]string{"tester:k", "task m", "Use a different key on the implementation step"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
 			w.givesWithSlug()
-			blocks := func(m line) []dispatch.DocumentBlock {
-				work := taskBlock("m", m.steps)
-				if m.needs != "" {
-					work = needing(work, childRef(m.needs))
+			block := func(id string, spec line) dispatch.DocumentBlock {
+				b := taskBlock(id, spec.steps)
+				needs := strings.Fields(spec.needs)
+				for i, need := range needs {
+					needs[i] = childRef(need)
 				}
+				if len(needs) != 0 {
+					b = needing(b, strings.Join(needs, " "))
+				}
+				if spec.attests != "" {
+					b.Attributes["attests"] = spec.attests
+				}
+				return b
+			}
+			blocks := func(m line) []dispatch.DocumentBlock {
 				return []dispatch.DocumentBlock{
-					taskBlock("a", tc.aSteps), work,
-					needing(taskBlock("check", tc.tester), childRef("m")),
+					taskBlock("a", tc.aSteps), block("m", m), block("check", tc.check),
 					needing(taskBlock("finish", "implementer reviewer acceptance:owner"), childRef("check")+" "+childRef("a")),
 				}
 			}
@@ -294,6 +309,9 @@ func TestRegisterPlanChecksCarriedAttestersOfChangedWork(t *testing.T) {
 			}
 			w.h.handoffs.givePlan(childDoc, 2, blocks(tc.m[1])...)
 			if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.MarkRunStarted(ctx, tx, issue, 1, "LEGION-208", time.Now(), true); err != nil {
+					return err
+				}
 				held, err := records.Plan(ctx, tx, issue, 1)
 				if err != nil {
 					return err

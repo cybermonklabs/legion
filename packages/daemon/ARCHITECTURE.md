@@ -105,7 +105,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
   A dependency's own last step can pass before the task is done.
-  Integration steps record evidence for their attestation targets, even if their branch contains other dependencies, so failing a step cannot revoke attestations for work it does not attest.
+  Integration steps record evidence for their attestation targets, even if their branch contains other dependencies.
+  A failed attestation sends back only the attested inputs it names, and the integration task joins their corrected work again.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.

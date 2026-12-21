@@ -58,5 +58,6 @@ An affected issue is any issue in the saved list.
 A fresh run can copy an older owner plan and reset its tasks to `waiting`, even if those tasks finished in the earlier run.
 
 - For an affected child whose next run starts at its first step, have its owner register a plan that works without the discarded selection before requesting that run.
+
 - Keep an affected root out of the workflow if its plan does not work without the discarded selection.
   A root moved to `backlog` cannot change the tasks that left with it: `register_plan` refuses with `TASK_DONE`.

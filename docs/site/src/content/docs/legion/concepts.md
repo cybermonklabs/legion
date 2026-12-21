@@ -307,7 +307,7 @@ hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the
 whatever the plan holds.
 Each task with an implementation step needs a testing or review step that attests it, such as `tester` or `reviewer` but never `acceptance:owner`.
 That step can follow the task's last implementation step or belong to an integration task whose attestation targets include the task.
-Legion refuses a new plan that leaves an implementation task with no attester, and a later version that adds such a task, changes it (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested it.
+Legion refuses a new plan that leaves an implementation task with no attester, and a later version that adds such a task, changes it (its steps, text, `needs`, `attests`, or `merges`, or a role its steps name), or takes away the step or task that attested it.
 The refusal names the task and how to attest it.
 The daemon logs the issue, version and reason for each task in the `plan_refused_unattested` event.
 Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.

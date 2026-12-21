@@ -22,10 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// The fixture's plan writer names the plan_tasks.attests column.
+const planTaskAttestsMigration = 20261221101726
+
 // storeBeforeTheLegacyWaitConversion applies the migrations stamped below legacyAgentWaitsMigration,
-// leaving legacy waits with agent_wait_effect = 0. It also applies 20261221101726_plan_task_attests
-// because the current plan writer names plan_tasks.attests when it seeds the fixture. Migrate
-// applies the conversion at deploy.
+// leaving legacy waits with agent_wait_effect = 0. It also applies planTaskAttestsMigration.
+// Migrate applies the conversion at deploy.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -40,7 +42,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != 20261221101726 {
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != planTaskAttestsMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
