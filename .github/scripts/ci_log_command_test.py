@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 
-SCRIPTS = Path(__file__).resolve().parent
+# Not resolve(): the runfiles tree holds only the target's data, the source tree holds everything.
+SCRIPTS = Path(os.path.abspath(__file__)).parent
 WRITER = SCRIPTS / "ci-log-command"
 TOKEN = b"0123456789abcdef0123456789abcdef"
 STEP_VARIABLES = ("CI_LOG_STEP_TOKEN_FILE", "CI_LOG_STEP_SINK", "CI_LOG_STEP_WRITER")

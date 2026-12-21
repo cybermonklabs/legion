@@ -311,10 +311,10 @@ def ci_run_targets():
 
     # Job test-arm64: ci-log-guard.sh under bash and dash, over a stand-in client that plants each
     # workflow command form on both streams, read in the runner's four stream orders; and each
-    # inline copy of the guard that a step of a workflow or action file in the test's list of
-    # converted files defines, found with the declared PyYAML, driven the same way, each npm publish
-    # step whole, its own workflow commands through the writer beside the guard (ci-log-command).
-    # The list draws from every workflow and action file, which the data holds.
+    # inline copy of the guard that a step of any workflow or action file defines, found with the
+    # declared PyYAML, driven the same way, each npm publish step whole, its own workflow commands
+    # through the writer beside the guard (ci-log-command). The data holds every workflow and action
+    # file.
     tool_harness_test(
         name = "ci_log_guard_test",
         src = "ci-log-guard.test.sh",

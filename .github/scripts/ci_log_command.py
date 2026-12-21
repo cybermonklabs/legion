@@ -17,7 +17,9 @@ def emit(name: str, message: str | bytes = "", **properties: str | int) -> None:
             raise RuntimeError(f"CI_LOG_STEP_WRITER={writer!r} must name an absolute executable file")
         command = [writer]
     else:
-        writer = str(Path(__file__).resolve().with_name("ci-log-command"))
+        # The path as the caller reached it, not resolve(): in a Bazel runfiles tree the resolved
+        # path is the source tree, which holds the writer whether or not the target's data does.
+        writer = str(Path(os.path.abspath(__file__)).with_name("ci-log-command"))
         command = ["/bin/sh", writer]
     data = message.encode("utf-8") if isinstance(message, str) else message
     try:

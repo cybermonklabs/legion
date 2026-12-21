@@ -10,9 +10,9 @@
 # The stand-in client run with no guard shows every planted command in every order.
 #
 # A step that holds credentials or checks nothing out defines the guard inline, as does a step whose
-# checkout may lack the library. Every definition in the workflow and action files the inventory
-# lists is read: each definition is driven with the stand-in client as the library is, and each npm
-# publish step is run whole against a stand-in npm.
+# checkout may lack the library. Every definition in every workflow and composite action file is
+# read: each definition is driven with the stand-in client as the library is, and each npm publish
+# step is run whole against a stand-in npm.
 #
 # Run from anywhere: .github/scripts/ci-log-guard.test.sh
 # CI runs it as //.github/scripts:ci_log_guard_test, in a test leg of ci.yaml.
@@ -170,16 +170,12 @@ check "stderr guard to a file: the file holds no marker" \
 echo
 echo "The inline guard of the steps that hold credentials or check nothing out"
 
-# Every inline definition in each listed workflow and action file, not only the first, found by the
-# function's name however its line is spaced. Each ci_log_guard_stderr definition gets its own
+# Every inline definition in every workflow and composite action file, not only the first, found by
+# the function's name however its line is spaced. Each ci_log_guard_stderr definition gets its own
 # executable library, with the ci_log_guard defined after it in the same step, if any. A step's
 # whole publish body is driven only once.
-#
-# The converted workflow and action files the inventory reads, as paths from the repository root:
-# an inline copy in any other file goes undriven.
-converted=()
 repo=$(cd "$script_dir/../.." && pwd)
-python3 - "$repo" "$work" "${converted[@]}" <<'PY'
+python3 - "$repo" "$work" <<'PY'
 import pathlib
 import re
 import sys
@@ -209,8 +205,10 @@ def definitions(lines, name):
 
 publishes = re.compile(r"^[^#\n]*(?<![\w./-])npm[ \t]+publish(?![\w-])", re.M)
 rows, defined_files, found_files = [], set(), set()
-for rel in sys.argv[3:]:
-    path = repo / rel
+paths = sorted((repo / ".github/workflows").glob("*.y*ml"))
+paths += sorted((repo / ".github/actions").glob("**/action.y*ml"))
+for path in paths:
+    rel = path.relative_to(repo).as_posix()
     text = path.read_text()
     if opener("ci_log_guard_stderr").search(text):
         defined_files.add(rel)

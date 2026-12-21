@@ -9,7 +9,7 @@ The longer bodies of `ci.yaml` are moved, and so are those of `dispatch-browser.
 The bodies of the other workflow files are not moved yet, and a file that reaches the size limit moves its bodies then, as the size check's refusal says.
 `.github/scripts/ci-log-guard.sh` defines `ci_log_guard` and `ci_log_guard_stderr`, which run a command inside a stop-commands block of their own, so a server's text that the command copies to the log becomes no workflow command.
 Inside the block of a [run-step template](#the-run-step-templates) they change nothing: a block opened inside the step's block is never registered, so its markers print as plain text.
-A step that holds credentials or checks nothing out defines the two functions inline, and `.github/scripts/ci-log-guard.test.sh` drives the library and each inline copy in the workflow and action files of its list of converted files.
+A step that holds credentials or checks nothing out defines the two functions inline, and `.github/scripts/ci-log-guard.test.sh` drives the library and each inline copy in every workflow and action file.
 Writes to `$GITHUB_ENV` and `$GITHUB_PATH` go through the sourced POSIX shell library `.github/scripts/ci-file-command.sh` in the workflow and action files that `.github/scripts/ci-file-command.test.py` lists as converted, and the writes of the other files are not moved yet.
 `ci_file_env NAME VALUE` writes a random-delimiter record; `ci_file_path PATH` refuses LF or CR because GitHub's path file has no delimited form.
 For programs that print `NAME=value` lines, `ci_file_env_lines NAME...` validates the entire expected set before writing: unknown, repeated or missing names fail without writing.
