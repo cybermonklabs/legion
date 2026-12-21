@@ -579,10 +579,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   the loader reads (`corerun/workflowcore/load.go:110, 331-337`). -/
   | clearHandoff (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
       HandoffCleared s id rows linked → EngineWrite s { s with rows, linked } [] []
-  /-- The stop of a ready task whose first step's role the deployment no longer defines (`stopLostRole`,
-  `workflow/engine_phase_start.go:454`, from `startReady`, `workflow/tasks.go:145-153`, at #10082's head 0d2156a2):
-  `record.StopTask` writes the task stopped at its place, its step waiting for nothing (`record/plan.go:1715-1734`),
-  which the loader reads as held (`corerun/workflowcore/line.go:209-210`). A hold: no state it leaves meets `NoHolds`. -/
+  /-- This modelled write holds an unstarted task at its place and clears its wait. The resulting state does not
+  satisfy `NoHolds`. -/
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }) [] []
   /-- The hold of a ready task's first start on the issue's open Dispatch children (`holdFirstStep`,
