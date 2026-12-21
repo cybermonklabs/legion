@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,9 +38,11 @@ import (
 //     remote_id. Control: every route's remote_name, the impostor's included, is one of the hub's
 //     names, so a check that trusted names would pass it.
 //   - A peer that left: a fifth server on 127.0.0.3 joins during env, stays through both reloads,
-//     and leaves before the check; it is in no /routez, and its route connections since the
-//     authorization reload in the servers' logs make the check PasswordRead, exit 1, naming its
-//     address. Control: no /routez names it, so a check that read /routez alone would pass it.
+//     reloads onto another route pool size, so the hub dials it again after authorization, and
+//     leaves, once a hub server holds such a route, before the check; it is in no /routez, and
+//     its route connections since the authorization reload in the servers' logs make the check
+//     PasswordRead, exit 1, naming its address. Control: no /routez names it, so a check that read
+//     /routez alone would pass it.
 //   - A peer that left before authorization: the fifth server joins during env and leaves before
 //     the routes reload, so no server dialed it with the route password, which an implicit route
 //     carries only once authorization applies (route.go:1092-1094); the check is Clean. Control:
@@ -207,8 +210,10 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
-		// A running server refuses its own duplicate name, causing incidental reconnects whose
-		// timing cannot establish the check's authorization window.
+		// The peer is named as a pod of the hub's that does not run (a fourth replica), not as one
+		// that does: a server refuses a peer named as itself for the duplicate name, and dials it
+		// again and again for as long as both run, so those dials, which no step of the test makes,
+		// cross the window and the kill at whatever moment they come.
 		peer := startPoolPeer(t, natsServer, h.release+"-3", "127.0.0.3", h.routePorts[:1])
 		id := peerID(t, peer.monitor)
 		within(t, "the peer in the hub's routes", func() error {
@@ -222,36 +227,70 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		if ok, err := routedTo(h, "127.0.0.3", id); err != nil || !ok {
 			t.Fatalf("the peer left the hub's routes at authorization (%v), so it did not stay to read the password", err)
 		}
-		// Reopen the hub's pooled routes after authorization, rather than relying on a
-		// duplicate-name reconnect to happen inside the check's window.
+		// The check condemns the peer only by a route connection to it in the window, which opens at
+		// the hangup that began a server's reload onto authorization, and only by one whose close
+		// line names a server (routes/log.go, routeConnections). The routes the hub dialed to the
+		// peer before that hangup stay through the reload, outside the window (startPeer). The peer's
+		// reload onto another pool size closes its pooled routes, those among them, and the hub dials
+		// it again (startPoolPeer). The kill waits until one such route has formed: a server's log
+		// names its dial after authorization, and that server's /routez lists it by its rid, which
+		// nats-server does only once the peer's INFO named it, so the route's close line names the
+		// peer. After the kill the test waits for that close line in the log the check reads:
+		// nats-server writes it as it closes the route, but the test copies the server's output from
+		// a pipe, so the line can reach the log after /routez has dropped the route.
 		seen := make([]int, len(h.servers))
 		for i, s := range h.servers {
 			seen[i] = s.proc.Output.Len()
 		}
 		peer.reload(t, 4)
-		dialed := "] 127.0.0.3:" + strconv.Itoa(peer.route) + " - rid:"
-		within(t, "a hub server's route to the peer, dialed after the peer's reload", func() error {
+		dialed := regexp.MustCompile(`\] 127\.0\.0\.3:` + strconv.Itoa(peer.route) + ` - rid:(\d+) - Route connection created`)
+		var formed *stagedServer
+		var formedRID string
+		within(t, "a route a hub server dialed to the peer after authorization", func() error {
 			for i, s := range h.servers {
-				if !slices.ContainsFunc(strings.Split(s.proc.Output.String()[seen[i]:], "\n"), func(line string) bool {
-					return strings.Contains(line, dialed) && strings.HasSuffix(line, " - Route connection created")
-				}) {
+				dials := dialed.FindAllStringSubmatch(s.proc.Output.String()[seen[i]:], -1)
+				if len(dials) == 0 {
 					continue
 				}
-				routez, err := routezOf(s.host, s.monitor)
-				if err != nil {
+				var routez struct {
+					Routes []struct {
+						RID uint64 `json:"rid"`
+					} `json:"routes"`
+				}
+				if err := getJSON("http://"+net.JoinHostPort(s.host, strconv.Itoa(s.monitor))+"/routez", &routez); err != nil {
 					return err
 				}
-				if slices.ContainsFunc(routez.Routes, func(r routes.Route) bool { return r.IP == "127.0.0.3" && r.Port == peer.route }) {
-					return nil
+				listed := map[string]bool{}
+				for _, r := range routez.Routes {
+					listed[strconv.FormatUint(r.RID, 10)] = true
+				}
+				for _, d := range dials {
+					if listed[d[1]] {
+						formed, formedRID = s, d[1]
+						return nil
+					}
 				}
 			}
-			return fmt.Errorf("no hub server has a route it dialed to the peer since the peer's reload")
+			return fmt.Errorf("no hub server's /routez lists a route it dialed to the peer at 127.0.0.3:%d after authorization", peer.route)
 		})
 		require.NoError(t, peer.proc.Cmd.Process.Signal(syscall.SIGKILL))
 		peer.proc.WaitExit(t, "SIGKILL")
 		within(t, "the peer gone from every /routez", func() error {
 			if ok, err := routedTo(h, "127.0.0.3", id); err != nil || ok {
 				return fmt.Errorf("a hub server still routes to the peer (%v)", err)
+			}
+			return nil
+		})
+		closed := " - rid:" + formedRID + " - Router connection closed: "
+		within(t, formed.name+"'s close line for its route to the peer, in the log the check reads", func() error {
+			log, err := h.Log(ctx, formed.name)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(line string) bool {
+				return strings.Contains(line, closed) && strings.Contains(line, " - Remote: "+h.release+"-3")
+			}) {
+				return fmt.Errorf("%s's log has no close line naming the peer for its route rid:%s", formed.name, formedRID)
 			}
 			return nil
 		})
