@@ -503,6 +503,27 @@ run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the
 check "a commit's committer email naming the company passes, with a clean message and author" "$(is "$status" 0)"
 check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
 
+echo "case: each run prints a receipt: its mode, the rules it applied, the pull request, the head and updated_at"
+# A later reading tells which edits a run covered from this line alone, by the pull request's
+# updatedAt from the answer the run read its text from. The pull request as GitHub has it now
+# differs from the event's here, so the receipt is the answer's.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+jq '.title = "fix(dispatch): keep the edited order" | .body = "Line one.\nRefs LEGION-7\n"
+  | .updated_at = "2026-12-18T10:11:12Z"' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "passes" "$(is "$status" 0)"
+check "prints one receipt: a run with the list, the title rule and rules 1 to 4, #7 at the event's head, the answer's updated_at" \
+  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T10:11:12Z)"
+check "the receipt holds no text of the title or the body" \
+  "$(is "$(contains "$(receipt "$out")" 'edited order'):$(contains "$(receipt "$out")" 'Line one')" false:false)"
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "a public-only run's receipt names its mode, the title rule and rules 1 to 3" \
+  "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T10:11:12Z)"
+run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a run whose title fails prints its receipt too" \
+  "$(is "$status:$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T09:30:00Z)" 1:true)"
+
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 later_commit=$(pr_commit "fix: a later push ($key-7)")

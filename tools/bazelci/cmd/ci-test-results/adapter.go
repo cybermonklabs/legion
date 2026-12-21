@@ -5,21 +5,27 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/dispatchbody"
 )
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
 // Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
 // reading summary into the full report, its markers and ACME keys mapped back, with the
-// consumer's concurrent CI changes, and posts it to the consumer's issue when asked.
+// consumer's concurrent CI changes, and attaches it to the consumer's issue when asked, with a
+// comment that links it and fits Dispatch's bounds.
 
 //go:embed train-classify.py
 var trainClassify []byte
@@ -244,18 +250,251 @@ func qualificationLabel(s readingSummary) string {
 	return ""
 }
 
+// commentRows is how many row lines of a table run, and how many item lines of a list run, the
+// comment carries; the attached report holds them all. Dispatch reads a body that weighs more than
+// 65,536 elements as no markdown and cuts it at its blank lines into "(text)" blocks, each held to
+// 32,000 units, which made it refuse a seven-day reading's whole report as one comment: "body block
+// 34 (text) is 184711 characters over the 32000-character block limit (216711/32000)". It weighed
+// that report at 91,393 elements, 76,870 of them in its table of 1,670 rows. Cut to 100 lines, that
+// report's comment is 77,789 units, weighs 12,401 elements by Dispatch's own count, and its longest
+// block is 15,877 units.
+const commentRows = 100
+
+// postIssueKey is what an issue key --post-issue names looks like.
+var postIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+
+// itemLine is a line of a list run: ASCII spaces, then `- `, `* `, or ASCII digits and `. `. With
+// a table run's lines, which start with `|`, these are the shapes the reading's printers write a
+// table row and a list item in, one a line: version 23's tables and lists, and the concurrent CI
+// changes. The comment reads them as lines and not as Markdown, which Dispatch alone decides on,
+// so each total it gives is a count of the report's own lines, whatever the text in them.
+var itemLine = regexp.MustCompile(`^ *(- |\* |[0-9]+\. )`)
+
+// runEnd is where the run of lines that starts at lines[start] ends: the first line after it that
+// is not of its kind, table (a line that starts with `|`) or list (itemLine). table says which kind
+// it is; end is start for a line of neither kind.
+func runEnd(lines []string, start int) (end int, table bool) {
+	table = strings.HasPrefix(lines[start], "|")
+	for end = start; end < len(lines); end++ {
+		if table && !strings.HasPrefix(lines[end], "|") || !table && !itemLine.MatchString(lines[end]) {
+			break
+		}
+	}
+	return end, table
+}
+
+// buildComment is the comment that stands for a reading's report on the consumer's issue: a line
+// that links the whole report at ref, a blank line, then the report's own lines, each as it stands.
+// A table run of more than commentRows row lines (the lines after its first two) keeps its first
+// two lines and its first commentRows row lines, and a list run of more than commentRows item lines
+// its first commentRows; under each cut run, after a blank line, a line says how many lines the
+// report holds and links it, with a blank line after it where the report's next line is not empty.
+// The lines are the report's as its file holds them (an entry that holds a line feed is two), so a
+// total is the count the file shows.
+func buildComment(report []string, ref string) string {
+	lines := strings.Split(strings.Join(report, "\n"), "\n")
+	most := strconv.Itoa(commentRows)
+	comment := []string{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". A table run of more than " + most +
+		" row lines keeps its first two lines and " + most + " row lines, and a list run of more than " + most + " item lines keeps its first " + most +
+		"; the line under a cut run says how many the report holds. A table run is consecutive lines that start with `|` at column 0, " +
+		"its row lines those after its first two; a list run is consecutive item lines, lines that start, after spaces, with `- `, `* ` or digits and `. `.", ""}
+	for start := 0; start < len(lines); {
+		end, table := runEnd(lines, start)
+		if end == start {
+			comment = append(comment, lines[start])
+			start++
+			continue
+		}
+		keep, note := end-start, ""
+		if rows := end - start - 2; table && rows > commentRows {
+			keep, note = 2+commentRows, fmt.Sprintf("This table run shows the first %d of its %d row lines; the report holds them all: %s.", commentRows, rows, ref)
+		} else if items := end - start; !table && items > commentRows {
+			keep, note = commentRows, fmt.Sprintf("This list run shows the first %d of its %d item lines; the report holds them all: %s.", commentRows, items, ref)
+		}
+		comment = append(comment, lines[start:start+keep]...)
+		if note != "" {
+			comment = append(comment, "", note)
+			if end < len(lines) && lines[end] != "" {
+				comment = append(comment, "")
+			}
+		}
+		start = end
+	}
+	return strings.Join(comment, "\n") + "\n"
+}
+
+// acceptComment refuses body with Dispatch's own refusal of it (dispatchbody.Check), which names
+// the block it refuses and its size, so the command posts nothing Dispatch would refuse.
+func acceptComment(body string) error {
+	if err := dispatchbody.Check(body); err != nil {
+		return fmt.Errorf("Dispatch refuses the comment: %w; nothing is posted", err)
+	}
+	return nil
+}
+
+// readingComment is buildComment's comment, once acceptComment accepts it.
+func readingComment(report []string, ref string) (string, error) {
+	body := buildComment(report, ref)
+	if err := acceptComment(body); err != nil {
+		return "", err
+	}
+	return body, nil
+}
+
+// readingArtifactName names the report's artifact after the reading's Actions run, read from the
+// invocation.json that inventoried the summary's exact bytes, so an artifact never carries another
+// reading's run. A pod qualification ran in no Actions run: its artifact is named after the
+// summary's digest instead.
+func readingArtifactName(invocationRaw, summaryRaw []byte) (string, error) {
+	var inv struct {
+		RunID string         `json:"run_id"`
+		Files []fileIdentity `json:"files"`
+	}
+	if err := json.Unmarshal(invocationRaw, &inv); err != nil {
+		return "", fmt.Errorf("invocation: %w", err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(summaryRaw))
+	if !slices.Contains(inv.Files, fileIdentity{Kind: "reading-summary", Member: "reading.json", SHA256: digest, Bytes: int64(len(summaryRaw))}) {
+		return "", fmt.Errorf("the invocation inventories no reading.json of the summary's sha256 %s and %d bytes", digest, len(summaryRaw))
+	}
+	if inv.RunID == "" {
+		return "ci-reading-pod-" + digest[:12] + ".txt", nil
+	}
+	run, err := strconv.ParseUint(inv.RunID, 10, 64)
+	if err != nil || run == 0 {
+		return "", fmt.Errorf("the invocation's run_id %q is no Actions run", inv.RunID)
+	}
+	return fmt.Sprintf("ci-reading-%d.txt", run), nil
+}
+
+// heldReport is the slug of the issue's artifact named name and the sha256 of its latest version,
+// as `dispatch api` lists the issue's artifacts; found is false where the issue holds none so named.
+func heldReport(ctx context.Context, issue, name string) (slug, digest string, found bool, err error) {
+	list := exec.CommandContext(ctx, "dispatch", "api", "--path", "/api/v1/issues/"+issue+"/artifacts")
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		return "", "", false, fmt.Errorf("dispatch api --path /api/v1/issues/%s/artifacts: %w; nothing is posted", issue, err)
+	}
+	var artifacts []struct {
+		Name     string `json:"name"`
+		Slug     string `json:"slug"`
+		Versions []struct {
+			Number int    `json:"number"`
+			SHA256 string `json:"sha256"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(out, &artifacts); err != nil {
+		return "", "", false, fmt.Errorf("the artifacts of %s: %w; nothing is posted", issue, err)
+	}
+	for _, a := range artifacts {
+		if a.Name != name {
+			continue
+		}
+		latest := 0
+		for _, v := range a.Versions {
+			if v.Number > latest {
+				latest, digest = v.Number, v.SHA256
+			}
+		}
+		return a.Slug, digest, true, nil
+	}
+	return "", "", false, nil
+}
+
+// writeReport writes report to output, which must not exist yet or must hold report already, as
+// the one a run that stopped after writing it left.
+func writeReport(output string, report []byte) error {
+	err := writeNew(output, report)
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if held, readErr := os.ReadFile(output); readErr == nil && bytes.Equal(held, report) {
+		return nil
+	}
+	return err
+}
+
+// postReading attaches the report to the issue as the file name and posts the comment that links
+// it, once that comment passes acceptComment. A file the issue already holds under name with the
+// report's text is the one an earlier run attached, and is linked as it stands, so a run that
+// stopped after its upload can run again; one that holds other text refuses the post. Dispatch
+// names a new upload in its answer, whose slug differs from the expected one only where that one
+// is taken; the comment is then built and checked again with the reference the answer names.
+func postReading(ctx context.Context, issue, name, output string, lines []string, report []byte) error {
+	// Dispatch spells an artifact's slug as its name with each run of characters other than a
+	// lower-case letter or a digit written as one dash, so of this name only the "." changes.
+	ref := "dispatch://" + issue + "/artifact/" + strings.ReplaceAll(name, ".", "-")
+	body, err := readingComment(lines, ref)
+	if err != nil {
+		return err
+	}
+	relink := func(named string) (err error) {
+		if named != ref {
+			ref = named
+			body, err = readingComment(lines, named)
+		}
+		return err
+	}
+	slug, held, found, err := heldReport(ctx, issue, name)
+	if err != nil {
+		return err
+	}
+	if found {
+		if digest := fmt.Sprintf("%x", sha256.Sum256(report)); held != digest {
+			return fmt.Errorf("%s already holds %s with sha256 %s, not the report's %s; nothing is posted", issue, name, held, digest)
+		}
+		if err := relink("dispatch://" + issue + "/artifact/" + slug); err != nil {
+			return err
+		}
+		fmt.Printf("%s already holds %s with the report's text: %s\n", issue, name, ref)
+	}
+	if err := writeReport(output, report); err != nil {
+		return err
+	}
+	if !found {
+		var answer bytes.Buffer
+		upload := exec.CommandContext(ctx, "dispatch", "artifact", "--issue", issue, "--name", name, "--path", output)
+		upload.Stdout, upload.Stderr = io.MultiWriter(os.Stdout, &answer), os.Stderr
+		if err := upload.Run(); err != nil {
+			return fmt.Errorf("dispatch artifact --issue %s --name %s: %w; no comment is posted", issue, name, err)
+		}
+		named := regexp.MustCompile(`dispatch://` + regexp.QuoteMeta(issue) + `/artifact/[a-z0-9]+(-[a-z0-9]+)*`).FindString(answer.String())
+		if named == "" {
+			return fmt.Errorf("dispatch artifact's answer names no dispatch://%s/artifact/ reference for %s; no comment is posted", issue, name)
+		}
+		if err := relink(named); err != nil {
+			return err
+		}
+	}
+	comment := exec.CommandContext(ctx, "dispatch", "comment", "--issue", issue, "--body-file", "-")
+	comment.Stdin = strings.NewReader(body)
+	comment.Stdout, comment.Stderr = os.Stdout, os.Stderr
+	if err := comment.Run(); err != nil {
+		return fmt.Errorf("dispatch comment --issue %s: %w; the report is attached as %s", issue, err, ref)
+	}
+	return nil
+}
+
 func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("reading-report", flag.ContinueOnError)
 	summaryPath := flags.String("summary", "", "the public reading.json of the reading")
 	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each citation marker and ACME key, and what it stands for")
 	concurrentPath := flags.String("concurrent", "", "the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line")
-	output := flags.String("output", "", "new file for the full private report")
-	post := flags.String("post-issue", "", "the consumer's issue key: post the report there as a comment")
+	output := flags.String("output", "", "new file for the full private report; with --post-issue, one that holds that report already is taken as it is")
+	post := flags.String("post-issue", "", "the consumer's issue key: attach the report there as a .txt file, then post a comment that links it")
+	invocationPath := flags.String("invocation", "", "with --post-issue, the invocation.json of the run that wrote the summary, whose run names the attached file")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
 	if flags.NArg() != 0 || *summaryPath == "" || *keysPath == "" || *concurrentPath == "" || *output == "" {
 		return 2, fmt.Errorf("reading-report needs --summary, --keys, --concurrent and --output")
+	}
+	if (*post == "") != (*invocationPath == "") {
+		return 2, fmt.Errorf("reading-report takes --post-issue and --invocation together")
+	}
+	if *post != "" && !postIssueKey.MatchString(*post) {
+		return 2, fmt.Errorf("--post-issue %q is no issue key", *post)
 	}
 	raw, err := os.ReadFile(*summaryPath)
 	if err != nil {
@@ -277,16 +516,23 @@ func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if err := writeNew(*output, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
-		return 1, err
-	}
+	report := []byte(strings.Join(lines, "\n") + "\n")
 	if *post == "" {
+		if err := writeNew(*output, report); err != nil {
+			return 1, err
+		}
 		return 0, nil
 	}
-	cmd := exec.CommandContext(ctx, "dispatch", "comment", "--issue", *post, "--body-file", *output)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return 1, fmt.Errorf("dispatch comment --issue %s: %w", *post, err)
+	invocationRaw, err := os.ReadFile(*invocationPath)
+	if err != nil {
+		return 1, err
+	}
+	name, err := readingArtifactName(invocationRaw, raw)
+	if err != nil {
+		return 1, err
+	}
+	if err := postReading(ctx, *post, name, *output, lines, report); err != nil {
+		return 1, err
 	}
 	return 0, nil
 }

@@ -18,6 +18,9 @@ export const DONE_WORDS = {
   dismissedFailed: "Could not load your dismissed threads:",
   /** A read of the Agree marks failed: the rows stand, each Agree held, and this line says why. */
   marksFailed: "Could not load your Agree marks:",
+  /** The page's line once a row the reader was reading leaves Done: a dismissed thread goes back
+   *  into the Inbox when someone else replies on it, or when it is moved there elsewhere. */
+  left: "This item left Done.",
   /** How each answered ask got to Done, on its row: the reader's newest act on it. */
   handled: {
     answered: "Answered",

@@ -42,7 +42,8 @@ An issued token carries these claims and no others:
 - `as_of` — the cut a token whose trade asked for `read` reads at, the trade's `as_of` form parameter, in UTC to the microsecond.
   Every other token, and such a token whose trade named no cut, carries none.
 
-- `introspectors` — the listed callers a token's entry is bound to (`BROKER_EXCHANGE_INTROSPECTORS`), each spelled `<kind>:<account>`, such as `kubernetes:system:serviceaccount:example-ns:example-dispatch`: introspection answers the token live to them alone, and answers this claim to nobody.
+- `introspectors` — the readers a token's entry is bound to (`BROKER_EXCHANGE_INTROSPECTORS`), each spelled `<kind>:<account>`: listed callers, such as `kubernetes:system:serviceaccount:example-ns:example-dispatch`, and `nats:auth`, the broker's NATS auth service, where the entry names `nats`.
+  Introspection and the NATS auth service answer the token live to them alone, and answer this claim to nobody.
   The token of an entry that setting binds to no account carries none, and neither does a workflow run's token, a person's sign-in or a machine login's token.
 
 - `person_pod` — `true` on the token of a person's pod, which no exchange entry lists and which acts as the person its cluster says it acts for (the kubernetes provider's `personPod`), and introspection answers it as the member `person_pod`.
@@ -192,7 +193,7 @@ The answer carries `active` and, for a live token, those claims but `introspecto
 A token whose entry `BROKER_EXCHANGE_INTROSPECTORS` binds (`<account>=<API account>[,<API account>…]`, each account written as `BROKER_API_ACCOUNTS` writes one) is live to the accounts it names alone: to every other listed caller the answer is `{"active":false}`, as for a token the broker never issued, and the broker logs `broker: introspection answered a token bound to other accounts as not live` at WARN, naming the caller's account, the accounts the token is bound to and its session, never the token.
 So two Dispatches that share one broker each read back their own deployment's tokens alone, which nothing else in a token decides: a token names no Dispatch, and its holder signs the URL its DPoP proof names.
 List each resource server that reads the entry's tokens, since a Dispatch and the Envoy listener its sessions call each introspect them.
-The NATS auth service reads a token inside the broker, through no listed caller, and is held to no binding.
+The word `nats` among an entry's accounts names the broker's own NATS auth service, which reads a session's token as the reader `nats:auth` (`natsIntrospect`, `packages/envoy/cmd/cipherd/main.go`): a session whose token's entry leaves `nats` out is refused at the hub, and one whose entry names it, or whose entry is bound to nothing, is admitted.
 A token records its binding when it is minted, so a change reaches the tokens minted after it, and an earlier broker build neither records nor checks one.
 
 A broker that sets none of `BROKER_EXCHANGE_K8S_AUDIENCE`, `BROKER_EXCHANGE_GITHUB_ISSUER` and `BROKER_GOOGLE_OIDC_AUDIENCE` accepts no pod's token, no workflow run's token and no machine's identity token, and says so at boot with the log line `token exchange state=unconfigured`.

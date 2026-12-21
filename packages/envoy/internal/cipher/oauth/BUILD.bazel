@@ -6,6 +6,7 @@ go_library(
         "approve.go",
         "clientauth.go",
         "codes.go",
+        "delegation.go",
         "exchange.go",
         "introspect.go",
         "minted.go",

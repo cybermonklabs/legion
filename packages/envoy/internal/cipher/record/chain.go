@@ -81,7 +81,8 @@ type ChainVerifier struct {
 	FetchDecisions func(ctx context.Context, recordID string) ([]TerminalEvent, error)
 
 	// JudgeSeconds is the bound a key's judge tag puts on the lifetime the model judge may decide
-	// for it (policy.Set.JudgeSeconds, read from the live policy at each call), which MayJudge
+	// for it (policy.Set.JudgeSeconds of the policy the caller holds the chain to, read at each
+	// call: the live one, or the set a release or a reuse captured), which MayJudge
 	// holds a judge's approval to. It is a func field for the same reason MayJudge takes one:
 	// this package must not import policy. A verifier that leaves it nil never admits a judge's
 	// approval, since MayJudge refuses with no bound available — which is what

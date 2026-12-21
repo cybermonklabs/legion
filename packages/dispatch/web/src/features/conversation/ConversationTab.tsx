@@ -911,7 +911,9 @@ export const ConversationTab = memo(function ConversationTab({
           )}
           {/* Nothing to list only where every read answered and no page of older comments is out. */}
           {shown.length === 0 && failures.length === 0 && !hasNextPage ? (
-            <p className={textMutedOnCanvas}>No conversations yet.</p>
+            <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
+              No conversations yet.
+            </p>
           ) : null}
         </ViewportAnchor>
       )}
