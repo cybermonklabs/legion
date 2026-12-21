@@ -36,10 +36,14 @@ func prefixSearch(t *testing.T, handler http.Handler, login string, values url.V
 // read's plan settings, which turn off sequential and bitmap scans alike, so the plan is read
 // under those settings: the planner weighs the two disabled plans by cost, and the bitmap scan,
 // which computes no name's vector, is the cheaper. So does a search of one project, whose project
-// is a test of each row the index answers (TestTheNamesStatementCountsTheSearchsOwnProjects).
+// is a test of each row the index answers (TestTheNamesStatementCountsTheSearchsOwnProjects), made
+// outside a subquery that ends in `offset 0`.
 //
-// Control: the statement over the english vector of the name alone, which the index does not
-// hold, can read the partial index only whole, with no index condition, and the check fails.
+// Controls: the statement over the english vector of the name alone, which the index does not
+// hold, can read the partial index only whole, with no index condition, and the check fails; and
+// the statement without `offset 0`, whose project test Postgres pushes into the read, plans a
+// search of one project as a sequential scan of search_items, seen so at be758c75, and the check
+// fails.
 func TestTheNamesStatementReadsTheIndexOfTheNamesWords(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -72,6 +76,12 @@ func TestTheNamesStatementReadsTheIndexOfTheNamesWords(t *testing.T) {
 	}
 	explaintest.RequireControlFails(t, "the names statement", "over the english vector alone", "a read of the index from any other", nil,
 		func(tb testing.TB) { check(tb, control, nil) })
+	unfenced := strings.Replace(searchNamesSQL, "\n          offset 0) m", ") m", 1)
+	if unfenced == searchNamesSQL {
+		t.Fatal("the control did not remove the names statement's offset 0")
+	}
+	explaintest.RequireControlFails(t, "the names statement of one project", "without offset 0", "a read of the index from any other", nil,
+		func(tb testing.TB) { check(tb, unfenced, []string{"PFXP"}) })
 }
 
 // namesStatementPlan is the plan of statement, a text of the names statement, for the query

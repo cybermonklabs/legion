@@ -116,7 +116,11 @@ const searchKeystrokeTitleDepth = 8
 // read, hold leaves a search of one project, or a restricted reader's search, its own few names by
 // ctid, rather than walking the ordered scans for a name whose word no completion holds
 // (TestTheNamesStatementCountsTheSearchsOwnProjects). The project is a test of each row the index
-// answers, after the index's own match.
+// answers, after the index's own match, written outside a subquery that ends in `offset 0`, which
+// Postgres pushes no test into: so it plans the read of the names as it plans it with no project,
+// through search_items_name_words. With the test inside it, the plan of a search of one project
+// on a small table read search_items by a sequential scan, testing every row's name
+// (TestTheNamesStatementReadsTheIndexOfTheNamesWords reads both plans).
 //
 // The name's tsquery ANDs one clause a word: the word as the simple configuration reads it, the
 // word as typed, or as the english configuration stems it, which the vector of a name holds both
@@ -158,10 +162,12 @@ name_query as (
             from words) c
    where c.clause <> ''),
 named as (
-  select n.ctid
-    from name_query q, search_items n
-   where $3::boolean and q.tsq <> '' and n.name <> '' and %[2]s @@ q.tsq::tsquery
-     and ($5::text[] is null or n.project_key = any($5::text[]))
+  select m.ctid
+    from (select n.ctid, n.project_key
+            from name_query q, search_items n
+           where $3::boolean and q.tsq <> '' and n.name <> '' and %[2]s @@ q.tsq::tsquery
+          offset 0) m
+   where $5::text[] is null or m.project_key = any($5::text[])
    limit $6::integer + 1),
 prefixes as (
   select distinct x.low
