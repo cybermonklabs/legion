@@ -303,7 +303,12 @@ type PlanTask struct {
 	JoinConflicts  []string
 	JoinUnmerged   bool
 	JoinAttempt    int
-	HoldReason     HoldReason
+	// Reruns is the places of the task's steps whose pass went stale with the approval of its own
+	// pull request, in line order, the first of which runs again in place while the task stands at
+	// its merge (INFRA-3570 S3; R13, R24): plan_tasks.reruns (migration 20261221053235), which the
+	// workflow core alone writes (Store.SetTaskReruns). Nil for none.
+	Reruns     []int64
+	HoldReason HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
 	// the record knows: a hold an earlier release left with no phase (issues.held_from null), which
 	// store migration 20261207052831_step_runs keeps on the task (plan_tasks.hold_origin_unknown)
@@ -408,6 +413,25 @@ func (t PlanTask) BranchOf(issueKey string) string {
 // needs several tasks.
 func (t PlanTask) JoinBranchOf(issueKey string) string {
 	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
+}
+
+// IssueBranches is each branch of the issue keyed issueKey that its plan names, once, in order:
+// the issue's own branch (claim.IssueBranch), then the branch of each task of plan (BranchOf). A
+// nil plan, a generation no plan reached, names the issue's own branch alone. The close of a held
+// root reads GitHub on each (api's heldRootRead) and the workflow judges that read against the same
+// list (workflow's heldCloseRefusal), so a branch the plan gained since the read is one the close
+// has not read.
+func IssueBranches(issueKey string, plan *StoredPlan) []string {
+	branches := []string{claim.IssueBranch(issueKey)}
+	if plan == nil {
+		return branches
+	}
+	for _, task := range plan.Tasks {
+		if branch := task.BranchOf(issueKey); !slices.Contains(branches, branch) {
+			branches = append(branches, branch)
+		}
+	}
+	return branches
 }
 
 // ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry.
@@ -975,6 +999,17 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			}
 		}
 	}
+	// A task's stale steps that run again at its merge (reruns) are places of its line's steps, never
+	// its merge, which is no plan step: a version that drops a step drops it from the task's reruns
+	// too, so no rerun names a place the task's line lacks (CHECK's premise of 2026-12-20 18:34Z for
+	// S3OnMain). The order of the rest is kept.
+	if _, err := tx.Exec(ctx, `update plan_tasks t set reruns = array(select u.p from unnest(t.reruns) with ordinality as u(p, i)
+			where exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = u.p)
+			order by u.i)
+		where t.issue = $1 and t.generation = $2 and t.task = any($3) and cardinality(t.reruns) > 0`,
+		v.Issue, int64(v.Generation), given); err != nil {
+		return fmt.Errorf("%s: the reruns of its tasks: %w", describe, err)
+	}
 	noteRecordWrite(ctx)
 	return nil
 }
@@ -1341,7 +1376,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.reruns`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1383,7 +1418,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.Reruns}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1404,6 +1439,9 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	}
 	if len(task.JoinReported) == 0 {
 		task.JoinReported = nil
+	}
+	if len(task.Reruns) == 0 {
+		task.Reruns = nil
 	}
 	var err error
 	if task.Counts.BackwardMoves, err = decodeBackwardMoves(s.moves); err != nil {
@@ -1552,8 +1590,10 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, branches, joins and the start a step waiting for its join keeps; a step's wait for
-// its agent is the workflow core's, of the generation that opened it, and is not carried. The issue
+// holds, counts, branches, joins, the stale steps that run again at its merge (reruns, which the
+// workflow core then starts in the new generation: its settle's oweCarriedReruns) and the start a
+// step waiting for its join keeps; a step's wait for its agent is the workflow core's, of the
+// generation that opened it, and is not carried (agent_wait_effect stays at its default). The issue
 // retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
@@ -1584,14 +1624,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to)
+			join_reported, join_return_to, reruns)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to
+			join_reported, join_return_to, reruns
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

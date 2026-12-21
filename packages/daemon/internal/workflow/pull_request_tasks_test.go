@@ -156,6 +156,10 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "a", "b", "c")
+	// c takes the issue's own branch, which stepRoot opened #42 on; GitHub holds one open pull
+	// request of a branch onto a base at a time, so the root's #42 is closed and c's own is #46.
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
 
 	seeded := pullRequestsOf(t, pool, root.Key)

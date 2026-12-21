@@ -114,6 +114,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/sessionanswers/**.go'
             - '**/packages/envoy/internal/dispatch/agentstream/**.go'
+            - '**/packages/envoy/internal/dispatch/model/agents_model.go'
             - '**/packages/envoy/dispatchwire/agents/**.go'
             - '**/packages/envoy/dispatchwire/events/agents.go'
             - '!$test'
@@ -151,6 +152,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -231,6 +233,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
+            - '**/packages/envoy/internal/dispatch/model/architecture_model.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '!**/packages/envoy/internal/dispatch/architecture/notes/**.go'
@@ -273,6 +276,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -321,6 +325,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
+            - '**/packages/envoy/internal/dispatch/model/asks_model.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
             - '**/packages/envoy/dispatchwire/events/asks.go'
             - '!$test'
@@ -361,6 +366,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -401,6 +407,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/cireconcile/**.go'
             - '**/packages/envoy/internal/dispatch/evals/**.go'
             - '**/packages/envoy/internal/dispatch/specresults/**.go'
+            - '**/packages/envoy/internal/dispatch/model/checks_model.go'
             - '**/packages/envoy/internal/cistore/verify_watch.go'
             - '**/packages/envoy/internal/cistore/marks.go'
             - '**/packages/envoy/dispatchwire/checks/**.go'
@@ -441,6 +448,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -547,6 +555,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
+            - '**/packages/envoy/internal/dispatch/model/documents_model.go'
             - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
@@ -591,6 +600,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -674,6 +684,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -780,6 +791,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
@@ -810,6 +822,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
+            - '**/packages/envoy/internal/dispatch/model/graph_model.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
             - '**/packages/envoy/internal/dispatch/refs/**.go'
@@ -853,6 +866,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -913,6 +927,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/identity/**.go'
             - '**/packages/envoy/internal/dispatch/cipher/**.go'
+            - '**/packages/envoy/internal/dispatch/model/identity_model.go'
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
@@ -956,6 +971,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1025,6 +1041,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
             - '**/packages/envoy/internal/dispatch/issuelist/**.go'
+            - '**/packages/envoy/internal/dispatch/model/issues_model.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '!$test'
@@ -1067,6 +1084,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1115,6 +1133,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/legion/**.go'
             - '**/packages/envoy/internal/dispatch/legionfacts/**.go'
+            - '**/packages/envoy/internal/dispatch/model/legion_model.go'
             - '**/packages/envoy/steprecord/**.go'
             - '**/packages/envoy/dispatchwire/legion/**.go'
             - '**/packages/envoy/dispatchwire/events/legion.go'
@@ -1158,6 +1177,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1269,6 +1289,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1373,6 +1394,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
@@ -1467,6 +1489,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - github.com/sjawhar/envoy/internal/dispatch/prclose$
             - github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1530,6 +1553,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
             - github.com/sjawhar/envoy/internal/dispatch/text$
+            - github.com/sjawhar/envoy/internal/dispatch/text/fencecases$
             - github.com/sjawhar/envoy/internal/dispatch/text/mentions$
             - github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
             - github.com/sjawhar/envoy/dispatchwire/live$
@@ -1589,6 +1613,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
             - github.com/sjawhar/envoy/poolguard$
+            - github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - github.com/sjawhar/envoy/dispatchbody$
@@ -1647,6 +1672,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1710,6 +1736,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/text/fencecases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text/mentions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
             - pkg: github.com/sjawhar/envoy/loadtest$
@@ -1768,6 +1795,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
@@ -1821,6 +1849,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -1857,6 +1886,20 @@ linters:
             - '**/packages/envoy/internal/dispatch/modeltest/**.go'
             - '**/packages/envoy/internal/dispatch/displaymodel/**.go'
             - '**/packages/envoy/internal/dispatch/specsource/**.go'
+            - '!**/packages/envoy/internal/dispatch/model/agents_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/architecture_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/asks_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/checks_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/documents_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/graph_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/identity_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/issues_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/legion_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/platform_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/posts_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/priorities_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/projects_model.go'
+            - '!**/packages/envoy/internal/dispatch/model/search_model.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -1897,6 +1940,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1997,6 +2041,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
@@ -2026,6 +2071,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
             - '**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '**/packages/envoy/internal/dispatch/model/platform_model.go'
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
@@ -2048,6 +2094,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
+            - '**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '!**/packages/envoy/internal/dispatch/telemetry/telemetrytest/**.go'
             - '!**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
@@ -2093,6 +2140,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -2164,6 +2212,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
+            - '**/packages/envoy/internal/dispatch/model/posts_model.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
             - '**/packages/envoy/dispatchwire/events/posts.go'
@@ -2205,6 +2254,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -2241,6 +2291,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/internal/dispatch/access/**.go'
+            - '**/packages/envoy/internal/dispatch/model/projects_model.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
             - '!$test'
@@ -2283,6 +2334,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -2354,6 +2406,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '**/packages/envoy/internal/dispatch/searchorigin/**.go'
+            - '**/packages/envoy/internal/dispatch/model/search_model.go'
             - '**/packages/envoy/dispatchwire/search/**.go'
             - '**/packages/envoy/dispatchwire/events/search.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
@@ -2397,6 +2450,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -2471,6 +2525,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/sessionanswers/**.go'
             - '**/packages/envoy/internal/dispatch/agentstream/**.go'
+            - '**/packages/envoy/internal/dispatch/model/agents_model.go'
             - '**/packages/envoy/dispatchwire/agents/**.go'
             - '**/packages/envoy/dispatchwire/events/agents.go'
             - '**/packages/envoy/internal/dispatch/api/**.go'
@@ -2488,15 +2543,18 @@ linters:
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
+            - '**/packages/envoy/internal/dispatch/model/architecture_model.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
+            - '**/packages/envoy/internal/dispatch/model/asks_model.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
             - '**/packages/envoy/dispatchwire/events/asks.go'
             - '**/packages/envoy/internal/dispatch/cireconcile/**.go'
             - '**/packages/envoy/internal/dispatch/evals/**.go'
             - '**/packages/envoy/internal/dispatch/specresults/**.go'
+            - '**/packages/envoy/internal/dispatch/model/checks_model.go'
             - '**/packages/envoy/internal/cistore/verify_watch.go'
             - '**/packages/envoy/internal/cistore/marks.go'
             - '**/packages/envoy/dispatchwire/checks/**.go'
@@ -2514,6 +2572,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
+            - '**/packages/envoy/internal/dispatch/model/documents_model.go'
             - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
@@ -2534,21 +2593,25 @@ linters:
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
+            - '**/packages/envoy/internal/dispatch/model/graph_model.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
             - '**/packages/envoy/internal/dispatch/refs/**.go'
             - '**/packages/envoy/internal/dispatch/identity/**.go'
             - '**/packages/envoy/internal/dispatch/cipher/**.go'
+            - '**/packages/envoy/internal/dispatch/model/identity_model.go'
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
             - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
             - '**/packages/envoy/internal/dispatch/issuelist/**.go'
+            - '**/packages/envoy/internal/dispatch/model/issues_model.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
             - '**/packages/envoy/internal/dispatch/legionfacts/**.go'
+            - '**/packages/envoy/internal/dispatch/model/legion_model.go'
             - '**/packages/envoy/steprecord/**.go'
             - '**/packages/envoy/dispatchwire/legion/**.go'
             - '**/packages/envoy/dispatchwire/events/legion.go'
@@ -2591,6 +2654,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
             - '**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '**/packages/envoy/internal/dispatch/model/platform_model.go'
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
@@ -2613,18 +2677,23 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
+            - '**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
+            - '**/packages/envoy/internal/dispatch/model/posts_model.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
             - '**/packages/envoy/dispatchwire/events/posts.go'
+            - '**/packages/envoy/internal/dispatch/model/priorities_model.go'
             - '**/packages/envoy/dispatchwire/priorities/**.go'
             - '**/packages/envoy/dispatchwire/events/priorities.go'
             - '**/packages/envoy/internal/dispatch/access/**.go'
+            - '**/packages/envoy/internal/dispatch/model/projects_model.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
             - '**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '**/packages/envoy/internal/dispatch/searchorigin/**.go'
+            - '**/packages/envoy/internal/dispatch/model/search_model.go'
             - '**/packages/envoy/dispatchwire/search/**.go'
             - '**/packages/envoy/dispatchwire/events/search.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
@@ -2642,6 +2711,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/sessionanswers/**.go'
             - '**/packages/envoy/internal/dispatch/agentstream/**.go'
+            - '**/packages/envoy/internal/dispatch/model/agents_model.go'
             - '**/packages/envoy/dispatchwire/agents/**.go'
             - '**/packages/envoy/dispatchwire/events/agents.go'
             - '**/packages/envoy/internal/dispatch/api/**.go'
@@ -2659,15 +2729,18 @@ linters:
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
+            - '**/packages/envoy/internal/dispatch/model/architecture_model.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
+            - '**/packages/envoy/internal/dispatch/model/asks_model.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
             - '**/packages/envoy/dispatchwire/events/asks.go'
             - '**/packages/envoy/internal/dispatch/cireconcile/**.go'
             - '**/packages/envoy/internal/dispatch/evals/**.go'
             - '**/packages/envoy/internal/dispatch/specresults/**.go'
+            - '**/packages/envoy/internal/dispatch/model/checks_model.go'
             - '**/packages/envoy/internal/cistore/verify_watch.go'
             - '**/packages/envoy/internal/cistore/marks.go'
             - '**/packages/envoy/dispatchwire/checks/**.go'
@@ -2685,6 +2758,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
+            - '**/packages/envoy/internal/dispatch/model/documents_model.go'
             - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
@@ -2705,21 +2779,25 @@ linters:
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/internal/dispatch/decisionread/**.go'
+            - '**/packages/envoy/internal/dispatch/model/graph_model.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
             - '**/packages/envoy/internal/dispatch/refs/**.go'
             - '**/packages/envoy/internal/dispatch/identity/**.go'
             - '**/packages/envoy/internal/dispatch/cipher/**.go'
+            - '**/packages/envoy/internal/dispatch/model/identity_model.go'
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
             - '**/packages/envoy/internal/dispatch/boardrank/**.go'
             - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
             - '**/packages/envoy/internal/dispatch/issuelist/**.go'
+            - '**/packages/envoy/internal/dispatch/model/issues_model.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
             - '**/packages/envoy/internal/dispatch/legionfacts/**.go'
+            - '**/packages/envoy/internal/dispatch/model/legion_model.go'
             - '**/packages/envoy/steprecord/**.go'
             - '**/packages/envoy/dispatchwire/legion/**.go'
             - '**/packages/envoy/dispatchwire/events/legion.go'
@@ -2762,6 +2840,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
             - '**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '**/packages/envoy/internal/dispatch/model/platform_model.go'
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
@@ -2784,18 +2863,23 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
+            - '**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
+            - '**/packages/envoy/internal/dispatch/model/posts_model.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
             - '**/packages/envoy/dispatchwire/events/posts.go'
+            - '**/packages/envoy/internal/dispatch/model/priorities_model.go'
             - '**/packages/envoy/dispatchwire/priorities/**.go'
             - '**/packages/envoy/dispatchwire/events/priorities.go'
             - '**/packages/envoy/internal/dispatch/access/**.go'
+            - '**/packages/envoy/internal/dispatch/model/projects_model.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
             - '**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '**/packages/envoy/internal/dispatch/searchorigin/**.go'
+            - '**/packages/envoy/internal/dispatch/model/search_model.go'
             - '**/packages/envoy/dispatchwire/search/**.go'
             - '**/packages/envoy/dispatchwire/events/search.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
@@ -2833,6 +2917,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/store/commitfaulttest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/storetest/**.go'
+            - '!**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '!**/packages/envoy/internal/dispatch/embed/embedtest/**.go'
             - '!**/packages/envoy/internal/dispatch/textversions/textversionstest/**.go'
             - '!$test'
@@ -2874,6 +2959,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
@@ -2886,9 +2972,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/requestseed$
             - pkg: github.com/sjawhar/envoy/internal/cipher/enroll/enrolltest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/groups/groupstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/identity/identitytest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/policy/policytest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest$
@@ -2908,6 +2996,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/githubtest$
             - pkg: github.com/sjawhar/envoy/internal/goroutinetest$
             - pkg: github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/importtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/intaketest$
             - pkg: github.com/sjawhar/envoy/internal/kvchunk/kvchunktest$
             - pkg: github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$
             - pkg: github.com/sjawhar/envoy/internal/lint/internal/linttest$
@@ -2922,6 +3012,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/testnats/hooktest$
             - pkg: github.com/sjawhar/envoy/lockwaittest$
             - pkg: github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest$
+            - pkg: github.com/sjawhar/envoy/rolegeneration/rolegenerationtest$
             - pkg: github.com/sjawhar/envoy/tlsalert/tlsalerttest$
             - pkg: github.com/sjawhar/envoy/tlstimeout/tlstimeouttest$
         # Module rules end: generated by `go run ./cmd/dispatch-modules write`; do not edit.
@@ -3053,6 +3144,9 @@ linters:
       - path: ^cmd/dispatch/boot_config_features\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/merge_state\.go$ # bus and mergestate: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|mergestate)'
       - path: ^cmd/dispatch/startup_delivery\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

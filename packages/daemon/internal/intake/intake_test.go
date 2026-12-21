@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -945,14 +946,14 @@ func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	backlog := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{
+	if _, err := stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
 		FilterSubjects: []string{"notifications.dispatch.issue.>", settingsSubject(spec.Project)},
 		AckPolicy:      jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
 	}); err != nil {
 		t.Fatalf("create the earlier daemon's consumer: %v", err)
 	}
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers over the earlier daemon's consumer: %v", err)
 	}
@@ -999,7 +1000,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1007,7 +1008,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	defer stop()
 
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(context.Background(), widgets); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), widgets); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects, githubFilters(widgets); !slices.Equal(got, want) {
@@ -1017,7 +1018,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	publish(t, js, "notifications.github.acme.widgets.pr.42", []byte(opened))
 	testwait.Eventually(t, "the newly listed repository's event applied", func() bool { return writeCount(t, pool) == 1 })
 
-	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), capturedRepositories); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), nil, []byte(opened), nil); err != nil || decoded.Fact != nil {
@@ -1025,7 +1026,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	}
 	// A daemon serving no repository hears none: the consumer filters on a subject no repository's
 	// events are published on, never on none, which would hear every subject of the stream.
-	if err := consumers.SetRepositories(context.Background(), nil); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), nil); err != nil {
 		t.Fatalf("SetRepositories of none: %v", err)
 	}
 	if got := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects; !slices.Equal(got, []string{"notifications.github.-.-"}) {
@@ -1043,7 +1044,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1399,16 +1400,16 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
-	if got := lagNames(consumers.Lag(context.Background())); !slices.Equal(got, want) {
+	if got := lagNames(consumers.Lag(testwait.Context(t))); !slices.Equal(got, want) {
 		t.Fatalf("the boot's consumers = %q, want %q", got, want)
 	}
 	var opened []string
-	names := stream.ConsumerNames(context.Background())
+	names := stream.ConsumerNames(testwait.Context(t))
 	for name := range names.Name() {
 		opened = append(opened, name)
 	}
@@ -1698,7 +1699,7 @@ func TestAFreshConsumerStartsAtTheNextMessage(t *testing.T) {
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1732,13 +1733,13 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 		{Durable: dispatchConsumerName(spec.Project), FilterSubject: "notifications.dispatch.issue.>", AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
 		{Durable: githubConsumerName(spec.Project), FilterSubjects: githubFilters(spec.Repositories), AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
 	} {
-		if _, err := stream.CreateConsumer(context.Background(), config); err != nil {
+		if _, err := stream.CreateConsumer(testwait.Context(t), config); err != nil {
 			t.Fatalf("create the earlier daemon's consumer %s: %v", config.Durable, err)
 		}
 	}
 
 	spec.Repositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec); err != nil {
 		t.Fatalf("OpenConsumers over existing consumers: %v", err)
 	}
 	for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project)} {
@@ -1771,8 +1772,7 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 // deadline (its defaultAPITimeout), which would let a NATS server the machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	consumer, err := stream.Consumer(ctx, name)
 	if err != nil {
 		t.Fatalf("look up consumer %s: %v", name, err)
@@ -1832,6 +1832,9 @@ func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 		Logger:                   slog.New(slog.NewTextHandler(logs, nil)),
 		ReadDispatchEvent:        readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the captured consumers"),
+		// normalizedSpec's own default, set here as well for the rows that hand the spec to
+		// newDurableNames without normalizedSpec, which takes the clock's Now as it builds.
+		Clock: clock.Real(),
 	}
 }
 
@@ -1898,7 +1901,7 @@ func capturedFeed(t *testing.T) *dispatchFeed {
 
 func startConsume(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, pool *pgxpool.Pool, handlers ...Handler) func() {
 	t.Helper()
-	consumers, err := OpenConsumers(context.Background(), js, store.NewPool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, store.NewPool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1935,9 +1938,7 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 // deadline (its defaultAPITimeout), so a NATS server the machine holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
-	ack, err := js.Publish(ctx, subject, data)
+	ack, err := js.Publish(testwait.Context(t), subject, data)
 	if err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
 	}
@@ -1952,8 +1953,7 @@ func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) 
 // the row's hang guards end (testwait.Remaining), as assertNoAckPending's do.
 func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer string, last *jetstream.PubAck) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, fmt.Sprintf("%s has acknowledged through stream sequence %d", consumer, last.Sequence), func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
@@ -1971,8 +1971,7 @@ func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer s
 // the row.
 func assertNoAckPending(t *testing.T, stream jetstream.Stream, consumer string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, consumer+" has no acknowledgement pending", func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
@@ -2428,19 +2427,48 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 			t.Fatalf("review with the time %#v = %#v, unread %q, %v; want it untimed and nothing reported", absent, decoded.Fact, decoded.Unread, err)
 		}
 	}
-	// A capped review's body is marked (`body_truncated: "true"`), so a truncated review-App review
-	// can be told apart from one whose full body simply carries no Legion footer.
-	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"body_truncated": "true"})
-	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || !review.BodyTruncated {
-		t.Fatalf("review with body_truncated true = %#v, %v; want BodyTruncated set", decoded.Fact, err)
+}
+
+// A dismissal of a review is a review fact whose state reads dismissed, naming the review it
+// dismissed (INFRA-3570 spec v117, R13: "a dismissal" resets the approval; the workflow core takes
+// back the decisions the review gave): the decoder takes GitHub's `dismissed` action, whatever state
+// the listener's payload carries, and every other review action but `submitted` is still no fact.
+func TestADismissedReviewIsDecodedAsADismissal(t *testing.T) {
+	t.Parallel()
+	decode := func(t *testing.T, set map[string]any) decodedMessage {
+		t.Helper()
+		var envelope map[string]any
+		if err := json.Unmarshal(capturedGitHubEnvelope(t, "review.json"), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range set {
+			payload[key] = value
+		}
+		text, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope["payload"] = string(text)
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42.review", "CAPTURE", capturedRepositories, nil, data, nil)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return decoded
 	}
-	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"body_truncated": "false"})
-	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.BodyTruncated {
-		t.Fatalf("review with body_truncated false = %#v, %v; want BodyTruncated clear", decoded.Fact, err)
+	decoded := decode(t, map[string]any{"action": "dismissed", "state": "approved", "review_id": "5325101010"})
+	if review, ok := decoded.Fact.(PullRequestReview); !ok || review.State != "dismissed" || review.ID != 5325101010 {
+		t.Fatalf("a dismissed review decodes as %#v, want a review fact of review 5325101010 whose state reads dismissed", decoded.Fact)
 	}
-	decoded, err = withPayload(t, "review.json", reviewSubject, nil)
-	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.BodyTruncated {
-		t.Fatalf("review with no body_truncated field = %#v, %v; want BodyTruncated clear", decoded.Fact, err)
+	if decoded := decode(t, map[string]any{"action": "edited", "review_id": "5325101010"}); decoded.Fact != nil {
+		t.Fatalf("an edited review decodes as %#v, want no fact", decoded.Fact)
 	}
 }
 

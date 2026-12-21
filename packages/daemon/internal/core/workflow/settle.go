@@ -28,7 +28,8 @@ type OpenRun struct {
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
 // the release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, and the return of each task whose own head's read lacks an input
+// re-admission carried, the start of each stale step a re-admission carried that nothing starts
+// (oweCarriedReruns), and the return of each task whose own head's read lacks an input
 // (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
 // too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
@@ -37,8 +38,37 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
 	st.joinCarried()
+	st.oweCarriedReruns()
 	st.returnLacking()
 	return st.s, st.effects
+}
+
+// oweCarriedReruns starts again, in place, the first stale step of each task that stands at its
+// merge with reruns that nothing starts in the issue's generation (rerunStarted): a re-admission
+// carries a task's reruns into a new generation, while the end of the old generation's runs and of
+// its held and owed starts (endOverRuns, the agent wait's withdrawal) leaves none of the rerun's own
+// starts standing, so without this the task stays idle at its merge with its merger told to hold
+// (CHECK's S3OnMain finding of 2026-12-20 18:16Z). It owes the start as the merge's entry does
+// (oweRerun), with the approval's last reset as its reason.
+func (st *stepping) oweCarriedReruns() {
+	for ti, t := range st.s.Tasks {
+		if standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
+			continue
+		}
+		st.oweRerun(ti, st.s.PullRequest.ResetWhy)
+	}
+}
+
+// rerunStarted says whether something starts or runs t's stale step at place in s's generation: a
+// start the core owes there, a start held there for its agent in the generation, an open run there
+// of the generation, or a run raised there.
+func rerunStarted(s State, t Task, place int64) bool {
+	return slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == place }) ||
+		slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool {
+			return w.Generation == s.Generation && w.Task == t.ID && w.Place == place
+		}) ||
+		slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool { return r.Generation == s.Generation && r.Task == t.ID && r.Place == place }) ||
+		slices.ContainsFunc(s.Runs, func(r Run) bool { return r.Task == t.ID && r.Place == place })
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
@@ -164,10 +194,11 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 // whatever its generation and its retro. Otherwise it is never over while its retro of no phase is
 // open (RetroOpen), which runs after the issue left its phases; and it is over where it is of
 // another generation than the issue's, where its task is no task of the issue's plan, where its task
-// stands in no step at r's place (stepStanding), or, where it does stand there, while the issue's
-// tree lingers, unless that step is the task's merge and that merge can still land in the linger
-// (MergeCannotLand false, the engine's mergeCanLand). The linger rule of the other members of the
-// tree stays the engine's.
+// stands in no step at r's place (stepStanding) and r is not the run of the stale step that runs
+// again in place while the task stands at its merge (its first rerun place; CHECK's S3OnMain finding
+// of 2026-12-20 11:25Z), or, where it does stand there, while the issue's tree lingers, unless that
+// step is the task's merge and that merge can still land in the linger (MergeCannotLand false, the
+// engine's mergeCanLand). The linger rule of the other members of the tree stays the engine's.
 //
 // Obligations (C5): runOver decides alone, and opens, closes and withdraws nothing. A run the place
 // starting again or the tree's linger makes over is ended by endOverRuns, which withdraws, as run
@@ -188,7 +219,8 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	}
 	t := s.Tasks[ti]
 	place, stands := stepStanding(t)
-	if !stands || place != r.Place {
+	rerun := stands && t.Line[place-1].Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == r.Place
+	if !stands || place != r.Place && !rerun {
 		return true
 	}
 	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)

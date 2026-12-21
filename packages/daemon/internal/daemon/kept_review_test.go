@@ -123,7 +123,7 @@ func captureOpened() intake.PullRequestOpened {
 //
 // Control: give the kept review back through the read of the pull request's reviews that the start
 // makes (readNumberedPullRequest), as a release before did: the list answers the person's approval
-// with GitHub's own commit_id, which decides nothing (workflow's refusesRound), so the round stays
+// with GitHub's own commit_id, which decides nothing (the workflow core's reviewOn), so the round stays
 // undecided and the test fails.
 func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *testing.T) {
 	t.Parallel()

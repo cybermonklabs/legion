@@ -545,7 +545,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, entry, role); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
 		// A completion the route could not read GitHub for says so on its fact
@@ -943,7 +943,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	// installation covering the repository is the owner it moved to's. The log line above and the
 	// fact applied below go on naming issue.GitHubRepo, the name the record is held under.
 	repository := s.serving(recordedRepo)
-	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
+	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
 		return goesOnUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 	}

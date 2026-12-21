@@ -154,7 +154,8 @@ structure Approval where
 /-- `workflow.PullRequest`. The fields after `decision` are S3's: the base branch (A5(b)), the newest deciding review
 the round consumed, by GitHub's order (`seenAt`, then `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide
 one run, the later one decides"), the own pull request's approval (`Approval`), and since spec v117 why the approval
-last reset and the merger's mark (R13). -/
+last reset and the merger's mark (R13). The last, `commentReviews`, is main's (#9843), after S3's as Go's
+`workflow.PullRequest` holds it. -/
 structure PullRequest where
   state : String
   head : String
@@ -192,8 +193,9 @@ structure PullRequest where
   /-- The project's `review_on_github: comment` (Go `PullRequest.CommentReviews`, `core/workflow/types.go` at
   CoreDeletions-2's 3b21d9cd; the engine's `Config.CommentReviews`), which the loader gives every pull request: no review
   of the review App decides its round, the reviewer's own included, so the reviewer's verdict at its completion decides
-  it (#9843's rule, moved from the engine's `DecidesRound` and `RefusesRound` into the core). The codec reads it after
-  `mergerTold`, mark `+31`, in the order of S3's Go `leancopy/codec.go` at 44f01db7 (this branch's Go has no such field). -/
+  it (#9843's rule, moved from the engine's `DecidesRound` and `RefusesRound` into the core), and a round stuck on it
+  names that verdict as what ends it. The codec reads it after `mergerTold`, mark `+31`, in the order of S3's Go
+  `leancopy/codec.go` at 44f01db7. -/
   commentReviews : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -273,13 +275,14 @@ structure Task where
   unanswered). -/
   round : Int64 := 0
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
-  (`readComparedKnown`). Main's engine (cybermonklabs/legion#9982, 22fa0ba1) writes beside a read's answer the key
-  `read:<task>`, the digest of the inputs that read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the
-  heads at which its inputs were attested, `record/attestations.go:152-188`), and a read stands only while that digest
-  names the inputs the task needs now (`record.StoredPlan.ReadStands`). The record keeps only the digest, so the loader
-  reads it back: where the record's `read:<task>` is the digest of the task's `ReadInputs` at load, it sets these to
-  those inputs and `readComparedKnown`; otherwise to none and not known. The copy compares them with the inputs the
-  task needs at each point of the step (`readStands`, `Attest.lean`). -/
+  (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
+  read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the heads at which its inputs were attested,
+  `record.ReadInputsDigest`), and a read stands only while that digest names the inputs the task needs now
+  (`record.StoredPlan.ReadStands`); beside it, under `read:<task>.compared`, it writes those inputs themselves. The
+  loader sets these to them and `readComparedKnown` wherever their digest is the read's (`record.ReadCompared`),
+  whatever the inputs at load; for a digest-only read, to the inputs its answer found where their digest is the read's,
+  else only where the digest is of the task's `ReadInputs` at load; otherwise to none and not known. The copy compares
+  them with the inputs the task needs at each point of the step (`readStands`, `Attest.lean`). -/
   readCompared : List Input := []
   /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
   readComparedKnown : Bool := false

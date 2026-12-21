@@ -79,13 +79,10 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
 		// Site 1, the settle's stale join, reads no on-main fact: it rejoins an attester on main as main
 		// does (merged_stands_table's site1 cases).
-		// Site 5: a passed task's own pull request event, before its line's end.
-		{name: "a_pull_request_event_of_a_passed_task_on_main_moves_nothing",
-			start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), on: []string{"b"},
-			event: msPullEvent(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep})),
-			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"},
-			control: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
-				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
+		// Site 5, a passed task's own pull request event before its line's end, reads no on-main fact
+		// either: a passed task holds no completion, on main or not (the review of
+		// cybermonklabs/legion#11055, F1), as merged_stands_table's site5_passed_open_moves_nothing and
+		// site5_control_running_open state.
 		// The merge's gate of a task whose read lacks an input: on main it opens, and the move into the
 		// merge takes no merge, since the task's own pull request is open (takesMergeAtMove), so its
 		// merger's start is owed as usual (the copy's OnMainProbe trace).
@@ -101,13 +98,14 @@ func TestOnMainTable(t *testing.T) {
 				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open"}},
 		// The settle's Reviewing hold: x implements and waits for attestation at its review, approved at
-		// another head than its own pull request's; on main its wait is not held for the review.
+		// another head than its own pull request's; on main its wait is not held for the review. The settle's
+		// next pass finds x passed and asks the ancestry read of its head (finishAttested).
 		{name: "the_reviewing_hold_of_a_task_on_main_is_not_held",
 			start: msWaitingOpen("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			on: []string{"x"}, event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0"},
+				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0"}},
 		// returnsLacking: c passed, and its read of its own head lacks its input a.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",

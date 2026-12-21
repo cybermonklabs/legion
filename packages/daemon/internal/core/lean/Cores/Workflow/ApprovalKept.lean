@@ -675,9 +675,13 @@ theorem Ak.roundAfter {A : Frame} {st : Stepping} {ti : Nat} {by_ : String} (h :
   ok_unfold [Workflow.roundAfter]
   repeat' ak_step
 
-theorem Ak.settleAttestations {st : Stepping} (h : Ak A st) : Ak A (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Ak.settlePass {st : Stepping} (h : Ak A st) : Ak A (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' ak_step
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem Ak.settleAttestations {st : Stepping} (h : Ak A st) : Ak A (settleAttestations st) :=
+  SettleRepeat.settle_inv (Ak A) (fun _ hx => Ak.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed work and the effects (`RunsEnded`), not the pull request. -/
 theorem Ak.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ak A st) : Ak A (endOverRuns st p) := by

@@ -1448,12 +1448,13 @@ func sequences() []sequence {
 			control: "an approval stands whatever head it was given at (approvalStands reads no head)",
 			start:   atReviewing(DecisionApproved, "h1"),
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(atReviewing(DecisionApproved, "h1"), func(s *State) {
+				{NewReport(200, reviewerReport()), rounded(with(atReviewing(DecisionApproved, "h1"), func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow(DecisionApproved, "h1")
+					s.Rows[3].Decision.Stuck = []string{"other-code@h2"} // told once per head and cause (S3, N2)
 					s.MovedAt = 200
 					s.LastEffect = 2
-				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
+				}), "a", 2), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
 					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},
@@ -1463,12 +1464,13 @@ func sequences() []sequence {
 			control: "a completed round with no decision is open, as one not yet completed is",
 			start:   atReviewing("", ""),
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(atReviewing("", ""), func(s *State) {
+				{NewReport(200, reviewerReport()), rounded(with(atReviewing("", ""), func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow("", "")
+					s.Rows[3].Decision.Stuck = []string{"undecided@h2"} // told once per head and cause (S3, N2)
 					s.MovedAt = 200
 					s.LastEffect = 2
-				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
+				}), "a", 2), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     undecidedPrefix + "h2" + undecidedSuffix,
 					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},

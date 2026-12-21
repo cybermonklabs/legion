@@ -101,7 +101,6 @@ internal/dispatch/docs/xid_window_test.go 2
 internal/dispatch/duty/woken_test.go 1
 internal/dispatch/embedqueue/pace_claim_test.go 1
 internal/dispatch/envoy/identity_unchecked_test.go 1
-internal/dispatch/events/horizon_test.go 1
 internal/dispatch/githubapp/limit_record_context_test.go 2
 internal/dispatch/graphcensus/priority_members_test.go 1
 internal/dispatch/horizontest/horizontest.go 1
@@ -118,5 +117,5 @@ internal/dispatch/store/storetest/admin_late_test.go 1
 internal/dispatch/store/storetest/past_end_test.go 1
 internal/dispatch/store/storetest/storetest.go 2
 internal/dispatch/store/storetest/traced.go 2
-internal/dispatch/store/storetest/xidwindow_measure.go 1
-internal/dispatch/store/storetest/xidwindow_tracepages_linux_test.go 1
+internal/dispatch/xidwindowtest/xidwindow_measure.go 1
+internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_test.go 1

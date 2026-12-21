@@ -92,13 +92,18 @@ type Config struct {
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
 	// it submits is the reviewer's own only when the daemon's record of submitting it names the
-	// reviewer's claim (byReviewer, record.SubmittedReview), and only then does it decide a round
-	// whatever GitHub gives its bot account (DecidesRound) or answer a round the reviewer left
-	// undecided (reviewersAnswer). A push by it is recorded as the review App's
+	// reviewer's claim (record.SubmittedReview), and only then does it decide a round whatever
+	// GitHub gives its bot account, or answer a round the reviewer left undecided: the workflow
+	// core judges both (its reviewOn and roundEvent). A push by it is recorded as the review App's
 	// (record.ClassifiedPush.ByReviewApp). Empty matches
 	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
 	// (daemon.appLoginsAtBoot).
 	ReviewAppLogin string
+	// CommentReviews is the project's `review_on_github: comment` (config.Project.CommentReviews):
+	// its reviewer submits a COMMENT on GitHub and sends its verdict at its completion, so no
+	// review of the review App decides a round or answers one (DecidesRound, reviewersAnswer), the
+	// reviewer's own included. False lets the reviewer's own review decide its round.
+	CommentReviews bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
 	Repositories Repositories
@@ -442,6 +447,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return intake.Result{}, nil
 	case intake.PullRequestDraft:
 		return e.pullRequestDraft(ctx, tx, fact)
+	case intake.PullRequestBaseEdited:
+		return e.baseEdited(ctx, tx, fact)
 	case intake.PullRequestMergeStateUnread:
 		return e.mergeStateUnread(ctx, tx, fact)
 	case intake.MergeQueueReadDone:

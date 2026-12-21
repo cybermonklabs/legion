@@ -1466,11 +1466,18 @@ func nullOutlived(nulls int, since, last, at time.Time) bool {
 
 // MergeAnswerIncomplete says whether GitHub's answer about merging a head, as a read gives it, is
 // one the readers read again before they leave the head (daemon's climbMergeState and the base's
-// batch): `unknown`, which GitHub answers while it computes the merge state; and `blocked` with a
-// part of the answer MergeOutcomeOf needs missing - mergeability not computed (`mergeable` null),
+// batch): `unknown`, which GitHub answers while it computes the merge state; an answer whose
+// `mergeable` is null (record.MergeabilityUnknown), whatever merge state GitHub names beside it;
+// and `blocked` with a part of the answer MergeOutcomeOf needs missing - mergeability not computed,
 // or no rollup of the head's checks or no count of its review requests in the answer. Any other
-// answer is one the round can decide on, and the readers stop at it.
+// answer is one the round can decide on, and the readers stop at it. A `dirty` beside `mergeable`
+// null is no conflict GitHub computed, and a deferred technical read at a conflicting head waits for
+// a read that confirms the conflict (CoreDeletions gap 9), so the readers read it again until GitHub
+// computes one.
 func MergeAnswerIncomplete(answer record.PullRequest) bool {
+	if answer.Mergeability == record.MergeabilityUnknown {
+		return true
+	}
 	switch answer.MergeState {
 	case record.MergeStateUnknown:
 		return true
@@ -1895,6 +1902,41 @@ func LatestReview(gate record.DesignGate) (record.EventMark, int, bool) {
 func StaleReview(gate record.DesignGate, version int, mark record.EventMark) bool {
 	recorded, reviewed, ok := LatestReview(gate)
 	return ok && reviewed == version && !mark.Same(recorded) && !mark.After(recorded)
+}
+
+// KeptOlderApproval is the person's approval of an older version that a registration at version
+// keeps (workflow's gateRegistered), nil for none: the newer of the approval the step's gate holds
+// of the same document (stored) and the one the registration's read of Dispatch found (read), each
+// only where it is of a version below version. A changes request the read found as the document's
+// newest review (changes), placed after stored (record.EventMark.After), answered stored, so stored
+// is not kept then. Of the two left, the approval of the higher version is kept; at one version,
+// one review read twice (record.EventMark.Same) is kept once with the fuller mark
+// (record.EventMark.Merged), as ApplyDesignGateEvent keeps it, and otherwise read where Dispatch
+// placed it after stored, and stored where it did not. The value is a copy.
+func KeptOlderApproval(stored, read *record.PersonApproval, changes *record.EventMark, version int) *record.PersonApproval {
+	if stored != nil && (stored.Version >= version || changes != nil && changes.After(stored.Mark)) {
+		stored = nil
+	}
+	if read != nil && read.Version >= version {
+		read = nil
+	}
+	switch {
+	case stored == nil && read == nil:
+		return nil
+	case stored == nil, read != nil && read.Version > stored.Version:
+		kept := *read
+		return &kept
+	case read == nil, stored.Version > read.Version:
+		kept := *stored
+		return &kept
+	case stored.Mark.Same(read.Mark):
+		return &record.PersonApproval{Version: stored.Version, Mark: stored.Mark.Merged(read.Mark)}
+	case read.Mark.After(stored.Mark):
+		kept := *read
+		return &kept
+	}
+	kept := *stored
+	return &kept
 }
 
 // ReviewAfter reports whether the review the gate has applied at version was recorded after since.

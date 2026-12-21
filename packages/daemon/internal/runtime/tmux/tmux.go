@@ -124,7 +124,8 @@ type Options struct {
 	StopGrace time.Duration
 	// ProbeInterval is the sweep's period (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
+	// AdoptTimeout bounds a working-copy adoption and the start of a next change's working copy at
+	// its branch (slow_command_timeout_seconds).
 	AdoptTimeout time.Duration
 	// ProviderEnvDir is the daemon-held directory of provider keys (config.ProviderEnvDir), one
 	// 0600 file per key: every pane's shim is started with `--provider-env-dir` on it and exports
@@ -879,8 +880,8 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 
 // StartAtBranch has the agent's shim start the working copy of the pane's own workspace at the
 // issue's branch (workspace.StartAtBranch, which the shim runs) over the claim's connection,
-// bounded by runtime.StartAtBranchTimeout. The recorded process must still verify, as for an
-// adoption: the connection is its.
+// bounded by the adoption timeout. The recorded process must still verify, as for an adoption:
+// the connection is its.
 func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
@@ -890,7 +891,7 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}
-	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	started, err := conn.StartAtBranch(ctx, at, r.adoptTimeout)
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}

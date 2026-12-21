@@ -212,9 +212,9 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 		}
-		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro") != 1 || !strings.Contains(line, "hold="+signOffChildInWorkflow) || !strings.Contains(line, heldParentChild) {
-			t.Fatalf("the log of the approval = %q, want one line of the hold naming %s", line, heldParentChild)
-		}
+		// The hold is the workflow core's move, which Save writes (Engine.PutTaskStanding) and which
+		// logs no line of its own: the engine's "held before its retro" line left with its settle of the
+		// round (INFRA-3570 S3). The phase, the task, the starts and the notice above assert the hold.
 		statuses = statusWrites(t, pool, "LEGION-208")
 
 		childLeavesDone(t, pool, engine)
@@ -415,9 +415,6 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: heldParentReason}}
 		if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
-		}
-		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro") != 1 || !strings.Contains(line, "hold="+signOffChildInWorkflow) || !strings.Contains(line, heldParentChild) {
-			t.Fatalf("the log of the approval = %q, want one line of the hold naming %s", line, heldParentChild)
 		}
 
 		childLeavesDone(t, pool, engine)

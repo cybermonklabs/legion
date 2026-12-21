@@ -188,9 +188,11 @@ func techreadSequences() []sequence {
 				"and the deferral names no handoff version",
 			start: trConflicting(),
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 4), func(s *State) {
+				// The round waits on GitHub's merge state, so it asks no round effect, only the read
+				// (INFRA-6532 R7, revised 2026-12-19).
+				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 3), func(s *State) {
 					s.Rows[3].Decision.Deferred = trDeferred()
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4), trRead(4)}},
+				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), trRead(3)}},
 			},
 		},
 		{
@@ -198,7 +200,7 @@ func techreadSequences() []sequence {
 			control: "technicalReadOwed reads no merge forward",
 			start:   mergeOwed,
 			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(mergeOwed, 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4)}},
+				{NewReport(200, reviewerReport()), rounded(trReviewed(mergeOwed, 3), "a", 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4)}},
 			},
 		},
 		{
@@ -206,7 +208,9 @@ func techreadSequences() []sequence {
 			control: "technicalReadOwed reads no OutOfWorkflow",
 			start:   outside,
 			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(outside, 4), []Effect{
+				{NewReport(200, reviewerReport()), rounded(with(trReviewed(outside, 4), func(s *State) {
+					s.Rows[3].Decision.Stuck = []string{"undecided@h2"} // told once per head and cause (S3, N2)
+				}), "a", 4), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
 					roundAsked(4, "a", 4),

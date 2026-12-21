@@ -3050,7 +3050,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -5229,7 +5229,8 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 // and drain the connection once its wait for the monitor runs out. So the monitor returns without
 // probing again, logging the result, counting it or terminating, as it does for a rebuild the
 // shutdown cut with an error. The threshold is one, so a counted failure would terminate; each
-// row allows only the lines the monitor wrote before the cancel, and names the probes it runs.
+// row allows only the start line and the lines the monitor wrote before the cancel, and names the
+// probes it runs.
 func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 	t.Parallel()
 	stuck := errors.New("interest watcher stopped")
@@ -5250,6 +5251,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 			},
 			rebuild: func(func()) func() error { return nil },
 			probes:  1,
+			allowed: []string{"self-health monitor started"},
 		},
 		{
 			name:  "a rebuild the shutdown cut short with no error",
@@ -5258,7 +5260,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 				return func() error { cancel(); return nil }
 			},
 			probes:  1,
-			allowed: []string{"self-health probe failed"},
+			allowed: []string{"self-health monitor started", "self-health probe failed"},
 		},
 		{
 			name: "the probe after a rebuild",
@@ -5272,7 +5274,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 				return func() error { return nil }
 			},
 			probes:  2,
-			allowed: []string{"self-health probe failed", "self-health rebuild started"},
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
 		},
 		{
 			// A cut durable check reads as success (durableProbe), so a probe the shutdown cut can
@@ -5289,7 +5291,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 				return func() error { return nil }
 			},
 			probes:  2,
-			allowed: []string{"self-health probe failed", "self-health rebuild started"},
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -5414,7 +5416,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 		t.Fatalf("open interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -5862,7 +5864,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 		// bind right after an unsubscribe can find the old subscription still bound. PushBound true
 		// before the unsubscribe and then false after it proves the loop read both. The reads go on
 		// observer, so no request joins the ones settle counts on client.
-		js, err := observer.JetStream()
+		js, err := observer.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream on the observer: %v", err)
 		}

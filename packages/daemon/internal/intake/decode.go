@@ -1002,10 +1002,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // checkStateReasons is the closed list the event's schema accepts for why a check's state is not
 // yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
 // reasons Dispatch gives a pass.
@@ -1015,9 +1011,11 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
-// artifact and check version are "" and 0, and an absent serial is 0. A payload of another issue,
-// with no repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`,
-// a reason outside the closed list (checkStateReasons), a CI case outside the closed list
+// artifact and check version are "" and 0, and an absent serial is 0. A head is a full commit id
+// (record.IsCommitID): 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as
+// Dispatch stores a pull request's head from GitHub's. A payload of another issue, with no
+// repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`, a
+// reason outside the closed list (checkStateReasons), a CI case outside the closed list
 // (cicase.Known), a field of another JSON type, a check with no state or a state of no check
 // cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
 // a fact the workflow cannot read must not pass in silence, as a nil fact would.
@@ -1046,8 +1044,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !record.IsCommitID(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is no full commit id: 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one", payload.Head)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):
@@ -1487,6 +1485,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
 	case "converted_to_draft", "ready_for_review":
 		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
+	case "edited":
+		// An edit names the base the pull request stands on now; one with none (an older
+		// listener) says nothing the workflow reads.
+		if base == "" {
+			return nil, nil
+		}
+		return PullRequestBaseEdited{Repo: repo, Number: number, HeadSHA: sha, Base: base, UpdatedAt: updatedAt}, nil
 	default:
 		return nil, nil
 	}
@@ -1511,17 +1516,23 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 	return repository.String()
 }
 
+// decodeReview decodes a review event: a submitted review, and a dismissed one (GitHub's action
+// `dismissed`, whose review state reads `dismissed`), which the workflow core takes back the
+// decisions of and which resets the approval of the task's own pull request (INFRA-3570 spec v117,
+// R13: "a dismissal"). Every other review action decides nothing and is no fact.
 func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || action != "submitted" && action != "dismissed" {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
+	if action == "dismissed" {
+		state = "dismissed"
+	}
 	commitID, _ := rawString(raw, "commit_id")
 	headSHA, _ := rawString(raw, "head_sha")
 	author, _ := rawString(raw, "author")
 	body, _ := rawString(raw, "body")
-	bodyTruncated, _ := rawString(raw, "body_truncated")
 	// The listener carries GitHub's review id as a decimal string; one that predates it carries
 	// none, and the review is then ordered by when it is processed.
 	var id int64
@@ -1541,7 +1552,7 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
 	}
 	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
-		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
+		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body}, unread, nil
 }
 
 // decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or

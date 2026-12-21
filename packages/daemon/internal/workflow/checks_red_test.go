@@ -399,6 +399,10 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 					CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1}}, Failing: []string{"unit"}}
 				if tc.head == "code" {
 					pr.Pushes = []record.ClassifiedPush{{SHA: "head", Before: "code"}}
+				} else if from == phase.Merging {
+					// The synchronize that brought head told the merger to hold there, the approval
+					// reading no (INFRA-3570 S3, A8: once per head and status).
+					pr.Approval = &record.Approval{MergerTold: "hold@head"}
 				}
 				seedPR(t, pool, pr)
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -410,7 +414,14 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 				if got := issuePhase(t, pool); got != from {
 					t.Fatalf("after the move the issue is in %s, want it left in %s", got, from)
 				}
-				assertRoleMessages(t, pool, "LEGION-208", nil)
+				// In merging a new head is told to the merger once: hold, since the approval reads
+				// no (A8); a push to a head already told tells nobody.
+				var wantMessages []record.RoleMessage
+				if from == phase.Merging && tc.head == "code" {
+					wantMessages = []record.RoleMessage{{Role: "legion-legion-legion-208-merger",
+						Body: "Do not merge pull request sjawhar/legion#42 now: its approval reads no; a review that approves the head sets it to yes."}}
+				}
+				assertRoleMessages(t, pool, "LEGION-208", wantMessages)
 				if got := noticeKinds(t, pool, "LEGION-208"); len(got) != 0 {
 					t.Fatalf("the architect was told %v, want nothing", got)
 				}

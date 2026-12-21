@@ -34,8 +34,8 @@ import (
 // the sha256 of its public_leak_check.py, `git show <tag>:leak-check/public_leak_check.py |
 // sha256sum` in the shared check's own repository.
 const (
-	ReadsProvenCheckTag    = "leak-check-v53"
-	ReadsProvenCheckSHA256 = "7db9ce551561ab557b32966324219b3e1fb46aefaa88ec13770fa5b10600bc15"
+	ReadsProvenCheckTag    = "leak-check-v55"
+	ReadsProvenCheckSHA256 = "7a52a421be1351ad676b558e83f599bf5d3f44c55314d7e297830b518f2c0de0"
 )
 
 // readLeaves are the leaves that send GitHub no request that writes, by the canonical path the

@@ -94,6 +94,28 @@ func DecodeStep(b []byte) (workflow.State, []workflow.Effect, error) {
 	return s, effects, nil
 }
 
+// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswer, Link.readAnswerBytes):
+// the state, the id of the task answered, the answer's inputs, the digest and the compared inputs' value.
+func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, digest, compared string) []byte {
+	var w leancodec.Writer
+	PutState(&w, s)
+	w.String(task)
+	leancodec.List(&w, inputs, PutInput)
+	w.String(digest)
+	w.String(compared)
+	return w.Bytes()
+}
+
+// DecodeTask reads one encoded task, as the copy's write of a read's answer answers it.
+func DecodeTask(b []byte) (workflow.Task, error) {
+	r := leancodec.NewReader(b)
+	t := GetTask(r)
+	if err := r.Done(); err != nil {
+		return workflow.Task{}, err
+	}
+	return t, nil
+}
+
 func PutState(w *leancodec.Writer, s workflow.State) {
 	w.String(s.Issue)
 	w.String(s.Tree)
@@ -298,6 +320,7 @@ func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	PutApproval(w, p.Approval)
 	w.String(p.ResetWhy)
 	w.String(p.MergerTold)
+	w.Bool(p.CommentReviews)
 }
 
 func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
@@ -311,6 +334,7 @@ func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
 	p.Base, p.SeenAt, p.SeenID = r.String(), core.Time(r.Int64()), r.Int64()
 	p.Approval = GetApproval(r)
 	p.ResetWhy, p.MergerTold = r.String(), r.String()
+	p.CommentReviews = r.Bool()
 	return p
 }
 
@@ -333,7 +357,8 @@ func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
 		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision),
 		Base: leancodec.MarkString(at+25, p.Base), SeenAt: core.Time(leancodec.MarkInt64(at+26, int64(p.SeenAt))),
 		SeenID: leancodec.MarkInt64(at+27, p.SeenID), Approval: MarkApproval(at+28, p.Approval),
-		ResetWhy: leancodec.MarkString(at+29, p.ResetWhy), MergerTold: leancodec.MarkString(at+30, p.MergerTold)}
+		ResetWhy: leancodec.MarkString(at+29, p.ResetWhy), MergerTold: leancodec.MarkString(at+30, p.MergerTold),
+		CommentReviews: leancodec.MarkBool(at+31, p.CommentReviews)}
 }
 
 func PutMergeForward(w *leancodec.Writer, m workflow.MergeForward) {
@@ -785,7 +810,7 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 }
 
 // PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest, Tells, Cause, Review and NewWork.
-// None carries whether the pull request is the task's own: both derive it from State.PullRequest (INFRA-6532 S1).
+// Whether the pull request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)

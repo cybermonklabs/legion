@@ -56,15 +56,15 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 // what the start tells and raises (record.WaitedStart: the report of the step that ended as
 // startReport writes it, with the pull request, the move's reason, the phase the move left and
 // whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
-// start after the wait; notices, the notice of the move, and for the move of a join the end of each
-// of its steps (endNotices), which Engine.notice sends after the news and of which a zero Notice is
-// left unsent; and skipsMergeForward, a move that leaves the record's merge forward as it stands,
-// where every other move applies the merge policy of the phase it entered (mergeForwardOnEntry).
+// start after the wait; notice, the notice of the move, which Engine.notice sends after the news
+// and which is left unsent where it is zero; and skipsMergeForward, a move that leaves the record's
+// merge forward as it stands, where every other move applies the merge policy of the phase it
+// entered (mergeForwardOnEntry).
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role
 	start             record.WaitedStart
-	notices           []record.Notice
+	notice            record.Notice
 	skipsMergeForward bool
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
@@ -185,10 +185,8 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
 	}
-	for _, told := range move.notices {
-		if err := e.notice(ctx, tx, issue.Key, told); err != nil {
-			return err
-		}
+	if err := e.notice(ctx, tx, issue.Key, move.notice); err != nil {
+		return err
 	}
 	if !move.skipsMergeForward {
 		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
