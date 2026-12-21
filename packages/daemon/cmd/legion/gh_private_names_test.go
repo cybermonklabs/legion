@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -351,6 +352,54 @@ func TestLegionGhTakesGraphQLDestinationFromSentBody(t *testing.T) {
 	}
 }
 
+func TestLegionGhUsesSuppliedGraphQLIDAfterAttachedBoolean(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	const outside, protected = "I_kgDOOutsideIssue", "I_kgDOLegionIssue"
+	query := `mutation($id:ID = "` + outside + `"){addComment(input:{subjectId:$id,body:"` + fakePrivateName + `"}){clientMutationId}}`
+	for _, tc := range []struct {
+		name, wantID    string
+		include, refuse bool
+	}{
+		{"supplied ID without Boolean", protected, false, true},
+		{"supplied ID after Boolean", protected, true, true},
+		{"outside ID after Boolean", outside, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record := filepath.Join(t.TempDir(), "lookup")
+			env := map[string]string{
+				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": record,
+				"GH_STANDIN_NODE_RESPONSE":         `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"cybermonklabs/legion"}}]}}`,
+				"GH_STANDIN_OUTSIDE_NODE_ID":       outside,
+				"GH_STANDIN_OUTSIDE_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"cybermonklabs/other"}}]}}`,
+			}
+			args := []string{"api", "graphql", "-f", "query=" + query}
+			if tc.include {
+				args = append(args, "-i=t")
+			}
+			args = append(args, "-F", "id="+tc.wantID)
+			code, sent, stderr := run(t, env, "", args...)
+			if tc.refuse {
+				if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") || strings.Contains(stderr, fakePrivateName) {
+					t.Errorf("exit %d, sent %q, stderr %q; want no write and a redacted refusal", code, sent, stderr)
+				}
+			} else if code != 0 || sent == "" || stderr != "" {
+				t.Errorf("outside command: exit %d, sent %q, stderr %q; want the write forwarded", code, sent, stderr)
+			}
+			var request struct {
+				Variables struct{ IDs []string }
+			}
+			read := readRecord(t, record)
+			if strings.Contains(read, fakePrivateName) || json.Unmarshal([]byte(read), &request) != nil ||
+				len(request.Variables.IDs) != 1 || request.Variables.IDs[0] != tc.wantID {
+				t.Errorf("lookup %q; want only the supplied ID %q", read, tc.wantID)
+			}
+		})
+	}
+}
+
 // The stand-in records only the final call, not help or visibility reads.
 func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[string]string, string, ...string) (int, string, string) {
 	t.Helper()
@@ -376,8 +425,15 @@ if [ -n "${GH_STANDIN_REPLACE_BODY:-}" ]; then
   exit 1
 fi
 if [ "$*" = 'api graphql --input -' ] && [ -n "${GH_STANDIN_NODE_RECORD:-}" ]; then
-  cat >>"$GH_STANDIN_NODE_RECORD"
-  printf '%s\n' "$GH_STANDIN_NODE_RESPONSE"
+  payload=$(cat)
+  printf '%s' "$payload" >>"$GH_STANDIN_NODE_RECORD"
+  response=$GH_STANDIN_NODE_RESPONSE
+  if [ -n "${GH_STANDIN_OUTSIDE_NODE_ID:-}" ]; then
+    case "$payload" in
+      *"\"$GH_STANDIN_OUTSIDE_NODE_ID\""*) response=$GH_STANDIN_OUTSIDE_NODE_RESPONSE ;;
+    esac
+  fi
+  printf '%s\n' "$response"
   exit 0
 fi
 printf '%s\n' "$*"
